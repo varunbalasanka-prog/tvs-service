@@ -43,8 +43,12 @@ from service_schedule import (
 )
 
 upload_bp = Blueprint("upload_bp", __name__)
-UPLOAD_FOLDER = "uploads"
-os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+UPLOAD_FOLDER = os.path.join("/tmp", "uploads") if os.environ.get("VERCEL") else "uploads"
+try:
+    os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+except OSError:
+    UPLOAD_FOLDER = os.path.join("/tmp", "uploads")
+    os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 SERVICE_WINDOW_DAYS = 90
 RETURN_WINDOW_DAYS = 30
