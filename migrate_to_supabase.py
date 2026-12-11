@@ -61,6 +61,11 @@ def main():
     with psycopg.connect(dsn, autocommit=False, connect_timeout=20) as pg:
         cur = pg.cursor()
         cur.execute("SET TIME ZONE 'Asia/Kolkata'")
+        schema = os.environ.get("TVS_DB_SCHEMA", "").strip()
+        if schema:
+            cur.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+            cur.execute(f"SET search_path TO {schema}")
+            print(f"Using schema: {schema}")
         print("Creating schema ...")
         for typ, name, q in stmts:
             cur.execute(q)
@@ -99,6 +104,7 @@ def main():
                 )
             print(f"  {t:34} {n:>8} rows  ({time.time() - t0:.1f}s)")
 
+        pg.commit()  # deferred foreign-key checks run here
         print("Locking tables from the public Supabase API (Row Level Security, no policies) ...")
         for t in tables:
             cur.execute(f'ALTER TABLE "{t}" ENABLE ROW LEVEL SECURITY')

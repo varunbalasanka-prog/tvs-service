@@ -6,6 +6,7 @@ import re
 import secrets
 import sqlite3
 import threading
+import weakref
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from urllib.parse import parse_qs, quote, urlparse
@@ -3466,6 +3467,45 @@ def resolve_branch_by_jc_or_staff(conn, jc_no, staff_role, staff_name, target_da
     return resolve_staff_branch(conn, staff_role, staff_name, target_date_str, fallback_branch=fallback_branch)
 
 
+_STAFF_BRANCH_CACHE = weakref.WeakKeyDictionary() if hasattr(weakref, "WeakKeyDictionary") else {}
+
+
+def _staff_branch_lookup(conn):
+    """Load staff_branch_history + advisor/technician branches once per connection.
+
+    resolve_staff_branch() is called once per report row; it used to issue 1-2 queries each time
+    (~2,000 per report, slow over a network database). The cache is keyed on conn.total_changes,
+    so any write on this connection invalidates it and results are unchanged."""
+    changes = getattr(conn, "total_changes", None)
+    try:
+        hit = _STAFF_BRANCH_CACHE.get(conn)
+    except TypeError:
+        hit = None
+    if hit and hit[0] == changes:
+        return hit[1]
+    history = {}
+    for r in conn.execute(
+        "SELECT staff_role, staff_name, branch, effective_from, effective_to FROM staff_branch_history "
+        "ORDER BY effective_from DESC, id DESC"
+    ).fetchall():
+        key = (str(r["staff_role"] or "").strip().lower(), str(r["staff_name"] or "").strip().lower())
+        history.setdefault(key, []).append(r)
+    masters = {}
+    for role, tbl in (("advisor", "advisors"), ("technician", "technicians")):
+        mp = {}
+        for r in conn.execute(f"SELECT name, branch FROM {tbl} ORDER BY id ASC").fetchall():
+            k = str(r["name"] or "").strip().lower()
+            if k and k not in mp:  # first match wins, same as the old LIMIT 1 query
+                mp[k] = r["branch"]
+        masters[role] = mp
+    data = {"history": history, **masters}
+    try:
+        _STAFF_BRANCH_CACHE[conn] = (changes, data)
+    except TypeError:
+        pass
+    return data
+
+
 def resolve_staff_branch(conn, staff_role, staff_name, target_date_str="", fallback_branch=""):
     """
     Resolve an Advisor or Technician's branch on a specific date using staff_branch_history
@@ -3479,16 +3519,8 @@ def resolve_staff_branch(conn, staff_role, staff_name, target_date_str="", fallb
     dt_obj = parse_date_obj(target_date_str) or datetime.now().date()
     dt_iso = dt_obj.strftime("%Y-%m-%d")
 
-    rows = conn.execute(
-        """
-        SELECT branch, effective_from, effective_to
-        FROM staff_branch_history
-        WHERE LOWER(TRIM(staff_role)) = ?
-          AND LOWER(TRIM(staff_name)) = ?
-        ORDER BY effective_from DESC, id DESC
-        """,
-        (s_role, s_name.lower()),
-    ).fetchall()
+    lookup = _staff_branch_lookup(conn)
+    rows = lookup["history"].get((s_role, s_name.lower()), [])
 
     for r in rows:
         ef_from = format_date_iso(parse_date_obj(r["effective_from"])) or str(r["effective_from"] or "").strip()
@@ -3501,14 +3533,10 @@ def resolve_staff_branch(conn, staff_role, staff_name, target_date_str="", fallb
         if br:
             return br
 
-    if s_role == "advisor":
-        m = conn.execute("SELECT branch FROM advisors WHERE LOWER(TRIM(name)) = ? LIMIT 1", (s_name.lower(),)).fetchone()
-        if m and m["branch"]:
-            return normalize_branch_label(m["branch"])
-    elif s_role == "technician":
-        m = conn.execute("SELECT branch FROM technicians WHERE LOWER(TRIM(name)) = ? LIMIT 1", (s_name.lower(),)).fetchone()
-        if m and m["branch"]:
-            return normalize_branch_label(m["branch"])
+    if s_role in ("advisor", "technician"):
+        m_branch = lookup[s_role].get(s_name.lower())
+        if m_branch:
+            return normalize_branch_label(m_branch)
 
     return normalize_branch_label(fallback_branch)
 

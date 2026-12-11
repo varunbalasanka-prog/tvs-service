@@ -12,6 +12,7 @@ instead of aborting the whole transaction (which is Postgres' default behaviour)
 import datetime as _dt
 import decimal
 import functools
+import os
 import re
 import sqlite3
 import threading
@@ -339,7 +340,7 @@ class PgConnection:
         if rows and re.match(r"^\s*INSERT\b", pg_sql, re.I) and desc and desc[-1].name == "id":
             lastrowid = rows[0][-1]
         rc_count = cur.rowcount
-        if rc_count and rc_count > 0:
+        if rc_count and rc_count > 0 and re.match(r"^\s*(INSERT|UPDATE|DELETE)\b", pg_sql, re.I):
             self.total_changes += rc_count
         cur.close()
         return PgCursor(rows, desc, rc_count, lastrowid)
@@ -443,6 +444,11 @@ _POOL_LOCK = threading.Lock()
 def _configure(conn):
     _configure_adapters(conn)
     conn.execute("SET TIME ZONE 'Asia/Kolkata'")
+    schema = os.environ.get("TVS_DB_SCHEMA", "").strip()
+    if schema:
+        if not re.fullmatch(r"[a-z_][a-z0-9_]*", schema):
+            raise ValueError("invalid TVS_DB_SCHEMA")
+        conn.execute(f"SET search_path TO {schema}")
     conn.commit()
 
 
