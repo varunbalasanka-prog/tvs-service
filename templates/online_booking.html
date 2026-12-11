@@ -1,0 +1,805 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Shri Murugesan Motor LLP - Online Service Booking</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
+        body { background-color: #f0f4f8; padding: 20px; display: flex; justify-content: center; align-items: center; min-height: 100vh; }
+        .booking-card { background: white; width: 100%; max-width: 650px; padding: 25px; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,0.1); border-top: 4px solid #1a365d; }
+
+        .letterhead { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 2px solid #1a365d; padding-bottom: 12px; margin-bottom: 15px; }
+        .letterhead-center { text-align: center; flex: 1; }
+        .lh-logo { height: 46px; width: auto; max-width: 90px; object-fit: contain; }
+        .letterhead h1 { color: #1a365d; font-size: 18px; font-weight: bold; margin-bottom: 4px; }
+        .letterhead p { color: #4a5568; font-size: 12px; line-height: 1.4; }
+
+        h2 { color: #2d3748; font-size: 16px; margin-bottom: 15px; text-align: center; background: #e6fffa; padding: 8px; border-radius: 4px; }
+
+        .content-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 15px; }
+        .info-group { margin-bottom: 8px; font-size: 13px; color: #2d3748; }
+        .info-group span { font-weight: bold; color: #1a365d; }
+
+        .form-group { margin-top: 12px; }
+        .form-group label { display: block; font-weight: bold; color: #2d3748; font-size: 13px; margin-bottom: 5px; }
+        .form-control { width: 100%; padding: 9px; border: 1px solid #cbd5e0; border-radius: 6px; font-size: 13px; background: #fff; }
+
+        .datetime-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+        .note-box { background: #edf2f7; padding: 12px; border-radius: 6px; font-size: 12px; color: #4a5568; margin-top: 15px; line-height: 1.5; }
+        .help-info-box { background: #fffbeb; border: 1px solid #f59e0b; color: #78350f; padding: 11px 13px; border-radius: 6px; font-size: 12.5px; margin-top: 10px; line-height: 1.6; }
+        .btn-submit { background-color: #319795; color: white; padding: 12px; border: none; border-radius: 6px; font-size: 14px; font-weight: bold; cursor: pointer; width: 100%; margin-top: 20px; }
+        .btn-submit:hover { background-color: #2c7a7b; }
+
+        .mobile-section { background: #f7fafc; border: 1px solid #cbd5e0; padding: 10px; border-radius: 6px; font-size: 13px; }
+        .error-banner { background: #fed7d7; color: #9b2c2c; padding: 10px; border-radius: 6px; font-size: 13px; margin-bottom: 15px; font-weight: bold; text-align: center; }
+        .box-highlight { background: #f7fafc; padding: 12px; border-radius: 6px; border: 1px solid #cbd5e0; margin-top: 10px; }
+        .sub-box { background: #ffffff; padding: 10px; border-radius: 6px; border: 1px dashed #319795; margin-top: 10px; }
+        .sunday-block-msg { color: #c53030; font-size: 12px; font-weight: bold; margin-top: 5px; display: none; }
+
+        .map-picker-box { background: #f0f9ff; border: 1px solid #93c5fd; border-radius: 6px; padding: 10px; margin-top: 8px; }
+        .map-search-row { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+        .map-canvas { height: 220px; width: 100%; border-radius: 6px; border: 1px solid #cbd5e1; margin-bottom: 8px; }
+        .btn-choose-loc { background: #1a365d; color: #fff; border: none; border-radius: 5px; padding: 7px 12px; font-size: 12px; font-weight: bold; cursor: pointer; }
+        .btn-curr-loc { background: #0f766e; color: #fff; border: none; border-radius: 5px; padding: 7px 12px; font-size: 12px; font-weight: bold; cursor: pointer; }
+        .charge-summary-box { background: #ecfdf5; border: 1px solid #6ee7b7; color: #065f46; border-radius: 6px; padding: 10px 12px; margin-top: 10px; font-size: 12.5px; line-height: 1.5; display: none; }
+    </style>
+</head>
+<body>
+    <div class="booking-card">
+        <div class="letterhead">
+            <img src="{{ url_for('static', filename='balasanka_logo.png') }}" alt="Balasanga Logo" class="lh-logo">
+            <div class="letterhead-center">
+                <h1>Shri Murugesan Motor LLP</h1>
+                <p>225, ரத்தினம் நகர், பெரியகுளம் ரோடு, தேனி.<br>தொடர்புக்கு: {{ cce_mobile }}</p>
+            </div>
+        </div>
+
+        <h2>Service Appointment (Booking)</h2>
+
+        {% if error_msg %}
+            <div class="error-banner">{{ error_msg }}</div>
+        {% endif %}
+
+        <div class="content-grid">
+            <div>
+                <div class="info-group">Name: <span>{{ cust.get('Customer Name', 'N/A') }}</span></div>
+                <div class="info-group">Vehicle Model: <span>{{ cust.get('Model', 'N/A') }}</span></div>
+                <div class="info-group">Registration No: <span>{{ cust.get('Regn. No', cust.get('Frame Number', 'N/A')) }}</span></div>
+                <div class="info-group">Service Type: <span>{{ cust.get('Service Type', 'Paid Service') }}</span></div>
+            </div>
+            <div>
+                <div class="mobile-section">
+                    <div style="font-weight: bold; color: #1a365d; margin-bottom: 5px;">Contact Mobiles:</div>
+                    {% if mobiles %}
+                        {% for mob in mobiles %}
+                            <div style="color: #2d3748; margin-bottom: 3px;">• {{ mob }}</div>
+                        {% endfor %}
+                    {% else %}
+                        <div style="color: #718096;">No mobile found</div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+
+        <form method="POST" onsubmit="return validateForm()">
+            <input type="hidden" id="location_selected" name="location_selected" value="0">
+            <input type="hidden" id="pickup_place_name" name="pickup_place_name" value="">
+            <input type="hidden" id="drop_place_name" name="drop_place_name" value="">
+
+            <!-- 1. Pickup & Drop Required -->
+            <div class="form-group" id="pickupReqGroup">
+                <label>பிக்கப் & டிராப் வசதி தேவையா? (Pickup & Drop Required?):</label>
+                <select id="pickup_required" name="pickup_required" class="form-control" onchange="handleFlowVisibility()">
+                    <option value="இல்லை">இல்லை (No Pickup/Drop)</option>
+                    <option value="ஆம்">ஆம் (Yes - Pickup/Drop)</option>
+                </select>
+            </div>
+
+            <!-- 2. Branch Selection -->
+            <div class="form-group" id="branchSelectGroup">
+                <label>கிளையைத் தேர்ந்தெடுக்கவும் *:</label>
+                <select id="branch" name="branch" class="form-control" required onchange="onBranchChanged()">
+                    <option value="">-- கிளையைத் தேர்ந்தெடுக்கவும் --</option>
+                    <option value="Rathinam Nagar" {% if cust.get('Branch') == 'Rathinam Nagar' %}selected{% endif %}>Rathinam Nagar (ரத்தினம் நகர்)</option>
+                    <option value="Palanichettipatti" {% if cust.get('Branch') == 'Palanichettipatti' %}selected{% endif %}>Palanichettipatti (பழனி செட்டிபட்டி)</option>
+                </select>
+            </div>
+
+            <!-- 3. When Pickup/Drop is YES -->
+            <div id="pickupYesContainer" style="display: none;">
+                <div class="box-highlight">
+                    <div class="form-group" style="margin-top:0;">
+                        <label>பிக்கப் வகை (Type Of Request):</label>
+                        <select id="type_of_request" name="type_of_request" class="form-control" onchange="handleFlowVisibility()">
+                            <option value="Pickup & Drop">Pickup & Drop</option>
+                            <option value="Pickup Only">Pickup Only</option>
+                        </select>
+                    </div>
+
+                    <div id="vehicleConditionGroup" class="form-group">
+                        <label>வாகனம் ரன்னிங் கண்டிஷனில் உள்ளதா? (Vehicle Condition):</label>
+                        <select id="vehicle_condition" name="vehicle_condition" class="form-control" onchange="recalculateBookingCharges()">
+                            <option value="Running Condition">Running Condition (ரன்னிங் கண்டிஷனில் உள்ளது)</option>
+                            <option value="Not in Running Condition">Not in Running Condition (ரன்னிங் கண்டிஷனில் இல்லை)</option>
+                        </select>
+                    </div>
+
+                    <div id="pickupDateTimeBox" class="sub-box">
+                        <label>பிக்கப் செய்ய வேண்டிய தேதி மற்றும் நேரம் (Pickup Date & Time):</label>
+                        <div class="datetime-grid">
+                            <div>
+                                <label style="font-size: 11px; color: #718096;">பிக்கப் தேதி (Pickup Date):</label>
+                                <input type="date" id="pickup_date" name="pickup_date" class="form-control" min="{{ min_date }}" onchange="onPickupDateChange()">
+                            </div>
+                            <div>
+                                <label style="font-size: 11px; color: #718096;">பிக்கப் நேரம் (Pickup Time Slot):</label>
+                                <select id="pickup_time" name="pickup_time" class="form-control" onchange="calculateDroppingOptions()"></select>
+                            </div>
+                        </div>
+                        <div id="pickupSundayMsg" class="sunday-block-msg">ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது. வேறு தேதியைத் தேர்ந்தெடுக்கவும்.</div>
+                    </div>
+
+                    <div id="standardDateTimeBox" class="sub-box">
+                        <label>உங்களுக்கு உகந்த சர்வீஸ் அப்பாயின்ட்மென்ட் தேதி மற்றும் நேரம்:</label>
+                        <div class="datetime-grid">
+                            <div>
+                                <label style="font-size: 11px; color: #718096;">தேதி (Date):</label>
+                                <input type="date" id="appointment_date" name="appointment_date" class="form-control" min="{{ min_date }}" onchange="populateTimeSlots('appointment_date', 'appointment_time')">
+                            </div>
+                            <div>
+                                <label style="font-size: 11px; color: #718096;">நேரம் (Time Slot):</label>
+                                <select id="appointment_time" name="appointment_time" class="form-control"></select>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="dropDateTimeBox" class="sub-box">
+                        <label>டிராப்பிங் தேதி மற்றும் நேரம் (Dropping Date & Time):</label>
+                        <div class="datetime-grid">
+                            <div>
+                                <label style="font-size: 11px; color: #718096;">டிராப்பிங் தேதி (Drop Date):</label>
+                                <input type="date" id="drop_date" name="drop_date" class="form-control" min="{{ min_date }}" onchange="onDropDateChange()">
+                            </div>
+                            <div>
+                                <label style="font-size: 11px; color: #718096;">டிராப்பிங் நேரம் (Drop Time Slot):</label>
+                                <select id="drop_time" name="drop_time" class="form-control"></select>
+                            </div>
+                        </div>
+                        <div id="dropSundayMsg" class="sunday-block-msg">ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது. வேறு தேதியைத் தேர்ந்தெடுக்கவும்.</div>
+                    </div>
+
+                    <div id="locationChargeBox" class="sub-box">
+                        <div class="form-group" style="margin-top:0;">
+                            <label>Pickup Location Option (பிக்கப் இடம் தேர்வு):</label>
+                            <select id="pickup_location_mode" name="pickup_location_mode" class="form-control" onchange="onPickupModeChange()">
+                                <option value="">-- Select --</option>
+                                <option value="current">Current Location (தற்போதைய இடம்)</option>
+                                <option value="new">Choose on Map (வரைபடத்தில் இடம்)</option>
+                            </select>
+                            <div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap;">
+                                <input type="text" id="pickup_location" name="pickup_location" class="form-control" style="flex:1; min-width:200px;" readonly placeholder="Location link will appear here">
+                                <button type="button" class="btn-curr-loc" onclick="useBrowserCurrentLocation('pickup')">Current Location</button>
+                                <button type="button" class="btn-choose-loc" onclick="openBookingMap('pickup')">Choose on Map</button>
+                            </div>
+                        </div>
+
+                        <div id="dropLocationOptionGroup" class="form-group">
+                            <label>Dropping Location (டிராப் இடம்):</label>
+                            <select id="drop_location_mode" name="drop_location_mode" class="form-control" onchange="onBookingDropModeChange()">
+                                <option value="">-- Select --</option>
+                                <option value="same">Same as Pickup Location</option>
+                                <option value="new">Add New Drop Location</option>
+                            </select>
+                            <div id="newDropLocationBox" style="display:none; margin-top:8px;">
+                                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                                    <input type="text" id="dropping_location" name="dropping_location" class="form-control" style="flex:1; min-width:200px;" readonly placeholder="Drop location link will appear here">
+                                    <button type="button" class="btn-curr-loc" onclick="useBrowserCurrentLocation('drop')">Current Location</button>
+                                    <button type="button" class="btn-choose-loc" onclick="openBookingMap('drop')">Choose on Map</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div id="bookingMapPanel" class="map-picker-box" style="display:none;">
+                            <div class="map-search-row">
+                                <input type="text" id="bookingMapSearch" class="form-control" placeholder="Search area / street / town...">
+                                <button type="button" class="btn-choose-loc" onclick="searchBookingMapPlace()">Search</button>
+                            </div>
+                            <div id="bookingMapCanvas" class="map-canvas"></div>
+                            <button type="button" class="btn-choose-loc" style="width:100%;" onclick="chooseThisBookingLocation()">Choose This Location</button>
+                        </div>
+
+                        <div class="help-info-box">
+                            <b>குறிப்பு:</b><br>
+                            உங்களால் இடத்தைத் தேர்வு செய்ய முடியவில்லை எனில், நேரத்தை (Time Slot) மட்டும் தேர்ந்தெடுத்து கீழே உள்ள Save பட்டனை அழுத்தவும். அப்போது கட்டண விவரம் காட்டப்படாது; எங்களது குழுவினர் உங்களைத் தொடர்பு கொண்டு, இடத்தைக் கேட்டுப் பதிவு செய்த பிறகு உறுதிப்படுத்தலும் கட்டணமும் உறுதி செய்யப்படும்.
+                        </div>
+
+                        <div id="bookingChargeSummary" class="charge-summary-box"></div>
+
+                        <input type="hidden" id="pickup_charge" name="pickup_charge" value="">
+                        <input type="hidden" id="drop_charge" name="drop_charge" value="">
+                        <input type="hidden" id="total_pd_charge" name="total_pd_charge" value="">
+                        <input type="hidden" id="pickup_km" name="pickup_km" value="">
+                        <input type="hidden" id="drop_km" name="drop_km" value="">
+                    </div>
+
+                    <div id="addressLandmarkBox">
+                        <div class="form-group">
+                            <label>முகவரி (Address):</label>
+                            <textarea name="customer_address" class="form-control" rows="2" placeholder="தற்போதைய முகவரியை உள்ளிடவும் அல்லது மாற்றவும்">{{ cust.get('Address', '') }}</textarea>
+                        </div>
+                        <div class="form-group">
+                            <label>அருகிலுள்ள அடையாளம் (Near By Land Mark):</label>
+                            <input type="text" name="landmark" class="form-control" value="{{ cust.get('Near By Land Mark', '') }}" placeholder="Enter Landmark">
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="form-group" style="margin-top: 15px;">
+                <label for="new_mobile">Add New Mobile Number (Optional):</label>
+                <input type="text" id="new_mobile" name="new_mobile" class="form-control" placeholder="Enter alternate mobile number if needed">
+            </div>
+
+            <div class="note-box">
+                <b>Workshop Timings & Notes:</b><br>
+                • Mon - Sat: 08:00 AM to 08:00 PM<br>
+                • Sunday: 09:00 AM to 02:00 PM<br>
+                • Pickup & Drop facility available (Mon - Sat).
+            </div>
+
+            <button type="submit" class="btn-submit">Save & Confirm Booking</button>
+        </form>
+    </div>
+
+    <script>
+        const slotList = [
+            { label: "08:00 AM", minutes: 8 * 60 }, { label: "08:30 AM", minutes: 8 * 60 + 30 },
+            { label: "09:00 AM", minutes: 9 * 60 }, { label: "09:30 AM", minutes: 9 * 60 + 30 },
+            { label: "10:00 AM", minutes: 10 * 60 }, { label: "10:30 AM", minutes: 10 * 60 + 30 },
+            { label: "11:00 AM", minutes: 11 * 60 }, { label: "11:30 AM", minutes: 11 * 60 + 30 },
+            { label: "12:00 PM", minutes: 12 * 60 }, { label: "12:30 PM", minutes: 12 * 60 + 30 },
+            { label: "01:00 PM", minutes: 13 * 60 }, { label: "01:30 PM", minutes: 13 * 60 + 30 },
+            { label: "02:00 PM", minutes: 14 * 60 }, { label: "02:30 PM", minutes: 14 * 60 + 30 },
+            { label: "03:00 PM", minutes: 15 * 60 }, { label: "03:30 PM", minutes: 15 * 60 + 30 },
+            { label: "04:00 PM", minutes: 16 * 60 }, { label: "04:30 PM", minutes: 16 * 60 + 30 },
+            { label: "05:00 PM", minutes: 17 * 60 }, { label: "05:30 PM", minutes: 17 * 60 + 30 },
+            { label: "06:00 PM", minutes: 18 * 60 }, { label: "06:30 PM", minutes: 18 * 60 + 30 },
+            { label: "07:00 PM", minutes: 19 * 60 }, { label: "07:30 PM", minutes: 19 * 60 + 30 },
+            { label: "08:00 PM", minutes: 20 * 60 }
+        ];
+
+        const OPEN_MIN = 8 * 60;
+        const CLOSE_MIN = 20 * 60;
+        const LEAD_MIN = 6 * 60;
+
+        const branchCoords = {
+            "Rathinam Nagar": { lat: 10.038379, lng: 77.486997 },
+            "Palanichettipatti": { lat: 9.996576, lng: 77.464349 }
+        };
+
+        let bMap = null;
+        let bMarker = null;
+        let bTarget = "pickup";
+        let bPickupGeo = { lat: null, lng: null };
+        let bDropGeo = { lat: null, lng: null };
+        let locationSelectedByUser = false;
+
+        function roundKmHalfUp(kmVal) {
+            const n = Math.max(0, Number(kmVal || 0));
+            const whole = Math.floor(n);
+            return (n - whole) >= 0.5 ? whole + 1 : whole;
+        }
+
+        function roundChargeClean(chgVal) {
+            return Math.round(Math.max(0, Number(chgVal || 0)));
+        }
+
+        function markLocationSelected() {
+            locationSelectedByUser = true;
+            const flagEl = document.getElementById('location_selected');
+            if (flagEl) flagEl.value = '1';
+        }
+
+        window.onload = function() {
+            handleFlowVisibility();
+            populateTimeSlots('appointment_date', 'appointment_time');
+            populateTimeSlots('pickup_date', 'pickup_time');
+            populateDropTimeSlots();
+        };
+
+        function getSelectedBranch() {
+            const el = document.getElementById('branch');
+            return el ? el.value.trim() : '';
+        }
+
+        function onPickupModeChange() {
+            const mode = document.getElementById('pickup_location_mode')?.value || '';
+            if (mode === 'current') {
+                useBrowserCurrentLocation('pickup');
+            } else if (mode === 'new') {
+                openBookingMap('pickup');
+            }
+        }
+
+        function useBrowserCurrentLocation(targetType) {
+            bTarget = targetType;
+            if (!navigator.geolocation) {
+                openBookingMap(targetType);
+                return;
+            }
+            navigator.geolocation.getCurrentPosition(
+                async (pos) => {
+                    const lat = pos.coords.latitude;
+                    const lng = pos.coords.longitude;
+                    const linkVal = `https://maps.google.com/?q=${lat.toFixed(6)},${lng.toFixed(6)}`;
+                    markLocationSelected();
+                    if (targetType === 'drop') {
+                        bDropGeo = { lat, lng };
+                        const dEl = document.getElementById('dropping_location');
+                        if (dEl) dEl.value = linkVal;
+                    } else {
+                        bPickupGeo = { lat, lng };
+                        const pEl = document.getElementById('pickup_location');
+                        if (pEl) pEl.value = linkVal;
+                    }
+                    await recalculateBookingCharges();
+                },
+                () => {
+                    openBookingMap(targetType);
+                }
+            );
+        }
+
+        function openBookingMap(targetType) {
+            const br = getSelectedBranch();
+            if (!br) {
+                alert("முதலில் கிளையைத் தேர்ந்தெடுக்கவும்.");
+                return;
+            }
+            bTarget = targetType;
+            const panel = document.getElementById('bookingMapPanel');
+            if (!panel) return;
+            panel.style.display = 'block';
+            const center = branchCoords[br] || branchCoords["Rathinam Nagar"];
+
+            setTimeout(() => {
+                if (!bMap) {
+                    bMap = L.map('bookingMapCanvas').setView([center.lat, center.lng], 13);
+                    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                        attribution: '&copy; OpenStreetMap'
+                    }).addTo(bMap);
+                    bMarker = L.marker([center.lat, center.lng], { draggable: true }).addTo(bMap);
+                    bMap.on('click', function(e) { bMarker.setLatLng(e.latlng); });
+                    bMarker.on('dragend', async function() { await previewBookingMarkerDist(); });
+                } else {
+                    bMap.setView([center.lat, center.lng], 13);
+                    bMarker.setLatLng([center.lat, center.lng]);
+                    bMap.invalidateSize();
+                }
+            }, 120);
+        }
+
+        async function previewBookingMarkerDist() {
+            if (!bMarker) return;
+            const pos = bMarker.getLatLng();
+            markLocationSelected();
+            if (bTarget === 'drop') {
+                bDropGeo = { lat: pos.lat, lng: pos.lng };
+            } else {
+                bPickupGeo = { lat: pos.lat, lng: pos.lng };
+            }
+            await recalculateBookingCharges();
+        }
+
+        async function searchBookingMapPlace() {
+            const q = (document.getElementById('bookingMapSearch')?.value || '').trim();
+            if (!q) return;
+            try {
+                const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q + ' Theni Tamil Nadu')}&limit=1`);
+                const list = await res.json();
+                if (Array.isArray(list) && list.length > 0 && bMap && bMarker) {
+                    const lat = parseFloat(list[0].lat);
+                    const lon = parseFloat(list[0].lon);
+                    const placeTitle = (list[0].display_name || q).split(',').slice(0, 2).join(', ').trim();
+                    if (bTarget === 'drop') {
+                        const dp = document.getElementById('drop_place_name');
+                        if (dp) dp.value = placeTitle;
+                    } else {
+                        const pp = document.getElementById('pickup_place_name');
+                        if (pp) pp.value = placeTitle;
+                    }
+                    bMap.setView([lat, lon], 15);
+                    bMarker.setLatLng([lat, lon]);
+                    await previewBookingMarkerDist();
+                }
+            } catch (e) {}
+        }
+
+        async function chooseThisBookingLocation() {
+            if (!bMarker) return;
+            const pos = bMarker.getLatLng();
+            markLocationSelected();
+            const mapLink = `https://maps.google.com/?q=${pos.lat.toFixed(6)},${pos.lng.toFixed(6)}`;
+            if (bTarget === 'drop') {
+                bDropGeo = { lat: pos.lat, lng: pos.lng };
+                const dEl = document.getElementById('dropping_location');
+                if (dEl) dEl.value = mapLink;
+            } else {
+                bPickupGeo = { lat: pos.lat, lng: pos.lng };
+                const pEl = document.getElementById('pickup_location');
+                if (pEl) pEl.value = mapLink;
+            }
+            document.getElementById('bookingMapPanel').style.display = 'none';
+            await recalculateBookingCharges();
+        }
+
+        function onBookingDropModeChange() {
+            const mode = document.getElementById('drop_location_mode')?.value || '';
+            const box = document.getElementById('newDropLocationBox');
+            if (box) box.style.display = (mode === 'new') ? 'block' : 'none';
+            if (mode === 'same') {
+                const pEl = document.getElementById('pickup_location');
+                const dEl = document.getElementById('dropping_location');
+                if (pEl && dEl) dEl.value = pEl.value;
+                bDropGeo = { lat: bPickupGeo.lat, lng: bPickupGeo.lng };
+            }
+            recalculateBookingCharges();
+        }
+
+        async function recalculateBookingCharges() {
+            const sumBox = document.getElementById('bookingChargeSummary');
+            if (!sumBox) return;
+
+            if (!locationSelectedByUser || bPickupGeo.lat === null || bPickupGeo.lng === null) {
+                sumBox.style.display = 'none';
+                document.getElementById('pickup_charge').value = '';
+                document.getElementById('drop_charge').value = '';
+                document.getElementById('total_pd_charge').value = '';
+                document.getElementById('pickup_km').value = '';
+                document.getElementById('drop_km').value = '';
+                return;
+            }
+
+            const branch = getSelectedBranch();
+            if (!branch) {
+                sumBox.style.display = 'none';
+                return;
+            }
+
+            const reqType = document.getElementById('type_of_request')?.value || 'Pickup & Drop';
+            const isPickupOnly = reqType.toLowerCase() === 'pickup only';
+            const cond = document.getElementById('vehicle_condition')?.value || 'Running Condition';
+            const sameAsPickup = ((document.getElementById('drop_location_mode')?.value || '') === 'same');
+
+            try {
+                const res = await fetch('/api/pickup_drop/calculate_charge', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        branch,
+                        vehicle_condition: cond,
+                        type_of_request: reqType,
+                        same_as_pickup: sameAsPickup,
+                        pickup_lat: bPickupGeo.lat,
+                        pickup_lng: bPickupGeo.lng,
+                        drop_lat: sameAsPickup ? bPickupGeo.lat : bDropGeo.lat,
+                        drop_lng: sameAsPickup ? bPickupGeo.lng : bDropGeo.lng
+                    })
+                });
+                const data = await res.json();
+                if (res.ok) {
+                    const rPKm = roundKmHalfUp(data.pickup_km);
+                    const rDKm = isPickupOnly ? 0 : roundKmHalfUp(data.drop_km);
+                    const rPChg = roundChargeClean(data.pickup_charge);
+                    const rDChg = isPickupOnly ? 0 : roundChargeClean(data.drop_charge);
+                    const rTot = rPChg + rDChg;
+
+                    sumBox.style.display = 'block';
+                    document.getElementById('pickup_charge').value = rPChg;
+                    document.getElementById('drop_charge').value = rDChg;
+                    document.getElementById('total_pd_charge').value = rTot;
+                    document.getElementById('pickup_km').value = rPKm;
+                    document.getElementById('drop_km').value = rDKm;
+
+                    sumBox.innerHTML = `
+                        <b>Distance & Estimated Charge (${branch} - ${cond}):</b><br>
+                        • Pickup Distance: <b>${rPKm} KM</b> | Pickup Charge: <b>₹${rPChg}</b><br>
+                        ${!isPickupOnly ? `• Drop Distance: <b>${rDKm} KM</b> | Drop Charge: <b>₹${rDChg}</b><br>` : ''}
+                        • <b>Total PD Charge: ₹${rTot}</b>
+                    `;
+                }
+            } catch (e) {}
+        }
+
+        async function onBranchChanged() {
+            await populateTimeSlots('pickup_date', 'pickup_time');
+            await populateDropTimeSlots();
+            await recalculateBookingCharges();
+        }
+
+        async function fetchBookedSlots(dateStr) {
+            if (!dateStr) return { pickup: [], drop: [] };
+            const br = getSelectedBranch();
+            try {
+                const params = new URLSearchParams({ date: dateStr, branch: br, _t: String(Date.now()) });
+                const res = await fetch(`/api/pickup_drop/booked_slots?${params.toString()}`, { cache: 'no-store' });
+                const data = await res.json();
+                if (res.ok) {
+                    return {
+                        pickup: data.booked_pickup_slots || [],
+                        drop: data.booked_drop_slots || []
+                    };
+                }
+            } catch (e) {}
+            return { pickup: [], drop: [] };
+        }
+
+        function isSundayDate(dateStr) {
+            if (!dateStr) return false;
+            const d = new Date(dateStr + "T00:00:00");
+            return d.getDay() === 0;
+        }
+
+        function formatDateISO(dateObj) {
+            const y = dateObj.getFullYear();
+            const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+            const d = String(dateObj.getDate()).padStart(2, '0');
+            return `${y}-${m}-${d}`;
+        }
+
+        function skipSundayIfNeeded(dateObj) {
+            const copy = new Date(dateObj.getTime());
+            if (copy.getDay() === 0) copy.setDate(copy.getDate() + 1);
+            return copy;
+        }
+
+        function blockSundaySelection(dateInputId, timeSelectId, msgId) {
+            const dateInput = document.getElementById(dateInputId);
+            const timeSelect = document.getElementById(timeSelectId);
+            const msgEl = document.getElementById(msgId);
+            if (!dateInput) return false;
+
+            if (isSundayDate(dateInput.value)) {
+                dateInput.value = "";
+                if (timeSelect) timeSelect.innerHTML = '<option value="">-- ஞாயிறு பிக்கப்/டிராப் இல்லை --</option>';
+                if (msgEl) msgEl.style.display = "block";
+                alert("ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது. வேறு தேதியைத் தேர்ந்தெடுக்கவும்.");
+                return true;
+            }
+            if (msgEl) msgEl.style.display = "none";
+            return false;
+        }
+
+        async function populateTimeSlots(dateId, timeSelectId) {
+            const dateInput = document.getElementById(dateId);
+            const timeSelect = document.getElementById(timeSelectId);
+            if (!dateInput || !timeSelect) return;
+
+            const currentSelected = timeSelect.value;
+            const isSunday = isSundayDate(dateInput.value);
+            let blockedSet = new Set();
+
+            if (timeSelectId === 'pickup_time' && dateInput.value) {
+                const booked = await fetchBookedSlots(dateInput.value);
+                blockedSet = new Set(booked.pickup);
+            }
+
+            const allowedSlots = (isSunday ? slotList.filter(s => s.minutes <= 750) : slotList).filter(s => !blockedSet.has(s.label));
+            timeSelect.innerHTML = '<option value="">-- நேரம் தேர்ந்தெடுக்கவும் --</option>';
+            allowedSlots.forEach(slot => {
+                const opt = document.createElement('option');
+                opt.value = slot.label;
+                opt.text = slot.label;
+                if (slot.label === currentSelected && !blockedSet.has(slot.label)) opt.selected = true;
+                timeSelect.appendChild(opt);
+            });
+        }
+
+        async function onPickupDateChange() {
+            if (blockSundaySelection('pickup_date', 'pickup_time', 'pickupSundayMsg')) return;
+            await populateTimeSlots('pickup_date', 'pickup_time');
+            await calculateDroppingOptions();
+        }
+
+        async function onDropDateChange() {
+            if (blockSundaySelection('drop_date', 'drop_time', 'dropSundayMsg')) return;
+            await populateDropTimeSlots();
+        }
+
+        function computeEarliestDrop(pDateStr, pTimeLabel) {
+            const pSlot = slotList.find(s => s.label === pTimeLabel);
+            if (!pDateStr || !pSlot) return { dateStr: pDateStr || "", minMinutes: OPEN_MIN };
+
+            let targetDate = new Date(pDateStr + "T00:00:00");
+            const targetMinutes = pSlot.minutes + LEAD_MIN;
+
+            if (targetMinutes <= CLOSE_MIN) {
+                targetDate = skipSundayIfNeeded(targetDate);
+                return { dateStr: formatDateISO(targetDate), minMinutes: targetMinutes };
+            } else {
+                const overflowMinutes = targetMinutes - CLOSE_MIN;
+                targetDate.setDate(targetDate.getDate() + 1);
+                targetDate = skipSundayIfNeeded(targetDate);
+                return { dateStr: formatDateISO(targetDate), minMinutes: Math.max(OPEN_MIN, OPEN_MIN + overflowMinutes) };
+            }
+        }
+
+        async function calculateDroppingOptions() {
+            const reqType = document.getElementById('type_of_request') ? document.getElementById('type_of_request').value : "";
+            if (reqType !== "Pickup & Drop") return;
+
+            const pDateStr = document.getElementById('pickup_date').value;
+            const pTimeLabel = document.getElementById('pickup_time').value;
+            const dropDateEl = document.getElementById('drop_date');
+
+            if (!pDateStr || !pTimeLabel) {
+                await populateDropTimeSlots();
+                return;
+            }
+
+            const earliest = computeEarliestDrop(pDateStr, pTimeLabel);
+            dropDateEl.value = earliest.dateStr;
+            dropDateEl.min = earliest.dateStr;
+
+            if (document.getElementById('dropSundayMsg')) document.getElementById('dropSundayMsg').style.display = "none";
+            await populateDropTimeSlots();
+        }
+
+        async function populateDropTimeSlots() {
+            const dropDateStr = document.getElementById('drop_date').value;
+            const dropTimeEl = document.getElementById('drop_time');
+            const reqType = document.getElementById('type_of_request') ? document.getElementById('type_of_request').value : "";
+            if (!dropTimeEl) return;
+
+            const isSunday = isSundayDate(dropDateStr);
+            let minAllowedMinutes = OPEN_MIN;
+
+            if (reqType === "Pickup & Drop") {
+                const pDateStr = document.getElementById('pickup_date').value;
+                const pTimeLabel = document.getElementById('pickup_time').value;
+                const earliest = computeEarliestDrop(pDateStr, pTimeLabel);
+                if (dropDateStr === earliest.dateStr) minAllowedMinutes = earliest.minMinutes;
+            }
+
+            let blockedDropSet = new Set();
+            if (dropDateStr) {
+                const booked = await fetchBookedSlots(dropDateStr);
+                blockedDropSet = new Set(booked.drop);
+            }
+
+            let allowed = slotList.filter(s => s.minutes >= minAllowedMinutes && !blockedDropSet.has(s.label));
+            if (isSunday) allowed = allowed.filter(s => s.minutes <= 750);
+
+            dropTimeEl.innerHTML = '<option value="">-- டிராப்பிங் நேரம் தேர்ந்தெடுக்கவும் --</option>';
+            allowed.forEach(slot => {
+                const opt = document.createElement('option');
+                opt.value = slot.label;
+                opt.text = slot.label;
+                dropTimeEl.appendChild(opt);
+            });
+        }
+
+        function handleFlowVisibility() {
+            const pickupReq = document.getElementById('pickup_required').value;
+            const pReqGroup = document.getElementById('pickupReqGroup');
+            const branchGroup = document.getElementById('branchSelectGroup');
+            const pickupYesContainer = document.getElementById('pickupYesContainer');
+            const boxHighlight = document.querySelector('#pickupYesContainer .box-highlight');
+            const standardDateTimeBox = document.getElementById('standardDateTimeBox');
+            const pickupDateTimeBox = document.getElementById('pickupDateTimeBox');
+            const dropDateTimeBox = document.getElementById('dropDateTimeBox');
+            const vehicleConditionGroup = document.getElementById('vehicleConditionGroup');
+            const locationChargeBox = document.getElementById('locationChargeBox');
+            const dropLocOptGroup = document.getElementById('dropLocationOptionGroup');
+            const addressLandmarkBox = document.getElementById('addressLandmarkBox');
+
+            const apptDateEl = document.getElementById('appointment_date');
+            const apptTimeEl = document.getElementById('appointment_time');
+            const pickupDateEl = document.getElementById('pickup_date');
+            const pickupTimeEl = document.getElementById('pickup_time');
+            const dropDateEl = document.getElementById('drop_date');
+            const dropTimeEl = document.getElementById('drop_time');
+
+            if (pReqGroup && branchGroup) {
+                pReqGroup.insertAdjacentElement('afterend', branchGroup);
+            }
+
+            if (pickupReq === "ஆம்") {
+                pickupYesContainer.style.display = "block";
+                const reqType = document.getElementById('type_of_request').value;
+
+                if (reqType === "Pickup Only") {
+                    vehicleConditionGroup.style.display = "block";
+                    pickupDateTimeBox.style.display = "block";
+                    dropDateTimeBox.style.display = "none";
+                    standardDateTimeBox.style.display = "none";
+                    if (dropLocOptGroup) dropLocOptGroup.style.display = "none";
+
+                    if (boxHighlight && locationChargeBox && addressLandmarkBox) {
+                        boxHighlight.appendChild(locationChargeBox);
+                        boxHighlight.appendChild(addressLandmarkBox);
+                    }
+
+                    pickupDateEl.required = true;
+                    pickupTimeEl.required = true;
+                    dropDateEl.required = false;
+                    dropTimeEl.required = false;
+                    apptDateEl.required = false;
+                    apptTimeEl.required = false;
+                } else {
+                    vehicleConditionGroup.style.display = "block";
+                    pickupDateTimeBox.style.display = "block";
+                    dropDateTimeBox.style.display = "block";
+                    standardDateTimeBox.style.display = "none";
+                    if (dropLocOptGroup) dropLocOptGroup.style.display = "block";
+
+                    if (boxHighlight && pickupDateTimeBox && dropDateTimeBox && locationChargeBox && addressLandmarkBox) {
+                        boxHighlight.appendChild(pickupDateTimeBox);
+                        boxHighlight.appendChild(dropDateTimeBox);
+                        boxHighlight.appendChild(locationChargeBox);
+                        boxHighlight.appendChild(addressLandmarkBox);
+                    }
+
+                    pickupDateEl.required = true;
+                    pickupTimeEl.required = true;
+                    dropDateEl.required = true;
+                    dropTimeEl.required = true;
+                    apptDateEl.required = false;
+                    apptTimeEl.required = false;
+                    calculateDroppingOptions();
+                }
+                recalculateBookingCharges();
+            } else {
+                pickupYesContainer.style.display = "none";
+                standardDateTimeBox.style.display = "block";
+                if (branchGroup && standardDateTimeBox) {
+                    branchGroup.insertAdjacentElement('afterend', standardDateTimeBox);
+                }
+
+                apptDateEl.required = true;
+                apptTimeEl.required = true;
+                pickupDateEl.required = false;
+                pickupTimeEl.required = false;
+                dropDateEl.required = false;
+                dropTimeEl.required = false;
+            }
+        }
+
+        function validateForm() {
+            if (!getSelectedBranch()) {
+                alert("கிளையைத் தேர்ந்தெடுக்கவும்.");
+                return false;
+            }
+            const todayIso = new Date(Date.now() + (5.5 * 3600000)).toISOString().split('T')[0];
+            const pickupReq = document.getElementById('pickup_required').value;
+            if (pickupReq === "ஆம்") {
+                const pDate = document.getElementById('pickup_date') ? document.getElementById('pickup_date').value : "";
+                const dDate = document.getElementById('drop_date') ? document.getElementById('drop_date').value : "";
+                if (pDate && pDate < todayIso) {
+                    alert("பழைய தேதியில் (Backdate) பிக்கப் பதிவு செய்ய முடியாது!");
+                    return false;
+                }
+                if (dDate && dDate < todayIso) {
+                    alert("பழைய தேதியில் (Backdate) டிராப் பதிவு செய்ய முடியாது!");
+                    return false;
+                }
+                if (isSundayDate(pDate) || isSundayDate(dDate)) {
+                    alert("ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது!");
+                    return false;
+                }
+            } else {
+                const aDate = document.getElementById('appointment_date') ? document.getElementById('appointment_date').value : "";
+                if (aDate && aDate < todayIso) {
+                    alert("பழைய தேதியில் (Backdate) அப்பாயின்ட்மென்ட் பதிவு செய்ய முடியாது!");
+                    return false;
+                }
+            }
+            return true;
+        }
+    </script>
+</body>
+</html>

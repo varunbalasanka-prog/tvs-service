@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Shri Murugesan Motor LLP - Login</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
+        body { background-color: #f0f4f8; display: flex; justify-content: center; align-items: center; height: 100vh; padding: 15px; }
+        .login-card { background: white; padding: 30px; border-radius: 12px; box-shadow: 0 8px 24px rgba(0,0,0,0.1); width: 100%; max-width: 400px; text-align: center; }
+        .dual-logo-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; gap: 10px; }
+        .logo-img { width: 78px; height: 48px; object-fit: contain; }
+        .pwd-wrap { position: relative; display: flex; align-items: center; }
+        .pwd-wrap .form-control { padding-right: 40px; }
+        .pwd-eye-btn { position: absolute; right: 8px; background: none; border: none; cursor: pointer; font-size: 16px; color: #4a5568; padding: 2px 4px; }
+        h2 { color: #1a365d; font-size: 20px; margin-bottom: 5px; }
+        p { color: #4a5568; font-size: 13px; margin-bottom: 25px; font-weight: bold; }
+        .form-group { margin-bottom: 15px; text-align: left; }
+        .form-group label { display: block; margin-bottom: 5px; font-weight: bold; color: #2d3748; font-size: 13px; }
+        .form-control { width: 100%; padding: 10px; border: 1px solid #cbd5e0; border-radius: 6px; font-size: 14px; }
+        .btn { background-color: #1a365d; color: white; padding: 11px; width: 100%; border: none; border-radius: 6px; font-size: 15px; font-weight: bold; cursor: pointer; margin-top: 10px; }
+        .btn:hover { background-color: #2b6cb0; }
+        #errorMsg { color: #e53e3e; margin-top: 12px; font-size: 13px; font-weight: bold; display: none; }
+        
+        @media (max-width: 480px) {
+            .login-card { padding: 20px; }
+        }
+    </style>
+</head>
+<body>
+    <div class="login-card">
+        <div class="dual-logo-row" style="justify-content:center;">
+            <img src="{{ url_for('static', filename='balasanka_logo.png') }}" alt="Balasanga Logo" class="logo-img">
+        </div>
+        <h2>Shri Murugesan Motor LLP</h2>
+        <p>Service Followup Management System</p>
+        
+        <div class="form-group">
+            <label>Username / Name / Login ID</label>
+            <input type="text" id="username" class="form-control" placeholder="Enter username, CCE or Advisor name">
+        </div>
+        <div class="form-group">
+            <label>Password</label>
+            <div class="pwd-wrap">
+                <input type="password" id="password" class="form-control" placeholder="Enter password" onkeydown="if(event.key==='Enter') handleLogin();">
+                <button type="button" class="pwd-eye-btn" onclick="toggleIdxPwd(this)" title="Show / Hide Password">👁️</button>
+            </div>
+        </div>
+        <button class="btn" onclick="handleLogin()">Login</button>
+        <div id="errorMsg"></div>
+    </div>
+
+    <script>
+        function toggleIdxPwd(btn) {
+            const inp = document.getElementById('password');
+            if (!inp) return;
+            const show = inp.type === 'password';
+            inp.type = show ? 'text' : 'password';
+            if (btn) btn.innerText = show ? '🙈' : '👁️';
+        }
+
+        async function handleLogin() {
+            const username = document.getElementById('username').value.trim();
+            const password = document.getElementById('password').value.trim();
+            const errorMsg = document.getElementById('errorMsg');
+            
+            if (!username || !password) {
+                errorMsg.style.display = "block";
+                errorMsg.innerText = "Please enter both username and password!";
+                return;
+            }
+            
+            try {
+                const response = await fetch('/api/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username, password })
+                });
+                
+                const data = await response.json();
+                
+                if (response.ok) {
+                    localStorage.setItem('userRole', data.role || 'admin');
+                    localStorage.setItem('userName', data.name || username);
+                    localStorage.setItem('loginId', data.login_id || username);
+                    localStorage.setItem('userPermissions', JSON.stringify(data.permissions || []));
+                    localStorage.setItem('userCategory', data.category || '');
+                    if (data.session_id) localStorage.setItem('sessionId', String(data.session_id));
+                    window.location.href = data.redirect_url || '/dashboard';
+                } else {
+                    errorMsg.style.display = "block";
+                    errorMsg.innerText = data.message || "Invalid credentials!";
+                }
+            } catch (err) {
+                errorMsg.style.display = "block";
+                errorMsg.innerText = "An error occurred. Please try again.";
+            }
+        }
+    </script>
+</body>
+</html>

@@ -1,0 +1,8670 @@
+import csv
+from datetime import datetime, timedelta
+import io
+import json
+import time
+import threading
+import re
+from urllib.parse import quote
+import openpyxl
+from openpyxl.styles import Alignment, Font, PatternFill
+from flask import Blueprint, Response, jsonify, render_template, request, session
+from service_schedule import build_first_service_message, get_model_schedule
+
+from security import customer_link_sig
+from db import (
+    ALL_TIME_SLOTS,
+    BRANCH_LOCATIONS,
+    MASTER_TVS_MODELS,
+    PSF_COMPLAINT_CUTOFF_DATE,
+    STOCK_CUTOFF_DATE,
+    SUPER_ADMIN_WHATSAPP,
+    auto_pick_technician_pair,
+    auto_revert_expired_temp_cce,
+    build_sv_latest_date_map,
+    clean_mobile_str,
+    clean_vehicle_id,
+    compose_pickup_otp_messages,
+    compute_earliest_drop_dt,
+    compute_service_gap_info,
+    compute_vehicle_age_info,
+    customer_row_to_sheet_dict,
+    db_session,
+    derive_customer_stage,
+    estimate_pd_trip_minutes,
+    extract_coords_from_location,
+    extract_customer_mobiles,
+    extract_date_and_slot_12h,
+    format_commitment_window,
+    format_time_12h,
+    generate_4digit_otp,
+    get_advisor_mobile_mapping,
+    get_booked_slots_for_date,
+    get_cce_mobile_mapping,
+    get_customer_by_ref,
+    get_existing_pickup_row,
+    get_pd_charge_config,
+    get_place_display_for_location,
+    get_service_category,
+    get_tech_mobile_lookup,
+    has_followup_started,
+    haversine_km,
+    init_db,
+    is_customer_within_90d_hold,
+    is_not_contactable_token,
+    is_valid_location_link,
+    log_followup_transition,
+    log_sync_event,
+    normalize_branch_label,
+    normalize_date_iso,
+    normalize_master_vehicle_model,
+    parse_date_obj,
+    resolve_branch_by_jc_or_staff,
+    resolve_branch_from_jc_no,
+    resolve_staff_branch,
+    parse_dt_flexible,
+    parse_permissions_list,
+    parse_previous_history,
+    pick_matching_cces,
+    pick_next_advisor_round_robin,
+    predict_next_available_slot,
+    round_charge_clean,
+    round_km_half_up,
+    skip_sunday_date,
+    sync_existing_90d_holds,
+    sync_pickup_drop_row,
+    validate_not_backdated,
+)
+
+followup_bp = Blueprint("followup_bp", __name__)
+
+
+def _parse_saved_names_raw(raw_text):
+    raw = str(raw_text or "").strip()
+    if not raw:
+        return []
+    if raw.startswith("["):
+        try:
+            return [str(x).strip() for x in json.loads(raw) if str(x).strip()]
+        except Exception:
+            return []
+    return [x.strip() for x in raw.split(",") if x.strip()]
+
+
+def _get_scoped_selection_with_meta(conn, list_type, branch_filter="", category_filter="all", target_date=""):
+    """Fetch saved selection names (with previous-day carry-forward) + eligible staff list."""
+    t_date = normalize_date_iso(target_date)
+    br_part = (branch_filter or "all").strip().lower()
+    saved_names = []
+    meta = {"carry_forwarded": False, "source_date": ""}
+
+    if t_date:
+        exact_keys = [f"{list_type}:{br_part}:{t_date}"]
+        if br_part != "all":
+            exact_keys.append(f"{list_type}:all:{t_date}")
+        for sk in exact_keys:
+            row = conn.execute(
+                "SELECT selected_names FROM allocation_selections WHERE LOWER(scope_key) = LOWER(?)",
+                (sk,),
+            ).fetchone()
+            if row and row["selected_names"]:
+                saved_names = _parse_saved_names_raw(row["selected_names"])
+                if saved_names:
+                    meta["source_date"] = t_date
+                    break
+
+        # Previous-day evening carry-forward (checks yesterday & day before e.g. Saturday->Monday)
+        if not saved_names:
+            try:
+                dt_obj = datetime.strptime(t_date, "%Y-%m-%d").date()
+            except Exception:
+                dt_obj = None
+            if dt_obj:
+                for back_days in (1, 2, 3):
+                    prev_iso = (dt_obj - timedelta(days=back_days)).strftime("%Y-%m-%d")
+                    prev_keys = [f"{list_type}:{br_part}:{prev_iso}"]
+                    if br_part != "all":
+                        prev_keys.append(f"{list_type}:all:{prev_iso}")
+                    for sk in prev_keys:
+                        row = conn.execute(
+                            "SELECT selected_names FROM allocation_selections WHERE LOWER(scope_key) = LOWER(?)",
+                            (sk,),
+                        ).fetchone()
+                        if row and row["selected_names"]:
+                            saved_names = _parse_saved_names_raw(row["selected_names"])
+                            if saved_names:
+                                meta["carry_forwarded"] = True
+                                meta["source_date"] = prev_iso
+                                break
+                    if saved_names:
+                        break
+
+    if not saved_names:
+        fallback_keys = [f"{list_type}:{br_part}", f"{list_type}::{branch_filter or 'ALL'}"]
+        if br_part != "all":
+            fallback_keys.extend([f"{list_type}:all", f"{list_type}::ALL"])
+        for sk in fallback_keys:
+            row = conn.execute(
+                "SELECT selected_names FROM allocation_selections WHERE LOWER(scope_key) = LOWER(?)",
+                (sk,),
+            ).fetchone()
+            if row and row["selected_names"]:
+                saved_names = _parse_saved_names_raw(row["selected_names"])
+                if saved_names:
+                    break
+
+    if list_type == "advisor":
+        rows = conn.execute(
+            "SELECT name, branch, mobile, status FROM advisors ORDER BY id ASC"
+        ).fetchall()
+        candidates = []
+        for r in rows:
+            br = str(r["branch"] or "").strip()
+            if branch_filter and branch_filter.lower() != "all" and br and br.lower() != branch_filter.lower():
+                continue
+            candidates.append({
+                "name": str(r["name"] or ""),
+                "branch": br,
+                "mobile": str(r["mobile"] or ""),
+                "designation": "Service Advisor",
+                "status": str(r["status"] or "Active"),
+            })
+        return saved_names, candidates, meta
+
+    rows = conn.execute(
+        "SELECT name, branch, designation, mobile, status FROM technicians ORDER BY id ASC"
+    ).fetchall()
+    candidates = []
+    for r in rows:
+        br = str(r["branch"] or "").strip()
+        desig = str(r["designation"] or "Technician").strip()
+        if branch_filter and branch_filter.lower() != "all" and br and br.lower() != branch_filter.lower():
+            continue
+        if category_filter == "pickup_drop" and "advisor" in desig.lower():
+            continue
+        candidates.append({
+            "name": str(r["name"] or ""),
+            "branch": br,
+            "mobile": str(r["mobile"] or ""),
+            "designation": desig,
+            "status": str(r["status"] or "Active"),
+        })
+    return saved_names, candidates, meta
+
+
+def _get_scoped_selection(conn, list_type, branch_filter="", category_filter="all", target_date=""):
+    """Fetch saved selection names + eligible staff list from SQLite."""
+    saved_names, candidates, _ = _get_scoped_selection_with_meta(
+        conn, list_type, branch_filter=branch_filter, category_filter=category_filter, target_date=target_date
+    )
+    return saved_names, candidates
+
+
+@followup_bp.route("/api/pickup_drop/lookup_otp", methods=["GET"])
+def lookup_pickup_drop_otp():
+    q = str(request.args.get("q") or request.args.get("reg_no") or "").strip()
+    q_clean = re.sub(r"\s+", "", q).lower()
+    init_db()
+    try:
+        with db_session() as conn:
+            rows = conn.execute("SELECT * FROM pickup_drop ORDER BY id DESC LIMIT 200").fetchall()
+            if not q_clean:
+                items = []
+                for r in rows:
+                    req_t = str(r["type_of_request"] or "Pickup & Drop").strip()
+                    is_p_only = req_t.lower() == "pickup only"
+                    mobs_list = [m for m in (clean_mobile_str(r["mobile_1"]), clean_mobile_str(r["mobile_2"]), clean_mobile_str(r["mobile_3"])) if m]
+                    items.append({
+                        "row_index": r["customer_id"] or r["id"],
+                        "link_sig": customer_link_sig(r["customer_id"] or r["id"]),
+                        "reg_no": str(r["reg_no"] or "").strip(),
+                        "frame_no": str(r["frame_no"] or "").strip(),
+                        "mobile": ", ".join(mobs_list),
+                        "customer_name": str(r["customer_name"] or "").strip(),
+                        "model": str(r["model"] or "").strip(),
+                        "branch": str(r["branch"] or "").strip(),
+                        "type_of_request": req_t,
+                        "pickup_otp": str(r["pickup_otp"] or "").strip(),
+                        "drop_otp": "" if is_p_only else str(r["drop_otp"] or "").strip(),
+                        "pickup_date": str(r["pickup_req_time"] or "").strip(),
+                    })
+                return jsonify({"status": "success", "items": items})
+
+            for r in rows:
+                reg = clean_vehicle_id(r["reg_no"]).lower()
+                frame = clean_vehicle_id(r["frame_no"]).lower()
+                m1 = clean_mobile_str(r["mobile_1"])
+                m2 = clean_mobile_str(r["mobile_2"])
+                m3 = clean_mobile_str(r["mobile_3"])
+                mobs_list = [m for m in (m1, m2, m3) if m]
+                hay = [reg, frame] + mobs_list
+                if any(q_clean in h or (len(q_clean) >= 4 and h.endswith(q_clean)) for h in hay if h):
+                    req_t = str(r["type_of_request"] or "Pickup & Drop").strip()
+                    is_p_only = req_t.lower() == "pickup only"
+                    return jsonify({
+                        "status": "success",
+                        "data": {
+                            "row_index": r["customer_id"] or r["id"],
+                            "link_sig": customer_link_sig(r["customer_id"] or r["id"]),
+                            "reg_no": str(r["reg_no"] or "").strip(),
+                            "frame_no": str(r["frame_no"] or "").strip(),
+                            "mobile": ", ".join(mobs_list),
+                            "customer_name": str(r["customer_name"] or "").strip(),
+                            "model": str(r["model"] or "").strip(),
+                            "branch": str(r["branch"] or "").strip(),
+                            "type_of_request": req_t,
+                            "pickup_otp": str(r["pickup_otp"] or "").strip(),
+                            "drop_otp": "" if is_p_only else str(r["drop_otp"] or "").strip(),
+                        },
+                    })
+        return jsonify({"status": "error", "message": "No OTP record found for this Registration No / Frame No / Mobile No!"}), 404
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/pickup_drop/get_selection_list", methods=["GET"])
+def api_get_selection_list():
+    list_type = str(request.args.get("type", "technician")).strip().lower()
+    branch_filter = str(request.args.get("branch", "")).strip()
+    category_filter = str(request.args.get("category", "all")).strip().lower()
+    target_date = str(request.args.get("date", "")).strip()
+    if list_type not in ["technician", "advisor"]:
+        return jsonify({"status": "error", "message": "Invalid list type!"}), 400
+
+    init_db()
+    with db_session() as conn:
+        saved_names, candidates, meta = _get_scoped_selection_with_meta(
+            conn, list_type, branch_filter=branch_filter, category_filter=category_filter, target_date=target_date
+        )
+
+    return jsonify({
+        "status": "success",
+        "type": list_type,
+        "category": category_filter,
+        "branch": branch_filter,
+        "date": normalize_date_iso(target_date),
+        "manpower_alerted": bool(len(saved_names) > 0),
+        "carry_forwarded": meta["carry_forwarded"],
+        "carry_forward_from_date": meta["source_date"],
+        "saved_names": saved_names,
+        "candidates": candidates,
+    })
+
+
+@followup_bp.route("/api/pickup_drop/save_selection_list", methods=["POST"])
+def api_save_selection_list():
+    data = request.get_json() or {}
+    list_type = str(data.get("type", "technician")).strip().lower()
+    branch_filter = str(data.get("branch", "")).strip()
+    target_date = normalize_date_iso(str(data.get("date", "")).strip())
+    selected_names = data.get("selected_names", [])
+    if not isinstance(selected_names, list):
+        selected_names = []
+    cleaned = [str(x).strip() for x in selected_names if str(x).strip()]
+
+    if list_type not in ["technician", "advisor"]:
+        return jsonify({"status": "error", "message": "Invalid list type!"}), 400
+    if not cleaned:
+        return jsonify({"status": "error", "message": "Please select at least one person!"}), 400
+
+    init_db()
+    try:
+        br_part = (branch_filter or "all").strip().lower()
+        scope_key = f"{list_type}:{br_part}:{target_date}" if target_date else f"{list_type}:{br_part}"
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        joined_str = ", ".join(cleaned)
+        with db_session() as conn:
+            conn.execute(
+                """
+                INSERT INTO allocation_selections (scope_key, list_type, branch, selected_names, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(scope_key) DO UPDATE SET
+                    list_type = excluded.list_type,
+                    branch = excluded.branch,
+                    selected_names = excluded.selected_names,
+                    updated_at = excluded.updated_at
+                """,
+                (scope_key, list_type, branch_filter or "All", joined_str, now_str),
+            )
+        return jsonify({
+            "status": "success",
+            "saved_names": cleaned,
+            "date": target_date,
+            "message": f"Saved {len(cleaned)} {list_type}(s) for {branch_filter or 'All Branches'}{f' ({target_date})' if target_date else ''}!",
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/pickup_drop/reshuffle", methods=["POST"])
+def api_reshuffle_allocation():
+    data = request.get_json() or {}
+    role = str(data.get("role", "")).strip().lower()
+    branch_filter = str(data.get("branch", "")).strip()
+    target_date = normalize_date_iso(str(data.get("date", "")).strip())
+    selected_names = data.get("selected_names", [])
+
+    if role not in ["technician", "advisor"]:
+        return jsonify({"status": "error", "message": "Invalid allocation role!"}), 400
+    if not isinstance(selected_names, list) or not [x for x in selected_names if str(x).strip()]:
+        return jsonify({"status": "error", "message": "Please select staff first!"}), 400
+    cleaned = [str(x).strip() for x in selected_names if str(x).strip()]
+
+    init_db()
+    try:
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with db_session() as conn:
+            rows = conn.execute("SELECT * FROM pickup_drop ORDER BY id ASC").fetchall()
+            if role == "advisor":
+                adv_idx = 0
+                reshuffled = 0
+                for r in rows:
+                    br = str(r["branch"] or "").strip()
+                    if branch_filter and branch_filter.lower() != "all" and br.lower() != branch_filter.lower():
+                        continue
+                    if str(r["pickup_otp_status"] or "").strip().lower() != "verified":
+                        continue
+                    if target_date:
+                        p_d, _ = extract_date_and_slot_12h(r["pickup_req_time"])
+                        d_d, _ = extract_date_and_slot_12h(r["drop_req_time"])
+                        v_d = normalize_date_iso(r["pickup_verified_time"])
+                        if target_date not in (p_d, d_d, v_d):
+                            continue
+                    chosen_adv = cleaned[adv_idx % len(cleaned)]
+                    adv_idx += 1
+                    conn.execute(
+                        "UPDATE pickup_drop SET allocated_advisor = ?, updated_at = ? WHERE id = ?",
+                        (chosen_adv, now_str, r["id"]),
+                    )
+                    reshuffled += 1
+                return jsonify({
+                    "status": "success",
+                    "reshuffled_count": reshuffled,
+                    "message": f"Reshuffled {reshuffled} Service Advisor allocation(s)!",
+                })
+
+            if len(cleaned) < 2:
+                return jsonify({"status": "error", "message": "Select at least 2 technicians to form 2-person pairs!"}), 400
+
+            pairs = []
+            for i in range(0, len(cleaned), 2):
+                p1 = cleaned[i]
+                p2 = cleaned[i + 1] if (i + 1) < len(cleaned) else cleaned[0]
+                pairs.append(f"{p1}, {p2}" if p1 != p2 else p1)
+
+            ptr = 0
+            reshuffled = 0
+            for r in rows:
+                br = str(r["branch"] or "").strip()
+                if branch_filter and branch_filter.lower() != "all" and br.lower() != branch_filter.lower():
+                    continue
+                if str(r["pickup_status"] or "").strip().lower() == "done":
+                    continue
+                if target_date:
+                    p_d, _ = extract_date_and_slot_12h(r["pickup_req_time"])
+                    d_d, _ = extract_date_and_slot_12h(r["drop_req_time"])
+                    if target_date not in (p_d, d_d):
+                        continue
+                chosen_pair = pairs[ptr % len(pairs)]
+                ptr += 1
+                conn.execute(
+                    "UPDATE pickup_drop SET allocated_technician = ?, updated_at = ? WHERE id = ?",
+                    (chosen_pair, now_str, r["id"]),
+                )
+                reshuffled += 1
+
+        return jsonify({
+            "status": "success",
+            "reshuffled_count": reshuffled,
+            "message": f"Reshuffled {reshuffled} Technician allocation(s)!",
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/pickup_drop/confirm_booking", methods=["POST"])
+def confirm_online_pickup_drop_booking():
+    data = request.get_json() or {}
+    row_index = data.get("row_index")
+    branch_val = str(data.get("branch", "")).strip() or "Rathinam Nagar"
+    req_type = str(data.get("type_of_request", "Pickup & Drop")).strip()
+    is_p_only = req_type.lower() == "pickup only"
+    vehicle_cond = str(data.get("vehicle_condition", "Running Condition")).strip()
+    p_loc = str(data.get("pickup_location", "")).strip()
+    d_loc = "" if is_p_only else str(data.get("dropping_location", "")).strip()
+
+    if not row_index:
+        return jsonify({"status": "error", "message": "Invalid row index!"}), 400
+
+    init_db()
+    try:
+        with db_session() as conn:
+            cust_row = get_customer_by_ref(conn, row_index)
+            if not cust_row:
+                return jsonify({"status": "error", "message": "Customer record not found!"}), 404
+
+            pd_row = get_existing_pickup_row(conn, cust_row)
+            if not pd_row:
+                return jsonify({"status": "error", "message": "Pickup & Drop record not found!"}), 404
+
+            active_p_loc = p_loc or str(pd_row["pickup_location"] or "").strip()
+            active_d_loc = "" if is_p_only else (d_loc or str(pd_row["dropping_location"] or "").strip() or active_p_loc)
+            if not is_valid_location_link(active_p_loc):
+                return jsonify({"status": "error", "message": "முதலில் Choose Location (Map) மூலம் Pickup Location Link தேர்வு செய்யவும். Location இல்லாமல் OTP ஜெனரேட் ஆகாது."}), 400
+            if not is_p_only and not is_valid_location_link(active_d_loc):
+                return jsonify({"status": "error", "message": "முதலில் Choose Location (Map) மூலம் Dropping Location Link தேர்வு செய்யவும். Location இல்லாமல் OTP ஜெனரேட் ஆகாது."}), 400
+
+            existing_tech = str(pd_row["allocated_technician"] or "").strip()
+
+            p_otp = str(pd_row["pickup_otp"] or "").strip() or generate_4digit_otp()
+            d_otp = "" if is_p_only else (str(pd_row["drop_otp"] or "").strip() or generate_4digit_otp())
+            p_comm = str(pd_row["pickup_commitment_time"] or "").strip() or format_commitment_window(pd_row["pickup_req_time"])
+            d_comm = "" if is_p_only else (str(pd_row["drop_commitment_time"] or "").strip() or format_commitment_window(pd_row["drop_req_time"]))
+
+            pd_updates = {
+                "branch": branch_val,
+                "type_of_request": req_type,
+                "vehicle_condition": vehicle_cond,
+                "pickup_location": active_p_loc,
+                "dropping_location": active_d_loc,
+                "pickup_commitment_time": p_comm,
+                "drop_commitment_time": d_comm,
+                "allocated_technician": existing_tech,
+                "pickup_otp": p_otp,
+                "drop_otp": d_otp,
+                "pickup_otp_status": str(pd_row["pickup_otp_status"] or "") or "Generated",
+                "drop_otp_status": "" if is_p_only else (str(pd_row["drop_otp_status"] or "") or "Generated"),
+                "booking_confirmation_status": "Confirmed",
+            }
+            _, saved_pd = sync_pickup_drop_row(conn, cust_row, pd_updates, allow_external_geo=True)
+
+            if branch_val:
+                conn.execute(
+                    "UPDATE customers SET branch = ?, updated_at = ? WHERE id = ?",
+                    (branch_val, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), cust_row["id"]),
+                )
+
+        return jsonify({
+            "status": "success",
+            "message": "Online Pickup & Drop booking verified & confirmed with OTP!",
+            "booking_confirmation_status": "Confirmed",
+            "allocated_technician": existing_tech,
+            "pickup_km": round_km_half_up(saved_pd.get("pickup_km") or 0),
+            "drop_km": round_km_half_up(saved_pd.get("drop_km") or 0),
+            "pickup_charge": round_charge_clean(saved_pd.get("pickup_charge") or 0),
+            "drop_charge": round_charge_clean(saved_pd.get("drop_charge") or 0),
+            "total_charge": round_charge_clean(saved_pd.get("total_pd_charge") or 0),
+            "pickup_commitment": p_comm,
+            "drop_commitment": d_comm,
+            "pickup_otp": p_otp,
+            "drop_otp": d_otp,
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/followup_dashboard")
+def followup_dashboard():
+    return render_template("followup.html")
+
+
+@followup_bp.route("/api/pickup_drop/allocation_candidates", methods=["GET"])
+def get_pd_allocation_candidates():
+    target_date = normalize_date_iso(request.args.get("date", "").strip())
+    branch_filter = request.args.get("branch", "").strip()
+    list_type = str(request.args.get("type", "technician")).strip().lower()
+    category_filter = str(request.args.get("category", "all")).strip().lower()
+
+    init_db()
+    try:
+        with db_session() as conn:
+            saved_names, eligible_staff = _get_scoped_selection(
+                conn,
+                list_type if list_type in ["technician", "advisor"] else "technician",
+                branch_filter=branch_filter,
+                category_filter=category_filter,
+                target_date=target_date,
+            )
+
+            matching_trips = 0
+            if target_date:
+                rows = conn.execute("SELECT branch, pickup_req_time, drop_req_time FROM pickup_drop").fetchall()
+                for pm in rows:
+                    p_br = str(pm["branch"] or "").strip()
+                    if branch_filter and branch_filter.lower() != "all" and p_br.lower() != branch_filter.lower():
+                        continue
+                    p_req = str(pm["pickup_req_time"] or "").strip()
+                    d_req = str(pm["drop_req_time"] or "").strip()
+                    p_d, _ = extract_date_and_slot_12h(p_req)
+                    d_d, _ = extract_date_and_slot_12h(d_req)
+                    if (target_date == p_d) or (target_date == d_d) or (target_date in p_req) or (target_date in d_req):
+                        matching_trips += 1
+
+        return jsonify({
+            "status": "success",
+            "date": target_date,
+            "branch": branch_filter,
+            "category": category_filter,
+            "manpower_alerted": bool(len(saved_names) > 0),
+            "saved_names": saved_names,
+            "matching_trips_count": matching_trips,
+            "staff": eligible_staff,
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/pickup_drop/auto_allocate", methods=["POST"])
+def auto_allocate_pickup_drop():
+    data = request.get_json() or {}
+    target_date = normalize_date_iso(str(data.get("date", "")).strip())
+    branch_filter = str(data.get("branch", "")).strip()
+    selected_staff = data.get("selected_staff", [])
+
+    if not isinstance(selected_staff, list):
+        selected_staff = []
+    cleaned = [str(x).strip() for x in selected_staff if str(x).strip()]
+
+    if not target_date:
+        return jsonify({"status": "error", "message": "Please select a Date!"}), 400
+    if len(cleaned) < 2:
+        return jsonify({"status": "error", "message": "Please select at least 2 staff members (1 pair = 2 persons per pickup/drop)!"}), 400
+
+    init_db()
+    try:
+        pairs = []
+        for i in range(0, len(cleaned), 2):
+            p1 = cleaned[i]
+            p2 = cleaned[i + 1] if (i + 1) < len(cleaned) else cleaned[0]
+            pairs.append(f"{p1}, {p2}" if p1 != p2 else p1)
+
+        pair_ptr = 0
+        allocated_count = 0
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with db_session() as conn:
+            rows = conn.execute("SELECT * FROM pickup_drop ORDER BY id ASC").fetchall()
+            for r in rows:
+                p_br = str(r["branch"] or "").strip()
+                if branch_filter and branch_filter.lower() != "all" and p_br.lower() != branch_filter.lower():
+                    continue
+                if str(r["allocated_technician"] or "").strip():
+                    continue
+                p_req = str(r["pickup_req_time"] or "").strip()
+                d_req = str(r["drop_req_time"] or "").strip()
+                p_d, _ = extract_date_and_slot_12h(p_req)
+                d_d, _ = extract_date_and_slot_12h(d_req)
+                if (target_date == p_d) or (target_date == d_d) or (target_date in p_req) or (target_date in d_req):
+                    pair_label = pairs[pair_ptr % len(pairs)]
+                    pair_ptr += 1
+                    conn.execute(
+                        "UPDATE pickup_drop SET allocated_technician = ?, updated_at = ? WHERE id = ?",
+                        (pair_label, now_str, r["id"]),
+                    )
+                    allocated_count += 1
+
+        return jsonify({
+            "status": "success",
+            "allocated_count": allocated_count,
+            "message": f"Auto-allocated {allocated_count} unallocated Pickup & Drop record(s) for {target_date} in 2-person pairs!",
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/followup/change_branch", methods=["POST"])
+def change_customer_branch():
+    data = request.get_json() or {}
+    row_index = data.get("row_index")
+    new_branch = str(data.get("branch", "")).strip()
+    new_pickup_time = str(data.get("new_pickup_time", "")).strip()
+    new_drop_time = str(data.get("new_drop_time", "")).strip()
+
+    if not row_index or new_branch not in ["Rathinam Nagar", "Palanichettipatti"]:
+        return jsonify({"status": "error", "message": "சரியான கிளையைத் (Rathinam Nagar / Palanichettipatti) தேர்ந்தெடுக்கவும்."}), 400
+
+    init_db()
+    try:
+        with db_session() as conn:
+            cust_row = get_customer_by_ref(conn, row_index)
+            if not cust_row:
+                return jsonify({"status": "error", "message": "Customer not found!"}), 404
+
+            pd_row = get_existing_pickup_row(conn, cust_row)
+            if not pd_row:
+                conn.execute(
+                    "UPDATE customers SET branch = ?, updated_at = ? WHERE id = ?",
+                    (new_branch, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), cust_row["id"]),
+                )
+                return jsonify({
+                    "status": "success",
+                    "branch": new_branch,
+                    "new_pickup_slot": "",
+                    "new_drop_slot": "",
+                    "message": f"கிளை {new_branch} என மாற்றப்பட்டது!",
+                })
+
+            req_type = str(pd_row["type_of_request"] or "Pickup & Drop").strip()
+            is_p_only = req_type.lower() == "pickup only"
+            p_req_raw = str(pd_row["pickup_req_time"] or cust_row["appointment_date"] or "").strip()
+            d_req_raw = "" if is_p_only else str(pd_row["drop_req_time"] or "").strip()
+            p_date, p_slot = extract_date_and_slot_12h(p_req_raw)
+            d_date, d_slot = extract_date_and_slot_12h(d_req_raw)
+
+            booked_on_p = set(get_booked_slots_for_date(conn, p_date, new_branch, exclude_customer_id=cust_row["id"])) if p_date else set()
+            booked_on_d = set(get_booked_slots_for_date(conn, d_date, new_branch, exclude_customer_id=cust_row["id"])) if (d_date and not is_p_only) else set()
+
+            pickup_conflict = bool(p_date and p_slot and (p_slot in booked_on_p))
+            drop_conflict = False if is_p_only else bool(d_date and d_slot and (d_slot in booked_on_d))
+
+            if (pickup_conflict and not new_pickup_time) or (drop_conflict and not new_drop_time):
+                return jsonify({
+                    "status": "conflict",
+                    "message": f"{new_branch} கிளையில் இந்த நேரத்தில் புக்கிங் ஏற்கனவே உள்ளது. வேறு நேரத்தைத் தேர்ந்தெடுக்கவும்.",
+                    "branch": new_branch,
+                    "pickup_date": p_date,
+                    "current_pickup_time": p_slot,
+                    "pickup_conflict": pickup_conflict,
+                    "available_pickup_slots": [s for s in ALL_TIME_SLOTS if s not in booked_on_p] if p_date else [],
+                    "drop_date": "" if is_p_only else d_date,
+                    "current_drop_time": "" if is_p_only else d_slot,
+                    "drop_conflict": drop_conflict,
+                    "available_drop_slots": [] if is_p_only else ([s for s in ALL_TIME_SLOTS if s not in booked_on_d] if d_date else []),
+                }), 409
+
+            if pickup_conflict and new_pickup_time and new_pickup_time in booked_on_p:
+                return jsonify({"status": "error", "message": f"{new_pickup_time} is also booked on {p_date} in {new_branch}!"}), 409
+            if drop_conflict and new_drop_time and new_drop_time in booked_on_d:
+                return jsonify({"status": "error", "message": f"{new_drop_time} is also booked on {d_date} in {new_branch}!"}), 409
+
+            final_p_str = f"{p_date} {new_pickup_time}" if (pickup_conflict and new_pickup_time and p_date) else ""
+            final_d_str = "" if is_p_only else (f"{d_date} {new_drop_time}" if (drop_conflict and new_drop_time and d_date) else "")
+
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            cust_updates = {"branch": new_branch, "updated_at": now_str}
+            if final_p_str:
+                cust_updates["appointment_date"] = final_p_str
+                cur_st = str(cust_row["current_status"] or "").strip()
+                if "online" in cur_st.lower():
+                    cust_updates["current_status"] = f"Appointment Fixed ({final_p_str}) - Online"
+                else:
+                    cust_updates["current_status"] = f"Appointment Fixed (P&D: {final_p_str})"
+
+            set_c_sql = ", ".join(f"{k} = ?" for k in cust_updates.keys())
+            conn.execute(
+                f"UPDATE customers SET {set_c_sql} WHERE id = ?",
+                list(cust_updates.values()) + [cust_row["id"]],
+            )
+            if final_p_str:
+                log_followup_transition(
+                    conn,
+                    cust_row,
+                    action_type="change_branch_slot",
+                    actor_role="admin",
+                    updates_applied=cust_updates,
+                    notes=f"Branch changed to {new_branch} ({final_p_str})",
+                )
+
+            pd_updates = {"branch": new_branch}
+            if final_p_str:
+                pd_updates["pickup_req_time"] = final_p_str
+                pd_updates["pickup_commitment_time"] = format_commitment_window(final_p_str)
+            if final_d_str:
+                pd_updates["drop_req_time"] = final_d_str
+                pd_updates["drop_commitment_time"] = format_commitment_window(final_d_str)
+
+            sync_pickup_drop_row(conn, cust_row, pd_updates, allow_external_geo=False)
+
+        return jsonify({
+            "status": "success",
+            "branch": new_branch,
+            "new_pickup_slot": final_p_str,
+            "new_drop_slot": final_d_str,
+            "message": f"கிளை {new_branch} என மாற்றப்பட்டது!",
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/pickup_drop/save_allocation_status", methods=["POST"])
+def save_pickup_drop_allocation_status():
+    data = request.get_json() or {}
+    row_index = data.get("row_index")
+    allocated_person = str(data.get("allocated_person", "")).strip()
+    allocated_drop_person = str(data.get("allocated_drop_person", "")).strip()
+    pd_mode = str(data.get("pd_mode", "")).strip().lower()
+    pickup_status = str(data.get("pickup_status", "")).strip()
+    drop_status = str(data.get("drop_status", "")).strip()
+    allow_revised = str(data.get("allow_revised_pickup_drop", "")).strip()
+    reschedule_dt = str(data.get("reschedule_dt", "")).strip()
+    remarks = str(data.get("remarks", "")).strip()
+    delay_reason = str(data.get("delay_reason", "")).strip()
+    updated_pickup_loc = str(data.get("pickup_location", "")).strip()
+    updated_drop_loc = str(data.get("dropping_location", "")).strip()
+    updated_pickup_charge = data.get("pickup_charge", "")
+    updated_drop_charge = data.get("drop_charge", "")
+    updated_total_charge = data.get("total_pd_charge", "")
+
+    if not row_index:
+        return jsonify({"status": "error", "message": "Invalid row index!"}), 400
+
+    init_db()
+    try:
+        with db_session() as conn:
+            cust_row = get_customer_by_ref(conn, row_index)
+            if not cust_row:
+                return jsonify({"status": "error", "message": "Customer record not found!"}), 404
+
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            cust_updates = {"updated_at": now_str}
+            if remarks:
+                existing_rem = str(cust_row["remarks"] or "").strip()
+                cust_updates["remarks"] = f"{existing_rem}, {remarks}" if existing_rem and existing_rem.lower() != "nan" else remarks
+
+            pd_row = get_existing_pickup_row(conn, cust_row)
+            has_r1 = bool(str(cust_row["resched_1_date"] or "").strip()) or bool(
+                pd_row and str(pd_row["resched_1_pickup_date"] or "").strip()
+            )
+            resched_stage = ""
+            if reschedule_dt:
+                ok_bd, err_bd = validate_not_backdated(reschedule_dt, "Reschedule Date")
+                if not ok_bd:
+                    return jsonify({"status": "error", "message": err_bd}), 400
+                if not str(cust_row["first_appointment_date"] or "").strip() and str(cust_row["appointment_date"] or "").strip():
+                    cust_updates["first_appointment_date"] = str(cust_row["appointment_date"]).strip()
+                cust_updates["appointment_date"] = reschedule_dt
+                if not has_r1:
+                    resched_stage = "1st"
+                    cust_updates["appointment_status"] = "Not Done"
+                    cust_updates["resched_1_calling_date"] = now_str
+                    cust_updates["resched_1_date"] = reschedule_dt
+                    cust_updates["resched_1_status"] = "Pending"
+                    cust_updates["current_status"] = f"1st Reschedule (P&D: {reschedule_dt})"
+                else:
+                    resched_stage = "2nd"
+                    cust_updates["resched_1_status"] = "Not Done"
+                    cust_updates["resched_2_calling_date"] = now_str
+                    cust_updates["resched_2_date"] = reschedule_dt
+                    cust_updates["current_status"] = f"2nd Reschedule (P&D: {reschedule_dt})"
+            elif any(k in (pickup_status + " " + drop_status).lower() for k in ["drop", "cancel"]):
+                cust_updates["current_status"] = "Appointment Dropped / Cancelled"
+
+            assigned_adv_name = ""
+            assigned_adv_mob = ""
+            advisor_msg = ""
+            customer_msg = ""
+
+            if pd_row or allocated_person or allocated_drop_person or updated_pickup_loc or updated_drop_loc or reschedule_dt or pd_mode in ("single", "pair"):
+                pd_updates = {}
+                if allocated_person:
+                    pd_updates["allocated_technician"] = allocated_person
+                if allocated_drop_person:
+                    pd_updates["allocated_drop_person"] = allocated_drop_person
+                if pd_mode in ("single", "pair"):
+                    pd_updates["pd_mode"] = pd_mode
+                if allow_revised:
+                    pd_updates["allow_revised"] = allow_revised
+                if updated_pickup_loc:
+                    pd_updates["pickup_location"] = updated_pickup_loc
+                if updated_drop_loc:
+                    pd_updates["dropping_location"] = updated_drop_loc
+                if str(updated_pickup_charge).strip() != "":
+                    pd_updates["pickup_charge"] = float(updated_pickup_charge)
+                if str(updated_drop_charge).strip() != "":
+                    pd_updates["drop_charge"] = float(updated_drop_charge)
+                if str(updated_total_charge).strip() != "":
+                    pd_updates["total_pd_charge"] = float(updated_total_charge)
+                if reschedule_dt:
+                    p_comm = format_commitment_window(reschedule_dt)
+                    if has_r1:
+                        pd_updates["resched_2_pickup_date"] = reschedule_dt
+                        pd_updates["resched_2_pickup_commitment"] = p_comm
+                        pd_updates["resched_2_pickup_status"] = "Pending"
+                    else:
+                        pd_updates["resched_1_pickup_date"] = reschedule_dt
+                        pd_updates["resched_1_pickup_commitment"] = p_comm
+                        pd_updates["resched_1_pickup_status"] = "Pending"
+                    pd_updates["pickup_req_time"] = reschedule_dt
+                    pd_updates["pickup_commitment_time"] = p_comm
+                    drop_resched_dt = str(data.get("drop_reschedule_dt") or "").strip()
+                    if drop_resched_dt:
+                        pd_updates["drop_req_time"] = drop_resched_dt
+                        pd_updates["drop_commitment_time"] = format_commitment_window(drop_resched_dt)
+                if pickup_status:
+                    pd_updates["pickup_status"] = pickup_status
+                if drop_status:
+                    pd_updates["drop_status"] = drop_status
+                if "delay_reason" in data or delay_reason:
+                    pd_updates["delay_reason"] = delay_reason
+
+                if "done" in pickup_status.lower():
+                    pd_updates["actual_pickup_time"] = now_str
+                    existing_adv = str((pd_row["allocated_advisor"] if pd_row else "") or "").strip()
+                    branch_nm = str((pd_row["branch"] if pd_row else "") or cust_row["branch"] or "Rathinam Nagar").strip()
+                    if existing_adv:
+                        assigned_adv_name = existing_adv
+                        assigned_adv_mob = get_advisor_mobile_mapping(conn).get(existing_adv.lower(), "")
+                    else:
+                        assigned_adv_name, assigned_adv_mob = pick_next_advisor_round_robin(conn, branch_nm)
+                        if assigned_adv_name:
+                            pd_updates["allocated_advisor"] = assigned_adv_name
+                            pd_updates["advisor_assigned_status"] = "Pending Job Card"
+                            pd_updates["advisor_assigned_time"] = now_str
+
+                if "done" in drop_status.lower() or "delivered" in drop_status.lower():
+                    pd_updates["actual_drop_time"] = now_str
+
+                if allocated_drop_person and not (pd_row and str(pd_row["drop_otp"] or "").strip()):
+                    pd_updates["drop_otp"] = generate_4digit_otp()
+                    pd_updates["drop_otp_status"] = "Generated"
+
+                _, saved_pd = sync_pickup_drop_row(conn, cust_row, pd_updates, allow_external_geo=False)
+                cust_dict_pd = customer_row_to_sheet_dict(cust_row)
+                deliv_msgs = compose_pickup_otp_messages(saved_pd, cust_row=cust_dict_pd)
+                dropping_person_msg = deliv_msgs.get("dropping_person_message", "")
+                cust_delivery_msg = deliv_msgs.get("customer_delivery_message", "")
+                out_drop_otp = str(saved_pd.get("drop_otp") or "").strip()
+
+                if "done" in pickup_status.lower():
+                    msgs = compose_pickup_otp_messages(
+                        saved_pd,
+                        cust_row=cust_row,
+                        tech_names=allocated_person or saved_pd.get("allocated_technician", ""),
+                    )
+                    advisor_msg = (
+                        f"Advisor Assignment - {cust_row['customer_name']} ({cust_row['reg_no'] or cust_row['frame_no']}) | "
+                        f"Advisor: {assigned_adv_name} ({assigned_adv_mob}) - Pickup Done."
+                    )
+                    customer_msg = msgs["customer_message"]
+
+            set_c_sql = ", ".join(f"{k} = ?" for k in cust_updates.keys())
+            conn.execute(
+                f"UPDATE customers SET {set_c_sql} WHERE id = ?",
+                list(cust_updates.values()) + [cust_row["id"]],
+            )
+            if len(cust_updates) > 1:
+                log_followup_transition(
+                    conn,
+                    cust_row,
+                    action_type="pd_allocation_update",
+                    actor_role="admin",
+                    updates_applied=cust_updates,
+                    notes=remarks or pickup_status or drop_status or "P&D allocation updated",
+                )
+
+        return jsonify({
+            "status": "success",
+            "message": "Pickup allocation / location / status updated!",
+            "reschedule_stage": resched_stage,
+            "allocated_advisor": assigned_adv_name,
+            "advisor_mobile": assigned_adv_mob,
+            "advisor_message": advisor_msg,
+            "customer_message": customer_msg,
+            "customer_delivery_message": locals().get("cust_delivery_msg", ""),
+            "dropping_person_message": locals().get("dropping_person_msg", ""),
+            "drop_otp": locals().get("out_drop_otp", ""),
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/revised_booking/<int:row_index>", methods=["GET", "POST"])
+def revised_booking_page(row_index):
+    init_db()
+    with db_session() as conn:
+        cust_row = get_customer_by_ref(conn, row_index)
+        if not cust_row:
+            return "Customer link is invalid or expired.", 404
+
+        cce_mob_map = get_cce_mobile_mapping(conn)
+        cust_data = customer_row_to_sheet_dict(cust_row, cce_mobile_map=cce_mob_map)
+        cce_name = str(cust_data.get("CCE Name") or "").strip()
+        cce_mobile = str(cust_data.get("CCE Mobile") or cce_mob_map.get(cce_name.lower(), "") or "9842610910").strip()
+        cust_data["CCE Mobile"] = cce_mobile
+
+        mobiles = extract_customer_mobiles(cust_data)
+        min_date = skip_sunday_date((datetime.now() + timedelta(days=1)).date()).strftime("%Y-%m-%d")
+
+        pd_row = get_existing_pickup_row(conn, cust_row)
+        has_prev_pickup = bool(pd_row)
+        allow_revised_pickup = (str(pd_row["allow_revised"] or "Yes").strip().lower() != "no") if pd_row else True
+        prev_pickup_date = str(pd_row["pickup_req_time"] or "").strip() if pd_row else ""
+
+        if request.method == "POST":
+            selected_branch = request.form.get("branch", "").strip() or str(cust_data.get("Branch") or "").strip()
+            pickup_req = request.form.get("pickup_required", "இல்லை").strip() if allow_revised_pickup else "இல்லை"
+            type_of_request = request.form.get("type_of_request", "").strip()
+            is_p_only = type_of_request.lower() == "pickup only"
+            vehicle_condition = request.form.get("vehicle_condition", "Running Condition").strip()
+            new_mobile = request.form.get("new_mobile", "").strip()
+            cust_address = request.form.get("customer_address", "").strip()
+            landmark = request.form.get("landmark", "").strip()
+            p_loc = request.form.get("pickup_location", "").strip()
+            d_mode = request.form.get("drop_location_mode", "same").strip()
+            d_loc = "" if is_p_only else (p_loc if d_mode == "same" else request.form.get("dropping_location", "").strip())
+            p_chg = request.form.get("pickup_charge", "").strip()
+            d_chg = "" if is_p_only else request.form.get("drop_charge", "").strip()
+            t_chg = request.form.get("total_pd_charge", "").strip()
+
+            if selected_branch not in ["Rathinam Nagar", "Palanichettipatti"]:
+                return render_template(
+                    "revised_booking.html",
+                    cust=cust_data,
+                    row_index=cust_row["id"],
+                    cce_mobile=cce_mobile,
+                    mobiles=mobiles,
+                    min_date=min_date,
+                    has_prev_pickup=has_prev_pickup,
+                    allow_revised_pickup=allow_revised_pickup,
+                    prev_pickup_date=prev_pickup_date,
+                    error_msg="கிளையைத் (Rathinam Nagar / Palanichettipatti) தேர்ந்தெடுக்கவும்.",
+                )
+
+            p_req_time = ""
+            d_req_time = ""
+            reentry_appt_str = ""
+
+            if pickup_req == "ஆம்":
+                if is_p_only:
+                    p_date = request.form.get("pickup_date")
+                    p_time = request.form.get("pickup_time")
+                    if not p_date or not p_time:
+                        return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg="பிக்கப் தேதி மற்றும் நேரத்தைத் தேர்ந்தெடுக்கவும்.")
+                    p_dt_check = parse_dt_flexible(p_date)
+                    if p_dt_check and p_dt_check.weekday() == 6:
+                        return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg="ஞாயிற்றுக்கிழமைகளில் பிக்கப் வசதி கிடையாது.")
+                    if p_time in get_booked_slots_for_date(conn, p_date, selected_branch, exclude_customer_id=cust_row["id"]):
+                        return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg=f"{selected_branch} ({p_date} - {p_time}) நேரம் ஏற்கனவே புக் செய்யப்பட்டுவிட்டது.")
+                    p_req_time = f"{p_date} {p_time}"
+                    reentry_appt_str = p_req_time
+                else:
+                    type_of_request = "Pickup & Drop"
+                    p_date = request.form.get("pickup_date")
+                    p_time = request.form.get("pickup_time")
+                    d_date = request.form.get("drop_date")
+                    d_time = request.form.get("drop_time")
+                    if not p_date or not p_time or not d_date or not d_time:
+                        return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg="பிக்கப் மற்றும் டிராப்பிங் தேதி/நேரத்தைத் தேர்ந்தெடுக்கவும்.")
+                    p_dt_check = parse_dt_flexible(p_date)
+                    d_dt_check = parse_dt_flexible(d_date)
+                    if (p_dt_check and p_dt_check.weekday() == 6) or (d_dt_check and d_dt_check.weekday() == 6):
+                        return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg="ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது.")
+                    if p_time in get_booked_slots_for_date(conn, p_date, selected_branch, exclude_customer_id=cust_row["id"]):
+                        return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg=f"{selected_branch} ({p_date} - {p_time}) பிக்கப் நேரம் ஏற்கனவே புக் செய்யப்பட்டுவிட்டது.")
+                    if d_time in get_booked_slots_for_date(conn, d_date, selected_branch, exclude_customer_id=cust_row["id"]):
+                        return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg=f"{selected_branch} ({d_date} - {d_time}) டிராப்பிங் நேரம் ஏற்கனவே புக் செய்யப்பட்டுவிட்டது.")
+                    p_req_time = f"{p_date} {p_time}"
+                    d_req_time = f"{d_date} {d_time}"
+                    reentry_appt_str = p_req_time
+            else:
+                a_date = request.form.get("appointment_date")
+                a_time = request.form.get("appointment_time")
+                if not a_date or not a_time:
+                    return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg="ரீ-என்ட்ரி சர்வீஸ் தேதி மற்றும் நேரத்தைத் தேர்ந்தெடுக்கவும்.")
+                reentry_appt_str = f"{a_date} {a_time}"
+
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            updates = {
+                "branch": selected_branch,
+                "reentry_creation_date": now_str,
+                "reentry_creation_through": "Online (Revised)",
+                "reentry_due_date": reentry_appt_str,
+                "reentry_status": "Pending",
+                "appointment_date": reentry_appt_str,
+                "current_status": f"Re Entry Appointment Fixed ({reentry_appt_str}) - Online",
+                "updated_at": now_str,
+            }
+            if cust_address:
+                updates["address"] = cust_address
+            if landmark:
+                updates["landmark"] = landmark
+            if new_mobile:
+                c_new = clean_mobile_str(new_mobile)
+                if c_new and c_new not in mobiles:
+                    for col_name in ("mobile_2", "mobile_3", "mobile_4"):
+                        if not str(cust_row[col_name] or "").strip():
+                            updates[col_name] = c_new
+                            break
+
+            set_sql = ", ".join(f"{k} = ?" for k in updates.keys())
+            conn.execute(
+                f"UPDATE customers SET {set_sql} WHERE id = ?",
+                list(updates.values()) + [cust_row["id"]],
+            )
+            log_followup_transition(
+                conn,
+                cust_row,
+                action_type="revised_online_booking",
+                actor_name="Online Customer",
+                actor_role="customer",
+                updates_applied=updates,
+                notes=f"Revised booking ({selected_branch}, {reentry_appt_str})",
+            )
+
+            if pickup_req == "ஆம்":
+                def _opt_num(v):
+                    try:
+                        return float(v) if str(v or "").strip() != "" else None
+                    except Exception:
+                        return None
+
+                pd_updates = {
+                    "branch": selected_branch,
+                    "vehicle_condition": vehicle_condition,
+                    "revised_created_through": "Online (Revised)",
+                    "revised_request_type": type_of_request or "Pickup & Drop",
+                    "type_of_request": type_of_request or "Pickup & Drop",
+                    "revised_created_time": now_str,
+                    "revised_pickup_req_date": p_req_time,
+                    "revised_pickup_commitment_date": format_commitment_window(p_req_time) if p_req_time else "",
+                    "revised_pickup_status": "Revised Scheduled",
+                    "pickup_req_time": p_req_time,
+                    "pickup_commitment_time": format_commitment_window(p_req_time) if p_req_time else "",
+                    "drop_req_time": d_req_time,
+                    "drop_commitment_time": format_commitment_window(d_req_time) if d_req_time else "",
+                    "pickup_location": p_loc,
+                    "dropping_location": d_loc,
+                    "pickup_charge": _opt_num(p_chg),
+                    "drop_charge": _opt_num(d_chg),
+                    "total_pd_charge": _opt_num(t_chg),
+                }
+                updated_cust = conn.execute("SELECT * FROM customers WHERE id = ?", (cust_row["id"],)).fetchone()
+                sync_pickup_drop_row(conn, updated_cust, pd_updates, allow_external_geo=False)
+
+            from db import create_cce_overtake_alert
+            create_cce_overtake_alert(
+                conn,
+                cce_name,
+                "online_booking",
+                cust_row=cust_row,
+                title="🚨 புதிய Revised Online Booking வந்துள்ளது!",
+                message=f"{cust_data.get('Customer Name') or 'Customer'} ({cust_data.get('Regn. No') or cust_data.get('Frame Number') or ''}) Revised Online Booking செய்துள்ளார்.\nBranch: {selected_branch} | Date: {reentry_appt_str}",
+                payload={"branch": selected_branch, "appt_datetime": reentry_appt_str, "is_pickup_drop": pickup_req == "ஆம்"},
+            )
+
+            return render_template(
+                "revised_booking_success.html",
+                confirmed_date=reentry_appt_str,
+                cust=cust_data,
+                cce_mobile=cce_mobile,
+            )
+
+        return render_template(
+            "revised_booking.html",
+            cust=cust_data,
+            row_index=cust_row["id"],
+            cce_mobile=cce_mobile,
+            mobiles=mobiles,
+            min_date=min_date,
+            has_prev_pickup=has_prev_pickup,
+            allow_revised_pickup=allow_revised_pickup,
+            prev_pickup_date=prev_pickup_date,
+            error_msg="",
+        )
+
+
+@followup_bp.route("/api/master/vehicle_models", methods=["GET"])
+def api_master_vehicle_models():
+    """Return canonical TVS Master Vehicle Models (without variant/color clutter)."""
+    return jsonify({"status": "success", "models": MASTER_TVS_MODELS})
+
+
+@followup_bp.route("/api/followup/sources", methods=["GET"])
+def get_followup_sources():
+    init_db()
+    try:
+        with db_session() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT TRIM(source) AS s FROM customers WHERE TRIM(COALESCE(source, '')) != ''"
+            ).fetchall()
+            sources = sorted({str(r["s"]).strip() for r in rows if str(r["s"]).strip().lower() not in {"nan", "source"}})
+        return jsonify({"status": "success", "sources": sources})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/followup/cce_list", methods=["GET"])
+def get_cce_list():
+    init_db()
+    try:
+        with db_session() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT TRIM(cce_name) AS c FROM customers WHERE TRIM(COALESCE(cce_name, '')) != ''"
+            ).fetchall()
+            cces = sorted({str(r["c"]).strip() for r in rows if str(r["c"]).strip().lower() not in {"nan", "cce", "cce name"}})
+        return jsonify({"status": "success", "cce_list": cces})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+_PROMOTE_90D_STATE = {"last": 0.0}
+_PROMOTE_90D_LOCK = threading.Lock()
+
+
+def _maybe_promote_due_90d(min_interval_sec=300):
+    """The 90-day promotion is a date-based batch write; running it on every list load (as before)
+    cost seconds per request and held the write lock. Run it at most every 5 minutes per process."""
+    now = time.time()
+    with _PROMOTE_90D_LOCK:
+        if now - _PROMOTE_90D_STATE["last"] < min_interval_sec:
+            return
+        _PROMOTE_90D_STATE["last"] = now
+    try:
+        from upload import promote_due_90d_customers
+        promote_due_90d_customers()
+    except Exception:
+        pass
+
+
+@followup_bp.route("/api/followup/customers", methods=["GET"])
+def get_followup_customers():
+    source_filter = str(request.args.get("source", "")).strip()
+    cce_filter = str(request.args.get("cce", "")).strip()
+    role_filter = str(request.args.get("role", "")).strip().lower()
+    user_name_filter = str(request.args.get("user_name", "")).strip().lower()
+    sess_role = str(session.get("user_role") or "").strip().lower()
+    sess_name = str(session.get("user_name") or "").strip().lower()
+    if sess_role == "cce" and sess_name:
+        role_filter = "cce"
+        user_name_filter = sess_name
+        cce_filter = sess_name
+    search_q = str(request.args.get("search", "")).strip().lower()
+    raw_page = request.args.get("page")
+    raw_limit = request.args.get("limit")
+    page_num = max(1, int(raw_page)) if str(raw_page or "").isdigit() else None
+    page_limit = max(1, min(500, int(raw_limit))) if str(raw_limit or "").isdigit() else 50
+
+    init_db()
+    try:
+        _maybe_promote_due_90d()
+        with db_session() as conn:
+            auto_revert_expired_temp_cce(conn)
+            cce_mapping = get_cce_mobile_mapping(conn)
+            adv_mob_map = get_advisor_mobile_mapping(conn)
+            tech_lookup = get_tech_mobile_lookup(conn)
+
+            # Build P&D lookup strictly from SQLite WITHOUT external Nominatim HTTP calls
+            pd_by_cid = {}
+            pd_by_reg = {}
+            pd_by_name = {}
+            psf_pd_list = []
+            pd_rows = conn.execute("SELECT * FROM pickup_drop ORDER BY id ASC").fetchall()
+            for pr in pd_rows:
+                raw_src = str(pr["revised_created_through"] or pr["source"] or "").strip()
+                conf_st = str(pr["booking_confirmation_status"] or ("Confirmed" if "cce" in raw_src.lower() else "Pending")).strip()
+                req_t_raw = str(pr["revised_request_type"] or pr["type_of_request"] or "Pickup & Drop").strip()
+                is_p_only = req_t_raw.lower() == "pickup only"
+
+                p_req_raw = str(pr["revised_pickup_req_date"] or pr["pickup_req_time"] or "").strip()
+                d_req_raw = "" if is_p_only else str(pr["drop_req_time"] or "").strip()
+                p_comm_raw = str(pr["revised_pickup_commitment_date"] or pr["pickup_commitment_time"] or "").strip()
+                d_comm_raw = "" if is_p_only else str(pr["drop_commitment_time"] or "").strip()
+
+                p_win = (p_comm_raw or format_commitment_window(p_req_raw)) if (conf_st.lower() == "confirmed" or "cce" in raw_src.lower()) else ""
+                d_win = "" if is_p_only else ((d_comm_raw or format_commitment_window(d_req_raw)) if (conf_st.lower() == "confirmed" or "cce" in raw_src.lower()) else "")
+
+                alloc_tech_str = str(pr["allocated_technician"] or "").strip()
+                first_tech_nm = alloc_tech_str.replace("(Bus)", "").split(",")[0].strip()
+                first_tech_mob = str((tech_lookup.get(first_tech_nm.lower()) or {}).get("mobile") or "").strip()
+                alloc_drop_str = str(pr["allocated_drop_person"] or "").strip() if "allocated_drop_person" in pr.keys() else ""
+                drop_first_nm = (alloc_drop_str or alloc_tech_str).replace("(Bus)", "").split(",")[0].strip()
+                drop_person_mob = str((tech_lookup.get(drop_first_nm.lower()) or {}).get("mobile") or "").strip()
+                pd_mode_val = str(pr["pd_mode"] or "pair").strip() if "pd_mode" in pr.keys() else "pair"
+
+                alloc_adv_str = str(pr["allocated_advisor"] or "").strip()
+                adv_mob_val = adv_mob_map.get(alloc_adv_str.lower(), "") if alloc_adv_str else ""
+
+                raw_p_loc = str(pr["pickup_location"] or "").strip()
+                raw_d_loc = str(pr["dropping_location"] or "").strip()
+
+                # Cached / stored place labels ONLY (allow_external=False -> fast <1s)
+                p_label = str(pr["pickup_place_name"] or "").strip()
+                if not p_label and raw_p_loc:
+                    p_label = get_place_display_for_location(raw_p_loc, allow_external=False)
+                d_label = ""
+                if not is_p_only:
+                    d_label = str(pr["drop_place_name"] or "").strip()
+                    if not d_label and (raw_d_loc or raw_p_loc):
+                        d_label = get_place_display_for_location(raw_d_loc or raw_p_loc, allow_external=False)
+
+                info_obj = {
+                    "pd_id": pr["id"],
+                    "pd_customer_id": pr["customer_id"],
+                    "pd_reg_no": str(pr["reg_no"] or "").strip(),
+                    "pd_frame_no": str(pr["frame_no"] or "").strip(),
+                    "pd_customer_name": str(pr["customer_name"] or "").strip(),
+                    "pd_mobile": str(pr["mobile_1"] or pr["mobile_2"] or pr["mobile_3"] or "").strip(),
+                    "pd_model": str(pr["model"] or "").strip(),
+                    "pd_pickup_req_time": str(pr["pickup_req_time"] or "").strip(),
+                    "pd_branch": str(pr["branch"] or "").strip(),
+                    "pd_created_date": str(pr["created_at"] or "").strip(),
+                    "pd_address": str(pr["address"] or "").strip(),
+                    "pd_landmark": str(pr["landmark"] or "").strip(),
+                    "pd_pickup_location": raw_p_loc,
+                    "pd_dropping_location": raw_d_loc,
+                    "pd_pickup_place_label": p_label,
+                    "pd_drop_place_label": "" if is_p_only else d_label,
+                    "pd_source": raw_src,
+                    "pd_booking_confirmation_status": conf_st,
+                    "pd_pickup_otp_status": str(pr["pickup_otp_status"] or "").strip(),
+                    "pd_drop_otp_status": "" if is_p_only else str(pr["drop_otp_status"] or "").strip(),
+                    "pd_allocated_advisor": alloc_adv_str,
+                    "pd_advisor_mobile": adv_mob_val,
+                    "pd_advisor_status": str(pr["advisor_assigned_status"] or "") or ("Pending Job Card" if alloc_adv_str else ""),
+                    "pd_pickup_km": str(round_km_half_up(pr["pickup_km"] or 0)),
+                    "pd_drop_km": "0" if is_p_only else str(round_km_half_up(pr["drop_km"] or 0)),
+                    "pd_vehicle_condition": str(pr["vehicle_condition"] or "Running Condition").strip(),
+                    "pd_type_of_request": req_t_raw,
+                    "pd_pickup_req": p_req_raw,
+                    "pd_drop_req": d_req_raw,
+                    "pd_pickup_commitment": p_win,
+                    "pd_drop_commitment": d_win,
+                    "pd_pickup_status": str(pr["pickup_status"] or "Pending").strip(),
+                    "pd_drop_status": "" if is_p_only else (str(pr["drop_status"] or "Pending").strip()),
+                    "pd_allocated_person": alloc_tech_str,
+                    "pd_first_tech_mobile": first_tech_mob,
+                    "pd_allocated_drop_person": alloc_drop_str,
+                    "pd_drop_person_mobile": drop_person_mob,
+                    "pd_mode": pd_mode_val,
+                    "pd_drop_otp": "" if is_p_only else str(pr["drop_otp"] or "").strip(),
+                    "pd_allow_revised": str(pr["allow_revised"] or "Yes").strip(),
+                    "pd_pickup_charge": str(round_charge_clean(pr["pickup_charge"] or 0)),
+                    "pd_drop_charge": "0" if is_p_only else str(round_charge_clean(pr["drop_charge"] or 0)),
+                    "pd_total_charge": str(round_charge_clean(pr["total_pd_charge"] or 0)),
+                    "pd_delay_reason": str(pr["delay_reason"] or "").strip(),
+                    "pd_actual_pickup_time": str(pr["actual_pickup_time"] or pr["pickup_verified_time"] or "").strip(),
+                    "pd_actual_drop_time": str(pr["actual_drop_time"] or "").strip(),
+                    "pd_pickup_trip_mins": estimate_pd_trip_minutes(pr["pickup_km"] or 0),
+                    "pd_drop_trip_mins": 0 if is_p_only else estimate_pd_trip_minutes(pr["drop_km"] or 0),
+                    "is_psf_pd": "psf" in raw_src.lower(),
+                }
+                if info_obj.get("is_psf_pd") and str(pr["pickup_status"] or "").strip().lower() != "completed":
+                    psf_pd_list.append(info_obj)
+                if pr["customer_id"]:
+                    pd_by_cid[pr["customer_id"]] = info_obj
+                pr_reg = clean_vehicle_id(pr["reg_no"]).lower()
+                pr_frm = clean_vehicle_id(pr["frame_no"]).lower()
+                pr_nm = str(pr["customer_name"] or "").strip().lower()
+                if pr_reg:
+                    pd_by_reg[pr_reg] = info_obj
+                if pr_frm:
+                    pd_by_reg[pr_frm] = info_obj
+                if pr_nm:
+                    pd_by_name[pr_nm] = info_obj
+
+            hold_90d_count = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM customers WHERE LOWER(TRIM(COALESCE(current_status, ''))) = 'deferred - within 90 days'"
+                ).fetchone()[0]
+                or 0
+            )
+            if role_filter == "cce" and user_name_filter:
+                cust_rows = conn.execute(
+                    """
+                    SELECT * FROM customers
+                    WHERE LOWER(TRIM(COALESCE(current_status, ''))) != 'deferred - within 90 days'
+                      AND (LOWER(TRIM(COALESCE(cce_name, ''))) = ? OR LOWER(TRIM(COALESCE(temp_assigned_cce, ''))) = ?)
+                    ORDER BY id ASC
+                    """,
+                    (user_name_filter, user_name_filter),
+                ).fetchall()
+            else:
+                cust_rows = conn.execute(
+                    "SELECT * FROM customers WHERE LOWER(TRIM(COALESCE(current_status, ''))) != 'deferred - within 90 days' ORDER BY id ASC"
+                ).fetchall()
+            sv_latest_map = build_sv_latest_date_map(conn)
+            sv_km_hist = {}
+            for svr in conn.execute("SELECT reg_no, frame_no, job_card_date, km FROM service_vehicles WHERE TRIM(COALESCE(km, '')) != ''").fetchall():
+                pt = {"jc_date": svr["job_card_date"], "km": svr["km"]}
+                for k in (clean_vehicle_id(svr["reg_no"]).lower(), clean_vehicle_id(svr["frame_no"]).lower()):
+                    if k:
+                        sv_km_hist.setdefault(k, []).append(pt)
+            from service_schedule import estimate_km_velocity
+            today_dt = datetime.now().date()
+            free_open_cutoff_iso = (today_dt + timedelta(days=7)).isoformat()
+
+            filtered_data = []
+            seen_pd_ids = set()
+            sd_without_fu_count = 0
+            sd_without_appt_count = 0
+
+            for r in cust_rows:
+                current_status = str(r["current_status"] or "").strip()
+                st_init_low = current_status.lower()
+                if st_init_low == "deferred - within 90 days":
+                    hold_90d_count += 1
+                    continue
+                if st_init_low in ("", "follow-up not started") and (
+                    "free" in str(r["service_type"] or "").lower()
+                    or "v301" in str(r["source"] or "").lower()
+                    or any(tok in str(r["model"] or "").lower() for tok in ("iqube", "i-qube", "orbiter"))
+                ):
+                    due_iso_chk = normalize_date_iso(r["service_due_date"])
+                    if due_iso_chk and due_iso_chk > free_open_cutoff_iso:
+                        hold_90d_count += 1
+                        continue
+                prev_adv = str(r["prev_service_advisor"] or "").strip()
+                orig_cce_name = str(r["cce_name"] or "").strip()
+                temp_cce_name = str(r["temp_assigned_cce"] or "").strip() if "temp_assigned_cce" in r.keys() else ""
+                is_temp_leave_cover = bool(temp_cce_name)
+                cce_name = temp_cce_name or orig_cce_name
+                appt_date_val = str(r["appointment_date"] or "").strip()
+                appt_through = str(r["appointment_through"] or "").strip()
+
+                has_appt_flag = bool(
+                    appt_date_val
+                    or appt_through
+                    or str(r["reentry_due_date"] or "").strip()
+                    or str(r["resched_1_date"] or "").strip()
+                )
+                fu_started_flag = has_followup_started(r)
+                st_low = current_status.lower()
+                is_sd_without_fu = ("service done" in st_low) and (
+                    "without follow-up" in st_low
+                    or "without followup" in st_low
+                    or (not has_appt_flag and not fu_started_flag)
+                )
+                is_sd_without_appt = ("service done" in st_low) and (not has_appt_flag) and (not is_sd_without_fu)
+
+                if is_sd_without_fu:
+                    sd_without_fu_count += 1
+                if is_sd_without_appt:
+                    sd_without_appt_count += 1
+
+                if role_filter == "cce" and user_name_filter:
+                    if cce_name.lower() != user_name_filter:
+                        continue
+                elif role_filter == "advisor" and user_name_filter:
+                    if prev_adv.lower() != user_name_filter:
+                        continue
+
+                src = str(r["source"] or "").strip()
+                if source_filter and src.lower() != source_filter.lower():
+                    continue
+                if cce_filter and cce_name.lower() != cce_filter.lower():
+                    continue
+
+                cce_mobile = cce_mapping.get(cce_name.lower(), "") if cce_name else ""
+                if not cce_mobile or len(cce_mobile) < 5:
+                    cce_mobile = clean_mobile_str(r["cce_mobile"]) or "9842610910"
+
+                cust_name = str(r["customer_name"] or "").strip()
+                service_type = str(r["service_type"] or "").strip() or "Paid Service"
+
+                reg_no = str(r["reg_no"] or "").split(".")[0].strip()
+                frame_no = str(r["frame_no"] or "").split(".")[0].strip()
+                if reg_no == frame_no and reg_no:
+                    reg_no = ""
+                display_vehicle_id = reg_no if reg_no else frame_no
+                model = str(r["model"] or "").strip()
+
+                mobiles = []
+                for m_col in ("mobile_1", "mobile_2", "mobile_3", "mobile_4"):
+                    m_val = clean_mobile_str(r[m_col])
+                    if m_val and m_val not in mobiles:
+                        mobiles.append(m_val)
+
+                pd_match = (
+                    pd_by_cid.get(r["id"])
+                    or pd_by_reg.get(clean_vehicle_id(reg_no).lower())
+                    or pd_by_reg.get(clean_vehicle_id(frame_no).lower())
+                    or pd_by_name.get(cust_name.lower())
+                    or {}
+                )
+                has_pickup_drop = bool(pd_match)
+
+                # Live 90-Day (3-Month Hold) Filter even on previously uploaded / un-synced records
+                is_h90, _, _ = is_customer_within_90d_hold(
+                    r, sv_latest_map=sv_latest_map, today_date=today_dt, has_active_pd=has_pickup_drop
+                )
+                if is_h90:
+                    hold_90d_count += 1
+                    continue
+
+                pd_src_val = pd_match.get("pd_source") or appt_through or ("Online" if "online" in st_low else "CCE")
+                pd_conf_st = pd_match.get("pd_booking_confirmation_status") or ("Confirmed" if "cce" in pd_src_val.lower() else "Pending")
+                req_type_final = pd_match.get("pd_type_of_request", "")
+                is_p_only_final = req_type_final.strip().lower() == "pickup only"
+
+                p_commit_final = pd_match.get("pd_pickup_commitment") or (
+                    format_commitment_window(appt_date_val) if (has_pickup_drop and pd_conf_st.lower() == "confirmed") else ""
+                )
+                d_commit_final = "" if is_p_only_final else (pd_match.get("pd_drop_commitment") or "")
+                branch_val = str(r["branch"] or "").strip() or pd_match.get("pd_branch", "")
+
+                prev_hist_raw = str(r["previous_history_json"] or "").strip()
+                prev_hist_parsed = parse_previous_history(prev_hist_raw)
+                raw_last_svc_dt = str(r["last_service_date"] or "").strip()
+                raw_sale_dt = str(r["sale_date"] or "").strip()
+                gap_info = compute_service_gap_info(raw_last_svc_dt)
+                age_info = compute_vehicle_age_info(raw_sale_dt)
+                master_model = normalize_master_vehicle_model(model) or model
+                serv_cat = get_service_category(service_type)
+
+                km_hist_row = sv_km_hist.get(clean_vehicle_id(r["reg_no"]).lower()) or sv_km_hist.get(clean_vehicle_id(r["frame_no"]).lower()) or []
+                km_vel_rate, km_latest_val, _ = estimate_km_velocity(km_hist_row, parse_date_obj(r["sale_date"]))
+                km_vel_num = round(float(km_vel_rate), 1) if (km_vel_rate or 0) > 0 else 0
+                if pd_match.get("pd_id"):
+                    seen_pd_ids.add(pd_match["pd_id"])
+                filtered_data.append({
+                    "id": r["id"],
+                    "row_index": r["id"],
+                    "link_sig": customer_link_sig(r["id"]),
+                    "parent_customer_id": r["parent_customer_id"],
+                    "customer_name": cust_name or "N/A",
+                    "service_type": service_type,
+                    "service_category": serv_cat,
+                    "last_service_date": raw_last_svc_dt,
+                    "sale_date": normalize_date_iso(raw_sale_dt) or raw_sale_dt,
+                    "vehicle_age_days": age_info["days"],
+                    "vehicle_age_bucket": age_info["bucket"],
+                    "vehicle_age_label": age_info["label"],
+                    "service_gap_days": gap_info["days"],
+                    "service_gap_months": gap_info["months"],
+                    "service_gap_bucket": gap_info["bucket"],
+                    "service_gap_label": gap_info["label"],
+                    "source": src,
+                    "cce_mobile": cce_mobile,
+                    "reg_no": reg_no,
+                    "frame_no": frame_no,
+                    "vehicle_id": display_vehicle_id,
+                    "model": master_model or model,
+                    "raw_model": model,
+                    "mobile": mobiles[0] if mobiles else "N/A",
+                    "all_mobiles": mobiles,
+                    "branch": branch_val,
+                    "address": pd_match.get("pd_address") or str(r["address"] or "").strip(),
+                    "landmark": pd_match.get("pd_landmark") or str(r["landmark"] or "").strip(),
+                    "has_pickup_drop": has_pickup_drop,
+                    "is_psf_pd": bool(pd_match.get("is_psf_pd")),
+                    "has_appointment": has_appt_flag,
+                    "service_done_without_followup": is_sd_without_fu,
+                    "service_done_without_appointment": is_sd_without_appt,
+                    "pd_type_of_request": req_type_final,
+                    "pd_vehicle_condition": pd_match.get("pd_vehicle_condition", ""),
+                    "pd_pickup_location": pd_match.get("pd_pickup_location", ""),
+                    "pd_dropping_location": "" if is_p_only_final else pd_match.get("pd_dropping_location", ""),
+                    "pd_pickup_place_label": pd_match.get("pd_pickup_place_label", ""),
+                    "pd_drop_place_label": "" if is_p_only_final else pd_match.get("pd_drop_place_label", ""),
+                    "pd_pickup_req": pd_match.get("pd_pickup_req", ""),
+                    "pd_drop_req": "" if is_p_only_final else pd_match.get("pd_drop_req", ""),
+                    "pd_pickup_commitment": p_commit_final,
+                    "pd_drop_commitment": d_commit_final,
+                    "pd_pickup_status": pd_match.get("pd_pickup_status", "Pending"),
+                    "pd_drop_status": "" if is_p_only_final else (pd_match.get("pd_drop_status", "Pending")),
+                    "pd_allocated_person": pd_match.get("pd_allocated_person", ""),
+                    "pd_first_tech_mobile": pd_match.get("pd_first_tech_mobile", ""),
+                    "pd_allocated_drop_person": pd_match.get("pd_allocated_drop_person", ""),
+                    "pd_drop_person_mobile": pd_match.get("pd_drop_person_mobile", ""),
+                    "pd_mode": pd_match.get("pd_mode", "pair"),
+                    "pd_drop_otp": "" if is_p_only_final else pd_match.get("pd_drop_otp", ""),
+                    "pd_allow_revised": pd_match.get("pd_allow_revised", "Yes"),
+                    "pd_created_by": pd_src_val,
+                    "pd_booking_confirmation_status": pd_conf_st,
+                    "pd_pickup_otp_status": pd_match.get("pd_pickup_otp_status", ""),
+                    "pd_drop_otp_status": "" if is_p_only_final else pd_match.get("pd_drop_otp_status", ""),
+                    "pd_allocated_advisor": pd_match.get("pd_allocated_advisor", ""),
+                    "pd_advisor_mobile": pd_match.get("pd_advisor_mobile", ""),
+                    "pd_advisor_status": pd_match.get("pd_advisor_status", ""),
+                    "pd_pickup_km": pd_match.get("pd_pickup_km", "0"),
+                    "pd_drop_km": "0" if is_p_only_final else pd_match.get("pd_drop_km", "0"),
+                    "pd_pickup_charge": pd_match.get("pd_pickup_charge", "0"),
+                    "pd_drop_charge": "0" if is_p_only_final else pd_match.get("pd_drop_charge", "0"),
+                    "pd_total_charge": pd_match.get("pd_total_charge", "0"),
+                    "pd_delay_reason": pd_match.get("pd_delay_reason", ""),
+                    "pd_actual_pickup_time": pd_match.get("pd_actual_pickup_time", ""),
+                    "pd_actual_drop_time": pd_match.get("pd_actual_drop_time", ""),
+                    "pd_pickup_trip_mins": pd_match.get("pd_pickup_trip_mins", 20),
+                    "pd_drop_trip_mins": pd_match.get("pd_drop_trip_mins", 20),
+                    "uploaded_at": str(r["uploaded_at"] or "").strip(),
+                    "actual_service_date": str(r["actual_service_date"] or "").strip(),
+                    "2nd Follow-up Due": str(r["f2_due"] or "").strip(),
+                    "2nd Follow-up Status": str(r["f2_status"] or "").strip(),
+                    "3rd Follow-up Due": str(r["f3_due"] or "").strip(),
+                    "3rd Follow-up Status": str(r["f3_status"] or "").strip(),
+                    "1st Call Back Date": str(r["cb1_date"] or "").strip(),
+                    "1st Call Back Status": str(r["cb1_status"] or "").strip(),
+                    "2nd Call Back Date": str(r["cb2_date"] or "").strip(),
+                    "2nd Call Back Status": str(r["cb2_status"] or "").strip(),
+                    "3rd Call Back Date": str(r["cb3_date"] or "").strip(),
+                    "3rd Call Back Status": str(r["cb3_status"] or "").strip(),
+                    "prev_service_type": str(r["last_service_type"] or "").strip() or "N/A",
+                    "prev_service_date": str(r["last_service_date"] or "").strip() or "N/A",
+                    "prev_service_km": str(r["last_service_km"] or "").strip() or "N/A",
+                    "prev_advisor": prev_adv,
+                    "prev_technician": str(r["prev_service_technician"] or "").strip(),
+                    "Customer Complaint Date & Time": str(r["complaint_datetime"] or "").strip(),
+                    "Customer Complaints": str(r["customer_complaints"] or "").strip(),
+                    "Customer Complaint Status": str(r["complaint_status"] or "").strip(),
+                    "Advisor Calling Date Time": str(r["advisor_calling_datetime"] or "").strip(),
+                    "Advisor Calling Status": str(r["advisor_calling_status"] or "").strip(),
+                    "Advisor 1st Retry Date & Time": str(r["advisor_retry_1_datetime"] or "").strip(),
+                    "Advisor 1st Retry Status": str(r["advisor_retry_1_status"] or "").strip(),
+                    "Advisor 2nd Retry Date & Time": str(r["advisor_retry_2_datetime"] or "").strip(),
+                    "Advisor 2nd Retry Status": str(r["advisor_retry_2_status"] or "").strip(),
+                    "Advisor 3rd Retry Date & Time": str(r["advisor_retry_3_datetime"] or "").strip(),
+                    "Advisor 3rd Retry Status": str(r["advisor_retry_3_status"] or "").strip(),
+                    "Advisor Action Taken": str(r["advisor_action_taken"] or "").strip(),
+                    "amc_joining": str(r["amc_joining_date"] or "").strip(),
+                    "amc_valid": str(r["amc_valid_till"] or "").strip(),
+                    "amc_availed": str(r["amc_availed"] or "").strip(),
+                    "amc_pending": str(r["amc_pending"] or "").strip(),
+                    "cce_name": cce_name,
+                    "original_cce_name": orig_cce_name,
+                    "is_temp_leave_cover": is_temp_leave_cover,
+                    "temp_cover_from_cce": orig_cce_name if is_temp_leave_cover else "",
+                    "temp_cce_from": str(r["temp_cce_from"] or "").strip() if "temp_cce_from" in r.keys() else "",
+                    "temp_cce_to": str(r["temp_cce_to"] or "").strip() if "temp_cce_to" in r.keys() else "",
+                    "temp_leave_reason": str(r["temp_leave_reason"] or "").strip() if "temp_leave_reason" in r.keys() else "",
+                    "cce_transfer_note": str(r["cce_transfer_note"] or "").strip() if "cce_transfer_note" in r.keys() else "",
+                    "service_due_date": normalize_date_iso(r["service_due_date"]) or str(r["service_due_date"] or "").strip(),
+                    "Service Due Date": normalize_date_iso(r["service_due_date"]) or str(r["service_due_date"] or "").strip(),
+                    "km_per_day": km_vel_num,
+                    "latest_km": int(km_latest_val or 0),
+                    "is_high_km": bool((km_vel_rate or 0) >= 40),
+                    "first_msg_sent_date": normalize_date_iso(r["first_msg_sent_date"]) if "first_msg_sent_date" in r.keys() else "",
+                    "first_msg_channel": str(r["first_msg_channel"] or "").strip() if "first_msg_channel" in r.keys() else "",
+                    "first_msg_sent_by": str(r["first_msg_sent_by"] or "").strip() if "first_msg_sent_by" in r.keys() else "",
+                    "current_status": current_status,
+                    "1st Follow-up Status": str(r["f1_status"] or "").strip(),
+                    "Contacted Status": str(r["contacted_status"] or "").strip(),
+                    "Appointment Date": appt_date_val,
+                    "Appointment Creation Through": appt_through,
+                    "Appointment Calling Date": str(r["appointment_calling_date"] or "").strip(),
+                    "1st Follow-up Date": str(r["f1_date"] or "").strip(),
+                    "2nd Follow-up Actual": str(r["f2_actual"] or "").strip(),
+                    "3rd Follow-up Actual": str(r["f3_actual"] or "").strip(),
+                    "1st Call Back Actual": str(r["cb1_actual"] or "").strip(),
+                    "2nd Call Back Actual": str(r["cb2_actual"] or "").strip(),
+                    "3rd Call Back Actual": str(r["cb3_actual"] or "").strip(),
+                    "1st Reschedule Date": str(r["resched_1_date"] or "").strip(),
+                    "1st Reschedule Calling Date": str(r["resched_1_calling_date"] or "").strip(),
+                    "2nd Reschedule Date": str(r["resched_2_date"] or "").strip(),
+                    "Re Entry Appointment Creation Date": str(r["reentry_creation_date"] or "").strip(),
+                    "Re Entry Appointment Creation Through": str(r["reentry_creation_through"] or "").strip(),
+                    "Re Entry Appointment Due Date": str(r["reentry_due_date"] or "").strip(),
+                    "Re Entry Appointment Status": str(r["reentry_status"] or "").strip(),
+                    "Remarks": str(r["remarks"] or "").strip(),
+                    "previous_history_json": prev_hist_raw,
+                    "previous_history": prev_hist_parsed,
+                })
+
+            # Ensure standalone PSF Free P&D items (not attached to an active customer card) still appear in CCE P&D queue
+            for p_item in psf_pd_list:
+                if p_item["pd_id"] in seen_pd_ids:
+                    continue
+                src_p = str(p_item.get("pd_source") or "")
+                m_cce = re.search(r"\(([^)]+)\)", src_p)
+                alloc_cce_p = m_cce.group(1).strip() if m_cce else ""
+                if role_filter == "cce" and user_name_filter and alloc_cce_p.lower() != user_name_filter:
+                    continue
+                if cce_filter and alloc_cce_p.lower() != cce_filter.lower():
+                    continue
+                p_mob = clean_mobile_str(p_item.get("pd_mobile") or "")
+                filtered_data.append({
+                    "row_index": p_item.get("pd_customer_id") or (9000000 + int(p_item["pd_id"])),
+                    "link_sig": customer_link_sig(p_item.get("pd_customer_id") or (9000000 + int(p_item["pd_id"]))),
+                    "customer_name": p_item.get("pd_customer_name") or "PSF Customer",
+                    "vehicle_id": p_item.get("pd_reg_no") or p_item.get("pd_frame_no") or "N/A",
+                    "model": p_item.get("pd_model") or "TVS",
+                    "mobile": p_mob or "N/A",
+                    "all_mobiles": [p_mob] if p_mob else [],
+                    "branch": p_item.get("pd_branch") or "Rathinam Nagar",
+                    "service_type": "PSF Complaint P&D",
+                    "cce_name": alloc_cce_p or "Unassigned",
+                    "current_status": f"PSF Pickup & Drop Appointment ({p_item.get('pd_pickup_req_time') or '-'})",
+                    "has_pickup_drop": True,
+                    "is_psf_pd": True,
+                    "has_appointment": True,
+                    **p_item,
+                })
+
+        if search_q:
+            filtered_data = [
+                row for row in filtered_data
+                if search_q in str(row.get("customer_name") or "").lower()
+                or search_q in str(row.get("reg_no") or "").lower()
+                or search_q in str(row.get("frame_no") or "").lower()
+                or search_q in str(row.get("mobile") or "").lower()
+            ]
+        total_rows = len(filtered_data)
+        pagination_meta = None
+        if page_num is not None:
+            start_idx = (page_num - 1) * page_limit
+            end_idx = start_idx + page_limit
+            filtered_data = filtered_data[start_idx:end_idx]
+            pagination_meta = {
+                "page": page_num,
+                "limit": page_limit,
+                "total": total_rows,
+                "total_pages": max(1, (total_rows + page_limit - 1) // page_limit),
+            }
+
+        resp_payload = {
+            "status": "success",
+            "data": filtered_data,
+            "service_done_without_followup_count": sd_without_fu_count,
+            "service_done_without_appointment_count": sd_without_appt_count,
+            "deferred_90d_hold_count": hold_90d_count,
+        }
+        if pagination_meta is not None:
+            resp_payload["pagination"] = pagination_meta
+        return jsonify(resp_payload)
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/followup/first_service_message/<int:cid>", methods=["GET"])
+def api_get_first_service_message(cid):
+    try:
+        with db_session() as conn:
+            row = conn.execute("SELECT * FROM customers WHERE id = ?", (cid,)).fetchone()
+            if not row:
+                return jsonify({"status": "error", "message": "Customer not found"}), 404
+            r = dict(row)
+            cce_mob_map = get_cce_mobile_mapping(conn)
+        st_low = str(r.get("current_status") or "").strip().lower()
+        if any(tok in st_low for tok in ("service done", "service skipped", "dropped", "cancel", "blacklisted", "vehicle sold")):
+            return jsonify({"status": "error", "message": "SMS/WhatsApp blocked: Vehicle is already serviced or closed."}), 400
+        today_iso = datetime.now().strftime("%Y-%m-%d")
+        due_date = normalize_date_iso(r.get("service_due_date")) or str(r.get("service_due_date") or "").strip()
+        if not due_date or today_iso >= due_date:
+            return jsonify({
+                "status": "error",
+                "message": f"SMS/WhatsApp blocked: Due Date ({due_date or 'N/A'}) has arrived or passed. Use Call Follow-up only.",
+            }), 400
+        model_str = str(r.get("model") or "TVS").strip()
+        _, sched = get_model_schedule(model_str)
+        if sched.get("is_ev"):
+            return jsonify({
+                "status": "error",
+                "message": "EV vehicles (iQube / Orbiter) are Paid Service only and do not have First Free Service reminders.",
+            }), 400
+        cutoff_km = sched["free_steps"][0][1] if sched["free_steps"] else 750
+        cce_name = str(r.get("temp_assigned_cce") or r.get("cce_name") or "").strip() or "சர்வீஸ் குழு"
+        cce_mob = cce_mob_map.get(cce_name.lower(), "") or clean_mobile_str(r.get("cce_mobile")) or "9842610910"
+        host_base = request.host_url.rstrip("/")
+        appt_link = f"{host_base}/revised_booking/{cid}?s={customer_link_sig(cid)}"
+        msg = build_first_service_message(
+            customer_name=r.get("customer_name") or "வாடிக்கையாளர்",
+            model=model_str,
+            due_date=due_date,
+            cutoff_km=cutoff_km,
+            appointment_link=appt_link,
+            cce_name=cce_name,
+            cce_mobile=cce_mob,
+            reg_no=str(r.get("reg_no") or "").strip(),
+            branch=str(r.get("branch") or "").strip(),
+        )
+        mobiles = extract_customer_mobiles(r)
+        return jsonify({
+            "status": "success",
+            "message_text": msg,
+            "mobile": mobiles[0] if mobiles else "",
+            "due_date": due_date,
+            "cutoff_km": cutoff_km,
+            "appointment_link": appt_link,
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@followup_bp.route("/api/followup/mark_first_msg_sent", methods=["POST"])
+def api_mark_first_msg_sent():
+    data = request.get_json(silent=True) or {}
+    cid = data.get("customer_id") or data.get("id")
+    channel = str(data.get("channel") or "WhatsApp").strip()
+    actor = str(data.get("actor_name") or "CCE").strip()
+    if not cid:
+        return jsonify({"status": "error", "message": "customer_id is required"}), 400
+    today_iso = datetime.now().strftime("%Y-%m-%d")
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with db_session() as conn:
+            row = conn.execute("SELECT id, customer_name, cce_name, remarks, service_due_date, current_status FROM customers WHERE id = ?", (cid,)).fetchone()
+            if not row:
+                return jsonify({"status": "error", "message": "Customer not found"}), 404
+            st_low = str(row["current_status"] or "").strip().lower()
+            if any(tok in st_low for tok in ("service done", "service skipped", "dropped", "cancel", "blacklisted", "vehicle sold")):
+                return jsonify({"status": "error", "message": "Blocked: Vehicle is already serviced or closed."}), 400
+            due_iso = normalize_date_iso(row["service_due_date"])
+            if not due_iso or today_iso >= due_iso:
+                return jsonify({"status": "error", "message": f"Blocked: Due Date ({due_iso or 'N/A'}) has arrived or passed."}), 400
+            old_rem = str(row["remarks"] or "").strip()
+            note = f"[{now_str}] 1st Free {channel} Sent by {actor}"
+            new_rem = f"{old_rem} | {note}".strip(" |")
+            conn.execute(
+                """
+                UPDATE customers
+                SET first_msg_sent_date = ?, first_msg_channel = ?, first_msg_sent_by = ?,
+                    remarks = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (today_iso, channel, actor, new_rem, now_str, cid),
+            )
+            log_followup_transition(
+                conn, row, action_type="first_msg_sent",
+                actor_name=actor,
+                notes=note,
+            )
+        return jsonify({
+            "status": "success",
+            "first_msg_sent_date": today_iso,
+            "first_msg_channel": channel,
+            "message": f"Message Sent saved ({today_iso}). Moves to 1st Call Follow-up tomorrow!",
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@followup_bp.route("/api/followup/transfer_request", methods=["POST"])
+def api_create_transfer_request():
+    """CCE submits a Transfer Request (for started/appointment cards) for Admin/Uploader approval."""
+    data = request.get_json(silent=True) or {}
+    cid = data.get("customer_id") or data.get("id")
+    target_cce = str(data.get("target_cce_name") or "").strip()
+    reason = str(data.get("reason") or "").strip()
+    actor = str(data.get("actor_name") or "CCE").strip()
+    if not cid or not target_cce:
+        return jsonify({"status": "error", "message": "customer_id and target_cce_name are required"}), 400
+    try:
+        with db_session() as conn:
+            cust = conn.execute("SELECT id, cce_name, current_status FROM customers WHERE id = ?", (cid,)).fetchone()
+            if not cust:
+                return jsonify({"status": "error", "message": "Customer not found"}), 404
+            from_cce = str(cust["cce_name"] or "").strip()
+            conn.execute(
+                """
+                INSERT INTO transfer_requests (customer_id, from_cce, to_cce, reason, requested_by, status)
+                VALUES (?, ?, ?, ?, ?, 'pending')
+                """,
+                (cid, from_cce, target_cce, reason, actor),
+            )
+        return jsonify({
+            "status": "success",
+            "message": f"Transfer Request sent ({from_cce} -> {target_cce}). Pending Admin/Uploader approval.",
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@followup_bp.route("/api/followup/transfer_requests", methods=["GET"])
+def api_list_transfer_requests():
+    status_q = str(request.args.get("status") or "pending").strip().lower()
+    try:
+        with db_session() as conn:
+            rows = conn.execute(
+                """
+                SELECT tr.*, c.reg_no, c.frame_no, c.customer_name, c.model, c.current_status, c.service_type
+                FROM transfer_requests tr
+                LEFT JOIN customers c ON c.id = tr.customer_id
+                WHERE (? = 'all' OR LOWER(tr.status) = ?)
+                ORDER BY tr.id DESC LIMIT 200
+                """,
+                (status_q, status_q),
+            ).fetchall()
+        return jsonify({"status": "success", "count": len(rows), "data": [dict(r) for r in rows]})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@followup_bp.route("/api/followup/transfer_request_action", methods=["POST"])
+def api_action_transfer_request():
+    data = request.get_json(silent=True) or {}
+    req_id = data.get("request_id") or data.get("id")
+    decision = str(data.get("decision") or "").strip().lower()
+    reviewer = str(data.get("actor_name") or "Admin").strip()
+    if not req_id or decision not in ("approve", "reject"):
+        return jsonify({"status": "error", "message": "request_id and decision (approve/reject) are required"}), 400
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with db_session() as conn:
+            tr = conn.execute("SELECT * FROM transfer_requests WHERE id = ?", (req_id,)).fetchone()
+            if not tr:
+                return jsonify({"status": "error", "message": "Transfer request not found"}), 404
+            if decision == "approve":
+                cce_row = conn.execute(
+                    "SELECT name, COALESCE(NULLIF(TRIM(official_mobile), ''), mobile) AS mob FROM cces WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1",
+                    (tr["to_cce"],),
+                ).fetchone()
+                canon_target = str(cce_row["name"]).strip() if cce_row else str(tr["to_cce"]).strip()
+                target_mob = clean_mobile_str(cce_row["mob"]) if cce_row else ""
+                note = f"[{now_str}] Transfer Approved ({reviewer}): {tr['from_cce']} -> {canon_target} ({tr['reason'] or '-'})"
+                conn.execute(
+                    """
+                    UPDATE customers
+                    SET cce_name = ?, cce_mobile = ?,
+                        cce_transfer_note = TRIM(COALESCE(cce_transfer_note, '') || ' ; ' || ?, ' ;'),
+                        remarks = TRIM(COALESCE(remarks, '') || ' | ' || ?, ' |'),
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (canon_target, target_mob, note, note, now_str, tr["customer_id"]),
+                )
+                conn.execute(
+                    "UPDATE transfer_requests SET status = 'approved', reviewed_by = ?, reviewed_at = ? WHERE id = ?",
+                    (reviewer, now_str, req_id),
+                )
+                msg = f"Approved! Transferred to {canon_target}."
+            else:
+                conn.execute(
+                    "UPDATE transfer_requests SET status = 'rejected', reviewed_by = ?, reviewed_at = ? WHERE id = ?",
+                    (reviewer, now_str, req_id),
+                )
+                msg = "Transfer request rejected."
+        return jsonify({"status": "success", "message": msg})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@followup_bp.route("/api/followup/transfer_cce", methods=["POST"])
+def api_transfer_cce():
+    data = request.get_json(silent=True) or {}
+    cid = data.get("customer_id") or data.get("id")
+    target_cce = str(data.get("target_cce_name") or "").strip()
+    actor = str(data.get("actor_name") or "CCE").strip()
+    reason = str(data.get("reason") or "").strip()
+    if not cid or not target_cce:
+        return jsonify({"status": "error", "message": "customer_id and target_cce_name are required"}), 400
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with db_session() as conn:
+            cust = conn.execute("SELECT * FROM customers WHERE id = ?", (cid,)).fetchone()
+            if not cust:
+                return jsonify({"status": "error", "message": "Customer not found"}), 404
+            st_chk = str(cust["current_status"] or "").lower()
+            ct_chk = str(cust["contacted_status"] or "").lower()
+            if "appointment" not in st_chk and "appointment" not in ct_chk:
+                return jsonify({
+                    "status": "error",
+                    "message": "Transfer is allowed ONLY when Appointment Fixed is active (not Call Back / other statuses).",
+                }), 400
+            cce_row = conn.execute(
+                "SELECT name, COALESCE(NULLIF(TRIM(official_mobile), ''), mobile) AS mob FROM cces WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1",
+                (target_cce,),
+            ).fetchone()
+            if not cce_row:
+                return jsonify({"status": "error", "message": f"CCE '{target_cce}' not found"}), 404
+            canon_target = str(cce_row["name"]).strip()
+            target_mob = clean_mobile_str(cce_row["mob"])
+            old_cce = str(cust["cce_name"] or "").strip() or "Unassigned"
+            t_note = f"[{now_str}] Transferred: {old_cce} -> {canon_target} (by {actor})" + (f" | {reason}" if reason else "")
+            old_t_note = str(cust["cce_transfer_note"] or "").strip()
+            new_t_note = f"{old_t_note} ; {t_note}".strip(" ;")
+            old_rem = str(cust["remarks"] or "").strip()
+            new_rem = f"{old_rem} | {t_note}".strip(" |")
+            conn.execute(
+                """
+                UPDATE customers
+                SET cce_name = ?, cce_mobile = ?, temp_assigned_cce = '', temp_cce_from = '', temp_cce_to = '',
+                    cce_transfer_note = ?, remarks = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (canon_target, target_mob, new_t_note, new_rem, now_str, cid),
+            )
+            log_followup_transition(
+                conn, cust, action_type="cce_transfer",
+                actor_name=actor,
+                updates_applied={"cce_name": canon_target},
+                notes=t_note,
+            )
+        return jsonify({
+            "status": "success",
+            "from_cce": old_cce,
+            "to_cce": canon_target,
+            "cce_mobile": target_mob,
+            "transfer_note": t_note,
+            "message": f"Follow-up transferred from {old_cce} to {canon_target}!",
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+def _query_appointment_activity_rows(conn, target_date, cce_filter=""):
+    """
+    Fetch all Appointments Created or Rescheduled on `target_date` (YYYY-MM-DD),
+    including Round-1/Callback appointments where appointment_calling_date may be blank.
+    """
+    t_iso = normalize_date_iso(target_date) or datetime.now().strftime("%Y-%m-%d")
+    cce_low = str(cce_filter or "").strip().lower()
+    rows = conn.execute(
+        """
+        SELECT id, reg_no, frame_no, model, customer_name, mobile_1, mobile_2, mobile_3, mobile_4,
+               cce_name, branch, appointment_date, appointment_calling_date,
+               first_appt_created_at, first_appointment_date,
+               resched_1_date, resched_1_calling_date, resched_2_date, resched_2_calling_date,
+               current_status, contacted_status,
+               f1_date, f2_actual, f3_actual, cb1_actual, cb2_actual, cb3_actual, updated_at
+        FROM customers
+        WHERE SUBSTR(COALESCE(first_appt_created_at, ''), 1, 10) = ?
+           OR SUBSTR(COALESCE(appointment_calling_date, ''), 1, 10) = ?
+           OR SUBSTR(COALESCE(resched_1_calling_date, ''), 1, 10) = ?
+           OR SUBSTR(COALESCE(resched_2_calling_date, ''), 1, 10) = ?
+           OR (
+               TRIM(COALESCE(appointment_date, '')) != ''
+               AND (LOWER(COALESCE(current_status, '')) LIKE '%appointment%' OR LOWER(COALESCE(contacted_status, '')) LIKE '%appointment%')
+               AND (
+                   SUBSTR(COALESCE(f1_date, ''), 1, 10) = ?
+                   OR SUBSTR(COALESCE(f2_actual, ''), 1, 10) = ?
+                   OR SUBSTR(COALESCE(f3_actual, ''), 1, 10) = ?
+                   OR SUBSTR(COALESCE(cb1_actual, ''), 1, 10) = ?
+                   OR SUBSTR(COALESCE(cb2_actual, ''), 1, 10) = ?
+                   OR SUBSTR(COALESCE(cb3_actual, ''), 1, 10) = ?
+               )
+           )
+        ORDER BY id DESC
+        """,
+        (t_iso, t_iso, t_iso, t_iso, t_iso, t_iso, t_iso, t_iso, t_iso, t_iso),
+    ).fetchall()
+
+    results = []
+    for r in rows:
+        cce_nm = str(r["cce_name"] or "").strip()
+        if cce_low and cce_nm.lower() != cce_low:
+            continue
+        rs1_call = normalize_date_iso(r["resched_1_calling_date"])
+        rs2_call = normalize_date_iso(r["resched_2_calling_date"])
+        is_resched = (rs1_call == t_iso) or (rs2_call == t_iso)
+        action_lbl = "Rescheduled" if is_resched else "Created"
+        first_created_at = str(r["first_appt_created_at"] or r["appointment_calling_date"] or r["f1_date"] or "").strip()
+        first_appt = str(r["first_appointment_date"] or r["appointment_date"] or "").strip()
+        resched_called_at = str(r["resched_2_calling_date"] or r["resched_1_calling_date"] or "").strip()
+        resched_dt = str(r["resched_2_date"] or r["resched_1_date"] or "").strip()
+        arrival_dt = (resched_dt or first_appt) if is_resched else first_appt
+        mobiles = extract_customer_mobiles(dict(r))
+        results.append({
+            "id": r["id"],
+            "reg_no": str(r["reg_no"] or "").strip(),
+            "frame_no": str(r["frame_no"] or "").strip(),
+            "model": str(r["model"] or "").strip(),
+            "customer_name": str(r["customer_name"] or "").strip(),
+            "mobile": ", ".join(mobiles) if mobiles else "",
+            "first_appt_created_at": first_created_at,
+            "first_appointment_date": first_appt,
+            "resched_called_at": resched_called_at if is_resched else "",
+            "rescheduled_date": resched_dt if is_resched else "",
+            "arrival_date": arrival_dt,
+            "action_type": action_lbl,
+            "cce_name": cce_nm,
+            "branch": str(r["branch"] or "").strip(),
+            "current_status": str(r["current_status"] or "").strip(),
+        })
+    return t_iso, results
+
+
+@followup_bp.route("/api/followup/appointment_list", methods=["GET"])
+def api_get_appointment_list():
+    target_date = request.args.get("date") or datetime.now().strftime("%Y-%m-%d")
+    cce_filter = str(request.args.get("cce") or "").strip()
+    try:
+        with db_session() as conn:
+            t_iso, rows = _query_appointment_activity_rows(conn, target_date, cce_filter)
+        return jsonify({"status": "success", "date": t_iso, "count": len(rows), "data": rows})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@followup_bp.route("/api/followup/appointment_list/export", methods=["GET"])
+def api_export_appointment_list():
+    target_date = request.args.get("date") or datetime.now().strftime("%Y-%m-%d")
+    cce_filter = str(request.args.get("cce") or "").strip()
+    try:
+        with db_session() as conn:
+            t_iso, rows = _query_appointment_activity_rows(conn, target_date, cce_filter)
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Appointment List"
+        headers = [
+            "S.No", "Action", "Registration No", "Frame No", "Model",
+            "Customer Name", "Mobile Number(s)", "First Created At", "First Appt Fixed Date",
+            "Reschedule Follow-up At", "New Reschedule Date", "DMS Arrival Date", "CCE Name", "Branch",
+        ]
+        ws.append(headers)
+        hdr_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
+        hdr_font = Font(bold=True, color="FFFFFF")
+        for col_idx in range(1, len(headers) + 1):
+            cell = ws.cell(row=1, column=col_idx)
+            cell.fill = hdr_fill
+            cell.font = hdr_font
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+
+        for idx, r in enumerate(rows, 1):
+            ws.append([
+                idx,
+                r["action_type"],
+                r["reg_no"],
+                r["frame_no"],
+                r["model"],
+                r["customer_name"],
+                r["mobile"],
+                r["first_appt_created_at"],
+                r["first_appointment_date"],
+                r["resched_called_at"],
+                r["rescheduled_date"],
+                r["arrival_date"],
+                r["cce_name"],
+                r["branch"],
+            ])
+
+        for col in ws.columns:
+            max_len = max((len(str(c.value or "")) for c in col), default=10)
+            ws.column_dimensions[col[0].column_letter].width = min(max_len + 4, 42)
+
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        suffix = f"_{cce_filter.replace(' ', '_')}" if cce_filter else "_All_CCEs"
+        fname = f"Appointment_List_{t_iso}{suffix}.xlsx"
+        return Response(
+            buf.getvalue(),
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@followup_bp.route("/api/followup/first_free_audit_queue", methods=["GET"])
+def api_first_free_audit_queue():
+    """Return 1st Free Service records marked Dropped / Other Dealer / Vehicle Sold awaiting Veda/Uploader confirmation."""
+    try:
+        with db_session() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, reg_no, frame_no, customer_name, model, sale_date, service_type,
+                       service_due_date, cce_name, branch, current_status, dropped_reason,
+                       other_dealer_service_status, remarks, updated_at, mobile_1
+                FROM customers
+                WHERE LOWER(COALESCE(current_status, '')) LIKE 'pending veda audit%'
+                ORDER BY updated_at DESC, id DESC
+                """
+            ).fetchall()
+        return jsonify({"status": "success", "count": len(rows), "data": [dict(r) for r in rows]})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@followup_bp.route("/api/followup/first_free_audit_action", methods=["POST"])
+def api_first_free_audit_action():
+    """Veda / Uploader confirms (final close) or rejects (returns to CCE) a 1st Free Service audit item."""
+    data = request.get_json(silent=True) or {}
+    cid = data.get("customer_id") or data.get("id")
+    decision = str(data.get("decision") or "").strip().lower()  # 'approve' or 'reject'
+    actor = str(data.get("actor_name") or "Veda / Uploader").strip()
+    note = str(data.get("note") or "").strip()
+    if not cid or decision not in ("approve", "reject"):
+        return jsonify({"status": "error", "message": "customer_id and valid decision (approve/reject) are required"}), 400
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with db_session() as conn:
+            row = conn.execute("SELECT * FROM customers WHERE id = ?", (cid,)).fetchone()
+            if not row:
+                return jsonify({"status": "error", "message": "Customer not found"}), 404
+            old_rem = str(row["remarks"] or "").strip()
+            if decision == "approve":
+                drp = str(row["dropped_reason"] or "").strip() or "Dropped (Veda Confirmed)"
+                final_st = drp if any(k in drp.lower() for k in ("vehicle sold", "other dealer", "blacklisted")) else "Appointment Dropped / Cancelled"
+                new_rem = f"{old_rem} | [{now_str}] Veda Audit Approved by {actor}" + (f": {note}" if note else "")
+                conn.execute(
+                    "UPDATE customers SET current_status = ?, remarks = ?, updated_at = ? WHERE id = ?",
+                    (final_st, new_rem.strip(" |"), now_str, cid),
+                )
+                msg = f"Approved & Closed as '{final_st}'."
+            else:
+                new_rem = f"{old_rem} | [{now_str}] Veda Audit Rejected by {actor} -> Returned to CCE" + (f": {note}" if note else "")
+                conn.execute(
+                    "UPDATE customers SET current_status = 'Follow-up Not Started', dropped_reason = '', remarks = ?, updated_at = ? WHERE id = ?",
+                    (new_rem.strip(" |"), now_str, cid),
+                )
+                msg = "Rejected & Returned to CCE active follow-up queue."
+            log_followup_transition(conn, row, action_type=f"veda_audit_{decision}", actor_name=actor, notes=note)
+        return jsonify({"status": "success", "message": msg})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@followup_bp.route("/api/reports/advisor_stock_details", methods=["GET"])
+def api_advisor_stock_details():
+    """Return exact vehicle rows for a clicked cell in Advisor-wise Stock Report (including Unassigned)."""
+    advisor_q = str(request.args.get("advisor") or "").strip()
+    col_q = str(request.args.get("col") or "closing_stock").strip().lower()
+    from_date = normalize_date_iso(request.args.get("from_date"))
+    to_date = normalize_date_iso(request.args.get("to_date"))
+    today_iso = datetime.now().strftime("%Y-%m-%d")
+    ref_start = from_date or today_iso
+    ref_end = to_date or today_iso
+
+    try:
+        with db_session() as conn:
+            adv_canon_map = {}
+            active_adv_names = []
+            active_adv_low = {}
+            for r in conn.execute("SELECT name, dms_aliases FROM advisors ORDER BY id ASC").fetchall():
+                nm = str(r["name"] or "").strip()
+                if nm:
+                    active_adv_names.append(nm)
+                    active_adv_low[nm.lower()] = nm
+                    adv_canon_map[nm.lower()] = nm
+                    for al in str(r["dms_aliases"] or "").split(","):
+                        als = al.strip()
+                        if als:
+                            adv_canon_map[als.lower()] = nm
+
+            rows = conn.execute(
+                """
+                SELECT id, jc_no, reg_no, frame_no, customer_name, model, job_card_date, inflow_date,
+                       delivery_date, veh_in_time, veh_out_time, jc_closed_time, has_s605,
+                       service_type, advisor_name, branch, resolved_branch, jc_status
+                FROM service_vehicles
+                WHERE (COALESCE(has_s604, 0) = 1 OR COALESCE(has_s904, 0) = 1 OR sheet_type IN ('S604', 'S904'))
+                  AND COALESCE(is_pdi, 0) = 0
+                  AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
+                  AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+                  AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%pending%'
+                  AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%online%'
+                ORDER BY job_card_date DESC, id DESC
+                """
+            ).fetchall()
+
+            matched = []
+            for sr in rows:
+                jc_iso_s = normalize_date_iso(sr["job_card_date"] or sr["inflow_date"])
+                if not jc_iso_s or jc_iso_s < STOCK_CUTOFF_DATE or jc_iso_s > ref_end:
+                    continue
+                raw_adv = re.sub(r"\s+", " ", str(sr["advisor_name"] or "").strip())
+                target_adv = ""
+                if raw_adv:
+                    target_adv = adv_canon_map.get(raw_adv.lower()) or active_adv_low.get(raw_adv.lower()) or raw_adv
+                adv_key = target_adv or "Unassigned"
+                if advisor_q and adv_key.lower() != advisor_q.lower():
+                    continue
+
+                del_iso_s = normalize_date_iso(sr["delivery_date"] or sr["veh_out_time"] or (sr["jc_closed_time"] if sr["has_s605"] else ""))
+                if sr["has_s605"] and not del_iso_s:
+                    del_iso_s = jc_iso_s
+                is_delivered = bool((sr["has_s605"] or str(sr["delivery_date"] or "").strip()) and del_iso_s and del_iso_s >= jc_iso_s)
+                was_open_at_start = (jc_iso_s < ref_start) and ((not is_delivered) or (del_iso_s >= ref_start))
+                is_inflow_in_rng = (ref_start <= jc_iso_s <= ref_end)
+                is_del_in_rng = bool(is_delivered and ref_start <= del_iso_s <= ref_end)
+                is_closing_open = (not is_delivered) or (del_iso_s > ref_end)
+
+                hit = (
+                    (col_q == "previous_stock" and was_open_at_start)
+                    or (col_q in ("today_jc", "today_inflow") and is_inflow_in_rng)
+                    or (col_q == "today_delivery" and is_del_in_rng)
+                    or (col_q == "closing_stock" and is_closing_open)
+                )
+                if hit:
+                    eff_br = resolve_branch_by_jc_or_staff(conn, sr["jc_no"], "advisor", raw_adv, jc_iso_s, fallback_branch=sr["resolved_branch"] or sr["branch"] or "") or "Rathinam Nagar"
+                    matched.append({
+                        "jc_no": sr["jc_no"] or "",
+                        "reg_no": sr["reg_no"] or "",
+                        "frame_no": sr["frame_no"] or "",
+                        "customer_name": sr["customer_name"] or "",
+                        "model": sr["model"] or "",
+                        "job_card_date": jc_iso_s,
+                        "veh_in_time": sr["veh_in_time"] or "",
+                        "jc_closed_time": sr["jc_closed_time"] or del_iso_s or "",
+                        "service_type": sr["service_type"] or "",
+                        "advisor_name": adv_key,
+                        "branch": eff_br,
+                        "jc_status": sr["jc_status"] or ("Closed" if is_delivered else "Open"),
+                    })
+        return jsonify({"status": "success", "count": len(matched), "data": matched})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@followup_bp.route("/api/admin/sync_90d_hold", methods=["POST"])
+def api_sync_90d_hold():
+    """Run existing DB 90-day Last Service Date cleanup / re-evaluation (Super Admin / Admin)."""
+    data = request.get_json(silent=True) or {}
+    role = str(data.get("role") or request.args.get("role") or "").strip().lower()
+    if role not in ("super_admin", "admin"):
+        return jsonify({"status": "error", "message": "Admin / Super Admin role required!"}), 403
+    init_db()
+    from upload import promote_due_90d_customers
+    res_prom = promote_due_90d_customers()
+    res_hold = sync_existing_90d_holds()
+    return jsonify({
+        "status": "success",
+        "held_count": res_hold.get("held_count", 0),
+        "promoted_count": res_prom.get("promoted_count", 0),
+        "checked_count": res_hold.get("checked_count", 0),
+        "message": f"3-Month (<90D) Hold Sync Complete: {res_hold.get('held_count', 0)} moved to Hold, {res_prom.get('promoted_count', 0)} released to Follow-up.",
+    })
+
+
+@followup_bp.route("/api/followup/update_customer", methods=["POST"])
+def update_customer():
+    data = request.get_json() or {}
+    row_index = data.get("row_index")
+    if not row_index:
+        return jsonify({"status": "error", "message": "Invalid row index!"}), 400
+
+    init_db()
+    try:
+        with db_session() as conn:
+            cust_row = get_customer_by_ref(conn, row_index)
+            if not cust_row:
+                return jsonify({"status": "error", "message": "Customer not found!"}), 404
+
+            updates = {"updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+            if str(data.get("customer_name", "")).strip():
+                updates["customer_name"] = str(data.get("customer_name", "")).strip()
+            if str(data.get("model", "")).strip():
+                updates["model"] = normalize_master_vehicle_model(data.get("model", "")) or str(data.get("model", "")).strip()
+            if str(data.get("address", "")).strip():
+                updates["address"] = str(data.get("address", "")).strip()
+            if str(data.get("reg_no", "")).strip():
+                updates["reg_no"] = clean_vehicle_id(data.get("reg_no", ""))
+            if str(data.get("frame_no", "")).strip():
+                updates["frame_no"] = clean_vehicle_id(data.get("frame_no", ""))
+            if str(data.get("mobile1", "")).strip():
+                updates["mobile_1"] = str(data.get("mobile1", "")).strip()
+            if str(data.get("mobile2", "")).strip():
+                updates["mobile_2"] = str(data.get("mobile2", "")).strip()
+            if str(data.get("mobile3", "")).strip():
+                updates["mobile_3"] = str(data.get("mobile3", "")).strip()
+            if str(data.get("prev_service_type", "")).strip():
+                updates["last_service_type"] = str(data.get("prev_service_type", "")).strip()
+            if str(data.get("prev_service_date", "")).strip():
+                updates["last_service_date"] = str(data.get("prev_service_date", "")).strip()
+            if str(data.get("prev_service_km", "")).strip():
+                updates["last_service_km"] = str(data.get("prev_service_km", "")).strip()
+
+            set_sql = ", ".join(f"{k} = ?" for k in updates.keys())
+            conn.execute(
+                f"UPDATE customers SET {set_sql} WHERE id = ?",
+                list(updates.values()) + [cust_row["id"]],
+            )
+        return jsonify({"status": "success", "message": "Customer details updated successfully!"})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/followup/service_done", methods=["POST"])
+def service_done():
+    data = request.get_json() or {}
+    row_index = data.get("row_index")
+    actual_date = str(data.get("actual_service_date", "")).strip()
+    remarks = str(data.get("remarks", "")).strip()
+    is_reentry = bool(data.get("is_reentry", False))
+
+    if not row_index or not actual_date:
+        return jsonify({"status": "error", "message": "Row index and Actual Service Date are required!"}), 400
+
+    init_db()
+    try:
+        with db_session() as conn:
+            cust_row = get_customer_by_ref(conn, row_index)
+            if not cust_row:
+                return jsonify({"status": "error", "message": "Customer not found!"}), 404
+
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            existing_rem = str(cust_row["remarks"] or "").strip()
+            final_rem = existing_rem
+            if remarks:
+                final_rem = f"{existing_rem}, {remarks}" if existing_rem and existing_rem.lower() != "nan" else remarks
+
+            updates = {
+                "actual_service_date": actual_date,
+                "current_status": f"Service Done ({actual_date})",
+                "remarks": final_rem,
+                "updated_at": now_str,
+            }
+            if is_reentry:
+                updates["reentry_status"] = "Service Done"
+            elif str(cust_row["resched_1_date"] or "").strip():
+                updates["resched_1_status"] = "Service Done"
+            else:
+                updates["appointment_status"] = "Service Done"
+
+            set_sql = ", ".join(f"{k} = ?" for k in updates.keys())
+            conn.execute(
+                f"UPDATE customers SET {set_sql} WHERE id = ?",
+                list(updates.values()) + [cust_row["id"]],
+            )
+            log_followup_transition(
+                conn,
+                cust_row,
+                action_type="service_done",
+                actor_role="cce",
+                updates_applied=updates,
+                notes=remarks or f"Service Done ({actual_date})",
+            )
+        return jsonify({"status": "success", "message": "Service marked as Done!"})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/followup/reschedule", methods=["POST"])
+def reschedule_appointment():
+    data = request.get_json() or {}
+    row_index = data.get("row_index")
+    reschedule_date = str(data.get("reschedule_date", "")).strip()
+    reason = str(data.get("reason", "")).strip()
+    pickup_required = str(data.get("pickup_required", "No")).strip()
+    pd_req_type = str(data.get("pd_type_of_request", "Pickup & Drop")).strip()
+    is_p_only = pd_req_type.lower() == "pickup only"
+    pd_branch = str(data.get("pd_branch", "")).strip()
+    pd_condition = str(data.get("pd_vehicle_condition", "Running Condition")).strip()
+    pd_pickup_dt = str(data.get("pd_pickup_dt", "")).strip()
+    pd_drop_dt = "" if is_p_only else str(data.get("pd_drop_dt", "")).strip()
+    pd_pickup_loc = str(data.get("pd_pickup_location", "")).strip()
+    pd_drop_loc = "" if is_p_only else str(data.get("pd_dropping_location", "")).strip()
+    pd_pickup_chg = data.get("pd_pickup_charge", "")
+    pd_drop_chg = "" if is_p_only else data.get("pd_drop_charge", "")
+    pd_total_chg = data.get("pd_total_charge", "")
+
+    if not row_index or not reschedule_date:
+        return jsonify({"status": "error", "message": "Row index and Reschedule Date are required!"}), 400
+
+    for chk_val, chk_lbl in ((reschedule_date, "Reschedule Date"), (pd_pickup_dt, "Pickup Reschedule Date"), (pd_drop_dt, "Drop Reschedule Date")):
+        if chk_val:
+            ok_bd, err_bd = validate_not_backdated(chk_val, chk_lbl)
+            if not ok_bd:
+                return jsonify({"status": "error", "message": err_bd}), 400
+
+    init_db()
+    try:
+        with db_session() as conn:
+            cust_row = get_customer_by_ref(conn, row_index)
+            if not cust_row:
+                return jsonify({"status": "error", "message": "Customer not found!"}), 404
+
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            existing_rem = str(cust_row["remarks"] or "").strip()
+            final_rem = existing_rem
+            if reason:
+                final_rem = f"{existing_rem}, Resched: {reason}" if existing_rem and existing_rem.lower() != "nan" else f"Resched: {reason}"
+
+            updates = {"remarks": final_rem, "updated_at": now_str}
+            if pd_branch:
+                updates["branch"] = pd_branch
+
+            r1 = str(cust_row["resched_1_date"] or "").strip()
+            r2 = str(cust_row["resched_2_date"] or "").strip()
+            re_due = str(cust_row["reentry_due_date"] or "").strip()
+            cur_st_low = str(cust_row["current_status"] or "").strip().lower()
+            if r2 or re_due or "re-entry" in cur_st_low or "re entry" in cur_st_low:
+                return jsonify({"status": "error", "message": "After 2nd Reschedule or on Re-entry Appointment, further Reschedule is not allowed! Please mark Service Done or Not Done."}), 400
+            is_pd_flag = pickup_required in ["Yes", "ஆம்"]
+            eff_br = pd_branch or str(cust_row["branch"] or "").strip()
+            if is_pd_flag:
+                if pd_pickup_dt:
+                    p_d, p_s = extract_date_and_slot_12h(pd_pickup_dt)
+                    if p_d and p_s and p_s in get_booked_slots_for_date(conn, p_d, eff_br, exclude_customer_id=cust_row["id"]):
+                        return jsonify({"status": "error", "message": f"{eff_br} ({p_d} - {p_s}) Pickup slot is already booked!"}), 400
+                if not is_p_only and pd_drop_dt:
+                    d_d, d_s = extract_date_and_slot_12h(pd_drop_dt)
+                    if d_d and d_s and d_s in get_booked_slots_for_date(conn, d_d, eff_br, exclude_customer_id=cust_row["id"]):
+                        return jsonify({"status": "error", "message": f"{eff_br} ({d_d} - {d_s}) Dropping slot is already booked!"}), 400
+            eff_resched = (pd_pickup_dt or reschedule_date) if is_pd_flag else reschedule_date
+            if not str(cust_row["first_appointment_date"] or "").strip() and str(cust_row["appointment_date"] or "").strip():
+                updates["first_appointment_date"] = str(cust_row["appointment_date"]).strip()
+            if is_pd_flag:
+                updates["appointment_date"] = eff_resched
+            if not r1:
+                updates["appointment_status"] = "Not Done"
+                updates["appointment_not_done_reason"] = reason
+                updates["resched_1_calling_date"] = now_str
+                updates["resched_1_date"] = eff_resched
+                updates["resched_1_status"] = "Pending"
+                updates["current_status"] = f"1st Reschedule ({'P&D: ' if is_pd_flag else ''}{eff_resched})"
+            else:
+                updates["resched_1_status"] = "Not Done"
+                updates["resched_1_not_done_reason"] = reason
+                updates["resched_2_calling_date"] = now_str
+                updates["resched_2_date"] = eff_resched
+                updates["current_status"] = f"2nd Reschedule ({'P&D: ' if is_pd_flag else ''}{eff_resched})"
+
+            set_sql = ", ".join(f"{k} = ?" for k in updates.keys())
+            conn.execute(
+                f"UPDATE customers SET {set_sql} WHERE id = ?",
+                list(updates.values()) + [cust_row["id"]],
+            )
+            log_followup_transition(
+                conn,
+                cust_row,
+                action_type="reschedule",
+                actor_role="cce",
+                updates_applied=updates,
+                notes=reason or f"Rescheduled to {eff_resched}",
+            )
+
+            if is_pd_flag:
+                updated_cust = conn.execute("SELECT * FROM customers WHERE id = ?", (cust_row["id"],)).fetchone()
+                def _opt_num(v):
+                    try:
+                        return float(v) if str(v or "").strip() != "" else None
+                    except Exception:
+                        return None
+
+                p_comm = format_commitment_window(pd_pickup_dt or reschedule_date)
+                pd_updates = {
+                    "branch": pd_branch or str(cust_row["branch"] or "Rathinam Nagar"),
+                    "vehicle_condition": pd_condition,
+                    "type_of_request": pd_req_type,
+                    "pickup_req_time": pd_pickup_dt or reschedule_date,
+                    "drop_req_time": pd_drop_dt,
+                    "pickup_commitment_time": p_comm,
+                    "drop_commitment_time": format_commitment_window(pd_drop_dt) if pd_drop_dt else "",
+                    "pickup_location": pd_pickup_loc,
+                    "dropping_location": pd_drop_loc,
+                    "pickup_charge": _opt_num(pd_pickup_chg),
+                    "drop_charge": _opt_num(pd_drop_chg),
+                    "total_pd_charge": _opt_num(pd_total_chg),
+                    "booking_confirmation_status": "Confirmed",
+                }
+                if r1:
+                    pd_updates["resched_2_pickup_date"] = eff_resched
+                    pd_updates["resched_2_pickup_commitment"] = p_comm
+                    pd_updates["resched_2_pickup_status"] = "Pending"
+                else:
+                    pd_updates["resched_1_pickup_date"] = eff_resched
+                    pd_updates["resched_1_pickup_commitment"] = p_comm
+                    pd_updates["resched_1_pickup_status"] = "Pending"
+                sync_pickup_drop_row(conn, updated_cust, pd_updates, allow_external_geo=False)
+
+        return jsonify({"status": "success", "message": "Appointment rescheduled successfully!"})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/followup/not_contactable", methods=["POST"])
+def not_contactable():
+    data = request.get_json() or {}
+    row_index = data.get("row_index")
+    remarks = str(data.get("remarks", "")).strip()
+    if not row_index:
+        return jsonify({"status": "error", "message": "Row index is required!"}), 400
+
+    init_db()
+    try:
+        with db_session() as conn:
+            cust_row = get_customer_by_ref(conn, row_index)
+            if not cust_row:
+                return jsonify({"status": "error", "message": "Customer not found!"}), 404
+
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            next_day_9am = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d 09:00 AM")
+
+            existing_rem = str(cust_row["remarks"] or "").strip()
+            final_rem = existing_rem
+            if remarks:
+                final_rem = f"{existing_rem}, Not Contactable: {remarks}" if existing_rem and existing_rem.lower() != "nan" else f"Not Contactable: {remarks}"
+
+            updates = {"remarks": final_rem, "updated_at": now_str}
+            r1 = str(cust_row["resched_1_date"] or "").strip()
+            if not str(cust_row["first_appointment_date"] or "").strip() and str(cust_row["appointment_date"] or "").strip():
+                updates["first_appointment_date"] = str(cust_row["appointment_date"]).strip()
+            if not r1:
+                updates["appointment_status"] = "Not Done"
+                updates["appointment_not_done_reason"] = remarks
+                updates["resched_1_calling_date"] = now_str
+                updates["resched_1_date"] = next_day_9am
+                updates["current_status"] = f"1st Reschedule ({next_day_9am}) - Not Contactable"
+            else:
+                updates["resched_1_status"] = "Not Contactable"
+                updates["resched_1_not_done_reason"] = remarks
+                updates["resched_2_calling_date"] = now_str
+                updates["resched_2_date"] = next_day_9am
+                updates["current_status"] = f"2nd Reschedule ({next_day_9am}) - Not Contactable"
+
+            set_sql = ", ".join(f"{k} = ?" for k in updates.keys())
+            conn.execute(
+                f"UPDATE customers SET {set_sql} WHERE id = ?",
+                list(updates.values()) + [cust_row["id"]],
+            )
+            log_followup_transition(
+                conn,
+                cust_row,
+                action_type="appointment_not_contactable",
+                actor_role="cce",
+                updates_applied=updates,
+                notes=f"Not Contactable: {remarks}".strip(": "),
+            )
+        return jsonify({"status": "success", "next_date": next_day_9am, "message": "Not Contactable status saved!"})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/followup/dropped", methods=["POST"])
+def dropped_appointment():
+    data = request.get_json() or {}
+    row_index = data.get("row_index")
+    remarks = str(data.get("remarks", "")).strip()
+    is_reentry_close = bool(data.get("is_reentry_close", False))
+    if not row_index:
+        return jsonify({"status": "error", "message": "Row index is required!"}), 400
+
+    init_db()
+    try:
+        with db_session() as conn:
+            cust_row = get_customer_by_ref(conn, row_index)
+            if not cust_row:
+                return jsonify({"status": "error", "message": "Customer not found!"}), 404
+
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            existing_rem = str(cust_row["remarks"] or "").strip()
+            final_rem = existing_rem
+            if remarks:
+                final_rem = f"{existing_rem}, Dropped: {remarks}" if existing_rem and existing_rem.lower() != "nan" else f"Dropped: {remarks}"
+
+            svc_low_drp = str(cust_row["service_type"] or "").lower()
+            is_1st_free_drp = ("first" in svc_low_drp or "1st" in svc_low_drp) and ("free" in svc_low_drp or "periodic" in svc_low_drp)
+            target_st_drp = (
+                f"Pending Veda Audit (Dropped: {remarks or 'Dropped / Cancelled'})"
+                if is_1st_free_drp
+                else "Appointment Dropped / Cancelled"
+            )
+            updates = {
+                "remarks": final_rem,
+                "dropped_reason": remarks or "Dropped / Cancelled",
+                "current_status": target_st_drp,
+                "updated_at": now_str,
+            }
+            if is_reentry_close:
+                updates["reentry_status"] = "Dropped / Cancelled"
+            elif str(cust_row["resched_1_date"] or "").strip():
+                updates["resched_1_status"] = "Dropped / Cancelled"
+                updates["resched_1_not_done_reason"] = remarks
+                updates["resched_1_calling_date"] = now_str
+            else:
+                updates["appointment_status"] = "Dropped / Cancelled"
+                updates["appointment_not_done_reason"] = remarks
+                updates["appointment_calling_date"] = now_str
+
+            set_sql = ", ".join(f"{k} = ?" for k in updates.keys())
+            conn.execute(
+                f"UPDATE customers SET {set_sql} WHERE id = ?",
+                list(updates.values()) + [cust_row["id"]],
+            )
+            log_followup_transition(
+                conn,
+                cust_row,
+                action_type="appointment_dropped",
+                actor_role="cce",
+                updates_applied=updates,
+                notes=remarks or "Dropped / Cancelled",
+            )
+        return jsonify({"status": "success", "message": "Status updated successfully!"})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+# ==============================================================================
+# COMPREHENSIVE BUSINESS & CCE ACTIVITY PERFORMANCE REPORT
+# ==============================================================================
+
+
+def _in_date_range(raw_dt_str, from_d, to_d):
+    iso = normalize_date_iso(raw_dt_str)
+    if not iso:
+        return False
+    if from_d and iso < from_d:
+        return False
+    if to_d and iso > to_d:
+        return False
+    return True
+
+
+def _build_cce_business_report(conn, params):
+    """Build executive Business & CCE Performance report with transitions, arrivals & assigned-date stats."""
+    today_iso = datetime.now().strftime("%Y-%m-%d")
+    date_mode = str(params.get("date_mode", "range")).strip().lower()
+    from_date = normalize_date_iso(params.get("from_date", ""))
+    to_date = normalize_date_iso(params.get("to_date", ""))
+    assigned_date = normalize_date_iso(params.get("assigned_date", ""))
+    cce_filter = str(params.get("cce_name") or params.get("cce") or "").strip()
+    branch_filter = str(params.get("branch", "")).strip()
+    svc_cat_filter = str(params.get("service_category", "")).strip()
+    role_filter = str(params.get("role", "")).strip().lower()
+    user_name = str(params.get("user_name", "")).strip()
+
+    if role_filter == "cce" and user_name:
+        cce_filter = user_name
+
+    if date_mode == "today":
+        from_date = today_iso
+        to_date = today_iso
+    elif date_mode == "all":
+        from_date = ""
+        to_date = ""
+    elif not from_date and not to_date and not assigned_date:
+        from_date = today_iso
+        to_date = today_iso
+
+    cce_meta = {}
+    for cr in conn.execute("SELECT name, followup_type, branch FROM cces ORDER BY id ASC").fetchall():
+        nm = str(cr["name"] or "").strip()
+        if nm:
+            cce_meta[nm.lower()] = {
+                "cce_name": nm,
+                "followup_type": str(cr["followup_type"] or "Paid Service").strip(),
+                "branch": str(cr["branch"] or "").strip(),
+            }
+
+    cust_rows = conn.execute("SELECT * FROM customers ORDER BY id ASC").fetchall()
+    sv_latest_map_rpt = build_sv_latest_date_map(conn)
+    today_dt_rpt = datetime.now().date()
+    cust_by_id = {}
+    filtered_custs = []
+    for cr in cust_rows:
+        d = dict(cr)
+        cust_by_id[d["id"]] = d
+        is_h90, _, _ = is_customer_within_90d_hold(d, sv_latest_map=sv_latest_map_rpt, today_date=today_dt_rpt)
+        if is_h90:
+            continue
+        c_cce = str(d.get("cce_name") or "").strip()
+        c_br = str(d.get("branch") or "").strip()
+        c_cat = get_service_category(d.get("service_type"))
+        c_assigned = normalize_date_iso(d.get("uploaded_at") or d.get("created_at") or "")
+
+        if cce_filter and c_cce.lower() != cce_filter.lower():
+            continue
+        if branch_filter and branch_filter.lower() != "all" and c_br.lower() != branch_filter.lower():
+            continue
+        if svc_cat_filter and svc_cat_filter.lower() != "all" and c_cat.lower() != svc_cat_filter.lower():
+            continue
+        if assigned_date and c_assigned != assigned_date:
+            continue
+
+        d["_stage"] = derive_customer_stage(d)
+        d["_assigned_date"] = c_assigned
+        d["_service_category"] = c_cat
+        filtered_custs.append(d)
+
+    filtered_id_set = {d["id"] for d in filtered_custs}
+
+    log_rows = conn.execute("SELECT * FROM followup_activity_logs ORDER BY id DESC").fetchall()
+    matched_logs = []
+    logged_cust_dates = set()
+    for lr in log_rows:
+        cid = lr["customer_id"]
+        if cid is not None and cid not in filtered_id_set:
+            continue
+        ev_d = str(lr["event_date"] or "").strip() or normalize_date_iso(lr["event_timestamp"])
+        if from_date and (not ev_d or ev_d < from_date):
+            continue
+        if to_date and (not ev_d or ev_d > to_date):
+            continue
+        ld = dict(lr)
+        ld["_event_date"] = ev_d
+        matched_logs.append(ld)
+        if cid:
+            logged_cust_dates.add((cid, ev_d))
+
+    synthetic_events = []
+    for d in filtered_custs:
+        cid = d["id"]
+        stage_now = d["_stage"]
+        c_cce = str(d.get("cce_name") or "").strip() or "Unassigned"
+        assigned_d = d["_assigned_date"]
+        f1_iso = normalize_date_iso(d.get("f1_date"))
+        f2_iso = normalize_date_iso(d.get("f2_actual"))
+        f3_iso = normalize_date_iso(d.get("f3_actual"))
+        act_svc_iso = normalize_date_iso(d.get("actual_service_date"))
+        has_appt = bool(
+            str(d.get("appointment_date") or "").strip()
+            or str(d.get("appointment_through") or "").strip()
+            or str(d.get("reentry_due_date") or "").strip()
+            or str(d.get("resched_1_date") or "").strip()
+        )
+
+        if f1_iso and _in_date_range(f1_iso, from_date, to_date) and (cid, f1_iso) not in logged_cust_dates:
+            synthetic_events.append({
+                "customer_id": cid,
+                "cce_name": c_cce,
+                "from_stage": "Follow-up Not Started",
+                "to_stage": stage_now if not (f2_iso or f3_iso) else "In Follow-up",
+                "followup_status": str(d.get("f1_status") or "").strip(),
+                "contacted_status": str(d.get("contacted_status") or "").strip(),
+                "appointment_date": str(d.get("appointment_date") or "").strip(),
+                "event_timestamp": str(d.get("f1_date") or f1_iso),
+                "_event_date": f1_iso,
+                "assigned_date": assigned_d,
+                "action_type": "followup_round_1",
+                "remarks": str(d.get("remarks") or "").strip(),
+            })
+
+        if "service done" in str(d.get("current_status") or "").lower() and act_svc_iso and _in_date_range(act_svc_iso, from_date, to_date) and (cid, act_svc_iso) not in logged_cust_dates:
+            synthetic_events.append({
+                "customer_id": cid,
+                "cce_name": c_cce,
+                "from_stage": "Appointment Fixed" if has_appt else "Follow-up Not Started",
+                "to_stage": stage_now,
+                "followup_status": str(d.get("f1_status") or "").strip(),
+                "contacted_status": str(d.get("contacted_status") or "").strip(),
+                "appointment_date": str(d.get("appointment_date") or "").strip(),
+                "event_timestamp": str(d.get("actual_service_date") or act_svc_iso),
+                "_event_date": act_svc_iso,
+                "assigned_date": assigned_d,
+                "action_type": "service_done_sync",
+                "remarks": "Service Done",
+            })
+
+    all_events = matched_logs + synthetic_events
+
+    def _new_cce_row(name):
+        meta = cce_meta.get(name.lower(), {})
+        return {
+            "cce_name": meta.get("cce_name") or name or "Unassigned",
+            "followup_type": meta.get("followup_type") or "-",
+            "branch": meta.get("branch") or "-",
+            "assigned_total": 0,
+            "assigned_in_period": 0,
+            "not_started": 0,
+            "fresh_followups": 0,
+            "followup_touches": 0,
+            "callbacks_scheduled": 0,
+            "appointments_created": 0,
+            "pd_created": 0,
+            "arrived_for_service": 0,
+            "sd_without_appt": 0,
+            "sd_without_fu": 0,
+            "not_contactable": 0,
+            "dissatisfied": 0,
+            "dropped_blacklisted": 0,
+        }
+
+    cce_stats = {}
+    for _, meta in cce_meta.items():
+        if cce_filter and meta["cce_name"].lower() != cce_filter.lower():
+            continue
+        cce_stats[meta["cce_name"].lower()] = _new_cce_row(meta["cce_name"])
+
+    assigned_summary_map = {}
+    arrived_vehicles = []
+
+    assigned_on_date_count = 0
+    not_started_count = 0
+    arrived_overall_appts = 0
+    total_appts_overall = 0
+    sd_without_appt_overall = 0
+    sd_without_fu_overall = 0
+    dropped_overall = 0
+
+    for d in filtered_custs:
+        c_cce = str(d.get("cce_name") or "").strip() or "Unassigned"
+        ck = c_cce.lower()
+        if ck not in cce_stats:
+            cce_stats[ck] = _new_cce_row(c_cce)
+        row_s = cce_stats[ck]
+        row_s["assigned_total"] += 1
+
+        ass_d = d["_assigned_date"] or "Unknown"
+        if ass_d not in assigned_summary_map:
+            assigned_summary_map[ass_d] = {
+                "assigned_date": ass_d,
+                "assigned_count": 0,
+                "not_started": 0,
+                "fresh_followups": 0,
+                "appointments_created": 0,
+                "arrived_for_service": 0,
+                "not_contactable": 0,
+            }
+        as_row = assigned_summary_map[ass_d]
+        as_row["assigned_count"] += 1
+
+        in_ass_period = (
+            (assigned_date and d["_assigned_date"] == assigned_date)
+            or (not assigned_date and from_date and _in_date_range(d["_assigned_date"], from_date, to_date))
+            or (not assigned_date and not from_date)
+        )
+        if in_ass_period:
+            row_s["assigned_in_period"] += 1
+            assigned_on_date_count += 1
+
+        st = d["_stage"]
+        if st == "Follow-up Not Started":
+            row_s["not_started"] += 1
+            not_started_count += 1
+            as_row["not_started"] += 1
+        if str(d.get("f1_date") or "").strip():
+            as_row["fresh_followups"] += 1
+        has_appt = bool(
+            str(d.get("appointment_date") or "").strip()
+            or str(d.get("appointment_through") or "").strip()
+            or str(d.get("reentry_due_date") or "").strip()
+            or str(d.get("resched_1_date") or "").strip()
+        )
+        if has_appt:
+            total_appts_overall += 1
+            as_row["appointments_created"] += 1
+        if st == "Service Done" and has_appt:
+            arrived_overall_appts += 1
+            as_row["arrived_for_service"] += 1
+        elif st == "Service Done Without Appointment":
+            sd_without_appt_overall += 1
+            row_s["sd_without_appt"] += 1
+        elif st == "Service Done Without Follow-up":
+            sd_without_fu_overall += 1
+            row_s["sd_without_fu"] += 1
+        elif st == "Dropped":
+            dropped_overall += 1
+        if is_not_contactable_token(d.get("f1_status")) or is_not_contactable_token(d.get("f2_status")) or is_not_contactable_token(d.get("current_status")):
+            as_row["not_contactable"] += 1
+
+    transition_matrix = {}
+    daily_map = {}
+    summary_period = {
+        "fresh_followup_count": 0,
+        "total_followup_touches": 0,
+        "appointments_created_count": 0,
+        "pd_created_count": 0,
+        "arrived_for_service_count": 0,
+        "service_done_without_appt_count": 0,
+        "not_contactable_count": 0,
+        "callback_count": 0,
+        "dissatisfied_count": 0,
+        "dropped_count": 0,
+        "blacklisted_count": 0,
+    }
+
+    recent_transitions = []
+    for ev in all_events:
+        cid = ev.get("customer_id")
+        cust = cust_by_id.get(cid, {})
+        c_cce = str(ev.get("cce_name") or cust.get("cce_name") or "").strip() or "Unassigned"
+        ck = c_cce.lower()
+        if ck not in cce_stats:
+            cce_stats[ck] = _new_cce_row(c_cce)
+        row_s = cce_stats[ck]
+
+        from_s = str(ev.get("from_stage") or "").strip() or "Unknown"
+        to_s = str(ev.get("to_stage") or "").strip() or "Unknown"
+        f_stat = str(ev.get("followup_status") or "").strip()
+        act_t = str(ev.get("action_type") or "").strip().lower()
+        ev_d = str(ev.get("_event_date") or "").strip() or today_iso
+
+        tr_key = (from_s, to_s)
+        transition_matrix[tr_key] = transition_matrix.get(tr_key, 0) + 1
+
+        if ev_d not in daily_map:
+            daily_map[ev_d] = {
+                "date": ev_d,
+                "fresh_followups": 0,
+                "total_touches": 0,
+                "appointments_created": 0,
+                "arrived_for_service": 0,
+                "not_contactable": 0,
+                "callbacks": 0,
+                "dropped": 0,
+            }
+        dm = daily_map[ev_d]
+        dm["total_touches"] += 1
+        row_s["followup_touches"] += 1
+        summary_period["total_followup_touches"] += 1
+
+        is_fresh = (from_s == "Follow-up Not Started" and act_t != "service_done_sync") or act_t == "followup_round_1"
+        if is_fresh:
+            row_s["fresh_followups"] += 1
+            summary_period["fresh_followup_count"] += 1
+            dm["fresh_followups"] += 1
+
+        if to_s in {"Appointment Fixed", "Pickup & Drop", "Re-entry Appointment"} and from_s not in {"Appointment Fixed", "Pickup & Drop", "Re-entry Appointment"}:
+            row_s["appointments_created"] += 1
+            summary_period["appointments_created_count"] += 1
+            dm["appointments_created"] += 1
+            if to_s == "Pickup & Drop":
+                row_s["pd_created"] += 1
+                summary_period["pd_created_count"] += 1
+        elif to_s == "Call Back":
+            row_s["callbacks_scheduled"] += 1
+            summary_period["callback_count"] += 1
+            dm["callbacks"] += 1
+        elif to_s == "Service Done":
+            row_s["arrived_for_service"] += 1
+            summary_period["arrived_for_service_count"] += 1
+            dm["arrived_for_service"] += 1
+            arrived_vehicles.append({
+                "customer_id": cid,
+                "customer_name": cust.get("customer_name") or "",
+                "reg_no": cust.get("reg_no") or "",
+                "frame_no": cust.get("frame_no") or "",
+                "model": cust.get("model") or "",
+                "service_type": cust.get("service_type") or "",
+                "cce_name": c_cce,
+                "branch": cust.get("branch") or "",
+                "appointment_date": cust.get("appointment_date") or "",
+                "actual_service_date": cust.get("actual_service_date") or ev_d,
+                "from_stage": from_s,
+            })
+        elif to_s == "Service Done Without Appointment":
+            summary_period["service_done_without_appt_count"] += 1
+        elif to_s == "Service Done Without Follow-up":
+            summary_period["service_done_without_fu_count"] = summary_period.get("service_done_without_fu_count", 0) + 1
+        elif to_s == "Dissatisfied":
+            row_s["dissatisfied"] += 1
+            summary_period["dissatisfied_count"] += 1
+        elif to_s == "Dropped":
+            row_s["dropped_blacklisted"] += 1
+            summary_period["dropped_count"] += 1
+            dm["dropped"] += 1
+        elif to_s == "Blacklisted":
+            row_s["dropped_blacklisted"] += 1
+            summary_period["blacklisted_count"] += 1
+
+        if is_not_contactable_token(f_stat) or "not contactable" in act_t or "not contactable" in str(ev.get("remarks") or "").lower():
+            row_s["not_contactable"] += 1
+            summary_period["not_contactable_count"] += 1
+            dm["not_contactable"] += 1
+
+        if len(recent_transitions) < 250:
+            recent_transitions.append({
+                "customer_id": cid,
+                "customer_name": cust.get("customer_name") or "",
+                "reg_no": cust.get("reg_no") or cust.get("frame_no") or "",
+                "service_type": cust.get("service_type") or "",
+                "cce_name": c_cce,
+                "from_stage": from_s,
+                "to_stage": to_s,
+                "followup_status": f_stat,
+                "contacted_status": ev.get("contacted_status") or "",
+                "appointment_date": ev.get("appointment_date") or "",
+                "actual_service_date": cust.get("actual_service_date") or "",
+                "event_timestamp": ev.get("event_timestamp") or ev_d,
+                "assigned_date": ev.get("assigned_date") or cust.get("_assigned_date") or "",
+                "remarks": ev.get("remarks") or "",
+            })
+
+    if not arrived_vehicles:
+        for d in filtered_custs:
+            if d["_stage"] == "Service Done":
+                act_iso = normalize_date_iso(d.get("actual_service_date"))
+                if (not from_date and not to_date) or (act_iso and _in_date_range(act_iso, from_date, to_date)):
+                    arrived_vehicles.append({
+                        "customer_id": d["id"],
+                        "customer_name": d.get("customer_name") or "",
+                        "reg_no": d.get("reg_no") or "",
+                        "frame_no": d.get("frame_no") or "",
+                        "model": d.get("model") or "",
+                        "service_type": d.get("service_type") or "",
+                        "cce_name": d.get("cce_name") or "",
+                        "branch": d.get("branch") or "",
+                        "appointment_date": d.get("appointment_date") or "",
+                        "actual_service_date": d.get("actual_service_date") or "",
+                        "from_stage": "Appointment Fixed",
+                    })
+
+    cce_breakdown = sorted(
+        cce_stats.values(),
+        key=lambda x: (-x["fresh_followups"], -x["appointments_created"], -x["assigned_total"], x["cce_name"].lower()),
+    )
+    for row in cce_breakdown:
+        appts = row["appointments_created"]
+        arr = row["arrived_for_service"]
+        row["arrival_conversion_pct"] = round((arr / appts) * 100.0, 1) if appts > 0 else 0.0
+
+    stage_transitions = [
+        {"from_stage": k[0], "to_stage": k[1], "count": v}
+        for k, v in sorted(transition_matrix.items(), key=lambda item: (-item[1], item[0][0], item[0][1]))
+    ]
+    assigned_date_summary = sorted(
+        assigned_summary_map.values(),
+        key=lambda x: x["assigned_date"],
+        reverse=True,
+    )[:30]
+    daily_activity = sorted(daily_map.values(), key=lambda x: x["date"], reverse=True)
+
+    appts_created = summary_period["appointments_created_count"]
+    arrived_cnt = summary_period["arrived_for_service_count"]
+    arrival_pct = round((arrived_cnt / appts_created) * 100.0, 1) if appts_created > 0 else (
+        round((arrived_overall_appts / total_appts_overall) * 100.0, 1) if total_appts_overall > 0 else 0.0
+    )
+
+    # P&D Schedule Time vs Actual Done Time & Delay Reasons
+    pd_rows = conn.execute("SELECT * FROM pickup_drop ORDER BY id DESC").fetchall()
+    pd_timeliness_rows = []
+    delay_reason_counts = {}
+    pickups_done = 0
+    pickups_on_time = 0
+    pickups_delayed = 0
+    drops_done = 0
+    drops_on_time = 0
+    drops_delayed = 0
+    pickup_delay_sum = 0
+    now_dt = datetime.now()
+
+    for pr in pd_rows:
+        pr_cid = pr["customer_id"]
+        if (cce_filter or svc_cat_filter) and pr_cid and pr_cid not in filtered_id_set:
+            continue
+        pr_br = str(pr["branch"] or "").strip()
+        if branch_filter and branch_filter.lower() != "all" and pr_br.lower() != branch_filter.lower():
+            continue
+
+        p_req = str(pr["pickup_req_time"] or "").strip()
+        p_act = str(pr["actual_pickup_time"] or pr["pickup_verified_time"] or "").strip()
+        d_req = str(pr["drop_req_time"] or "").strip()
+        d_act = str(pr["actual_drop_time"] or "").strip()
+
+        ev_date_pd = (
+            normalize_date_iso(p_act)
+            or normalize_date_iso(p_req)
+            or normalize_date_iso(d_act)
+            or normalize_date_iso(d_req)
+            or normalize_date_iso(pr["created_at"])
+        )
+        if from_date and (not ev_date_pd or ev_date_pd < from_date):
+            continue
+        if to_date and (not ev_date_pd or ev_date_pd > to_date):
+            continue
+
+        p_req_dt = parse_dt_flexible(p_req)
+        p_act_dt = parse_dt_flexible(p_act)
+        d_req_dt = parse_dt_flexible(d_req)
+        d_act_dt = parse_dt_flexible(d_act)
+
+        p_delay_mins = None
+        if p_req_dt and p_act_dt:
+            diff_m = int(round((p_act_dt - p_req_dt).total_seconds() / 60.0))
+            p_delay_mins = max(0, diff_m)
+            pickups_done += 1
+            if diff_m <= 15:
+                pickups_on_time += 1
+                p_timely = "On Time"
+            else:
+                pickups_delayed += 1
+                pickup_delay_sum += p_delay_mins
+                p_timely = f"Delayed (+{p_delay_mins}m)"
+        elif p_act_dt:
+            pickups_done += 1
+            pickups_on_time += 1
+            p_timely = "Done"
+        elif "done" in str(pr["pickup_status"] or "").lower():
+            pickups_done += 1
+            pickups_on_time += 1
+            p_timely = "Done"
+        elif p_req_dt and p_req_dt < now_dt and "pending" in str(pr["pickup_status"] or "pending").lower():
+            over_m = int(round((now_dt - p_req_dt).total_seconds() / 60.0))
+            p_delay_mins = max(0, over_m)
+            p_timely = f"Overdue ({over_m}m)"
+        else:
+            p_timely = "Scheduled"
+
+        d_delay_mins = None
+        if d_req_dt and d_act_dt:
+            diff_dm = int(round((d_act_dt - d_req_dt).total_seconds() / 60.0))
+            d_delay_mins = max(0, diff_dm)
+            drops_done += 1
+            if diff_dm <= 15:
+                drops_on_time += 1
+            else:
+                drops_delayed += 1
+        elif d_act_dt or "done" in str(pr["drop_status"] or "").lower():
+            drops_done += 1
+            drops_on_time += 1
+
+        d_reason = str(pr["delay_reason"] or "").strip()
+        if d_reason:
+            delay_reason_counts[d_reason] = delay_reason_counts.get(d_reason, 0) + 1
+
+        pd_timeliness_rows.append({
+            "pd_id": pr["id"],
+            "customer_id": pr_cid,
+            "customer_name": str(pr["customer_name"] or ""),
+            "reg_no": str(pr["reg_no"] or pr["frame_no"] or ""),
+            "branch": pr_br,
+            "type_of_request": str(pr["type_of_request"] or ""),
+            "allocated_technician": str(pr["allocated_technician"] or ""),
+            "allocated_advisor": str(pr["allocated_advisor"] or ""),
+            "pickup_req_time": p_req,
+            "actual_pickup_time": p_act,
+            "pickup_status": str(pr["pickup_status"] or "Pending"),
+            "pickup_delay_mins": p_delay_mins,
+            "timeliness_status": p_timely,
+            "drop_req_time": d_req,
+            "actual_drop_time": d_act,
+            "drop_status": str(pr["drop_status"] or "Pending"),
+            "drop_delay_mins": d_delay_mins,
+            "delay_reason": d_reason,
+            "pickup_km": round_km_half_up(pr["pickup_km"] or 0),
+        })
+
+    pd_timeliness_summary = {
+        "total_pd": len(pd_timeliness_rows),
+        "pickups_done": pickups_done,
+        "pickups_on_time": pickups_on_time,
+        "pickups_delayed": pickups_delayed,
+        "drops_done": drops_done,
+        "drops_on_time": drops_on_time,
+        "drops_delayed": drops_delayed,
+        "avg_pickup_delay_mins": round(pickup_delay_sum / pickups_delayed, 1) if pickups_delayed > 0 else 0.0,
+        "delay_reason_counts": delay_reason_counts,
+    }
+
+    return {
+        "status": "success",
+        "today_date": today_iso,
+        "filters": {
+            "date_mode": date_mode,
+            "from_date": from_date,
+            "to_date": to_date,
+            "assigned_date": assigned_date,
+            "cce_name": cce_filter,
+            "branch": branch_filter,
+            "service_category": svc_cat_filter,
+        },
+        "summary": {
+            "total_customers": len(filtered_custs),
+            "assigned_on_date_count": assigned_on_date_count,
+            "not_started_count": not_started_count,
+            "total_appointments_overall": total_appts_overall,
+            "arrived_overall_from_appts": arrived_overall_appts,
+            "sd_without_appt_overall": sd_without_appt_overall,
+            "sd_without_fu_overall": sd_without_fu_overall,
+            "dropped_overall": dropped_overall,
+            "arrival_conversion_pct": arrival_pct,
+            "service_done_without_fu_count": summary_period.get("service_done_without_fu_count", 0),
+            **summary_period,
+        },
+        "cce_breakdown": cce_breakdown,
+        "stage_transitions": stage_transitions,
+        "recent_transitions": recent_transitions,
+        "assigned_date_summary": assigned_date_summary,
+        "daily_activity": daily_activity,
+        "arrived_vehicles": arrived_vehicles[:200],
+        "pd_timeliness_summary": pd_timeliness_summary,
+        "pd_timeliness_rows": pd_timeliness_rows[:200],
+    }
+
+
+@followup_bp.route("/api/reports/cce_business", methods=["GET"])
+def api_reports_cce_business():
+    init_db()
+    try:
+        with db_session() as conn:
+            report = _build_cce_business_report(conn, request.args)
+        return jsonify(report)
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/reports/cce_business/export", methods=["GET"])
+def api_reports_cce_business_export():
+    init_db()
+    report_type = str(request.args.get("report_type", "cce")).strip().lower()
+    try:
+        with db_session() as conn:
+            report = _build_cce_business_report(conn, request.args)
+
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+
+        if report_type == "transitions":
+            writer.writerow([
+                "Customer ID", "Customer Name", "Vehicle No", "Service Type", "CCE Name",
+                "From Stage", "To Stage", "Follow-up Status", "Contacted Status",
+                "Appointment Date", "Actual Service Date", "Event Time", "Assigned Date", "Remarks",
+            ])
+            for r in report["recent_transitions"]:
+                writer.writerow([
+                    r["customer_id"], r["customer_name"], r["reg_no"], r["service_type"], r["cce_name"],
+                    r["from_stage"], r["to_stage"], r["followup_status"], r["contacted_status"],
+                    r["appointment_date"], r["actual_service_date"], r["event_timestamp"], r["assigned_date"], r["remarks"],
+                ])
+        elif report_type == "assigned":
+            writer.writerow([
+                "Assigned Date", "Total Assigned", "Not Started", "Fresh Follow-ups Done",
+                "Appointments Created", "Arrived for Service", "Not Contactable",
+            ])
+            for r in report["assigned_date_summary"]:
+                writer.writerow([
+                    r["assigned_date"], r["assigned_count"], r["not_started"], r["fresh_followups"],
+                    r["appointments_created"], r["arrived_for_service"], r["not_contactable"],
+                ])
+        elif report_type == "pd_timeliness":
+            writer.writerow([
+                "Customer ID", "Customer Name", "Vehicle No", "Branch", "Request Type",
+                "Technician", "Advisor", "Pickup Req Time", "Actual Pickup Time",
+                "Pickup Delay (Mins)", "Pickup Status", "Drop Req Time", "Actual Drop Time",
+                "Drop Status", "Timeliness Status", "Delay Reason", "Pickup KM",
+            ])
+            for r in report.get("pd_timeliness_rows", []):
+                writer.writerow([
+                    r["customer_id"], r["customer_name"], r["reg_no"], r["branch"], r["type_of_request"],
+                    r["allocated_technician"], r["allocated_advisor"], r["pickup_req_time"], r["actual_pickup_time"],
+                    "" if r["pickup_delay_mins"] is None else r["pickup_delay_mins"], r["pickup_status"],
+                    r["drop_req_time"], r["actual_drop_time"], r["drop_status"],
+                    r["timeliness_status"], r["delay_reason"], r["pickup_km"],
+                ])
+        elif report_type == "arrivals":
+            writer.writerow([
+                "Customer ID", "Customer Name", "Reg No", "Frame No", "Model", "Service Type",
+                "CCE Name", "Branch", "Appointment Date", "Actual Service Date", "Previous Stage",
+            ])
+            for r in report["arrived_vehicles"]:
+                writer.writerow([
+                    r["customer_id"], r["customer_name"], r["reg_no"], r["frame_no"], r["model"], r["service_type"],
+                    r["cce_name"], r["branch"], r["appointment_date"], r["actual_service_date"], r["from_stage"],
+                ])
+        else:
+            writer.writerow([
+                "CCE Name", "Followup Type", "Branch", "Total Assigned", "Assigned In Period",
+                "Not Started", "Fresh Follow-ups", "Total Touches", "Call Backs",
+                "Appointments Created", "Pickup & Drop", "Arrived For Service",
+                "Not Contactable", "Dissatisfied", "Dropped/Blacklisted", "Arrival %",
+            ])
+            for r in report["cce_breakdown"]:
+                writer.writerow([
+                    r["cce_name"], r["followup_type"], r["branch"], r["assigned_total"], r["assigned_in_period"],
+                    r["not_started"], r["fresh_followups"], r["followup_touches"], r["callbacks_scheduled"],
+                    r["appointments_created"], r["pd_created"], r["arrived_for_service"],
+                    r["not_contactable"], r["dissatisfied"], r["dropped_blacklisted"], r["arrival_conversion_pct"],
+                ])
+
+        csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+        fname = f"tvs_{report_type}_report_{datetime.now().strftime('%Y%m%d_%H%M')}.csv"
+        return Response(
+            csv_bytes,
+            mimetype="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f"attachment; filename={fname}"},
+        )
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+# ==============================================================================
+# INBOUND / WALK-IN / TELECALLING ENQUIRY & SMART EXISTING RECORD CHECK
+# ==============================================================================
+
+
+def _search_existing_records(conn, reg_no="", mobile="", frame_no="", q=""):
+    """Search customers (all stages & CCEs) and service_vehicles for matching reg, frame, or mobile."""
+    reg_q = clean_vehicle_id(reg_no or "").lower()
+    frm_q = clean_vehicle_id(frame_no or "").lower()
+    mob_q = clean_mobile_str(mobile or "")
+    raw_q = str(q or "").strip()
+    raw_q_veh = clean_vehicle_id(raw_q).lower()
+    raw_q_mob = clean_mobile_str(raw_q)
+
+    def _matches_row(r_val, f_val, m_vals):
+        rv = clean_vehicle_id(r_val).lower()
+        fv = clean_vehicle_id(f_val).lower()
+        mobs = [clean_mobile_str(m) for m in m_vals if clean_mobile_str(m)]
+
+        if reg_q and rv and (rv == reg_q or (len(reg_q) >= 4 and reg_q in rv)):
+            return True
+        if reg_q and fv and (fv == reg_q or (len(reg_q) >= 5 and reg_q in fv)):
+            return True
+        if frm_q and fv and (fv == frm_q or (len(frm_q) >= 5 and frm_q in fv)):
+            return True
+        if mob_q:
+            for m in mobs:
+                if m == mob_q or (len(mob_q) >= 7 and (m.endswith(mob_q) or mob_q in m)):
+                    return True
+        if raw_q_veh:
+            if rv and (rv == raw_q_veh or (len(raw_q_veh) >= 4 and raw_q_veh in rv)):
+                return True
+            if fv and (fv == raw_q_veh or (len(raw_q_veh) >= 5 and raw_q_veh in fv)):
+                return True
+        if raw_q_mob:
+            for m in mobs:
+                if m == raw_q_mob or (len(raw_q_mob) >= 7 and (m.endswith(raw_q_mob) or raw_q_mob in m)):
+                    return True
+        return False
+
+    cce_mob_map = get_cce_mobile_mapping(conn)
+    cust_matches = []
+    for r in conn.execute("SELECT * FROM customers ORDER BY id DESC").fetchall():
+        if not _matches_row(r["reg_no"], r["frame_no"], [r["mobile_1"], r["mobile_2"], r["mobile_3"], r["mobile_4"]]):
+            continue
+        stage = derive_customer_stage(r)
+        cce_nm = str(r["cce_name"] or "").strip() or "Unassigned"
+        cce_mob = str(r["cce_mobile"] or "").strip() or cce_mob_map.get(cce_nm.lower(), "")
+        pd_row = get_existing_pickup_row(conn, r)
+        if stage == "Call Back":
+            rec_url = f"/callback/{r['id']}"
+        elif stage == "Dissatisfied":
+            rec_url = f"/complaint/{r['id']}"
+        elif stage == "Pickup & Drop":
+            rec_url = f"/pickup_drop/{r['id']}"
+        else:
+            rec_url = f"/calling/{r['id']}"
+
+        cust_matches.append({
+            "id": r["id"],
+            "row_index": r["id"],
+            "link_sig": customer_link_sig(r["id"]),
+            "customer_name": str(r["customer_name"] or "").strip() or "N/A",
+            "reg_no": str(r["reg_no"] or "").strip(),
+            "frame_no": str(r["frame_no"] or "").strip(),
+            "model": str(r["model"] or "").strip(),
+            "mobile_1": str(r["mobile_1"] or "").strip(),
+            "mobile_2": str(r["mobile_2"] or "").strip(),
+            "service_type": str(r["service_type"] or "").strip() or "Paid Service",
+            "source": str(r["source"] or "").strip(),
+            "cce_name": cce_nm,
+            "cce_mobile": cce_mob,
+            "branch": str(r["branch"] or "").strip(),
+            "stage": stage,
+            "current_status": str(r["current_status"] or "").strip(),
+            "f1_status": str(r["f1_status"] or "").strip(),
+            "contacted_status": str(r["contacted_status"] or "").strip(),
+            "appointment_date": str(r["appointment_date"] or "").strip(),
+            "last_service_date": str(r["last_service_date"] or "").strip(),
+            "last_service_type": str(r["last_service_type"] or "").strip(),
+            "uploaded_at": str(r["uploaded_at"] or "").strip(),
+            "remarks": str(r["remarks"] or "").strip(),
+            "has_pickup_drop": bool(pd_row),
+            "has_followup_started": bool(has_followup_started(r)),
+            "recommended_url": rec_url,
+        })
+        if len(cust_matches) >= 15:
+            break
+
+    sv_matches = []
+    for sv in conn.execute("SELECT * FROM service_vehicles ORDER BY job_card_date DESC, id DESC").fetchall():
+        if not _matches_row(sv["reg_no"], sv["frame_no"], [sv["mobile"], sv["mobile_1"], sv["mobile_2"]]):
+            continue
+        sv_matches.append({
+            "id": sv["id"],
+            "customer_name": str(sv["customer_name"] or "").strip() or "N/A",
+            "reg_no": str(sv["reg_no"] or "").strip(),
+            "frame_no": str(sv["frame_no"] or "").strip(),
+            "model": str(sv["model"] or "").strip(),
+            "mobile_1": str(sv["mobile_1"] or sv["mobile"] or "").strip(),
+            "mobile_2": str(sv["mobile_2"] or "").strip(),
+            "branch": str(sv["branch"] or "").strip(),
+            "job_card_date": str(sv["job_card_date"] or "").strip(),
+            "service_type": str(sv["service_type"] or "").strip(),
+            "km": str(sv["km"] or "").strip(),
+            "source": str(sv["source"] or "").strip(),
+        })
+        if len(sv_matches) >= 10:
+            break
+
+    return cust_matches, sv_matches
+
+
+@followup_bp.route("/api/enquiry/lookup", methods=["GET"])
+def api_enquiry_lookup():
+    reg_no = str(request.args.get("reg_no", "")).strip()
+    mobile = str(request.args.get("mobile", "")).strip()
+    frame_no = str(request.args.get("frame_no", "")).strip()
+    q = str(request.args.get("q", "")).strip()
+
+    if not any([reg_no, mobile, frame_no, q]):
+        return jsonify({
+            "status": "error",
+            "message": "Enter Vehicle Registration No, Mobile No, or Frame No to search!",
+        }), 400
+
+    init_db()
+    try:
+        with db_session() as conn:
+            cust_matches, sv_matches = _search_existing_records(conn, reg_no=reg_no, mobile=mobile, frame_no=frame_no, q=q)
+
+        prefill = {
+            "reg_no": clean_vehicle_id(reg_no) or (clean_vehicle_id(q) if not clean_mobile_str(q) else ""),
+            "mobile_1": clean_mobile_str(mobile) or (clean_mobile_str(q) if clean_mobile_str(q) else ""),
+            "frame_no": clean_vehicle_id(frame_no),
+            "customer_name": "",
+            "model": "",
+            "last_service_date": "",
+            "branch": "",
+        }
+        if sv_matches and not cust_matches:
+            top_sv = sv_matches[0]
+            prefill.update({
+                "reg_no": top_sv["reg_no"] or prefill["reg_no"],
+                "frame_no": top_sv["frame_no"] or prefill["frame_no"],
+                "mobile_1": top_sv["mobile_1"] or prefill["mobile_1"],
+                "customer_name": "" if top_sv["customer_name"] == "N/A" else top_sv["customer_name"],
+                "model": top_sv["model"],
+                "last_service_date": top_sv["job_card_date"],
+                "branch": top_sv["branch"],
+            })
+
+        return jsonify({
+            "status": "success",
+            "exists_in_customers": len(cust_matches) > 0,
+            "exists_in_service_vehicles": len(sv_matches) > 0,
+            "customer_matches": cust_matches,
+            "service_vehicle_matches": sv_matches,
+            "prefill": prefill,
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/enquiry/quick_walkin_appointment", methods=["POST"])
+def api_enquiry_quick_walkin():
+    data = request.get_json() or {}
+    row_index = data.get("row_index")
+    branch_val = str(data.get("branch", "")).strip()
+    appt_date = str(data.get("appointment_date", "")).strip()
+    appt_time = str(data.get("appointment_time", "")).strip()
+    enquiry_source = str(data.get("enquiry_source", "Walk-in")).strip() or "Walk-in"
+    remarks = str(data.get("remarks", "")).strip()
+    actor_name = str(data.get("actor_name", "")).strip()
+    actor_role = str(data.get("actor_role", "")).strip()
+
+    if not row_index or not branch_val or not appt_date:
+        return jsonify({"status": "error", "message": "Customer ID, Branch, and Appointment Date are required!"}), 400
+
+    appt_iso = normalize_date_iso(appt_date) or appt_date[:10]
+    today_iso = datetime.now().strftime("%Y-%m-%d")
+    if enquiry_source.lower() == "walk-in" and appt_iso <= today_iso:
+        return jsonify({
+            "status": "error",
+            "message": "Walk-in Entry-ல் இன்றைய தேதிக்கு (Today Date) Appointment போட முடியாது! நாளை அல்லது அடுத்த தேதியைத் தேர்ந்தெடுக்கவும்.",
+        }), 400
+
+    appt_full = f"{appt_date} {appt_time}".strip()
+    init_db()
+    try:
+        with db_session() as conn:
+            cust_row = get_customer_by_ref(conn, row_index)
+            if not cust_row:
+                return jsonify({"status": "error", "message": "Existing customer record not found!"}), 404
+            orig_cce = str(cust_row["cce_name"] or "").strip()
+            fu_started = has_followup_started(cust_row)
+            cce_map = get_cce_mobile_mapping(conn)
+            if fu_started and actor_role.lower() == "cce" and actor_name and orig_cce and actor_name.lower() != orig_cce.lower():
+                orig_mob = cce_map.get(orig_cce.lower(), "") or clean_mobile_str(cust_row["cce_mobile"])
+                return jsonify({
+                    "status": "error",
+                    "strict_block": True,
+                    "original_cce": orig_cce,
+                    "original_cce_mobile": orig_mob,
+                    "message": f"Strict Block: இந்த வாகனத்திற்கு ஏற்கனவே '{orig_cce}' Follow-up தொடங்கிவிட்டார்! வேறொரு CCE Ownership மாற்றவோ Appointment எடுக்கவோ அனுமதி இல்லை.",
+                }), 403
+            if appt_time and appt_time in get_booked_slots_for_date(conn, appt_date, branch_val, exclude_customer_id=cust_row["id"]):
+                return jsonify({"status": "error", "message": f"{branch_val} ({appt_date} - {appt_time}) slot is already booked! Choose another open slot."}), 400
+
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            old_rem = str(cust_row["remarks"] or "").strip()
+            note = f"[{now_str}] {enquiry_source} Appointment booked by {actor_name or 'Portal'} -> {appt_full}"
+            if remarks:
+                note = f"{note} ({remarks})"
+            final_rem = f"{old_rem} | {note}".strip(" |") if old_rem and old_rem.lower() != "nan" else note
+
+            updates = {
+                "branch": branch_val,
+                "contacted_status": "Appointment Fixed",
+                "appointment_date": appt_full,
+                "first_appointment_date": str(cust_row["first_appointment_date"] or "").strip() or appt_full,
+                "first_appt_created_at": str(cust_row["first_appt_created_at"] or "").strip() or now_str,
+                "appointment_calling_date": str(cust_row["appointment_calling_date"] or "").strip() or now_str,
+                "appointment_through": enquiry_source,
+                "appointment_status": "Pending",
+                "current_status": f"Appointment Fixed ({appt_full}) - {enquiry_source}",
+                "remarks": final_rem,
+                "updated_at": now_str,
+            }
+            if (not fu_started) and actor_role.lower() == "cce" and actor_name and actor_name.lower() != orig_cce.lower():
+                updates["cce_name"] = actor_name
+                new_mob = cce_map.get(actor_name.lower(), "")
+                if new_mob:
+                    updates["cce_mobile"] = new_mob
+                if orig_cce:
+                    updates["cce_transfer_note"] = f"Transfer from {orig_cce}"
+            if not str(cust_row["f1_date"] or "").strip():
+                updates["f1_date"] = now_str
+                updates["f1_status"] = "Contacted"
+
+            set_sql = ", ".join(f"{k} = ?" for k in updates.keys())
+            conn.execute(
+                f"UPDATE customers SET {set_sql} WHERE id = ?",
+                list(updates.values()) + [cust_row["id"]],
+            )
+            log_followup_transition(
+                conn,
+                cust_row,
+                action_type="inbound_existing_appointment",
+                actor_name=actor_name or str(cust_row["cce_name"] or ""),
+                actor_role=actor_role or "cce",
+                updates_applied=updates,
+                notes=note,
+            )
+
+        return jsonify({
+            "status": "success",
+            "row_index": cust_row["id"],
+            "link_sig": customer_link_sig(cust_row["id"]),
+            "message": f"Appointment updated on existing record (#{cust_row['id']}, CCE: {cust_row['cce_name'] or 'Unassigned'})!",
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/enquiry/create", methods=["POST"])
+def api_enquiry_create():
+    data = request.get_json() or {}
+    cust_name = str(data.get("customer_name", "")).strip()
+    mob_1 = clean_mobile_str(data.get("mobile_1", ""))
+    mob_2 = clean_mobile_str(data.get("mobile_2", ""))
+    reg_no = clean_vehicle_id(data.get("reg_no", ""))
+    frame_no = clean_vehicle_id(data.get("frame_no", ""))
+    if reg_no and reg_no == frame_no:
+        reg_no = ""
+
+    model = normalize_master_vehicle_model(data.get("model", "")) or str(data.get("model", "")).strip()
+    last_svc_date = normalize_date_iso(data.get("last_service_date", "")) or str(data.get("last_service_date", "")).strip()
+    service_type = str(data.get("service_type", "")).strip() or "Paid Service"
+    enquiry_source = str(data.get("enquiry_source", "Inbound Call")).strip() or "Inbound Call"
+    branch = str(data.get("branch", "")).strip()
+    appt_date = str(data.get("appointment_date", "")).strip()
+    appt_time = str(data.get("appointment_time", "")).strip()
+    pickup_required = str(data.get("pickup_required", "No")).strip()
+    type_of_request = str(data.get("type_of_request", "Pickup & Drop")).strip()
+    vehicle_condition = str(data.get("vehicle_condition", "Running Condition")).strip()
+    pickup_date = str(data.get("pickup_date", "")).strip()
+    pickup_time = str(data.get("pickup_time", "")).strip()
+    drop_date = str(data.get("drop_date", "")).strip()
+    drop_time = str(data.get("drop_time", "")).strip()
+    pickup_location = str(data.get("pickup_location", "")).strip()
+    dropping_location = str(data.get("dropping_location", "")).strip()
+    address = str(data.get("address", "")).strip()
+    landmark = str(data.get("landmark", "")).strip()
+    remarks = str(data.get("remarks", "")).strip()
+    actor_name = str(data.get("actor_name", "")).strip()
+    actor_role = str(data.get("actor_role", "")).strip().lower()
+    requested_cce = str(data.get("cce_name", "")).strip()
+
+    if not cust_name or not mob_1:
+        return jsonify({"status": "error", "message": "Customer Name and valid Mobile Number 1 are required!"}), 400
+    if not reg_no and not frame_no:
+        return jsonify({"status": "error", "message": "Vehicle Registration No. or Frame/Chassis No. is required!"}), 400
+    if enquiry_source.lower() == "walk-in" and appt_date:
+        appt_iso_c = normalize_date_iso(appt_date) or appt_date[:10]
+        if appt_iso_c <= datetime.now().strftime("%Y-%m-%d"):
+            return jsonify({
+                "status": "error",
+                "message": "Walk-in Entry-ல் இன்றைய தேதிக்கு (Today Date) Appointment போட முடியாது! நாளை அல்லது அடுத்த தேதியைத் தேர்ந்தெடுக்கவும்.",
+            }), 400
+    if pickup_required in ["Yes", "ஆம்"]:
+        if branch not in ["Rathinam Nagar", "Palanichettipatti"]:
+            return jsonify({"status": "error", "message": "Select Branch (Rathinam Nagar / Palanichettipatti) for Pickup & Drop!"}), 400
+        if not pickup_date or not pickup_time:
+            return jsonify({"status": "error", "message": "Pickup Date & Slot are required for Pickup & Drop!"}), 400
+        if type_of_request == "Pickup & Drop" and (not drop_date or not drop_time):
+            return jsonify({"status": "error", "message": "Dropping Date & Time Slot are required when Request Type is Pickup & Drop!"}), 400
+        if not is_valid_location_link(pickup_location):
+            return jsonify({"status": "error", "message": "Please choose Pickup Location on Map!"}), 400
+        if type_of_request == "Pickup & Drop" and not is_valid_location_link(dropping_location or pickup_location):
+            return jsonify({"status": "error", "message": "Please choose Dropping Location on Map!"}), 400
+
+    init_db()
+    try:
+        with db_session() as conn:
+            # Strict duplicate guard across all existing customer lists & CCEs
+            cust_matches, _ = _search_existing_records(conn, reg_no=reg_no, mobile=mob_1, frame_no=frame_no)
+            if cust_matches:
+                top_m = cust_matches[0]
+                return jsonify({
+                    "status": "duplicate",
+                    "message": (
+                        f"இந்த வாகனம் / மொபைல் எண் ஏற்கனவே '{top_m['cce_name']}' ({top_m['stage']}) "
+                        f"லிஸ்ட்டில் உள்ளது! Duplicate பதிவு அனுமதிக்கப்படாது."
+                    ),
+                    "existing_record": top_m,
+                }), 409
+
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+            # Resolve CCE allocation
+            cce_rows = conn.execute("SELECT name, followup_type, mobile FROM cces ORDER BY id ASC").fetchall()
+            cce_list = [
+                {"name": str(r["name"] or "").strip(), "type": str(r["followup_type"] or "").strip(), "mobile": str(r["mobile"] or "").strip()}
+                for r in cce_rows if str(r["name"] or "").strip()
+            ]
+            cce_mob_map = get_cce_mobile_mapping(conn)
+
+            if requested_cce:
+                assigned_cce = requested_cce
+                assigned_cce_mob = cce_mob_map.get(requested_cce.lower(), "")
+            elif actor_role == "cce" and actor_name:
+                assigned_cce = actor_name
+                assigned_cce_mob = cce_mob_map.get(actor_name.lower(), "")
+            elif cce_list:
+                matched_cces = pick_matching_cces(cce_list, service_type)
+                cnt_row = conn.execute("SELECT COUNT(*) AS cnt FROM customers").fetchone()
+                chosen = matched_cces[int(cnt_row["cnt"] or 0) % len(matched_cces)]
+                assigned_cce = chosen["name"]
+                assigned_cce_mob = chosen["mobile"]
+            else:
+                assigned_cce = actor_name or "Unassigned"
+                assigned_cce_mob = ""
+
+            appt_full = f"{appt_date} {appt_time}".strip() if appt_date else ""
+            p_req_time = f"{pickup_date} {pickup_time}".strip() if (pickup_required in ["Yes", "ஆம்"] and pickup_date and pickup_time) else ""
+            d_req_time = f"{drop_date} {drop_time}".strip() if (pickup_required in ["Yes", "ஆம்"] and drop_date and drop_time and type_of_request != "Pickup Only") else ""
+
+            generated_p_otp = ""
+            generated_d_otp = ""
+            assigned_tech = ""
+
+            if pickup_required in ["Yes", "ஆம்"]:
+                booked_p = get_booked_slots_for_date(conn, pickup_date, branch)
+                if pickup_time in booked_p:
+                    return jsonify({"status": "error", "message": f"{branch} ({pickup_date} - {pickup_time}) Pickup slot is already booked!"}), 400
+                if type_of_request == "Pickup & Drop" and drop_date and drop_time:
+                    booked_d = get_booked_slots_for_date(conn, drop_date, branch)
+                    if drop_time in booked_d:
+                        return jsonify({"status": "error", "message": f"{branch} ({drop_date} - {drop_time}) Dropping slot is already booked!"}), 400
+                    p_dt_obj = parse_dt_flexible(p_req_time)
+                    d_dt_obj = parse_dt_flexible(d_req_time)
+                    earliest_drop = compute_earliest_drop_dt(p_dt_obj)
+                    if p_dt_obj and d_dt_obj and earliest_drop and d_dt_obj < earliest_drop:
+                        return jsonify({"status": "error", "message": f"Dropping time must be at or after {format_time_12h(earliest_drop)}!"}), 400
+                final_appt_dt = appt_full or p_req_time
+                current_status = f"Appointment Fixed (P&D: {final_appt_dt})"
+                contacted_status = "Appointment Fixed"
+                f1_status = "Contacted"
+                f1_date = now_str
+                appt_through = f"{enquiry_source} ({assigned_cce})"
+                appt_status = "Pending"
+                generated_p_otp = generate_4digit_otp()
+                if type_of_request != "Pickup Only":
+                    generated_d_otp = generate_4digit_otp()
+            elif final_appt_dt := appt_full:
+                if branch and appt_date and appt_time and appt_time in get_booked_slots_for_date(conn, appt_date, branch):
+                    return jsonify({"status": "error", "message": f"{branch} ({appt_date} - {appt_time}) slot is already booked!"}), 400
+                current_status = f"Appointment Fixed ({final_appt_dt}) - {enquiry_source}"
+                contacted_status = "Appointment Fixed"
+                f1_status = "Contacted"
+                f1_date = now_str
+                appt_through = f"{enquiry_source} ({assigned_cce})"
+                appt_status = "Pending"
+            else:
+                final_appt_dt = ""
+                current_status = ""
+                contacted_status = ""
+                f1_status = ""
+                f1_date = ""
+                appt_through = ""
+                appt_status = ""
+
+            max_sno_row = conn.execute("SELECT COALESCE(MAX(s_no), MAX(id), 0) AS mx FROM customers").fetchone()
+            next_sno = int(max_sno_row["mx"] or 0) + 1
+
+            enq_sale_date = ""
+            enq_last_svc_type = ""
+            sv_enq_row = conn.execute(
+                """
+                SELECT sale_date, job_card_date, service_type
+                FROM service_vehicles
+                WHERE (TRIM(COALESCE(?, '')) != '' AND REPLACE(UPPER(TRIM(reg_no)), ' ', '') = REPLACE(UPPER(TRIM(?)), ' ', ''))
+                   OR (TRIM(COALESCE(?, '')) != '' AND UPPER(TRIM(frame_no)) = UPPER(TRIM(?)))
+                ORDER BY job_card_date DESC LIMIT 1
+                """,
+                (reg_no, reg_no, frame_no, frame_no),
+            ).fetchone()
+            if sv_enq_row:
+                enq_sale_date = str(sv_enq_row["sale_date"] or "").strip()
+                enq_last_svc_type = str(sv_enq_row["service_type"] or "").strip()
+                if not last_svc_date and sv_enq_row["job_card_date"]:
+                    last_svc_date = str(sv_enq_row["job_card_date"]).strip()
+            if not enq_sale_date and frame_no:
+                vs_enq_row = conn.execute(
+                    "SELECT invoice_date FROM vehicle_sales WHERE UPPER(TRIM(frame_no)) = UPPER(TRIM(?)) LIMIT 1",
+                    (frame_no,),
+                ).fetchone()
+                if vs_enq_row and vs_enq_row["invoice_date"]:
+                    enq_sale_date = str(vs_enq_row["invoice_date"]).strip()
+
+            cur = conn.execute(
+                """
+                INSERT INTO customers (
+                    s_no, uploaded_at, customer_name, address, landmark,
+                    mobile_1, mobile_2, reg_no, model, frame_no, sale_date,
+                    service_type, last_service_date, last_service_type, source,
+                    cce_name, cce_mobile, branch,
+                    f1_date, f1_status, contacted_status,
+                    appointment_date, first_appointment_date, first_appt_created_at,
+                    appointment_calling_date, appointment_through, appointment_status,
+                    current_status, remarks, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    next_sno, now_str, cust_name, address, landmark,
+                    mob_1, mob_2, reg_no, model, frame_no, enq_sale_date,
+                    service_type, last_svc_date, enq_last_svc_type, enquiry_source,
+                    assigned_cce, assigned_cce_mob, branch,
+                    f1_date, f1_status, contacted_status,
+                    final_appt_dt, final_appt_dt, (now_str if final_appt_dt else ""),
+                    (now_str if final_appt_dt else ""), appt_through, appt_status,
+                    current_status, remarks, now_str, now_str,
+                ),
+            )
+            new_cid = cur.lastrowid
+            new_cust_row = conn.execute("SELECT * FROM customers WHERE id = ?", (new_cid,)).fetchone()
+
+            if pickup_required in ["Yes", "ஆம்"]:
+                assigned_tech = ""
+                sync_pickup_drop_row(conn, new_cust_row, {
+                    "created_at": now_str,
+                    "source": appt_through,
+                    "branch": branch,
+                    "vehicle_condition": vehicle_condition,
+                    "type_of_request": type_of_request,
+                    "pickup_req_time": p_req_time,
+                    "drop_req_time": d_req_time,
+                    "pickup_commitment_time": format_commitment_window(p_req_time),
+                    "drop_commitment_time": format_commitment_window(d_req_time) if d_req_time else "",
+                    "pickup_location": pickup_location,
+                    "dropping_location": dropping_location or pickup_location,
+                    "booking_confirmation_status": "Confirmed",
+                    "pickup_otp": generated_p_otp,
+                    "drop_otp": generated_d_otp,
+                    "pickup_otp_status": "Generated" if generated_p_otp else "",
+                    "drop_otp_status": "Generated" if generated_d_otp else "",
+                    "allocated_technician": assigned_tech,
+                    "pickup_status": "Pending",
+                    "drop_status": "Pending",
+                    "allow_revised": "Yes",
+                }, allow_external_geo=True)
+
+            log_followup_transition(
+                conn,
+                new_cust_row,
+                action_type="new_inbound_enquiry",
+                actor_name=actor_name or assigned_cce,
+                actor_role=actor_role or "cce",
+                from_stage_override="New Enquiry",
+                to_stage_override=derive_customer_stage(new_cust_row),
+                notes=remarks or f"{enquiry_source}: {service_type}",
+            )
+            log_sync_event(
+                conn,
+                action_type="new_enquiry",
+                summary=f"Created new {enquiry_source} record #{new_cid} ({reg_no or frame_no}) -> CCE {assigned_cce}",
+                details={"customer_id": new_cid, "source": enquiry_source, "cce_name": assigned_cce},
+            )
+
+        return jsonify({
+            "status": "success",
+            "id": new_cid,
+            "row_index": new_cid,
+            "cce_name": assigned_cce,
+            "pickup_otp": generated_p_otp,
+            "drop_otp": generated_d_otp,
+            "allocated_technician": assigned_tech,
+            "message": f"New {enquiry_source} enquiry saved (#{new_cid}, CCE: {assigned_cce})!",
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+# ==============================================================================
+# P&D COMMAND WINDOW, ADVISOR AVAILABILITY & 1-YEAR VEHICLE HISTORY
+# ==============================================================================
+
+@followup_bp.route("/api/pickup_drop/command_center", methods=["GET"])
+def api_pickup_drop_command_center():
+    """Return Today/Tomorrow P&D schedule, travel-time ETA, Advisor Job Card status & Manpower advice."""
+    branch_filter = str(request.args.get("branch", "")).strip()
+    target_date = normalize_date_iso(str(request.args.get("date", "")).strip()) or datetime.now().strftime("%Y-%m-%d")
+
+    init_db()
+    try:
+        target_dt = datetime.strptime(target_date, "%Y-%m-%d").date()
+        tomorrow_iso = (target_dt + timedelta(days=1)).strftime("%Y-%m-%d")
+        tomorrow_is_sunday = (target_dt + timedelta(days=1)).weekday() == 6
+
+        with db_session() as conn:
+            pd_rows = conn.execute("SELECT * FROM pickup_drop ORDER BY id DESC").fetchall()
+            tech_rows = conn.execute("SELECT id, name, branch, designation, mobile, status FROM technicians ORDER BY id ASC").fetchall()
+            adv_rows = conn.execute("SELECT id, name, branch, mobile, status FROM advisors ORDER BY id ASC").fetchall()
+            adm_rows = conn.execute("SELECT name, mobile, permissions_json FROM admins ORDER BY id ASC").fetchall()
+
+            br_key_norm = (branch_filter or "all").strip().lower()
+            exact_saved_row = conn.execute(
+                "SELECT selected_names FROM allocation_selections WHERE LOWER(scope_key) = LOWER(?)",
+                (f"technician:{br_key_norm}:{target_date}",),
+            ).fetchone()
+            date_saved_explicit = bool(exact_saved_row and str(exact_saved_row["selected_names"] or "").strip())
+
+            leave_rows = conn.execute(
+                "SELECT * FROM pd_staff_leaves WHERE leave_date = ? ORDER BY id ASC",
+                (target_date,),
+            ).fetchall()
+            leaves_by_name = {}
+            active_leaves = []
+            for lr in leave_rows:
+                d_lv = dict(lr)
+                active_leaves.append(d_lv)
+                leaves_by_name[str(lr["staff_name"] or "").strip().lower()] = d_lv
+
+            saved_pd_techs, _, carry_meta = _get_scoped_selection_with_meta(
+                conn, "technician", branch_filter=branch_filter, category_filter="pickup_drop", target_date=target_date
+            )
+            inbuilt_active_techs = [
+                nm for nm in saved_pd_techs
+                if not (nm.lower() in leaves_by_name and str(leaves_by_name[nm.lower()].get("leave_slot") or "full_day") == "full_day")
+            ]
+
+            counts = {
+                "today_total_pickups": 0,
+                "today_pending_pickups": 0,
+                "today_done_pickups": 0,
+                "today_total_drops": 0,
+                "today_pending_drops": 0,
+                "today_done_drops": 0,
+                "tomorrow_scheduled_pickups": 0,
+                "tomorrow_scheduled_drops": 0,
+                "overall_pending_pickups": 0,
+                "overall_pending_drops": 0,
+                "pending_job_cards": 0,
+            }
+
+            tech_map = {}
+            for tr in tech_rows:
+                if str(tr["status"] or "Active").strip().lower() != "active":
+                    continue
+                nm = str(tr["name"] or "").strip()
+                br = str(tr["branch"] or "").strip()
+                if not nm:
+                    continue
+                if branch_filter and branch_filter.lower() != "all" and br and br.lower() != branch_filter.lower():
+                    continue
+                lv = leaves_by_name.get(nm.lower())
+                lv_slot = str(lv.get("leave_slot") or "").strip() if lv else ""
+                is_full_leave = lv is not None and lv_slot == "full_day"
+                is_sel = False if is_full_leave else ((nm in inbuilt_active_techs) if saved_pd_techs else (str(tr["status"] or "Active").strip().lower() == "active"))
+                tech_map[nm.lower()] = {
+                    "id": tr["id"],
+                    "name": nm,
+                    "branch": br,
+                    "designation": str(tr["designation"] or "Technician").strip(),
+                    "mobile": str(tr["mobile"] or "").strip(),
+                    "status": "Leave" if is_full_leave else ("Half-Day Leave" if lv else str(tr["status"] or "Active").strip()),
+                    "on_leave": bool(lv),
+                    "leave_slot": lv_slot,
+                    "leave_reason": str(lv.get("reason") or "") if lv else "",
+                    "is_selected": is_sel,
+                    "today_trips": 0,
+                    "pending_trips": 0,
+                    "total_round_trip_mins": 0,
+                    "next_available_time": "",
+                    "_latest_next_iso": "",
+                }
+
+            adv_map = {}
+            for ar in adv_rows:
+                nm = str(ar["name"] or "").strip()
+                br = str(ar["branch"] or "").strip()
+                if not nm:
+                    continue
+                if branch_filter and branch_filter.lower() != "all" and br and br.lower() != branch_filter.lower():
+                    continue
+                adv_map[nm.lower()] = {
+                    "id": ar["id"],
+                    "name": nm,
+                    "branch": br,
+                    "mobile": str(ar["mobile"] or "").strip(),
+                    "status": str(ar["status"] or "Active").strip(),
+                    "pending_job_cards": [],
+                    "completed_today": 0,
+                }
+
+            schedule_items = []
+            max_km_seen = 0.0
+
+            for pr in pd_rows:
+                if str(pr["booking_confirmation_status"] or "").strip().lower() == "cancelled":
+                    continue
+                pr_br = str(pr["branch"] or "").strip()
+                if branch_filter and branch_filter.lower() != "all" and pr_br and pr_br.lower() != branch_filter.lower():
+                    continue
+
+                p_req = str(pr["pickup_req_time"] or "").strip()
+                d_req = str(pr["drop_req_time"] or "").strip()
+                p_date_iso = normalize_date_iso(p_req)
+                d_date_iso = normalize_date_iso(d_req)
+                p_st = str(pr["pickup_status"] or "Pending").strip()
+                d_st = str(pr["drop_status"] or "Pending").strip()
+                is_p_only = str(pr["type_of_request"] or "").strip().lower() == "pickup only"
+
+                p_done = "done" in p_st.lower()
+                p_drop = "drop" in p_st.lower() or "cancel" in p_st.lower()
+                d_done = "done" in d_st.lower()
+                d_drop = "drop" in d_st.lower() or "cancel" in d_st.lower()
+
+                if p_date_iso == target_date:
+                    counts["today_total_pickups"] += 1
+                    if p_done:
+                        counts["today_done_pickups"] += 1
+                    elif not p_drop:
+                        counts["today_pending_pickups"] += 1
+                elif p_date_iso == tomorrow_iso and not p_drop:
+                    counts["tomorrow_scheduled_pickups"] += 1
+
+                if not is_p_only:
+                    if d_date_iso == target_date:
+                        counts["today_total_drops"] += 1
+                        if d_done:
+                            counts["today_done_drops"] += 1
+                        elif not d_drop:
+                            counts["today_pending_drops"] += 1
+                    elif d_date_iso == tomorrow_iso and not d_drop:
+                        counts["tomorrow_scheduled_drops"] += 1
+
+                if not p_done and not p_drop:
+                    counts["overall_pending_pickups"] += 1
+                if not is_p_only and not d_done and not d_drop:
+                    counts["overall_pending_drops"] += 1
+
+                p_km = round_km_half_up(pr["pickup_km"] or 0)
+                d_km = 0 if is_p_only else round_km_half_up(pr["drop_km"] or 0)
+                max_km_seen = max(max_km_seen, float(p_km), float(d_km))
+                p_trip_mins, nxt_iso, nxt_disp = predict_next_available_slot(p_req, p_km)
+                d_trip_mins = 0 if is_p_only else estimate_pd_trip_minutes(d_km)
+
+                alloc_techs = [
+                    re.sub(r"\s*\(.*?\)\s*$", "", x).strip()
+                    for x in str(pr["allocated_technician"] or "").split(",")
+                    if x.strip()
+                ]
+                for tn in alloc_techs:
+                    tk = tn.lower()
+                    if tk not in tech_map:
+                        lv_fb = leaves_by_name.get(tk)
+                        lv_fb_slot = str(lv_fb.get("leave_slot") or "").strip() if lv_fb else ""
+                        tech_map[tk] = {
+                            "id": None,
+                            "name": tn,
+                            "branch": pr_br,
+                            "designation": "Technician",
+                            "mobile": "",
+                            "status": "Active",
+                            "on_leave": bool(lv_fb),
+                            "leave_slot": lv_fb_slot,
+                            "leave_reason": str(lv_fb.get("reason") or "") if lv_fb else "",
+                            "is_selected": True,
+                            "today_trips": 0,
+                            "pending_trips": 0,
+                            "total_round_trip_mins": 0,
+                            "next_available_time": "",
+                            "_latest_next_iso": "",
+                        }
+                    if p_date_iso == target_date or d_date_iso == target_date:
+                        tech_map[tk]["today_trips"] += 1
+                    if (not p_done and not p_drop) or (not is_p_only and not d_done and not d_drop):
+                        tech_map[tk]["pending_trips"] += 1
+                        tech_map[tk]["total_round_trip_mins"] += p_trip_mins
+                        if nxt_iso and nxt_iso > tech_map[tk]["_latest_next_iso"]:
+                            tech_map[tk]["_latest_next_iso"] = nxt_iso
+                            tech_map[tk]["next_available_time"] = nxt_disp
+
+                alloc_adv = str(pr["allocated_advisor"] or "").strip()
+                adv_st = str(pr["advisor_assigned_status"] or "").strip()
+                if alloc_adv and alloc_adv.lower() in adv_map:
+                    if p_done and ("pending" in adv_st.lower() or not adv_st):
+                        counts["pending_job_cards"] += 1
+                        adv_map[alloc_adv.lower()]["pending_job_cards"].append({
+                            "customer_id": pr["customer_id"],
+                            "customer_name": pr["customer_name"],
+                            "reg_no": pr["reg_no"] or pr["frame_no"] or "",
+                            "model": pr["model"] or "",
+                            "assigned_time": str(pr["advisor_assigned_time"] or ""),
+                            "pickup_place": str(pr["pickup_place_name"] or ""),
+                        })
+                    elif p_date_iso == target_date and p_done:
+                        adv_map[alloc_adv.lower()]["completed_today"] += 1
+
+                if p_date_iso in (target_date, tomorrow_iso) or d_date_iso in (target_date, tomorrow_iso) or (not p_done and not p_drop):
+                    p_coords = extract_coords_from_location(pr["pickup_location"])
+                    pd_mode_val = str(pr["pd_mode"] or "pair").strip() if "pd_mode" in pr.keys() else "pair"
+                    drop_person_val = str(pr["allocated_drop_person"] or "").strip() if "allocated_drop_person" in pr.keys() else ""
+                    schedule_items.append({
+                        "pd_id": pr["id"],
+                        "customer_id": pr["customer_id"],
+                        "customer_name": str(pr["customer_name"] or ""),
+                        "reg_no": str(pr["reg_no"] or pr["frame_no"] or ""),
+                        "model": str(pr["model"] or ""),
+                        "branch": pr_br,
+                        "type_of_request": str(pr["type_of_request"] or "Pickup & Drop"),
+                        "pickup_place": str(pr["pickup_place_name"] or ""),
+                        "pickup_location": str(pr["pickup_location"] or ""),
+                        "dropping_location": str(pr["dropping_location"] or ""),
+                        "lat": p_coords[0] if p_coords else None,
+                        "lng": p_coords[1] if p_coords else None,
+                        "pickup_req_time": p_req,
+                        "drop_req_time": "" if is_p_only else d_req,
+                        "pickup_status": p_st,
+                        "drop_status": "N/A" if is_p_only else d_st,
+                        "allocated_technician": str(pr["allocated_technician"] or ""),
+                        "allocated_drop_person": drop_person_val,
+                        "pd_mode": pd_mode_val,
+                        "allocated_advisor": alloc_adv,
+                        "advisor_assigned_status": adv_st,
+                        "pickup_km": p_km,
+                        "drop_km": d_km,
+                        "pickup_round_trip_mins": p_trip_mins,
+                        "drop_round_trip_mins": d_trip_mins,
+                        "predicted_next_available_pickup": nxt_disp,
+                        "actual_pickup_time": str(pr["actual_pickup_time"] or pr["pickup_verified_time"] or ""),
+                        "actual_drop_time": str(pr["actual_drop_time"] or ""),
+                        "delay_reason": str(pr["delay_reason"] or ""),
+                        "nearby_cluster_id": "",
+                        "nearby_mates": [],
+                        "single_rider_recommended": False,
+                        "schedule_bucket": (
+                            "Today" if target_date in (p_date_iso, d_date_iso)
+                            else ("Tomorrow" if tomorrow_iso in (p_date_iso, d_date_iso) else "Open Pending")
+                        ),
+                    })
+
+            # Detect Smart Nearby Clusters (>10 km from branch and within 3-4 km of each other)
+            long_dist_indices = [
+                idx for idx, it in enumerate(schedule_items)
+                if it.get("schedule_bucket") == "Today"
+                and it.get("lat") is not None and it.get("lng") is not None
+                and float(it.get("pickup_km") or 0) >= 10.0
+            ]
+            parent_uf = {i: i for i in long_dist_indices}
+            def _find(x):
+                while parent_uf[x] != x:
+                    parent_uf[x] = parent_uf[parent_uf[x]]
+                    x = parent_uf[x]
+                return x
+            pair_dists = {}
+            for i_pos in range(len(long_dist_indices)):
+                for j_pos in range(i_pos + 1, len(long_dist_indices)):
+                    ia, ib = long_dist_indices[i_pos], long_dist_indices[j_pos]
+                    dist = haversine_km(schedule_items[ia]["lat"], schedule_items[ia]["lng"], schedule_items[ib]["lat"], schedule_items[ib]["lng"])
+                    if dist <= 4.0:
+                        pair_dists[(ia, ib)] = round(dist, 2)
+                        ra, rb = _find(ia), _find(ib)
+                        if ra != rb:
+                            parent_uf[rb] = ra
+            clusters_grouped = {}
+            for idx in long_dist_indices:
+                clusters_grouped.setdefault(_find(idx), []).append(idx)
+
+            nearby_clusters = []
+            c_num = 1
+            for grp_indices in clusters_grouped.values():
+                if len(grp_indices) < 2:
+                    continue
+                cid_lbl = f"Cluster-{c_num}"
+                c_num += 1
+                places = sorted({schedule_items[i]["pickup_place"] or schedule_items[i]["reg_no"] for i in grp_indices})
+                cluster_trips = []
+                for i in grp_indices:
+                    it = schedule_items[i]
+                    mates = [
+                        f"{schedule_items[j]['reg_no']} ({schedule_items[j]['pickup_place'] or 'Nearby'})"
+                        for j in grp_indices if j != i
+                    ]
+                    it["nearby_cluster_id"] = cid_lbl
+                    it["nearby_mates"] = mates
+                    it["single_rider_recommended"] = True
+                    cluster_trips.append({
+                        "pd_id": it["pd_id"],
+                        "customer_id": it["customer_id"],
+                        "reg_no": it["reg_no"],
+                        "customer_name": it["customer_name"],
+                        "pickup_place": it["pickup_place"],
+                        "pickup_km": it["pickup_km"],
+                        "pickup_req_time": it["pickup_req_time"],
+                        "pd_mode": it["pd_mode"],
+                        "allocated_technician": it["allocated_technician"],
+                        "lat": it["lat"],
+                        "lng": it["lng"],
+                    })
+                avg_km = round(sum(float(tr["pickup_km"] or 0) for tr in cluster_trips) / max(1, len(cluster_trips)), 1)
+                nearby_clusters.append({
+                    "cluster_id": cid_lbl,
+                    "area_summary": " / ".join(places),
+                    "trip_count": len(grp_indices),
+                    "avg_distance_km": avg_km,
+                    "trips": cluster_trips,
+                    "recommendation": (
+                        f"{len(grp_indices)} pickups (>10 km away) within 4 km ({', '.join(places)}): "
+                        "Single rider (bus) can pick up first bike and use it to collect the nearby bike(s) instead of sending a 2-person pair!"
+                    ),
+                })
+
+            tech_list = []
+            for t in tech_map.values():
+                t.pop("_latest_next_iso", None)
+                tech_list.append(t)
+
+            available_backup_techs = [
+                t for t in tech_list
+                if not t["is_selected"] and not (t["on_leave"] and t["leave_slot"] == "full_day")
+            ]
+
+            active_pd_staff = [t for t in tech_list if not t["on_leave"] and t["is_selected"]]
+            active_advs = [a for a in adv_map.values() if a["status"].lower() == "active"]
+
+            advice = []
+            pair_capacity = max(1, len(active_pd_staff) // 2) if len(active_pd_staff) >= 2 else len(active_pd_staff)
+            pending_total = counts["today_pending_pickups"] + counts["today_pending_drops"]
+            if nearby_clusters:
+                advice.append(
+                    f"🎯 Nearby Long-Distance Cluster ({len(nearby_clusters)}): " + nearby_clusters[0]["recommendation"]
+                )
+            if active_leaves:
+                leave_names = ", ".join(f"{lv['staff_name']} ({lv['leave_slot']})" for lv in active_leaves)
+                advice.append(
+                    f"🌴 Staff on Leave ({target_date}): {leave_names}. Use 'Add Persons' (Technician / Asst Technician backup) & 'Save & Allocate' if needed."
+                )
+            if not date_saved_explicit:
+                advice.append(
+                    f"⚠️ {target_date} P&D list not yet explicitly saved by Admin — showing inbuilt/carried-forward names ({len(inbuilt_active_techs)})."
+                )
+            if max_km_seen >= 20:
+                est_40 = estimate_pd_trip_minutes(40)
+                est_20 = estimate_pd_trip_minutes(20)
+                advice.append(
+                    f"Long-distance route alert (Max {int(max_km_seen)} km one-way): 20km ~{est_20}m, 40km ~{est_40}m. Pair morning 9–10 AM / Noon 2 PM."
+                )
+            if pending_total > pair_capacity * 3:
+                advice.append(
+                    f"High P&D load ({pending_total} pending today vs {pair_capacity} pair(s)): Activate backup Technician/Asst Tech from Add Persons."
+                )
+            else:
+                advice.append(
+                    f"P&D capacity healthy ({len(active_pd_staff)} active staff / {pair_capacity} pair(s) for {pending_total} pending trips)."
+                )
+            if counts["pending_job_cards"] > max(2, len(active_advs) * 2):
+                advice.append(
+                    f"Advisor bottleneck: {counts['pending_job_cards']} vehicles waiting for Job Card across {len(active_advs)} Advisor(s)."
+                )
+
+            admin_contacts = []
+            for ar in adm_rows:
+                amob = clean_mobile_str(ar["mobile"])
+                aname = str(ar["name"] or "Admin").strip()
+                if amob:
+                    warn_msg = f"⚠️ P&D Allocation Alert ({target_date}): இந்தத் தேதிக்கு P&D நபர்கள் இன்னும் Save செய்யப்படவில்லை. தயவுசெய்து P&D Command Window-இல் Save செய்யவும்."
+                    admin_contacts.append({
+                        "name": aname,
+                        "mobile": amob,
+                        "whatsapp_url": f"https://wa.me/91{amob[-10:]}?text={quote(warn_msg)}",
+                    })
+
+        return jsonify({
+            "status": "success",
+            "date": target_date,
+            "tomorrow_date": tomorrow_iso,
+            "tomorrow_is_sunday": tomorrow_is_sunday,
+            "branch": branch_filter or "ALL",
+            "date_saved": date_saved_explicit,
+            "inbuilt_selected_names": inbuilt_active_techs,
+            "carry_forwarded": carry_meta["carry_forwarded"],
+            "carry_forward_from_date": carry_meta["source_date"],
+            "active_leaves": active_leaves,
+            "available_backup_techs": available_backup_techs,
+            "nearby_clusters": nearby_clusters,
+            "admin_contacts": admin_contacts,
+            "counts": counts,
+            "schedule_items": schedule_items[:150],
+            "technician_loads": tech_list,
+            "advisor_status_list": list(adv_map.values()),
+            "manpower_advice": advice,
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/advisor/toggle_status", methods=["POST"])
+def api_advisor_toggle_status():
+    """Update Service Advisor availability status (Active / Busy / Leave)."""
+    data = request.get_json() or {}
+    advisor_name = str(data.get("advisor_name") or data.get("name") or "").strip()
+    new_status = str(data.get("status") or "Active").strip()
+    if new_status not in ("Active", "Busy", "Leave", "Inactive"):
+        new_status = "Active"
+    if not advisor_name:
+        return jsonify({"status": "error", "message": "Advisor name is required!"}), 400
+
+    init_db()
+    try:
+        with db_session() as conn:
+            cur = conn.execute(
+                "UPDATE advisors SET status = ? WHERE LOWER(TRIM(name)) = LOWER(?)",
+                (new_status, advisor_name),
+            )
+            if cur.rowcount == 0:
+                return jsonify({"status": "error", "message": f"Advisor '{advisor_name}' not found!"}), 404
+        return jsonify({"status": "success", "advisor_name": advisor_name, "new_status": new_status, "message": f"{advisor_name} status updated to {new_status}."})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/pickup_drop/save_leaves", methods=["POST"])
+def api_save_pd_leaves():
+    """Save Single-day or Multi-day (2-3 days) Staff Leave and optionally remove from day's P&D pool."""
+    data = request.get_json() or {}
+    staff_name = str(data.get("staff_name") or "").strip()
+    from_date = normalize_date_iso(str(data.get("from_date") or data.get("date") or "").strip())
+    to_date = normalize_date_iso(str(data.get("to_date") or from_date).strip()) or from_date
+    leave_slot = str(data.get("leave_slot") or "full_day").strip().lower()
+    if leave_slot not in ("full_day", "afternoon"):
+        leave_slot = "full_day"
+    branch = str(data.get("branch") or "").strip()
+    reason = str(data.get("reason") or "Leave").strip()
+    created_by = str(data.get("created_by") or "Admin").strip()
+
+    if not staff_name or not from_date:
+        return jsonify({"status": "error", "message": "Staff name and Leave From Date are required!"}), 400
+    d1 = parse_date_obj(from_date)
+    d2 = parse_date_obj(to_date) or d1
+    if not d1:
+        return jsonify({"status": "error", "message": "Invalid date format!"}), 400
+    if d2 < d1:
+        d2 = d1
+    if (d2 - d1).days > 14:
+        return jsonify({"status": "error", "message": "Max 14 consecutive leave days allowed per entry!"}), 400
+
+    init_db()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    saved_dates = []
+    try:
+        with db_session() as conn:
+            cur_d = d1
+            while cur_d <= d2:
+                d_iso = cur_d.strftime("%Y-%m-%d")
+                conn.execute(
+                    """
+                    INSERT INTO pd_staff_leaves (staff_name, leave_date, leave_slot, branch, reason, created_by, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(staff_name, leave_date) DO UPDATE SET
+                        leave_slot = excluded.leave_slot,
+                        branch = excluded.branch,
+                        reason = excluded.reason,
+                        created_by = excluded.created_by
+                    """,
+                    (staff_name, d_iso, leave_slot, branch, reason, created_by, now_str),
+                )
+                saved_dates.append(d_iso)
+                cur_d += timedelta(days=1)
+
+            if leave_slot == "full_day":
+                for d_iso in saved_dates:
+                    sel_rows = conn.execute(
+                        "SELECT scope_key, selected_names FROM allocation_selections WHERE LOWER(scope_key) LIKE LOWER(?)",
+                        (f"technician:%:{d_iso}",),
+                    ).fetchall()
+                    for sr in sel_rows:
+                        rem_names = [nm for nm in _parse_saved_names_raw(sr["selected_names"]) if nm.lower() != staff_name.lower()]
+                        conn.execute(
+                            "UPDATE allocation_selections SET selected_names = ?, updated_at = ? WHERE scope_key = ?",
+                            (", ".join(rem_names), now_str, sr["scope_key"]),
+                        )
+
+        return jsonify({
+            "status": "success",
+            "saved_dates": saved_dates,
+            "message": f"Saved {leave_slot} leave for '{staff_name}' across {len(saved_dates)} day(s): {', '.join(saved_dates)}.",
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/pickup_drop/remove_leave", methods=["POST"])
+def api_remove_pd_leave():
+    data = request.get_json() or {}
+    staff_name = str(data.get("staff_name") or "").strip()
+    leave_date = normalize_date_iso(str(data.get("leave_date") or data.get("date") or "").strip())
+    if not staff_name or not leave_date:
+        return jsonify({"status": "error", "message": "staff_name and leave_date required!"}), 400
+    init_db()
+    with db_session() as conn:
+        conn.execute(
+            "DELETE FROM pd_staff_leaves WHERE LOWER(TRIM(staff_name)) = LOWER(?) AND leave_date = ?",
+            (staff_name, leave_date),
+        )
+    return jsonify({"status": "success", "message": f"Leave cancelled for {staff_name} on {leave_date}."})
+
+
+@followup_bp.route("/api/pickup_drop/command_save_and_allocate", methods=["POST"])
+def api_command_save_and_allocate():
+    """Single-step Save Day List + Immediate Allocation right inside P&D Command Window."""
+    data = request.get_json() or {}
+    target_date = normalize_date_iso(str(data.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
+    branch_filter = str(data.get("branch") or "").strip()
+    selected_names = data.get("selected_names") or []
+    cleaned = [str(x).strip() for x in selected_names if str(x).strip()]
+    if not cleaned:
+        return jsonify({"status": "error", "message": "Select at least 1 active P&D staff member!"}), 400
+
+    init_db()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    br_part = (branch_filter or "all").strip().lower()
+    scope_key = f"technician:{br_part}:{target_date}"
+    try:
+        with db_session() as conn:
+            conn.execute(
+                """
+                INSERT INTO allocation_selections (scope_key, list_type, branch, selected_names, updated_at)
+                VALUES (?, 'technician', ?, ?, ?)
+                ON CONFLICT(scope_key) DO UPDATE SET
+                    branch = excluded.branch,
+                    selected_names = excluded.selected_names,
+                    updated_at = excluded.updated_at
+                """,
+                (scope_key, branch_filter or "All", ", ".join(cleaned), now_str),
+            )
+            pairs = []
+            if len(cleaned) >= 2:
+                for i in range(0, len(cleaned), 2):
+                    p1 = cleaned[i]
+                    p2 = cleaned[i + 1] if (i + 1) < len(cleaned) else cleaned[0]
+                    pairs.append((f"{p1}, {p2}" if p1 != p2 else p1, "pair"))
+            else:
+                pairs.append((cleaned[0], "single"))
+
+            rows = conn.execute("SELECT * FROM pickup_drop ORDER BY id ASC").fetchall()
+            ptr = 0
+            allocated_count = 0
+            for r in rows:
+                p_br = str(r["branch"] or "").strip()
+                if branch_filter and branch_filter.lower() != "all" and p_br.lower() != branch_filter.lower():
+                    continue
+                if str(r["allocated_technician"] or "").strip():
+                    continue
+                p_req = str(r["pickup_req_time"] or "").strip()
+                d_req = str(r["drop_req_time"] or "").strip()
+                p_d, _ = extract_date_and_slot_12h(p_req)
+                d_d, _ = extract_date_and_slot_12h(d_req)
+                if (target_date in (p_d, d_d)) or (target_date in p_req) or (target_date in d_req):
+                    chosen_lbl, mode_lbl = pairs[ptr % len(pairs)]
+                    ptr += 1
+                    conn.execute(
+                        "UPDATE pickup_drop SET allocated_technician = ?, pd_mode = ?, updated_at = ? WHERE id = ?",
+                        (chosen_lbl, mode_lbl, now_str, r["id"]),
+                    )
+                    allocated_count += 1
+
+        return jsonify({
+            "status": "success",
+            "saved_names": cleaned,
+            "allocated_count": allocated_count,
+            "date": target_date,
+            "message": f"Saved {len(cleaned)} P&D person(s) for {target_date} & auto-allocated {allocated_count} trip(s)!",
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/pickup_drop/admin_override_mode", methods=["POST"])
+def api_pd_admin_override_mode():
+    """
+    Admin Rights:
+    1. Switch a trip from Pair (2 persons) -> Single rider (for bus/nearby >10km optimization).
+    2. Change Dropping Person separately (when pickup staff takes afternoon leave).
+    """
+    data = request.get_json() or {}
+    role = str(data.get("role") or "").strip().lower()
+    perms = parse_permissions_list(data.get("permissions", []))
+    if role not in ("super_admin", "admin"):
+        return jsonify({"status": "error", "message": "Only Admin / Super Admin can override rider mode or dropping person!"}), 403
+    if role == "admin" and perms and ("manage_pd_command" not in perms and "manage_pd" not in perms and "all" not in perms):
+        return jsonify({"status": "error", "message": "Admin does not have P&D override permission!"}), 403
+
+    pd_id = data.get("pd_id")
+    row_index = data.get("row_index")
+    pd_mode = str(data.get("pd_mode") or "").strip().lower()
+    single_person = str(data.get("single_person") or data.get("allocated_technician") or "").strip()
+    drop_person = str(data.get("allocated_drop_person") or "").strip()
+
+    init_db()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with db_session() as conn:
+            pr = None
+            if pd_id:
+                pr = conn.execute("SELECT * FROM pickup_drop WHERE id = ?", (pd_id,)).fetchone()
+            elif row_index:
+                cust_r = get_customer_by_ref(conn, row_index)
+                if cust_r:
+                    pr = get_existing_pickup_row(conn, cust_r)
+            if not pr:
+                return jsonify({"status": "error", "message": "Pickup & Drop record not found!"}), 404
+
+            updates = {"updated_at": now_str}
+            if pd_mode in ("single", "pair"):
+                updates["pd_mode"] = pd_mode
+            if single_person:
+                updates["allocated_technician"] = single_person
+            if drop_person:
+                updates["allocated_drop_person"] = drop_person
+                if not str(pr["drop_otp"] or "").strip():
+                    updates["drop_otp"] = generate_4digit_otp()
+                    updates["drop_otp_status"] = "Generated"
+
+            set_sql = ", ".join(f"{k} = ?" for k in updates.keys())
+            conn.execute(f"UPDATE pickup_drop SET {set_sql} WHERE id = ?", list(updates.values()) + [pr["id"]])
+            pr_new = dict(conn.execute("SELECT * FROM pickup_drop WHERE id = ?", (pr["id"],)).fetchone())
+            cust_r = get_customer_by_ref(conn, pr_new["customer_id"]) if pr_new.get("customer_id") else None
+            msgs = compose_pickup_otp_messages(pr_new, dict(cust_r) if cust_r else None)
+
+        return jsonify({
+            "status": "success",
+            "pd_id": pr_new["id"],
+            "pd_mode": pr_new.get("pd_mode", "pair"),
+            "allocated_technician": pr_new.get("allocated_technician", ""),
+            "allocated_drop_person": pr_new.get("allocated_drop_person", ""),
+            "drop_otp": pr_new.get("drop_otp", ""),
+            "dropping_person_message": msgs.get("dropping_person_message", ""),
+            "customer_delivery_message": msgs.get("customer_delivery_message", ""),
+            "message": "Updated rider mode / dropping person successfully!",
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/pickup_drop/unsaved_warning", methods=["GET"])
+def api_pd_unsaved_warning():
+    """Check if `target_date` P&D selection has been explicitly saved by Admin; return warning + Admin WA links."""
+    target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
+    branch_filter = str(request.args.get("branch") or "").strip()
+    br_part = (branch_filter or "all").strip().lower()
+    init_db()
+    with db_session() as conn:
+        row = conn.execute(
+            "SELECT selected_names FROM allocation_selections WHERE LOWER(scope_key) IN (LOWER(?), LOWER(?)) LIMIT 1",
+            (f"technician:{br_part}:{target_date}", f"technician:all:{target_date}"),
+        ).fetchone()
+        saved = bool(row and str(row["selected_names"] or "").strip())
+        adm_rows = conn.execute("SELECT name, mobile FROM admins ORDER BY id ASC").fetchall()
+        admin_links = []
+        warn_msg = f"⚠️ Alert: {target_date} Pickup & Drop நபர்கள் பட்டியல் இன்னும் Save செய்யப்படவில்லை. தயவுசெய்து P&D Command Window-இல் Save செய்யவும்."
+        for ar in adm_rows:
+            mob = clean_mobile_str(ar["mobile"])
+            if mob:
+                admin_links.append({
+                    "name": str(ar["name"] or "Admin").strip(),
+                    "whatsapp_url": f"https://wa.me/91{mob[-10:]}?text={quote(warn_msg)}",
+                })
+    return jsonify({
+        "status": "success",
+        "date": target_date,
+        "date_saved": saved,
+        "warning_message": "" if saved else f"⚠️ இந்தத் தேதிக்கு ({target_date}) P&D நபர்கள் இன்னும் Save செய்யப்படவில்லை!",
+        "admin_links": admin_links,
+    })
+
+
+@followup_bp.route("/api/pickup_drop/manage_manpower", methods=["POST"])
+def api_manage_pd_manpower():
+    """Add or Remove Technician/P&D manpower by role category directly from P&D Command Window."""
+    data = request.get_json() or {}
+    action = str(data.get("action") or "add").strip().lower()
+    name = str(data.get("name") or "").strip()
+    branch = str(data.get("branch") or "Rathinam Nagar").strip()
+    designation = str(data.get("designation") or "Pickup & Drop").strip()
+    mobile = clean_mobile_str(data.get("mobile") or "")
+    if not name:
+        return jsonify({"status": "error", "message": "Staff name is required!"}), 400
+
+    init_db()
+    try:
+        with db_session() as conn:
+            if action == "remove":
+                conn.execute("DELETE FROM technicians WHERE LOWER(TRIM(name)) = LOWER(?)", (name,))
+                return jsonify({"status": "success", "message": f"Removed '{name}' from P&D / Technician list."})
+            if action == "toggle":
+                new_st = str(data.get("status") or "Active").strip()
+                conn.execute("UPDATE technicians SET status = ? WHERE LOWER(TRIM(name)) = LOWER(?)", (new_st, name))
+                return jsonify({"status": "success", "message": f"'{name}' status set to {new_st}."})
+
+            existing = conn.execute("SELECT id FROM technicians WHERE LOWER(TRIM(name)) = LOWER(?)", (name,)).fetchone()
+            if existing:
+                conn.execute(
+                    "UPDATE technicians SET branch = ?, designation = ?, mobile = COALESCE(NULLIF(?, ''), mobile), status = 'Active' WHERE id = ?",
+                    (branch, designation, mobile, existing["id"]),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO technicians (name, branch, designation, mobile, login_id, password, status)
+                    VALUES (?, ?, ?, ?, ?, ?, 'Active')
+                    """,
+                    (name, branch, designation, mobile, name.lower().replace(" ", ""), "1234"),
+                )
+        return jsonify({"status": "success", "message": f"Saved '{name}' ({designation}, {branch}) to P&D manpower!"})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/vehicle/history", methods=["GET"])
+def api_vehicle_history():
+    """Return 1-year service history, visit count, previous CCEs & Hot/Prompt/Late trend tag."""
+    q = str(request.args.get("q") or "").strip()
+    cid = request.args.get("customer_id")
+    init_db()
+    try:
+        with db_session() as conn:
+            reg_q = ""
+            frm_q = ""
+            mobs_q = set()
+            cust_ref = None
+            if cid:
+                cust_ref = get_customer_by_ref(conn, cid)
+                if cust_ref:
+                    reg_q = clean_vehicle_id(cust_ref["reg_no"])
+                    frm_q = clean_vehicle_id(cust_ref["frame_no"])
+                    for col in ("mobile_1", "mobile_2", "mobile_3", "mobile_4"):
+                        cm = clean_mobile_str(cust_ref[col])
+                        if cm:
+                            mobs_q.add(cm)
+
+            if not reg_q and not frm_q and q:
+                cq = clean_vehicle_id(q)
+                cm = clean_mobile_str(q)
+                if cm:
+                    mobs_q.add(cm)
+                if cq:
+                    reg_q = cq
+                    frm_q = cq
+
+            if not reg_q and not frm_q and not mobs_q:
+                return jsonify({"status": "error", "message": "Provide Vehicle Regn No, Frame No, Mobile, or Customer ID."}), 400
+
+            sv_all = conn.execute(
+                "SELECT * FROM service_vehicles ORDER BY job_card_date DESC, id DESC"
+            ).fetchall()
+            matched_sv = []
+            for sv in sv_all:
+                sr = clean_vehicle_id(sv["reg_no"])
+                sf = clean_vehicle_id(sv["frame_no"])
+                sm = {
+                    m for m in (
+                        clean_mobile_str(sv["mobile"]),
+                        clean_mobile_str(sv["mobile_1"]),
+                        clean_mobile_str(sv["mobile_2"]),
+                    ) if m
+                }
+                if (
+                    (reg_q and sr and sr == reg_q)
+                    or (frm_q and sf and sf == frm_q)
+                    or (mobs_q and (sm & mobs_q))
+                ):
+                    sv_jc_dt = normalize_date_iso(sv["job_card_date"]) or str(sv["job_card_date"] or "")
+                    sv_del_dt = normalize_date_iso(sv["jc_closed_time"] or sv["delivery_date"] or sv["veh_out_time"])
+                    sv_eff_br = resolve_staff_branch(
+                        conn, "advisor", sv["advisor_name"], sv_jc_dt,
+                        fallback_branch=sv["resolved_branch"] or sv["branch"] or "",
+                    )
+                    matched_sv.append({
+                        "job_card_date": sv_jc_dt,
+                        "delivery_date": sv_del_dt,
+                        "service_type": str(sv["service_type"] or ""),
+                        "service_category": str(sv["service_category"] or ""),
+                        "km": str(sv["km"] or "").split(".")[0].strip(),
+                        "branch": sv_eff_br,
+                        "reg_no": sr,
+                        "frame_no": sf,
+                        "customer_name": str(sv["customer_name"] or ""),
+                        "advisor_name": str(sv["advisor_name"] or ""),
+                        "technician_name": str(sv["technician_name"] or ""),
+                        "psf_status": str(sv["psf_status"] or ""),
+                        "psf_rating": str(sv["psf_rating"] or ""),
+                        "psf_remarks": str(sv["psf_remarks"] or ""),
+                        "invoiced_parts": float(sv["invoiced_parts"] or 0),
+                        "invoiced_labour": float(sv["invoiced_labour"] or 0),
+                        "total_bill": float(sv["total_bill"] or 0),
+                        "service_mode": str(sv["service_mode"] or ""),
+                        "convenience_mode": str(sv["convenience_mode"] or ""),
+                        "sheet_type": str(sv["sheet_type"] or ""),
+                        "sale_date": str(sv["sale_date"] or ""),
+                    })
+                    if sr and not reg_q:
+                        reg_q = sr
+                    if sf and not frm_q:
+                        frm_q = sf
+
+            cu_all = conn.execute("SELECT * FROM customers ORDER BY id DESC").fetchall()
+            matched_cu = []
+            for cr in cu_all:
+                cr_reg = clean_vehicle_id(cr["reg_no"])
+                cr_frm = clean_vehicle_id(cr["frame_no"])
+                cr_mobs = {
+                    m for m in (
+                        clean_mobile_str(cr["mobile_1"]),
+                        clean_mobile_str(cr["mobile_2"]),
+                        clean_mobile_str(cr["mobile_3"]),
+                        clean_mobile_str(cr["mobile_4"]),
+                    ) if m
+                }
+                if (
+                    (cid and str(cr["id"]) == str(cid))
+                    or (reg_q and cr_reg and cr_reg == reg_q)
+                    or (frm_q and cr_frm and cr_frm == frm_q)
+                    or (mobs_q and (cr_mobs & mobs_q))
+                ):
+                    matched_cu.append(dict(cr))
+
+            if not matched_sv and not matched_cu:
+                return jsonify({"status": "not_found", "message": "No history found for this vehicle/mobile."}), 404
+
+            # Pull matching pickup_drop + followup_activity_logs for complete Advisor / Technician / Follow-up details
+            pd_rows = conn.execute("SELECT * FROM pickup_drop ORDER BY id DESC").fetchall()
+            matched_pd = []
+            cust_id_set = {cr.get("id") for cr in matched_cu if cr.get("id")}
+            for pr in pd_rows:
+                p_reg = clean_vehicle_id(pr["reg_no"])
+                p_frm = clean_vehicle_id(pr["frame_no"])
+                if (
+                    (pr["customer_id"] in cust_id_set)
+                    or (reg_q and p_reg and p_reg == reg_q)
+                    or (frm_q and p_frm and p_frm == frm_q)
+                ):
+                    matched_pd.append(dict(pr))
+
+            fal_rows = []
+            if cust_id_set:
+                ph_q = ", ".join("?" for _ in cust_id_set)
+                fal_rows = [
+                    dict(lr)
+                    for lr in conn.execute(
+                        f"SELECT * FROM followup_activity_logs WHERE customer_id IN ({ph_q}) ORDER BY id DESC LIMIT 100",
+                        list(cust_id_set),
+                    ).fetchall()
+                ]
+
+            today = datetime.now().date()
+            one_year_ago = today - timedelta(days=365)
+
+            visits_1y = []
+            visit_dates = []
+            for sv in matched_sv:
+                jc_iso = sv["job_card_date"]
+                dt = parse_date_obj(jc_iso)
+                if dt:
+                    visit_dates.append(dt)
+                    if dt >= one_year_ago:
+                        visits_1y.append(sv)
+
+                # Attach Advisor, Follow-up CCE & Technician names for each service visit
+                adv_nm = str(sv.get("advisor_name") or "").strip()
+                tech_nm = str(sv.get("technician_name") or "").strip()
+                cce_nm = ""
+                for pr in matched_pd:
+                    p_d = normalize_date_iso(pr.get("actual_pickup_time") or pr.get("pickup_req_time") or pr.get("created_at"))
+                    if p_d and jc_iso and abs((parse_date_obj(jc_iso) - parse_date_obj(p_d)).days) <= 7 if (parse_date_obj(jc_iso) and parse_date_obj(p_d)) else False:
+                        adv_nm = adv_nm or str(pr.get("allocated_advisor") or "").strip()
+                        tech_nm = tech_nm or str(pr.get("allocated_technician") or "").strip()
+                        break
+                for cr in matched_cu:
+                    act_d = normalize_date_iso(cr.get("actual_service_date"))
+                    if act_d and jc_iso and act_d == jc_iso:
+                        cce_nm = str(cr.get("cce_name") or "").strip() if has_followup_started(cr) else "Without Follow-up"
+                        adv_nm = adv_nm or str(cr.get("prev_service_advisor") or "").strip()
+                        tech_nm = tech_nm or str(cr.get("prev_service_technician") or "").strip()
+                        break
+                if not adv_nm and matched_cu:
+                    for cr in matched_cu:
+                        if str(cr.get("prev_service_advisor") or "").strip():
+                            adv_nm = str(cr.get("prev_service_advisor") or "").strip()
+                            break
+                if not tech_nm and matched_cu:
+                    for cr in matched_cu:
+                        if str(cr.get("prev_service_technician") or "").strip():
+                            tech_nm = str(cr.get("prev_service_technician") or "").strip()
+                            break
+                sv["advisor_name"] = adv_nm or "-"
+                sv["technician_name"] = tech_nm or "-"
+                sv["followup_cce_name"] = cce_nm or "Without Follow-up"
+
+            visit_dates = sorted(set(visit_dates))
+            intervals = [
+                (visit_dates[i] - visit_dates[i - 1]).days
+                for i in range(1, len(visit_dates))
+                if (visit_dates[i] - visit_dates[i - 1]).days > 0
+            ]
+            avg_interval = round(sum(intervals) / len(intervals), 1) if intervals else None
+
+            prev_cces = []
+            total_followup_attempts = 0
+            for cr in matched_cu:
+                c_nm = str(cr.get("cce_name") or "").strip() if has_followup_started(cr) else "Without Follow-up"
+                if c_nm and c_nm not in prev_cces:
+                    prev_cces.append(c_nm)
+            for lr in fal_rows:
+                if str(lr.get("actor_role") or "").strip().lower() == "system":
+                    lr["cce_name"] = "System Sync"
+                for round_col in ("f1_status", "f2_status", "f3_status", "cb1_status", "cb2_status", "cb3_status", "appointment_calling_date", "resched_1_calling_date"):
+                    if str(cr.get(round_col) or "").strip():
+                        total_followup_attempts += 1
+
+            latest_sv = matched_sv[0] if matched_sv else {}
+            latest_cu = matched_cu[0] if matched_cu else {}
+            last_svc_date = (
+                latest_sv.get("job_card_date")
+                or normalize_date_iso(latest_cu.get("actual_service_date"))
+                or normalize_date_iso(latest_cu.get("last_service_date"))
+                or ""
+            )
+            last_svc_km = latest_sv.get("km") or str(latest_cu.get("last_service_km") or "").strip()
+            last_svc_type = latest_sv.get("service_type") or str(latest_cu.get("last_service_type") or "").strip()
+            eff_sale_date = normalize_date_iso(
+                latest_cu.get("sale_date") or latest_sv.get("sale_date")
+            ) or str(latest_cu.get("sale_date") or latest_sv.get("sale_date") or "").strip()
+            if not eff_sale_date and (frm_q or latest_cu.get("frame_no") or latest_sv.get("frame_no")):
+                fk_vh = clean_vehicle_id(frm_q or latest_cu.get("frame_no") or latest_sv.get("frame_no")).upper()
+                vs_r = conn.execute("SELECT invoice_date FROM vehicle_sales WHERE UPPER(TRIM(frame_no)) = ?", (fk_vh,)).fetchone()
+                if vs_r and vs_r["invoice_date"]:
+                    eff_sale_date = str(vs_r["invoice_date"]).strip()
+
+            last_dt = parse_date_obj(last_svc_date)
+            days_since_last = (today - last_dt).days if last_dt else None
+
+            # Classify Customer Behavior Trend: Hot / Prompt / Late / Regular
+            due_delays = []
+            has_retries_or_late = False
+            has_active_hot = False
+            for cr in matched_cu:
+                st_now = str(cr.get("current_status") or "").lower()
+                if any(tok in st_now for tok in ("appointment", "call back", "re entry", "dissatisfied", "p&d")):
+                    has_active_hot = True
+                if str(cr.get("f3_status") or "").strip() or "30d" in str(cr.get("source") or "").lower():
+                    has_retries_or_late = True
+                due_d = parse_date_obj(cr.get("service_due_date"))
+                act_d = parse_date_obj(cr.get("actual_service_date"))
+                if due_d and act_d:
+                    due_delays.append((act_d - due_d).days)
+
+            avg_due_delay = (sum(due_delays) / len(due_delays)) if due_delays else None
+            _, sched_vh = get_model_schedule(str(latest_cu.get("model") or latest_sv.get("model") or ""))
+            model_thresh_days = sched_vh["paid_days"]
+            latest_due_d = parse_date_obj(latest_cu.get("service_due_date"))
+            is_due_or_overdue = bool(latest_due_d and latest_due_d <= today)
+            if has_active_hot or is_due_or_overdue or (days_since_last is not None and days_since_last >= model_thresh_days):
+                trend_tag = "Hot"
+                trend_reason = (
+                    f"Due / overdue ({days_since_last} days since last service; threshold {model_thresh_days}d)"
+                    if (is_due_or_overdue or (days_since_last is not None and days_since_last >= model_thresh_days))
+                    else "Active Appointment / Call Back / Priority customer"
+                )
+            elif (avg_due_delay is not None and avg_due_delay > 20) or (avg_interval is not None and avg_interval > 125) or has_retries_or_late:
+                trend_tag = "Late"
+                trend_reason = "Usually arrives after due date / needed multi-round retries"
+            elif (avg_due_delay is not None and avg_due_delay <= 15) or (avg_interval is not None and avg_interval <= 105) or len(visits_1y) >= 3:
+                trend_tag = "Prompt"
+                trend_reason = "Regularly services on time within schedule"
+            else:
+                trend_tag = "Regular"
+                trend_reason = "Standard service history"
+
+            followup_timeline = [
+                {
+                    "customer_id": cr.get("id"),
+                    "uploaded_at": str(cr.get("uploaded_at") or "")[:10],
+                    "source": str(cr.get("source") or ""),
+                    "service_type": str(cr.get("service_type") or ""),
+                    "service_category": get_service_category(cr.get("service_type")),
+                    "cce_name": str(cr.get("cce_name") or "") if has_followup_started(cr) else "Without Follow-up",
+                    "current_status": str(cr.get("current_status") or "Not Started"),
+                    "f1_date": str(cr.get("f1_date") or ""),
+                    "f1_status": str(cr.get("f1_status") or ""),
+                    "f2_actual": str(cr.get("f2_actual") or ""),
+                    "f2_status": str(cr.get("f2_status") or ""),
+                    "f3_actual": str(cr.get("f3_actual") or ""),
+                    "f3_status": str(cr.get("f3_status") or ""),
+                    "cb1_date": str(cr.get("cb1_date") or ""),
+                    "cb1_status": str(cr.get("cb1_status") or ""),
+                    "cb2_date": str(cr.get("cb2_date") or ""),
+                    "cb2_status": str(cr.get("cb2_status") or ""),
+                    "cb3_date": str(cr.get("cb3_date") or ""),
+                    "cb3_status": str(cr.get("cb3_status") or ""),
+                    "resched_1_date": str(cr.get("resched_1_date") or ""),
+                    "resched_2_date": str(cr.get("resched_2_date") or ""),
+                    "service_due_date": str(cr.get("service_due_date") or ""),
+                    "actual_service_date": str(cr.get("actual_service_date") or ""),
+                    "appointment_date": str(cr.get("appointment_date") or ""),
+                    "prev_service_advisor": str(cr.get("prev_service_advisor") or ""),
+                    "prev_service_technician": str(cr.get("prev_service_technician") or ""),
+                    "remarks": str(cr.get("remarks") or ""),
+                }
+                for cr in matched_cu
+            ]
+
+            return jsonify({
+                "status": "success",
+                "vehicle": {
+                    "reg_no": reg_q or str(latest_cu.get("reg_no") or ""),
+                    "frame_no": frm_q or str(latest_cu.get("frame_no") or ""),
+                    "customer_name": str(latest_cu.get("customer_name") or latest_sv.get("customer_name") or "N/A"),
+                    "model": str(latest_cu.get("model") or ""),
+                    "sale_date": eff_sale_date,
+                    "mobile": str(latest_cu.get("mobile_1") or ""),
+                    "service_category": get_service_category(latest_cu.get("service_type") or latest_sv.get("service_type")),
+                },
+                "summary": {
+                    "trend_tag": trend_tag,
+                    "trend_reason": trend_reason,
+                    "sale_date": eff_sale_date,
+                    "visits_1y": len(visits_1y),
+                    "total_visits": len(matched_sv),
+                    "followup_cycles_count": len(matched_cu),
+                    "total_followup_attempts": max(total_followup_attempts, len(fal_rows)),
+                    "last_service_date": last_svc_date,
+                    "last_service_km": last_svc_km,
+                    "last_service_type": last_svc_type,
+                    "days_since_last": days_since_last,
+                    "avg_interval_days": avg_interval,
+                    "previous_cces": prev_cces,
+                },
+                "service_visits": matched_sv,
+                "followup_history": followup_timeline,
+                "activity_logs": fal_rows,
+            })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+# ==============================================================================
+# 1:00 PM MID-DAY PENDING REPORT (UPLOADER -> SUPER ADMIN & ADMIN WHATSAPP)
+# ==============================================================================
+
+@followup_bp.route("/api/reports/midday_pending", methods=["GET"])
+def api_midday_pending_report():
+    """Return 1:00 PM & 7:00 PM Today's Due / Done / Pending Follow-up Summary by CCE & Work Type."""
+    target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
+    report_slot = str(request.args.get("slot") or "1pm").strip().lower()
+    if report_slot not in ("1pm", "7pm"):
+        report_slot = "1pm"
+    slot_title = "7:00 PM END-OF-DAY" if report_slot == "7pm" else "1:00 PM MID-DAY"
+
+    init_db()
+    try:
+        with db_session() as conn:
+            cust_rows = conn.execute("SELECT * FROM customers").fetchall()
+            log_rows = conn.execute(
+                """
+                SELECT DISTINCT customer_id, cce_name
+                FROM followup_activity_logs
+                WHERE event_date = ?
+                  AND LOWER(COALESCE(actor_role, '')) != 'system'
+                  AND LOWER(COALESCE(action_type, '')) NOT IN ('promote_90d_deferred', 'service_done_sync', 'hold_90d_auto_sync', 'cherry_pick_blocked')
+                """,
+                (target_date,),
+            ).fetchall()
+            touched_ids_today = {r["customer_id"] for r in log_rows if r["customer_id"] is not None}
+
+            cce_rows = conn.execute("SELECT name, followup_type, branch, COALESCE(NULLIF(official_mobile, ''), mobile) AS mobile FROM cces ORDER BY id ASC").fetchall()
+            admin_rows = conn.execute("SELECT name, COALESCE(NULLIF(official_mobile, ''), mobile) AS mobile, permissions_json FROM admins ORDER BY id ASC").fetchall()
+            sa_rows = conn.execute("SELECT name, COALESCE(NULLIF(official_mobile, ''), personal_mobile) AS personal_mobile, category FROM super_admin ORDER BY id ASC").fetchall()
+
+            stats = {}
+            for cr in cce_rows:
+                nm = str(cr["name"] or "").strip()
+                if nm:
+                    stats[nm] = {
+                        "cce_name": nm,
+                        "followup_type": str(cr["followup_type"] or ""),
+                        "branch": str(cr["branch"] or ""),
+                        "today_works_total": 0,
+                        "completed_today": 0,
+                        "pending_total": 0,
+                        "fresh_today": 0,
+                        "pending_callback": 0,
+                        "pending_in_followup": 0,
+                        "pending_appointment": 0,
+                        "pending_reschedule": 0,
+                        "done_callback": 0,
+                        "done_in_followup": 0,
+                        "done_appointment": 0,
+                        "done_reschedule": 0,
+                    }
+
+            def _ensure_cce(nm):
+                k = nm or "Unassigned"
+                if k not in stats:
+                    stats[k] = {
+                        "cce_name": k,
+                        "followup_type": "-",
+                        "branch": "-",
+                        "today_works_total": 0,
+                        "completed_today": 0,
+                        "pending_total": 0,
+                        "fresh_today": 0,
+                        "pending_callback": 0,
+                        "pending_in_followup": 0,
+                        "pending_appointment": 0,
+                        "pending_reschedule": 0,
+                        "done_callback": 0,
+                        "done_in_followup": 0,
+                        "done_appointment": 0,
+                        "done_reschedule": 0,
+                    }
+                return stats[k]
+
+            act_cols = (
+                "f1_date", "f2_actual", "f3_actual",
+                "cb1_actual", "cb2_actual", "cb3_actual",
+                "appointment_calling_date", "resched_1_calling_date",
+            )
+            cat_totals = {
+                "callback": {"label": "Call Back", "due": 0, "done": 0, "pending": 0},
+                "in_followup": {"label": "In Follow-up (2nd/3rd/Retry)", "due": 0, "done": 0, "pending": 0},
+                "appointment": {"label": "Appointment", "due": 0, "done": 0, "pending": 0},
+                "reschedule": {"label": "Appointment Reschedule / Re-entry", "due": 0, "done": 0, "pending": 0},
+            }
+
+            sv_latest_md = build_sv_latest_date_map(conn)
+            today_dt_md = datetime.now().date()
+            for r in cust_rows:
+                st_low = str(r["current_status"] or "").strip().lower()
+                is_h90, _, _ = is_customer_within_90d_hold(r, sv_latest_map=sv_latest_md, today_date=today_dt_md)
+                if is_h90:
+                    continue
+                if any(tok in st_low for tok in ("service done", "blacklisted", "vehicle sold", "dropped", "cancel", "skipped", "dissatisfied", "other dealer")):
+                    cce_nm = str(r["cce_name"] or "").strip() or "Unassigned"
+                    touched_today = (r["id"] in touched_ids_today) or any(
+                        normalize_date_iso(r[col]) == target_date for col in act_cols
+                    )
+                    if touched_today and cce_nm.lower() != "unassigned":
+                        # Check if it had a prior due date <= target_date; if not, it is a Today Fresh Follow-up!
+                        had_prior_due = any(
+                            (normalize_date_iso(r[dcol]) and normalize_date_iso(r[dcol]) <= target_date)
+                            for dcol in ("f2_due", "f3_due", "cb1_date", "cb2_date", "cb3_date", "resched_1_date", "resched_2_date", "reentry_due_date", "appointment_date")
+                        )
+                        entry = _ensure_cce(cce_nm)
+                        if had_prior_due:
+                            entry["completed_today"] += 1
+                            entry["today_works_total"] += 1
+                            entry["done_in_followup"] += 1
+                            cat_totals["in_followup"]["due"] += 1
+                            cat_totals["in_followup"]["done"] += 1
+                        else:
+                            entry["fresh_today"] = entry.get("fresh_today", 0) + 1
+                    continue
+
+                cce_nm = str(r["cce_name"] or "").strip() or "Unassigned"
+                if cce_nm.lower() == "unassigned" or not cce_nm:
+                    continue
+                touched_today = (r["id"] in touched_ids_today) or any(
+                    normalize_date_iso(r[col]) == target_date for col in act_cols
+                )
+
+                f2_d = normalize_date_iso(r["f2_due"])
+                f3_d = normalize_date_iso(r["f3_due"])
+                cb1_d = normalize_date_iso(r["cb1_date"])
+                cb2_d = normalize_date_iso(r["cb2_date"])
+                cb3_d = normalize_date_iso(r["cb3_date"])
+                appt_d = normalize_date_iso(r["appointment_date"])
+                rs1_d = normalize_date_iso(r["resched_1_date"])
+                rs2_d = normalize_date_iso(r["resched_2_date"])
+                re_d = normalize_date_iso(r["reentry_due_date"])
+
+                # Strictly Today Due works (prior day follow-ups scheduled for today/overdue — NEVER bulk Follow-up Not Started!)
+                work_cat = None
+                if (cb1_d and cb1_d <= target_date and not str(r["cb1_status"] or "").strip()) or (
+                    cb2_d and cb2_d <= target_date and not str(r["cb2_status"] or "").strip()
+                ) or (cb3_d and cb3_d <= target_date and not str(r["cb3_status"] or "").strip()):
+                    work_cat = "callback"
+                elif (f2_d and f2_d <= target_date and not str(r["f2_status"] or "").strip()) or (
+                    f3_d and f3_d <= target_date and not str(r["f3_status"] or "").strip()
+                ):
+                    work_cat = "in_followup"
+                elif (rs1_d and rs1_d <= target_date) or (rs2_d and rs2_d <= target_date) or (re_d and re_d <= target_date):
+                    work_cat = "reschedule"
+                elif appt_d and appt_d <= target_date:
+                    work_cat = "appointment"
+                elif "call back" in st_low and (cb1_d == target_date or cb2_d == target_date or cb3_d == target_date):
+                    work_cat = "callback"
+                elif any(tok in st_low for tok in ("follow-up due", "not reachable", "switch off", "rnr", "ringing", "cut the call", "incoming call cut")) and not touched_today:
+                    work_cat = "in_followup"
+                else:
+                    # 1st Free Service 7-Day Advance (Message Due) & Next-Day 1st Call Follow-up
+                    svc_low = str(r["service_type"] or "").strip().lower()
+                    is_1st_free = ("first" in svc_low or "1st" in svc_low) and ("free" in svc_low or "periodic" in svc_low)
+                    due_iso_r = normalize_date_iso(r["service_due_date"])
+                    msg_sent_iso = normalize_date_iso(r["first_msg_sent_date"]) if "first_msg_sent_date" in r.keys() else ""
+                    adv7_cutoff = (today_dt_md + timedelta(days=7)).strftime("%Y-%m-%d")
+                    if is_1st_free and not has_followup_started(dict(r)):
+                        if not msg_sent_iso and due_iso_r and due_iso_r <= adv7_cutoff:
+                            work_cat = "in_followup"
+                        elif msg_sent_iso and msg_sent_iso < target_date:
+                            work_cat = "in_followup"
+
+                entry = _ensure_cce(cce_nm)
+                if work_cat and touched_today:
+                    entry["completed_today"] += 1
+                    entry["today_works_total"] += 1
+                    entry[f"done_{work_cat}"] += 1
+                    cat_totals[work_cat]["due"] += 1
+                    cat_totals[work_cat]["done"] += 1
+                elif work_cat:
+                    entry["today_works_total"] += 1
+                    entry["pending_total"] += 1
+                    entry[f"pending_{work_cat}"] += 1
+                    cat_totals[work_cat]["due"] += 1
+                    cat_totals[work_cat]["pending"] += 1
+                elif touched_today:
+                    entry["fresh_today"] = entry.get("fresh_today", 0) + 1
+
+            cce_list = sorted(stats.values(), key=lambda x: (-x["pending_total"], -x.get("fresh_today", 0), x["cce_name"].lower()))
+            total_due_all = sum(c["today_works_total"] for c in cce_list)
+            total_done_all = sum(c["completed_today"] for c in cce_list)
+            total_pending_all = sum(c["pending_total"] for c in cce_list)
+            total_fresh_all = sum(c.get("fresh_today", 0) for c in cce_list)
+
+            lines = [
+                f"🕐 *{slot_title} PENDING FOLLOW-UP REPORT ({target_date})*",
+                f"Shri Murugesan Motor LLP | Due: *{total_due_all}* | Done: *{total_done_all}* | Pending: *{total_pending_all}* | Today Fresh: *{total_fresh_all}*",
+                "",
+            ]
+            for c in cce_list:
+                if c["today_works_total"] == 0 and c["pending_total"] == 0 and c.get("fresh_today", 0) == 0:
+                    continue
+                types_parts = []
+                if c["pending_callback"]:
+                    types_parts.append(f"Call Back: {c['pending_callback']}")
+                if c["pending_in_followup"]:
+                    types_parts.append(f"In Follow-up: {c['pending_in_followup']}")
+                if c["pending_appointment"]:
+                    types_parts.append(f"Appt: {c['pending_appointment']}")
+                if c["pending_reschedule"]:
+                    types_parts.append(f"Resched: {c['pending_reschedule']}")
+                type_detail = ", ".join(types_parts) if types_parts else "All Done ✅"
+                lines.append(
+                    f"• *{c['cce_name']}* ({c['followup_type']}): Due {c['today_works_total']} | Done {c['completed_today']} | *Pending: {c['pending_total']}* | Fresh Today: {c.get('fresh_today', 0)} [{type_detail}]"
+                )
+            lines.append(
+                "\nதயவுசெய்து இரவு 7:00 மணிக்குள் விடுபட்ட ஃபாலோ-அப்களை முடிக்கவும்."
+                if report_slot == "7pm"
+                else "\nதயவுசெய்து மதியம் 1:00 மணிக்குள் விடுபட்ட ஃபாலோ-அப்களை முடிக்கவும்."
+            )
+            wa_message = "\n".join(lines)
+
+            recipients = []
+            seen_sa_mobs = set()
+            for idx_sa, sr in enumerate(sa_rows):
+                sa_mob = clean_mobile_str(sr["personal_mobile"]) or (SUPER_ADMIN_WHATSAPP if idx_sa == 0 else "")
+                sa_nm = str(sr["name"] or "Super Admin").strip()
+                if sa_mob and sa_mob not in seen_sa_mobs:
+                    seen_sa_mobs.add(sa_mob)
+                    recipients.append({
+                        "role": "super_admin",
+                        "name": sa_nm,
+                        "category": str(sr["category"] or "Owner") if "category" in sr.keys() else "Owner",
+                        "mobile": sa_mob,
+                        "whatsapp_url": f"https://wa.me/91{sa_mob[-10:]}?text={quote(wa_message)}",
+                    })
+            if not recipients:
+                recipients.append({
+                    "role": "super_admin",
+                    "name": "Super Admin",
+                    "category": "Owner",
+                    "mobile": SUPER_ADMIN_WHATSAPP,
+                    "whatsapp_url": f"https://wa.me/91{SUPER_ADMIN_WHATSAPP}?text={quote(wa_message)}",
+                })
+            for adm in admin_rows:
+                am = clean_mobile_str(adm["mobile"])
+                perms = parse_permissions_list(adm["permissions_json"]) if "permissions_json" in adm.keys() else []
+                if am and ("view_pending_1pm_7pm" in perms or "all" in perms):
+                    recipients.append({
+                        "role": "admin",
+                        "name": str(adm["name"] or "Admin").strip(),
+                        "mobile": am,
+                        "whatsapp_url": f"https://wa.me/91{am[-10:]}?text={quote(wa_message)}",
+                    })
+
+        return jsonify({
+            "status": "success",
+            "date": target_date,
+            "slot": report_slot,
+            "total_due_today": total_due_all,
+            "total_completed_today": total_done_all,
+            "total_pending_today": total_pending_all,
+            "fresh_today_total": total_fresh_all,
+            "category_totals": list(cat_totals.values()),
+            "cce_rows": cce_list,
+            "whatsapp_message": wa_message,
+            "recipients": recipients,
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+# ==============================================================================
+# CCE-TO-CCE / ADMIN / ADVISOR INTERNAL MESSAGING + SUPER ADMIN AUDIT LOG
+# ==============================================================================
+
+@followup_bp.route("/api/messages/recipients", methods=["GET"])
+def api_messages_recipients():
+    """Return categorized message recipients (CCEs, Admins, Advisors, Super Admins)."""
+    init_db()
+    with db_session() as conn:
+        cces = [{"name": str(r["name"]).strip(), "role": "cce"} for r in conn.execute("SELECT name FROM cces ORDER BY name ASC").fetchall() if str(r["name"] or "").strip()]
+        admins = [{"name": str(r["name"]).strip(), "role": "admin"} for r in conn.execute("SELECT name FROM admins ORDER BY name ASC").fetchall() if str(r["name"] or "").strip()]
+        advisors = [{"name": str(r["name"]).strip(), "role": "advisor"} for r in conn.execute("SELECT name FROM advisors ORDER BY name ASC").fetchall() if str(r["name"] or "").strip()]
+        sas = [{"name": str(r["name"]).strip(), "role": "super_admin"} for r in conn.execute("SELECT name FROM super_admin ORDER BY id ASC").fetchall() if str(r["name"] or "").strip()]
+    return jsonify({
+        "status": "success",
+        "cces": cces,
+        "admins": admins,
+        "advisors": advisors,
+        "super_admins": sas,
+    })
+
+
+@followup_bp.route("/api/messages/inbox", methods=["GET"])
+def api_messages_inbox():
+    user_name = str(request.args.get("user_name") or "").strip()
+    role = str(request.args.get("role") or "").strip().lower()
+    if not user_name:
+        return jsonify({"status": "success", "inbox": [], "sent": [], "dismissed_notifications": []})
+
+    init_db()
+    try:
+        with db_session() as conn:
+            u_low = user_name.lower()
+            inbox_rows = conn.execute(
+                """
+                SELECT * FROM portal_messages
+                WHERE deleted_by_recipient = 0
+                  AND (LOWER(TRIM(recipient_name)) = ? OR UPPER(TRIM(recipient_name)) = 'ALL')
+                ORDER BY id DESC LIMIT 100
+                """,
+                (u_low,),
+            ).fetchall()
+
+            sent_rows = conn.execute(
+                """
+                SELECT * FROM portal_messages
+                WHERE deleted_by_sender = 0 AND LOWER(TRIM(sender_name)) = ?
+                ORDER BY id DESC LIMIT 80
+                """,
+                (u_low,),
+            ).fetchall()
+
+            dis_rows = conn.execute(
+                "SELECT notif_key FROM dismissed_notifications WHERE LOWER(TRIM(user_key)) = ?",
+                (u_low,),
+            ).fetchall()
+
+        return jsonify({
+            "status": "success",
+            "inbox": [dict(r) for r in inbox_rows],
+            "sent": [dict(r) for r in sent_rows],
+            "dismissed_notifications": [r["notif_key"] for r in dis_rows],
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/messages/send", methods=["POST"])
+def api_messages_send():
+    data = request.get_json() or {}
+    sender_name = str(data.get("sender_name") or "").strip()
+    sender_role = str(data.get("sender_role") or "cce").strip().lower()
+    recipient_name = str(data.get("recipient_name") or "").strip()
+    recipient_role = str(data.get("recipient_role") or "cce").strip().lower()
+    customer_id = data.get("customer_id")
+    vehicle_no = str(data.get("vehicle_no") or "").strip().upper()
+    message_type = str(data.get("message_type") or "general").strip()
+    message_text = str(data.get("message_text") or "").strip()
+    transfer_owner = bool(data.get("transfer_owner", False))
+
+    if not sender_name or not recipient_name or not message_text:
+        return jsonify({"status": "error", "message": "Sender, Recipient, and Message text are required!"}), 400
+
+    init_db()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with db_session() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO portal_messages (
+                    sender_name, sender_role, recipient_name, recipient_role, customer_id,
+                    vehicle_no, message_type, message_text, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (sender_name, sender_role, recipient_name, recipient_role, customer_id, vehicle_no, message_type, message_text, now_str),
+            )
+            msg_id = cur.lastrowid
+
+            transferred = False
+            if transfer_owner and customer_id and recipient_role == "cce" and recipient_name.upper() != "ALL":
+                cce_mob_map = get_cce_mobile_mapping(conn)
+                new_mob = cce_mob_map.get(recipient_name.lower(), "")
+                cust_row = get_customer_by_ref(conn, customer_id)
+                if cust_row:
+                    conn.execute(
+                        "UPDATE customers SET cce_name = ?, cce_mobile = COALESCE(NULLIF(?, ''), cce_mobile), updated_at = ? WHERE id = ?",
+                        (recipient_name, new_mob, now_str, cust_row["id"]),
+                    )
+                    log_followup_transition(
+                        conn,
+                        cust_row,
+                        action_type="cce_handoff_transfer",
+                        actor_name=sender_name,
+                        actor_role=sender_role,
+                        updates_applied={"cce_name": recipient_name},
+                        notes=f"Transferred from {sender_name} to {recipient_name}: {message_text}",
+                    )
+                    transferred = True
+
+        return jsonify({
+            "status": "success",
+            "message_id": msg_id,
+            "transferred": transferred,
+            "message": f"Message sent to {recipient_name} ({recipient_role.upper()})!" + (" (Customer follow-up transferred)" if transferred else ""),
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/messages/delete", methods=["POST"])
+def api_messages_delete():
+    """Staff soft-delete ONLY: hides from sender/recipient inbox while preserving Super Admin audit log."""
+    data = request.get_json() or {}
+    msg_id = data.get("message_id")
+    box = str(data.get("box") or "inbox").strip().lower()
+    if not msg_id:
+        return jsonify({"status": "error", "message": "message_id is required!"}), 400
+
+    init_db()
+    try:
+        with db_session() as conn:
+            if box == "sent":
+                conn.execute("UPDATE portal_messages SET deleted_by_sender = 1 WHERE id = ?", (msg_id,))
+            else:
+                conn.execute("UPDATE portal_messages SET deleted_by_recipient = 1, is_read = 1 WHERE id = ?", (msg_id,))
+        return jsonify({"status": "success", "message": "Message removed from your inbox (Audit log preserved for Super Admin)!"})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/admin/messages_audit", methods=["GET"])
+def api_admin_messages_audit():
+    """Super Admin exclusive audit log across CCE -> CCE, CCE -> Admin, CCE -> Advisor flows."""
+    role = str(request.args.get("role") or request.headers.get("X-User-Role") or "").strip().lower()
+    if role != "super_admin":
+        return jsonify({"status": "error", "message": "Super Admin access required!"}), 403
+    flow = str(request.args.get("flow") or "").strip().lower()
+
+    init_db()
+    try:
+        with db_session() as conn:
+            rows = conn.execute("SELECT * FROM portal_messages ORDER BY id DESC LIMIT 300").fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                r_role = str(d.get("recipient_role") or "cce").strip().lower()
+                s_role = str(d.get("sender_role") or "cce").strip().lower()
+                flow_tag = f"{s_role}_to_{r_role}"
+                if flow and flow != "all" and flow != flow_tag:
+                    continue
+                d["flow_tag"] = flow_tag
+                out.append(d)
+        return jsonify({"status": "success", "messages": out})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/admin/messages_audit_delete", methods=["POST"])
+def api_admin_messages_audit_delete():
+    """Only Super Admin may permanently delete internal messages from audit log."""
+    data = request.get_json() or {}
+    role = str(data.get("role") or request.headers.get("X-User-Role") or "").strip().lower()
+    if role != "super_admin":
+        return jsonify({"status": "error", "message": "Only Super Admin can permanently delete messages!"}), 403
+    msg_id = data.get("message_id")
+    clear_all = bool(data.get("clear_all", False))
+    init_db()
+    with db_session() as conn:
+        if clear_all:
+            conn.execute("DELETE FROM portal_messages")
+        elif msg_id:
+            conn.execute("DELETE FROM portal_messages WHERE id = ?", (msg_id,))
+        else:
+            return jsonify({"status": "error", "message": "Provide message_id or clear_all=True!"}), 400
+    return jsonify({"status": "success", "message": "Permanently deleted from audit log!"})
+
+
+@followup_bp.route("/api/notifications/dismiss", methods=["POST"])
+def api_notifications_dismiss():
+    data = request.get_json() or {}
+    user_key = str(data.get("user_key") or "").strip().lower()
+    notif_keys = data.get("notif_keys") or ([data.get("notif_key")] if data.get("notif_key") else [])
+    if not user_key or not notif_keys:
+        return jsonify({"status": "error", "message": "user_key and notif_key are required!"}), 400
+
+    init_db()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with db_session() as conn:
+            for nk in notif_keys:
+                s = str(nk or "").strip()
+                if s:
+                    conn.execute(
+                        """
+                        INSERT INTO dismissed_notifications (user_key, notif_key, dismissed_at)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT(user_key, notif_key) DO UPDATE SET dismissed_at = excluded.dismissed_at
+                        """,
+                        (user_key, s, now_str),
+                    )
+        return jsonify({"status": "success", "dismissed_count": len(notif_keys)})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+# ==============================================================================
+# S605 COMPREHENSIVE ANALYTICS, LIVE CCE TICKER, ADVISOR PSF CARDS & BLACKLIST AUDIT
+# ==============================================================================
+
+def _parse_any_dt_safe(s):
+    v = re.sub(r"\s+", " ", str(s or "").strip())
+    if not v or v.lower() in {"nan", "none", "nat"}:
+        return None
+    for fmt in (
+        "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M",
+        "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M",
+        "%d-%m-%Y %H:%M:%S", "%d-%m-%Y %H:%M",
+        "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M",
+        "%d-%b-%Y %H:%M:%S", "%d-%b-%Y %H:%M",
+        "%d %b %Y %H:%M:%S", "%d %b %Y %H:%M",
+        "%d-%b-%y %H:%M:%S", "%d-%b-%y %H:%M",
+        "%d %b %y %H:%M:%S", "%d %b %y %H:%M",
+        "%Y-%m-%d %I:%M:%S %p", "%Y-%m-%d %I:%M %p",
+        "%d-%m-%Y %I:%M:%S %p", "%d-%m-%Y %I:%M %p",
+        "%d-%b-%Y %I:%M:%S %p", "%d-%b-%Y %I:%M %p",
+        "%d %b %Y %I:%M:%S %p", "%d %b %Y %I:%M %p",
+        "%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y",
+    ):
+        try:
+            return datetime.strptime(v[:25], fmt)
+        except Exception:
+            pass
+    d = parse_date_obj(v)
+    return datetime(d.year, d.month, d.day) if d else None
+
+
+def _parse_dt_with_time(s):
+    """Parse datetime ONLY if an explicit time (HH:MM) is present; return None for date-only values."""
+    v = re.sub(r"\s+", " ", str(s or "").strip())
+    if not v or not re.search(r"\d{1,2}:\d{2}", v):
+        return None
+    dt = _parse_any_dt_safe(v)
+    return dt
+
+
+_S605_ANALYTICS_CACHE = {}
+_S605_ANALYTICS_TTL = 30.0
+
+
+def invalidate_analytics_cache():
+    """Clear S605 analytics cache after data uploads or edits."""
+    _S605_ANALYTICS_CACHE.clear()
+
+
+@followup_bp.route("/api/reports/s605_analytics", methods=["GET"])
+def api_s605_analytics_report():
+    """
+    Comprehensive S604/S605 Analytics: Same-Day Delivery %, AMC vs Non-AMC Billing/Discount,
+    Appointment Punctuality, P&D On-Time/Advance/Late & TAT, Cross-Branch Serviced,
+    Date/Time-wise Job Cards, Advisor JC Making, Same-Date Appointment Done,
+    Branch/JobType/Advisor/Technician/CCE Revenue (Admin/SA only), and Self-Analysis.
+    """
+    from_date = normalize_date_iso(str(request.args.get("from_date") or "").strip())
+    to_date = normalize_date_iso(str(request.args.get("to_date") or "").strip())
+    branch_filter = str(request.args.get("branch") or "").strip()
+    role_req = str(request.args.get("role") or "").strip().lower()
+    staff_filter = str(request.args.get("staff_name") or "").strip().lower()
+    time_slot = str(request.args.get("time_slot") or "all").strip().lower()
+    cache_key = (from_date, to_date, branch_filter, role_req, staff_filter, time_slot)
+    import time as _t_cache
+    now_mono = _t_cache.monotonic()
+    cached_ent = _S605_ANALYTICS_CACHE.get(cache_key)
+    if cached_ent and (now_mono - cached_ent[0]) < _S605_ANALYTICS_TTL:
+        return jsonify(cached_ent[1])
+
+    def _match_time_slot(dt_obj):
+        if not dt_obj or time_slot in ("", "all"):
+            return True
+        hr = dt_obj.hour
+        if time_slot == "morning":
+            return hr < 12
+        if time_slot == "afternoon":
+            return 12 <= hr < 16
+        if time_slot == "evening":
+            return hr >= 16
+        return True
+
+    init_db()
+    try:
+        with db_session() as conn:
+            def _build_canon_map(tbl_name):
+                cmap = {}
+                cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl_name})").fetchall()}
+                sel_sql = f"SELECT name, dms_aliases FROM {tbl_name} ORDER BY id ASC" if "dms_aliases" in cols else f"SELECT name, '' AS dms_aliases FROM {tbl_name} ORDER BY id ASC"
+                for mr in conn.execute(sel_sql).fetchall():
+                    canon = str(mr["name"] or "").strip()
+                    if not canon:
+                        continue
+                    cmap[canon.lower()] = canon
+                    alnum_c = re.sub(r"[^a-z0-9]+", "", canon.lower())
+                    if alnum_c:
+                        cmap.setdefault(alnum_c, canon)
+                    for al in str(mr["dms_aliases"] or "").split(","):
+                        als = al.strip()
+                        if als:
+                            cmap[als.lower()] = canon
+                            alnum_a = re.sub(r"[^a-z0-9]+", "", als.lower())
+                            if alnum_a:
+                                cmap.setdefault(alnum_a, canon)
+                return cmap
+
+            adv_canon_map = _build_canon_map("advisors")
+            tech_canon_map = _build_canon_map("technicians")
+            cce_canon_map = _build_canon_map("cces")
+
+            def _canon_staff(raw_nm, cmap, fallback="Unassigned"):
+                s = re.sub(r"\s+", " ", str(raw_nm or "").strip())
+                if not s:
+                    return fallback
+                low = s.lower()
+                if low == "unassigned":
+                    return fallback
+                if low in cmap:
+                    return cmap[low]
+                alnum = re.sub(r"[^a-z0-9]+", "", low)
+                if alnum and alnum in cmap:
+                    return cmap[alnum]
+                cmap[low] = s
+                if alnum:
+                    cmap[alnum] = s
+                return s
+
+            s604_rows = conn.execute(
+                """
+                SELECT jc_no, inflow_date, job_card_date, jc_closed_time, delivery_date, veh_in_time, veh_out_time,
+                       service_type, reg_no, frame_no, is_pdi, jc_status, has_s604, has_s605, COALESCE(has_s904, 0) AS has_s904,
+                       sheet_type, advisor_name, resolved_branch, branch
+                FROM service_vehicles
+                WHERE COALESCE(has_s604, 0) = 1 OR COALESCE(has_s904, 0) = 1 OR sheet_type IN ('S604', 'S904')
+                """
+            ).fetchall()
+            inflow_by_date = {}
+            inflow_by_branch = {}
+            total_inflow = 0
+            same_day_total = same_day_hit = 0
+            same_day_by_adv = {}
+            br_filter_norm = normalize_branch_label(branch_filter) if branch_filter else ""
+            for r in s604_rows:
+                jstat_l = str(r["jc_status"] or "").lower()
+                if r["is_pdi"] or "pdi" in str(r["service_type"] or "").lower() or "cancel" in jstat_l or "pending" in jstat_l or "online" in jstat_l:
+                    continue
+                d_iso = normalize_date_iso(r["inflow_date"] or r["job_card_date"])
+                eff_br = resolve_branch_by_jc_or_staff(conn, r["jc_no"], "advisor", r["advisor_name"], d_iso, fallback_branch=r["resolved_branch"] or r["branch"] or "") or "Rathinam Nagar"
+                if br_filter_norm and eff_br.lower() != br_filter_norm.lower():
+                    continue
+                if from_date and d_iso and d_iso < from_date:
+                    continue
+                if to_date and d_iso and d_iso > to_date:
+                    continue
+                inflow_by_date[d_iso or "Unknown"] = inflow_by_date.get(d_iso or "Unknown", 0) + 1
+                inflow_by_branch[eff_br] = inflow_by_branch.get(eff_br, 0) + 1
+                total_inflow += 1
+
+                adv_604 = _canon_staff(r["advisor_name"], adv_canon_map)
+                if not staff_filter or staff_filter in adv_604.lower():
+                    same_day_total += 1
+                    adv_sd = same_day_by_adv.setdefault(adv_604, {"advisor": adv_604, "total": 0, "same_day": 0, "delivered": 0, "not_delivered": 0})
+                    adv_sd["total"] += 1
+                    jc_d_604 = normalize_date_iso(r["job_card_date"] or r["inflow_date"])
+                    del_d_604 = normalize_date_iso(r["jc_closed_time"] or r["delivery_date"] or r["veh_out_time"])
+                    vin_604 = _parse_any_dt_safe(r["veh_in_time"])
+                    vout_604 = _parse_any_dt_safe(r["jc_closed_time"]) or _parse_any_dt_safe(r["veh_out_time"])
+                    is_sd_hit = bool(r["has_s605"]) and (
+                        (vin_604 and vout_604 and vin_604.date() == vout_604.date())
+                        or (jc_d_604 and del_d_604 and del_d_604 == jc_d_604)
+                    )
+                    if is_sd_hit:
+                        same_day_hit += 1
+                        adv_sd["same_day"] += 1
+                        adv_sd["delivered"] += 1
+                    else:
+                        adv_sd["not_delivered"] += 1
+
+            s605_rows = conn.execute(
+                "SELECT * FROM service_vehicles WHERE COALESCE(has_s605, 0) = 1 OR sheet_type = 'S605'"
+            ).fetchall()
+            amc_stats = {
+                "AMC": {"count": 0, "parts": 0.0, "labour": 0.0, "total": 0.0, "parts_disc": 0.0, "labour_disc": 0.0, "header_disc": 0.0},
+                "Non-AMC": {"count": 0, "parts": 0.0, "labour": 0.0, "total": 0.0, "parts_disc": 0.0, "labour_disc": 0.0, "header_disc": 0.0},
+            }
+            punctuality = {"on_time": 0, "late": 0, "no_appointment": 0}
+            branch_rev = {}
+            job_type_rev = {}
+            advisor_rev = {}
+            tech_rev = {}
+            service_mode_counts = {}
+            conv_mode_counts = {}
+            missing_sale_date = 0
+            missing_mobile = 0
+
+            # Hourly Job Card creation & Advisor Job Card making
+            jc_hourly_map = {}
+            advisor_jc_map = {}
+            sv_by_reg_in = {}
+            sv_dates_by_reg = {}
+
+            for r in s605_rows:
+                if r["is_pdi"] or "pdi" in str(r["service_type"] or "").lower():
+                    continue
+                jc_iso = normalize_date_iso(r["job_card_date"])
+                if from_date and jc_iso and jc_iso < from_date:
+                    continue
+                if to_date and jc_iso and jc_iso > to_date:
+                    continue
+
+                br = resolve_branch_by_jc_or_staff(
+                    conn, r["jc_no"], "advisor", r["advisor_name"], jc_iso,
+                    fallback_branch=r["resolved_branch"] or r["branch"] or "",
+                ) or "Unassigned"
+                if br_filter_norm and br.lower() != br_filter_norm.lower():
+                    continue
+
+                adv = _canon_staff(r["advisor_name"], adv_canon_map)
+                tech = _canon_staff(r["technician_name"], tech_canon_map)
+                if staff_filter and staff_filter not in adv.lower() and staff_filter not in tech.lower():
+                    continue
+
+                vin_dt = _parse_any_dt_safe(r["veh_in_time"])
+                vout_dt = _parse_any_dt_safe(r["jc_closed_time"]) or _parse_any_dt_safe(r["veh_out_time"])
+                if not _match_time_slot(vin_dt):
+                    continue
+
+                jtype = str(r["service_type"] or "Other").strip() or "Other"
+                parts = float(r["invoiced_parts"] or 0)
+                labour = float(r["invoiced_labour"] or 0)
+                tot = float(r["total_bill"] or (parts + labour))
+                pdisc = float(r["parts_discount"] or 0)
+                ldisc = float(r["labour_disc"] or 0)
+                hdisc = float(r["header_disc"] or 0)
+
+                if vin_dt:
+                    hr_lbl = f"{vin_dt.hour:02d}:00 - {vin_dt.hour:02d}:59"
+                    jc_hourly_map[hr_lbl] = jc_hourly_map.get(hr_lbl, 0) + 1
+                    ajc = advisor_jc_map.setdefault(adv, {"advisor": adv, "total_jcs": 0, "morning": 0, "afternoon": 0, "evening": 0})
+                    ajc["total_jcs"] += 1
+                    if vin_dt.hour < 12:
+                        ajc["morning"] += 1
+                    elif vin_dt.hour < 16:
+                        ajc["afternoon"] += 1
+                    else:
+                        ajc["evening"] += 1
+
+                rk = clean_vehicle_id(r["reg_no"]).lower()
+                if rk:
+                    if jc_iso:
+                        sv_dates_by_reg.setdefault(rk, set()).add(jc_iso)
+                    if vin_dt:
+                        sv_by_reg_in.setdefault(rk, []).append((vin_dt, br, adv))
+
+                amc_key = "AMC" if str(r["is_amc"] or "").strip().lower() == "yes" else "Non-AMC"
+                amc_stats[amc_key]["count"] += 1
+                amc_stats[amc_key]["parts"] = round(amc_stats[amc_key]["parts"] + parts, 2)
+                amc_stats[amc_key]["labour"] = round(amc_stats[amc_key]["labour"] + labour, 2)
+                amc_stats[amc_key]["total"] = round(amc_stats[amc_key]["total"] + tot, 2)
+                amc_stats[amc_key]["parts_disc"] = round(amc_stats[amc_key]["parts_disc"] + pdisc, 2)
+                amc_stats[amc_key]["labour_disc"] = round(amc_stats[amc_key]["labour_disc"] + ldisc, 2)
+                amc_stats[amc_key]["header_disc"] = round(amc_stats[amc_key]["header_disc"] + hdisc, 2)
+
+                appt_dt = _parse_any_dt_safe(r["appoint_date"])
+                if appt_dt and vin_dt:
+                    if vin_dt.date() <= appt_dt.date():
+                        punctuality["on_time"] += 1
+                    else:
+                        punctuality["late"] += 1
+                else:
+                    punctuality["no_appointment"] += 1
+
+                for bucket_map, key_val in ((branch_rev, br), (job_type_rev, jtype), (advisor_rev, adv), (tech_rev, tech)):
+                    b = bucket_map.setdefault(key_val, {"name": key_val, "count": 0, "parts": 0.0, "labour": 0.0, "total": 0.0})
+                    b["count"] += 1
+                    b["parts"] = round(b["parts"] + parts, 2)
+                    b["labour"] = round(b["labour"] + labour, 2)
+                    b["total"] = round(b["total"] + tot, 2)
+
+                sm = str(r["service_mode"] or "Unknown").strip() or "Unknown"
+                cm = str(r["convenience_mode"] or "Unknown").strip() or "Unknown"
+                service_mode_counts[sm] = service_mode_counts.get(sm, 0) + 1
+                conv_mode_counts[cm] = conv_mode_counts.get(cm, 0) + 1
+
+                if not str(r["sale_date"] or "").strip():
+                    missing_sale_date += 1
+                if not str(r["customer_mobile_1"] or r["mobile_1"] or r["mobile"] or "").strip():
+                    missing_mobile += 1
+
+            # CCE-wise Revenue (STRICTLY ONLY where CCE actually tried at least 1 follow-up!) + Same-Date Appointment Done
+            cce_rev = {}
+            cross_branch_rows = []
+            same_date_appt_done = []
+            cust_sd_rows = conn.execute("SELECT * FROM customers").fetchall()
+            sv_bill_by_reg = {}
+            for r in s605_rows:
+                rk = clean_vehicle_id(r["reg_no"]).lower()
+                if rk and rk not in sv_bill_by_reg:
+                    sv_bill_by_reg[rk] = (float(r["invoiced_parts"] or 0), float(r["invoiced_labour"] or 0), float(r["total_bill"] or 0))
+
+            for cr in cust_sd_rows:
+                st_low = str(cr["current_status"] or "").strip().lower()
+                appt_iso = normalize_date_iso(cr["appointment_date"])
+                act_iso = normalize_date_iso(cr["actual_service_date"])
+                rk = clean_vehicle_id(cr["reg_no"]).lower()
+                if appt_iso and (
+                    (act_iso and act_iso == appt_iso)
+                    or (rk and appt_iso in sv_dates_by_reg.get(rk, set()))
+                ):
+                    if (not from_date or appt_iso >= from_date) and (not to_date or appt_iso <= to_date):
+                        same_date_appt_done.append({
+                            "reg_no": cr["reg_no"],
+                            "customer_name": cr["customer_name"],
+                            "appointment_date": appt_iso,
+                            "service_date": act_iso or appt_iso,
+                            "cce_name": cr["cce_name"],
+                            "branch": cr["branch"],
+                            "status": cr["current_status"],
+                        })
+
+                if "service done" not in st_low:
+                    continue
+                if str(cr["cross_branch_note"] or "").strip() or "serviced at" in st_low:
+                    cross_branch_rows.append({
+                        "customer_name": cr["customer_name"],
+                        "reg_no": cr["reg_no"],
+                        "assigned_branch": cr["branch"],
+                        "cce_name": cr["cce_name"],
+                        "service_date": cr["actual_service_date"],
+                        "status": cr["current_status"],
+                        "note": cr["cross_branch_note"],
+                    })
+
+                # STRICT CCE GUARD: Never credit CCE revenue unless CCE genuinely attempted at least 1 follow-up!
+                if not has_followup_started(cr):
+                    continue
+                cce_n = _canon_staff(cr["cce_name"], cce_canon_map, fallback="")
+                if not cce_n:
+                    continue
+                p_v, l_v, t_v = sv_bill_by_reg.get(rk, (0.0, 0.0, 0.0))
+                cb = cce_rev.setdefault(cce_n, {"name": cce_n, "count": 0, "parts": 0.0, "labour": 0.0, "total": 0.0})
+                cb["count"] += 1
+                cb["parts"] = round(cb["parts"] + p_v, 2)
+                cb["labour"] = round(cb["labour"] + l_v, 2)
+                cb["total"] = round(cb["total"] + t_v, 2)
+
+            # P&D On-Time / Advance / Late + Turnaround Verification
+            pd_tat_rows = []
+            pd_summary = {"pickup_advance": 0, "pickup_on_time": 0, "pickup_late": 0, "drop_advance": 0, "drop_on_time": 0, "drop_late": 0}
+            for pr in conn.execute("SELECT * FROM pickup_drop").fetchall():
+                p_sched = _parse_any_dt_safe(pr["pickup_req_time"])
+                p_act = _parse_any_dt_safe(pr["pickup_verified_time"] or pr["actual_pickup_time"])
+                p_cls = ""
+                if p_sched and p_act:
+                    p_diff = (p_act - p_sched).total_seconds() / 60.0
+                    if p_diff < -15:
+                        pd_summary["pickup_advance"] += 1
+                        p_cls = f"Advance ({abs(int(p_diff))}m)"
+                    elif p_diff <= 15:
+                        pd_summary["pickup_on_time"] += 1
+                        p_cls = "On-Time"
+                    else:
+                        pd_summary["pickup_late"] += 1
+                        p_cls = f"Late (+{int(p_diff)}m)"
+
+                d_sched = _parse_any_dt_safe(pr["drop_req_time"])
+                d_act = _parse_any_dt_safe(pr["actual_drop_time"])
+                d_cls = ""
+                if d_sched and d_act:
+                    d_diff = (d_act - d_sched).total_seconds() / 60.0
+                    if d_diff < -15:
+                        pd_summary["drop_advance"] += 1
+                        d_cls = f"Advance ({abs(int(d_diff))}m)"
+                    elif d_diff <= 15:
+                        pd_summary["drop_on_time"] += 1
+                        d_cls = "On-Time"
+                    else:
+                        pd_summary["drop_late"] += 1
+                        d_cls = f"Late (+{int(d_diff)}m)"
+
+                rk = clean_vehicle_id(pr["reg_no"]).lower()
+                if rk and p_act and rk in sv_by_reg_in:
+                    for vin_dt, br_v, adv_v in sv_by_reg_in[rk]:
+                        diff_mins = round((vin_dt - p_act).total_seconds() / 60.0, 1)
+                        if -60 <= diff_mins <= 1440:
+                            pd_tat_rows.append({
+                                "reg_no": pr["reg_no"],
+                                "customer_name": pr["customer_name"],
+                                "technician": pr["allocated_technician"],
+                                "branch": br_v,
+                                "pickup_otp_time": pr["pickup_verified_time"] or pr["actual_pickup_time"],
+                                "pickup_punctuality": p_cls or "-",
+                                "drop_punctuality": d_cls or "-",
+                                "veh_in_time": vin_dt.strftime("%Y-%m-%d %H:%M"),
+                                "turnaround_mins": diff_mins,
+                            })
+                            break
+
+            same_day_adv_list = []
+            for v in same_day_by_adv.values():
+                v["pct"] = round((v["same_day"] * 100.0 / v["total"]), 1) if v["total"] else 0.0
+                same_day_adv_list.append(v)
+            same_day_adv_list.sort(key=lambda x: (-x["pct"], -x["total"]))
+
+            # Service Follow-up Complaints vs PSF Complaints (Advisor-wise & Technician-wise)
+            def _classify_comp_bucket(status_str, cust_status_str=""):
+                s = f"{status_str or ''} {cust_status_str or ''}".strip().lower()
+                if "drop" in s or "not visiting" in s or "not interested" in s or "cancel" in s:
+                    return "dropped"
+                if "escalat" in s or "admin" in s or "review" in s:
+                    return "admin_review"
+                if "resolv" in s or "clos" in s or "satisf" in s or "complet" in s or "service done" in s:
+                    return "closed"
+                return "open"
+
+            def _tally_comp(bmap, key_name, bucket):
+                k = str(key_name or "Unassigned").strip() or "Unassigned"
+                ent = bmap.setdefault(k, {"name": k, "total": 0, "open": 0, "closed": 0, "admin_review": 0, "dropped": 0})
+                ent["total"] += 1
+                ent[bucket] += 1
+
+            sfu_by_adv, sfu_by_tech = {}, {}
+            psf_by_adv, psf_by_tech = {}, {}
+            for cr in cust_sd_rows:
+                st_l = str(cr["current_status"] or "").strip().lower()
+                has_comp = bool(str(cr["customer_complaints"] or "").strip()) or ("dissatisfied" in st_l)
+                if not has_comp or str(cr["psf_source"] or "").strip().upper() == "S702":
+                    continue
+                bkt = _classify_comp_bucket(cr["complaint_status"], cr["current_status"])
+                _tally_comp(sfu_by_adv, _canon_staff(cr["prev_service_advisor"], adv_canon_map), bkt)
+                _tally_comp(sfu_by_tech, _canon_staff(cr["prev_service_technician"], tech_canon_map), bkt)
+
+            for pc in conn.execute(
+                "SELECT * FROM psf_cards WHERE COALESCE(NULLIF(TRIM(psf_date), ''), TRIM(jc_date), '') >= ?",
+                (PSF_COMPLAINT_CUTOFF_DATE,),
+            ).fetchall():
+                bkt = _classify_comp_bucket(pc["status"])
+                _tally_comp(psf_by_adv, _canon_staff(pc["original_advisor"] or pc["advisor_name"], adv_canon_map), bkt)
+                _tally_comp(psf_by_tech, _canon_staff(pc["technician_name"], tech_canon_map), bkt)
+
+            resp = {
+                "status": "success",
+                "s604_inflow": {"total": total_inflow, "by_date": sorted(inflow_by_date.items(), reverse=True)[:31]},
+                "job_card_hourly": sorted(jc_hourly_map.items()),
+                "advisor_jc_making": sorted(advisor_jc_map.values(), key=lambda x: -x["total_jcs"]),
+                "same_day_delivery": {
+                    "total_checked": same_day_total,
+                    "same_day_count": same_day_hit,
+                    "pct": round((same_day_hit * 100.0 / same_day_total), 1) if same_day_total else 0.0,
+                    "by_advisor": same_day_adv_list,
+                },
+                "same_date_appt_done": {"count": len(same_date_appt_done), "rows": same_date_appt_done[:200]},
+                "appointment_punctuality": punctuality,
+                "pd_punctuality_summary": pd_summary,
+                "pd_turnaround": pd_tat_rows[:100],
+                "cross_branch_serviced": cross_branch_rows[:200],
+                "complaints_report": {
+                    "service_followup": {
+                        "by_advisor": sorted(sfu_by_adv.values(), key=lambda x: -x["total"]),
+                        "by_technician": sorted(sfu_by_tech.values(), key=lambda x: -x["total"]),
+                    },
+                    "psf": {
+                        "by_advisor": sorted(psf_by_adv.values(), key=lambda x: -x["total"]),
+                        "by_technician": sorted(psf_by_tech.values(), key=lambda x: -x["total"]),
+                    },
+                },
+                "self_analysis": {
+                    "service_modes": service_mode_counts,
+                    "convenience_modes": conv_mode_counts,
+                    "missing_sale_date": missing_sale_date,
+                    "missing_mobile": missing_mobile,
+                },
+            }
+
+            # --- POINT 5, 6, 7, 8, 9, 10 EXTENDED ANALYTICS ---
+            # 1. CCE Productivity (Allocated, Date-wise, Hourly, Tried, Connected, Appt, Conversion, P&D) & Serviced Before Follow-up
+            cce_prod = {}
+            dropped_reasons = {}
+            serviced_before_fu = []
+            non_conn_toks = ("not reachable", "switch off", "switched off", "not contactable", "rnr", "ringing", "wrong number")
+            today_iso_an = datetime.now().strftime("%Y-%m-%d")
+            month_start_an = f"{today_iso_an[:7]}-01"
+
+            for cr in cust_sd_rows:
+                cn = _canon_staff(cr["cce_name"], cce_canon_map, fallback="")
+                if not cn:
+                    continue
+                if staff_filter and staff_filter not in cn.lower():
+                    continue
+                cp = cce_prod.setdefault(cn, {
+                    "cce_name": cn, "allocated": 0, "tried": 0, "connected": 0,
+                    "not_contactable": 0, "appt_created": 0, "appt_conversion": 0,
+                    "pd_created": 0, "pd_conversion": 0, "fresh_today": 0,
+                    "labour_rev": 0.0, "spares_rev": 0.0, "total_rev": 0.0,
+                })
+                cp["allocated"] += 1
+                fu_started = has_followup_started(cr)
+                f1_iso = normalize_date_iso(cr["f1_date"])
+                if f1_iso == today_iso_an:
+                    cp["fresh_today"] += 1
+                cs_l = str(cr["contacted_status"] or "").strip().lower()
+                st_l = str(cr["current_status"] or "").strip().lower()
+                if fu_started:
+                    cp["tried"] += 1
+                    if cs_l and not any(tok in cs_l for tok in non_conn_toks):
+                        cp["connected"] += 1
+                    elif any(tok in st_l for tok in non_conn_toks):
+                        cp["not_contactable"] += 1
+                    if str(cr["appointment_date"] or "").strip():
+                        cp["appt_created"] += 1
+                if str(cr["dropped_reason"] or "").strip():
+                    dr_k = str(cr["dropped_reason"]).strip()
+                    dropped_reasons[dr_k] = dropped_reasons.get(dr_k, 0) + 1
+                if "service done" in st_l:
+                    act_d = normalize_date_iso(cr["actual_service_date"])
+                    if fu_started and (not f1_iso or not act_d or f1_iso <= act_d):
+                        cp["appt_conversion"] += 1
+                        rk = clean_vehicle_id(cr["reg_no"]).lower()
+                        p_v, l_v, t_v = sv_bill_by_reg.get(rk, (0.0, 0.0, 0.0))
+                        cp["spares_rev"] = round(cp["spares_rev"] + p_v, 2)
+                        cp["labour_rev"] = round(cp["labour_rev"] + l_v, 2)
+                        cp["total_rev"] = round(cp["total_rev"] + t_v, 2)
+                    else:
+                        serviced_before_fu.append({
+                            "reg_no": cr["reg_no"], "customer_name": cr["customer_name"],
+                            "cce_name": cn, "service_date": act_d, "status": cr["current_status"],
+                        })
+
+            for pr in conn.execute("SELECT customer_id, allocated_technician, pickup_verified_time FROM pickup_drop").fetchall():
+                c_match = conn.execute("SELECT cce_name FROM customers WHERE id = ?", (pr["customer_id"],)).fetchone() if pr["customer_id"] else None
+                cn = _canon_staff(c_match["cce_name"], cce_canon_map, fallback="") if c_match else ""
+                if cn and cn in cce_prod:
+                    cce_prod[cn]["pd_created"] += 1
+                    if str(pr["pickup_verified_time"] or "").strip():
+                        cce_prod[cn]["pd_conversion"] += 1
+
+            if role_req == "cce":
+                for cp in cce_prod.values():
+                    cp.pop("labour_rev", None)
+                    cp.pop("spares_rev", None)
+                    cp.pop("total_rev", None)
+
+            # 2. Advisor Hourly Job Card Grid (8-9 AM .. 7-8 PM + Total row) & Job-Type + AMC Split
+            hour_slots = [(h, f"{h:02d}-{(h+1):02d}") for h in range(8, 20)]
+            adv_hourly_grid = {}
+            adv_jt_amc = {}
+            tech_prod_map = {}
+
+            def _jt_bucket(raw_st):
+                s = str(raw_st or "").lower()
+                if "free" in s:
+                    return "Free Service"
+                if "paid" in s:
+                    return "Paid Service"
+                if "psf" in s:
+                    return "PSF"
+                if "accident" in s:
+                    return "Accident Work"
+                return "Running Repair"
+
+            for r in s605_rows:
+                if r["is_pdi"] or "pdi" in str(r["service_type"] or "").lower():
+                    continue
+                jc_iso = normalize_date_iso(r["job_card_date"])
+                if from_date and jc_iso and jc_iso < from_date:
+                    continue
+                if to_date and jc_iso and jc_iso > to_date:
+                    continue
+                adv = _canon_staff(r["advisor_name"], adv_canon_map)
+                tech = _canon_staff(r["technician_name"], tech_canon_map)
+                jb = _jt_bucket(r["service_type"])
+                is_amc_yes = str(r["is_amc"] or "").strip().lower() == "yes"
+                vin_dt = _parse_any_dt_safe(r["veh_in_time"])
+
+                aj = adv_jt_amc.setdefault(adv, {
+                    "advisor": adv, "Free Service": 0, "Paid Service": 0,
+                    "Running Repair": 0, "PSF": 0, "Accident Work": 0,
+                    "total": 0, "amc": 0, "non_amc": 0,
+                })
+                aj[jb] += 1
+                aj["total"] += 1
+                aj["amc" if is_amc_yes else "non_amc"] += 1
+
+                tp = tech_prod_map.setdefault(tech, {
+                    "technician": tech, "Free Service": 0, "Paid Service": 0,
+                    "Running Repair": 0, "PSF": 0, "Accident Work": 0,
+                    "total": 0, "amc": 0, "non_amc": 0, "labour_rev": 0.0, "spares_rev": 0.0,
+                })
+                tp[jb] += 1
+                tp["total"] += 1
+                tp["amc" if is_amc_yes else "non_amc"] += 1
+                tp["spares_rev"] = round(tp["spares_rev"] + float(r["invoiced_parts"] or 0), 2)
+                tp["labour_rev"] = round(tp["labour_rev"] + float(r["invoiced_labour"] or 0), 2)
+
+                if vin_dt and 8 <= vin_dt.hour < 20:
+                    hr_row = adv_hourly_grid.setdefault(adv, {"advisor": adv, **{lbl: 0 for _, lbl in hour_slots}, "total": 0})
+                    lbl = f"{vin_dt.hour:02d}-{(vin_dt.hour+1):02d}"
+                    hr_row[lbl] += 1
+                    hr_row["total"] += 1
+
+            hourly_grand_totals = {lbl: sum(r[lbl] for r in adv_hourly_grid.values()) for _, lbl in hour_slots}
+            hourly_grand_totals["total"] = sum(r["total"] for r in adv_hourly_grid.values())
+
+            if role_req == "cce":
+                for tp in tech_prod_map.values():
+                    tp.pop("labour_rev", None)
+                    tp.pop("spares_rev", None)
+
+            # 3. Advisor-wise Vehicle Stock Report (S604 opened, NOT yet in S605) + Unallocated Stock
+            active_adv_names = [str(a["name"] or "").strip() for a in conn.execute("SELECT name FROM advisors ORDER BY id ASC").fetchall() if str(a["name"] or "").strip()]
+            active_adv_low = {a.lower(): a for a in active_adv_names}
+            stock_by_adv = {}
+            unallocated_stock = []
+            stock_by_branch = {}
+            aging_by_adv = {}
+            turnaround_by_adv = {}
+            turnaround_totals = {"same_day": 0, "day_1": 0, "day_2": 0, "day_3": 0, "above_3": 0, "total": 0}
+            today_dt_an = parse_date_obj(today_iso_an) or datetime.now().date()
+
+            sv_adv_fallback_map = {}
+            for avr in conn.execute(
+                "SELECT reg_no, frame_no, advisor_name FROM service_vehicles WHERE TRIM(COALESCE(advisor_name, '')) != '' ORDER BY job_card_date DESC, id DESC"
+            ).fetchall():
+                anm = str(avr["advisor_name"] or "").strip()
+                for ak in (clean_vehicle_id(avr["reg_no"]).lower(), clean_vehicle_id(avr["frame_no"]).lower()):
+                    if ak and ak not in sv_adv_fallback_map:
+                        sv_adv_fallback_map[ak] = anm
+
+            stock_rows = conn.execute(
+                """
+                SELECT id, jc_no, reg_no, frame_no, customer_name, model, job_card_date, inflow_date,
+                       delivery_date, veh_in_time, veh_out_time, jc_closed_time, has_s605,
+                       service_type, advisor_name, branch, resolved_branch
+                FROM service_vehicles
+                WHERE (COALESCE(has_s604, 0) = 1 OR COALESCE(has_s904, 0) = 1 OR sheet_type IN ('S604', 'S904'))
+                  AND COALESCE(is_pdi, 0) = 0
+                  AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
+                  AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+                  AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%pending%'
+                  AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%online%'
+                ORDER BY job_card_date DESC, id DESC
+                """
+            ).fetchall()
+            ref_start = from_date or today_iso_an
+            ref_end = to_date or today_iso_an
+            rr_stk = 0
+            for sr in stock_rows:
+                jc_iso_s = normalize_date_iso(sr["job_card_date"] or sr["inflow_date"])
+                if not jc_iso_s or jc_iso_s < STOCK_CUTOFF_DATE:
+                    continue
+                if jc_iso_s > ref_end:
+                    continue
+                raw_adv = re.sub(r"\s+", " ", str(sr["advisor_name"] or "").strip())
+                if not raw_adv:
+                    rk_s = clean_vehicle_id(sr["reg_no"]).lower()
+                    fk_s = clean_vehicle_id(sr["frame_no"]).lower()
+                    raw_adv = re.sub(r"\s+", " ", str(sv_adv_fallback_map.get(rk_s) or sv_adv_fallback_map.get(fk_s) or "").strip())
+                eff_br = resolve_branch_by_jc_or_staff(conn, sr["jc_no"], "advisor", raw_adv, jc_iso_s, fallback_branch=sr["resolved_branch"] or sr["branch"] or "") or "Rathinam Nagar"
+                if br_filter_norm and eff_br.lower() != br_filter_norm.lower():
+                    continue
+                if staff_filter and raw_adv and staff_filter not in raw_adv.lower():
+                    continue
+
+                del_iso_s = normalize_date_iso(sr["delivery_date"] or sr["veh_out_time"] or (sr["jc_closed_time"] if sr["has_s605"] else ""))
+                if sr["has_s605"] and not del_iso_s:
+                    del_iso_s = jc_iso_s
+                is_delivered = bool((sr["has_s605"] or str(sr["delivery_date"] or "").strip()) and del_iso_s and del_iso_s >= jc_iso_s)
+
+                target_adv = ""
+                if raw_adv:
+                    canon_raw = _canon_staff(raw_adv, adv_canon_map, fallback="")
+                    target_adv = active_adv_low.get(canon_raw.lower()) if canon_raw else None
+                    if not target_adv and active_adv_names:
+                        target_adv = active_adv_names[rr_stk % len(active_adv_names)]
+                        rr_stk += 1
+                    target_adv = target_adv or canon_raw or raw_adv
+
+                # Branch-wise Opening Stock + S604 Inflow - S605 Delivery = Closing Stock
+                was_open_at_start = (jc_iso_s < ref_start) and ((not is_delivered) or (del_iso_s >= ref_start))
+                is_inflow_in_rng = (ref_start <= jc_iso_s <= ref_end)
+                is_del_in_rng = bool(is_delivered and ref_start <= del_iso_s <= ref_end)
+                is_closing_open = (not is_delivered) or (del_iso_s > ref_end)
+
+                br_s = stock_by_branch.setdefault(eff_br, {
+                    "branch": eff_br, "previous_stock": 0, "today_inflow": 0, "today_delivery": 0, "closing_stock": 0,
+                })
+                if was_open_at_start:
+                    br_s["previous_stock"] += 1
+                if is_inflow_in_rng:
+                    br_s["today_inflow"] += 1
+                if is_del_in_rng:
+                    br_s["today_delivery"] += 1
+                if is_closing_open:
+                    br_s["closing_stock"] += 1
+
+                adv_stock_key = target_adv or "Unassigned"
+                sb = stock_by_adv.setdefault(adv_stock_key, {
+                    "advisor": adv_stock_key, "branch": "All" if adv_stock_key == "Unassigned" else eff_br,
+                    "previous_stock": 0, "today_jc": 0, "today_delivery": 0, "closing_stock": 0,
+                })
+                if was_open_at_start:
+                    sb["previous_stock"] += 1
+                if is_inflow_in_rng:
+                    sb["today_jc"] += 1
+                if is_del_in_rng:
+                    sb["today_delivery"] += 1
+                if is_closing_open:
+                    sb["closing_stock"] += 1
+
+                if is_delivered:
+                    # Delivery Turnaround Report (Same Day, 1D, 2D, 3D, 3+D)
+                    in_rng = (not from_date or del_iso_s >= from_date) and (not to_date or del_iso_s <= to_date)
+                    if in_rng:
+                        jc_d_obj = parse_date_obj(jc_iso_s)
+                        del_d_obj = parse_date_obj(del_iso_s)
+                        diff_d = max(0, (del_d_obj - jc_d_obj).days) if (jc_d_obj and del_d_obj) else 0
+                        bkt = "same_day" if diff_d == 0 else ("day_1" if diff_d == 1 else ("day_2" if diff_d == 2 else ("day_3" if diff_d == 3 else "above_3")))
+                        turnaround_totals[bkt] += 1
+                        turnaround_totals["total"] += 1
+                        adv_t = target_adv or "Unassigned"
+                        ta = turnaround_by_adv.setdefault(adv_t, {"advisor": adv_t, "branch": eff_br, "same_day": 0, "day_1": 0, "day_2": 0, "day_3": 0, "above_3": 0, "total": 0})
+                        ta[bkt] += 1
+                        ta["total"] += 1
+                    continue
+
+                if not raw_adv:
+                    unallocated_stock.append({
+                        "sv_id": sr["id"], "reg_no": sr["reg_no"], "customer_name": sr["customer_name"],
+                        "model": sr["model"], "job_card_date": jc_iso_s, "service_type": sr["service_type"], "branch": eff_br,
+                    })
+
+                # Undelivered Stock Aging buckets (0d, 1d, 2d, 3d, 4d, 5d, >5d)
+                jc_d_obj = parse_date_obj(jc_iso_s)
+                age_d = max(0, (today_dt_an - jc_d_obj).days) if jc_d_obj else 0
+                abkt = "today_0d" if age_d == 0 else (f"day_{age_d}" if 1 <= age_d <= 5 else "above_5d")
+                ag = aging_by_adv.setdefault(adv_stock_key, {"advisor": adv_stock_key, "branch": "All" if adv_stock_key == "Unassigned" else eff_br, "today_0d": 0, "day_1": 0, "day_2": 0, "day_3": 0, "day_4": 0, "day_5": 0, "above_5d": 0, "total": 0})
+                ag[abkt] += 1
+                ag["total"] += 1
+
+            # 4. P&D Staff-wise (crediting both paired staff) & Advisor-wise Report
+            pd_by_adv = {}
+            pd_by_staff_day = {}
+            for pr in conn.execute("SELECT allocated_advisor, allocated_technician, pickup_req_time, branch FROM pickup_drop").fetchall():
+                adv_p = _canon_staff(pr["allocated_advisor"], adv_canon_map)
+                pd_by_adv[adv_p] = pd_by_adv.get(adv_p, 0) + 1
+                p_dt = normalize_date_iso(pr["pickup_req_time"]) or "Unscheduled"
+                for member in [m.strip() for m in str(pr["allocated_technician"] or "").split(",") if m.strip()]:
+                    member_c = _canon_staff(member, tech_canon_map, fallback=member)
+                    key = f"{p_dt}|{member_c}"
+                    ent = pd_by_staff_day.setdefault(key, {"date": p_dt, "staff": member_c, "trips": 0})
+                    ent["trips"] += 1
+
+            # 5. Date-wise (01..30/31) Matrix Reports (Advisor JC, Hourly JC, CCE Follow-ups, Technician Services, Branch Inflow vs Delivery)
+            import calendar
+            target_ym = (from_date or to_date or today_iso_an)[:7]
+            try:
+                ym_y, ym_m = int(target_ym[:4]), int(target_ym[5:7])
+                num_days_m = calendar.monthrange(ym_y, ym_m)[1]
+            except Exception:
+                num_days_m = 30
+            day_cols = [f"{d:02d}" for d in range(1, num_days_m + 1)]
+
+            def _mk_dw_matrix(row_names_dict):
+                rows_out = []
+                bot_totals = {dc: 0 for dc in day_cols}
+                bot_totals["total"] = 0
+                for nm, dmap in sorted(row_names_dict.items(), key=lambda kv: (-sum(kv[1].values()), kv[0].lower())):
+                    row_obj = {"name": nm, "total": 0}
+                    for dc in day_cols:
+                        v = int(dmap.get(dc, 0))
+                        row_obj[dc] = v
+                        row_obj["total"] += v
+                        bot_totals[dc] += v
+                        bot_totals["total"] += v
+                    rows_out.append(row_obj)
+                return {"days": day_cols, "month": target_ym, "rows": rows_out, "totals": bot_totals}
+
+            adv_dw_map = {}
+            hr_dw_map = {lbl: {} for _, lbl in hour_slots}
+            tech_dw_map = {}
+            inflow_del_dw = {dc: {"day": dc, "rn_inflow": 0, "rn_delivery": 0, "ps_inflow": 0, "ps_delivery": 0, "total_inflow": 0, "total_delivery": 0} for dc in day_cols}
+
+            for r in s604_rows:
+                jstat_l = str(r["jc_status"] or "").lower()
+                if r["is_pdi"] or "pdi" in str(r["service_type"] or "").lower() or "cancel" in jstat_l or "pending" in jstat_l or "online" in jstat_l:
+                    continue
+                d_iso = normalize_date_iso(r["job_card_date"] or r["inflow_date"])
+                if not d_iso.startswith(target_ym + "-"):
+                    continue
+                dc = d_iso[8:10]
+                if dc not in inflow_del_dw:
+                    continue
+                eff_br = resolve_branch_by_jc_or_staff(conn, r["jc_no"], "advisor", r["advisor_name"], d_iso, fallback_branch=r["resolved_branch"] or r["branch"] or "") or "Rathinam Nagar"
+                if br_filter_norm and eff_br.lower() != br_filter_norm.lower():
+                    continue
+                if eff_br.lower().startswith("palani"):
+                    inflow_del_dw[dc]["ps_inflow"] += 1
+                else:
+                    inflow_del_dw[dc]["rn_inflow"] += 1
+                inflow_del_dw[dc]["total_inflow"] += 1
+                adv_dw_604 = _canon_staff(r["advisor_name"], adv_canon_map)
+                if not staff_filter or staff_filter in adv_dw_604.lower():
+                    adv_dw_map.setdefault(adv_dw_604, {})[dc] = adv_dw_map.get(adv_dw_604, {}).get(dc, 0) + 1
+
+            for r in s605_rows:
+                if r["is_pdi"] or "pdi" in str(r["service_type"] or "").lower():
+                    continue
+                jc_iso = normalize_date_iso(r["job_card_date"])
+                del_iso = normalize_date_iso(r["jc_closed_time"] or r["delivery_date"] or r["veh_out_time"]) or jc_iso
+                adv = _canon_staff(r["advisor_name"], adv_canon_map)
+                tech = _canon_staff(r["technician_name"], tech_canon_map)
+                br_s = resolve_branch_by_jc_or_staff(conn, r["jc_no"], "advisor", r["advisor_name"], jc_iso, fallback_branch=r["resolved_branch"] or r["branch"] or "") or "Rathinam Nagar"
+                if br_filter_norm and br_s.lower() != br_filter_norm.lower():
+                    continue
+
+                if jc_iso.startswith(target_ym + "-"):
+                    dc = jc_iso[8:10]
+                    if dc in inflow_del_dw:
+                        if not staff_filter or staff_filter in adv.lower():
+                            if not r["has_s604"]:
+                                adv_dw_map.setdefault(adv, {})[dc] = adv_dw_map.get(adv, {}).get(dc, 0) + 1
+                            vin_dt = _parse_any_dt_safe(r["veh_in_time"])
+                            if vin_dt:
+                                h_lbl = f"{vin_dt.hour:02d}:00 - {vin_dt.hour:02d}:59"
+                                if h_lbl in hr_dw_map:
+                                    hr_dw_map[h_lbl][dc] = hr_dw_map[h_lbl].get(dc, 0) + 1
+                        if not staff_filter or staff_filter in tech.lower():
+                            tech_dw_map.setdefault(tech, {})[dc] = tech_dw_map.get(tech, {}).get(dc, 0) + 1
+
+                if del_iso.startswith(target_ym + "-"):
+                    dc_d = del_iso[8:10]
+                    if dc_d in inflow_del_dw:
+                        if br_s.lower().startswith("palani"):
+                            inflow_del_dw[dc_d]["ps_delivery"] += 1
+                        else:
+                            inflow_del_dw[dc_d]["rn_delivery"] += 1
+                        inflow_del_dw[dc_d]["total_delivery"] += 1
+
+            cce_dw_map = {}
+            for lg in conn.execute(
+                """
+                SELECT cce_name, event_date
+                FROM followup_activity_logs
+                WHERE event_date LIKE ?
+                  AND LOWER(COALESCE(actor_role, '')) != 'system'
+                  AND LOWER(COALESCE(action_type, '')) NOT IN ('promote_90d_deferred', 'service_done_sync', 'hold_90d_auto_sync', 'cherry_pick_blocked')
+                """,
+                (f"{target_ym}-%",),
+            ).fetchall():
+                cn = _canon_staff(lg["cce_name"], cce_canon_map, fallback="")
+                ed = str(lg["event_date"] or "").strip()
+                if not cn or len(ed) < 10:
+                    continue
+                if staff_filter and staff_filter not in cn.lower():
+                    continue
+                dc = ed[8:10]
+                if dc in inflow_del_dw:
+                    cce_dw_map.setdefault(cn, {})[dc] = cce_dw_map.get(cn, {}).get(dc, 0) + 1
+
+            inflow_del_rows = [inflow_del_dw[dc] for dc in day_cols]
+            inflow_del_tot = {
+                "rn_inflow": sum(x["rn_inflow"] for x in inflow_del_rows),
+                "rn_delivery": sum(x["rn_delivery"] for x in inflow_del_rows),
+                "ps_inflow": sum(x["ps_inflow"] for x in inflow_del_rows),
+                "ps_delivery": sum(x["ps_delivery"] for x in inflow_del_rows),
+                "total_inflow": sum(x["total_inflow"] for x in inflow_del_rows),
+                "total_delivery": sum(x["total_delivery"] for x in inflow_del_rows),
+            }
+
+            resp["datewise_reports"] = {
+                "month": target_ym,
+                "days": day_cols,
+                "advisor_jc": _mk_dw_matrix(adv_dw_map),
+                "hourly_jc": _mk_dw_matrix(hr_dw_map),
+                "cce_followups": _mk_dw_matrix(cce_dw_map),
+                "technician_services": _mk_dw_matrix(tech_dw_map),
+                "inflow_delivery": {"month": target_ym, "rows": inflow_del_rows, "totals": inflow_del_tot},
+            }
+
+            resp["cce_productivity"] = sorted(cce_prod.values(), key=lambda x: (-x["appt_conversion"], -x["tried"]))
+            resp["dropped_reasons"] = sorted(dropped_reasons.items(), key=lambda x: -x[1])
+            resp["serviced_before_followup"] = serviced_before_fu[:100]
+            resp["advisor_hourly_jc"] = {"slots": [lbl for _, lbl in hour_slots], "rows": list(adv_hourly_grid.values()), "totals": hourly_grand_totals}
+            resp["advisor_jobtype_amc"] = sorted(adv_jt_amc.values(), key=lambda x: -x["total"])
+            resp["technician_productivity"] = {
+                "num_mechanics": len(tech_prod_map),
+                "total_services": sum(x["total"] for x in tech_prod_map.values()),
+                "rows": sorted(tech_prod_map.values(), key=lambda x: -x["total"]),
+            }
+            resp["advisor_stock"] = {
+                "cutoff_date": STOCK_CUTOFF_DATE,
+                "by_advisor": list(stock_by_adv.values()),
+                "by_branch": list(stock_by_branch.values()),
+                "inflow_by_branch": inflow_by_branch,
+                "unallocated": unallocated_stock[:200],
+            }
+            resp["delivery_turnaround"] = {
+                "totals": turnaround_totals,
+                "by_advisor": sorted(turnaround_by_adv.values(), key=lambda x: -x["total"]),
+            }
+            resp["advisor_stock_aging"] = sorted(aging_by_adv.values(), key=lambda x: -x["total"])
+            resp["pd_staff_report"] = {"by_advisor": sorted(pd_by_adv.items(), key=lambda x: -x[1]), "by_staff_day": sorted(pd_by_staff_day.values(), key=lambda x: (x["date"], -x["trips"]), reverse=True)[:100]}
+            if role_req != "cce":
+                resp["amc_vs_non_amc"] = amc_stats
+                resp["revenue"] = {
+                    "by_branch": sorted(branch_rev.values(), key=lambda x: -x["total"]),
+                    "by_job_type": sorted(job_type_rev.values(), key=lambda x: -x["total"]),
+                    "by_advisor": sorted(advisor_rev.values(), key=lambda x: -x["total"]),
+                    "by_technician": sorted(tech_rev.values(), key=lambda x: -x["total"]),
+                    "by_cce": sorted(cce_rev.values(), key=lambda x: -x["total"]),
+                }
+            _S605_ANALYTICS_CACHE[cache_key] = (_t_cache.monotonic(), resp)
+            return jsonify(resp)
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/cce/live_ticker", methods=["GET"])
+def api_cce_live_ticker():
+    """
+    Live Auto-Scrolling CCE Ticker & Daily + As-On-Date (1st to Date) Ranking.
+    Counts ONLY genuine staff follow-up actions (excludes system syncs).
+    Counts Follow-ups, Customer Contacted (EXCLUDING Not Reachable / Switch Off / Not Contactable),
+    Appointment Creation, Conversion %, and Daily Rank.
+    STRICTLY NO Revenue Value shown in CCE Ticker!
+    """
+    target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
+    month_start = f"{target_date[:7]}-01"
+    init_db()
+    try:
+        with db_session() as conn:
+            cce_rows = conn.execute("SELECT name, mobile, branch, followup_type FROM cces ORDER BY id ASC").fetchall()
+            non_contact_tokens = ("not reachable", "switch off", "switched off", "not contactable", "rnr", "ringing", "wrong number")
+
+            # Preload billing per reg_no from S605/service_vehicles for weighted revenue scoring
+            sv_bill_map = {}
+            for svr in conn.execute("SELECT reg_no, total_bill, invoiced_parts, invoiced_labour, job_card_date FROM service_vehicles").fetchall():
+                rk = clean_vehicle_id(svr["reg_no"]).lower()
+                if not rk:
+                    continue
+                lab_v = float(svr["invoiced_labour"] or 0)
+                prt_v = float(svr["invoiced_parts"] or 0)
+                if lab_v > 0 or prt_v > 0:
+                    w_rev = (lab_v * 0.70) + (prt_v * 0.30)
+                else:
+                    w_rev = float(svr["total_bill"] or 0) * 0.50
+                sd_iso = normalize_date_iso(svr["job_card_date"])
+                if w_rev > 0:
+                    sv_bill_map.setdefault(rk, []).append((sd_iso, w_rev))
+
+            cust_rows_all = conn.execute(
+                "SELECT id, cce_name, reg_no, current_status, f1_date, actual_service_date FROM customers"
+            ).fetchall()
+
+            def _compute_board(start_d, end_d):
+                board = {}
+                for cr in cce_rows:
+                    nm = str(cr["name"] or "").strip()
+                    if nm:
+                        board[nm.lower()] = {
+                            "cce_name": nm,
+                            "mobile": str(cr["mobile"] or ""),
+                            "branch": str(cr["branch"] or ""),
+                            "followup_type": str(cr["followup_type"] or ""),
+                            "followups": 0,
+                            "contacted": 0,
+                            "appointments": 0,
+                            "arrived_conversions": 0,
+                            "revenue": 0.0,
+                            "conversion_pct": 0.0,
+                            "score": 0.0,
+                            "rank": 0,
+                        }
+                logs = conn.execute(
+                    """
+                    SELECT cce_name, contacted_status, to_stage, appointment_date, action_type
+                    FROM followup_activity_logs
+                    WHERE event_date >= ? AND event_date <= ?
+                      AND LOWER(COALESCE(actor_role, '')) NOT IN ('system', 'super_admin')
+                      AND LOWER(COALESCE(action_type, '')) NOT IN (
+                          'promote_90d_deferred', 'service_done_sync', 'hold_90d_auto_sync',
+                          'super_admin_status_override', 'complaint_create', 'cherry_pick_blocked'
+                      )
+                    """,
+                    (start_d, end_d),
+                ).fetchall()
+
+                for lg in logs:
+                    cn = str(lg["cce_name"] or "").strip()
+                    if not cn or cn.lower() in ("unassigned", "cce", "system"):
+                        continue
+                    ent = board.setdefault(cn.lower(), {
+                        "cce_name": cn, "branch": "", "followup_type": "",
+                        "followups": 0, "contacted": 0, "appointments": 0,
+                        "arrived_conversions": 0, "revenue": 0.0,
+                        "conversion_pct": 0.0, "score": 0.0, "rank": 0,
+                    })
+                    ent["followups"] += 1
+                    cs_low = str(lg["contacted_status"] or "").strip().lower()
+                    st_low = str(lg["to_stage"] or "").strip().lower()
+                    if cs_low and not any(tok in cs_low for tok in non_contact_tokens):
+                        ent["contacted"] += 1
+                    elif "appointment" in st_low or "call back" in st_low or "other dealer" in cs_low or "local service" in cs_low:
+                        ent["contacted"] += 1
+                    if "appointment" in st_low or str(lg["appointment_date"] or "").strip():
+                        ent["appointments"] += 1
+
+                for cr in cust_rows_all:
+                    cn = str(cr["cce_name"] or "").strip()
+                    if not cn or cn.lower() in ("unassigned", "cce", "system"):
+                        continue
+                    st_l = str(cr["current_status"] or "").strip().lower()
+                    act_d = normalize_date_iso(cr["actual_service_date"])
+                    f1_d = normalize_date_iso(cr["f1_date"])
+                    if "service done" in st_l and f1_d and act_d and start_d <= act_d <= end_d and f1_d <= act_d:
+                        ent = board.setdefault(cn.lower(), {
+                            "cce_name": cn, "branch": "", "followup_type": "",
+                            "followups": 0, "contacted": 0, "appointments": 0,
+                            "arrived_conversions": 0, "revenue": 0.0,
+                            "conversion_pct": 0.0, "score": 0.0, "rank": 0,
+                        })
+                        ent["arrived_conversions"] += 1
+                        rk = clean_vehicle_id(cr["reg_no"]).lower()
+                        bills = sv_bill_map.get(rk, [])
+                        matched_b = sum(b for sd, b in bills if not sd or (start_d <= sd <= end_d))
+                        ent["revenue"] = round(ent["revenue"] + matched_b, 2)
+
+                ranked = list(board.values())
+                max_fu = max([x["followups"] for x in ranked] or [1]) or 1
+                max_ap = max([x["appointments"] for x in ranked] or [1]) or 1
+                max_rv = max([x["revenue"] for x in ranked] or [1.0]) or 1.0
+                for item in ranked:
+                    denom = item["contacted"] or item["followups"]
+                    item["conversion_pct"] = round((item["appointments"] * 100.0 / denom), 1) if denom else 0.0
+                    item["followups_today"] = item["followups"]
+                    item["contacted_today"] = item["contacted"]
+                    item["appointments_today"] = item["appointments"]
+                    item["raw_score"] = round(
+                        item["followups"] * 1.0
+                        + item["appointments"] * 5.0
+                        + item["arrived_conversions"] * 10.0
+                        + item["conversion_pct"] * 0.5
+                        + (item["revenue"] / 500.0),
+                        1,
+                    )
+                    if item["followups"] == 0 and item["appointments"] == 0 and item["arrived_conversions"] == 0:
+                        item["score"] = 0.0
+                    else:
+                        pts_calls = (item["followups"] / float(max_fu)) * 30.0
+                        pts_appts = (item["appointments"] / float(max_ap)) * 30.0
+                        pts_conv = min(25.0, (item["conversion_pct"] / 100.0) * 25.0)
+                        pts_rev = (item["revenue"] / float(max_rv)) * 15.0
+                        item["score"] = round(min(100.0, max(0.0, pts_calls + pts_appts + pts_conv + pts_rev)), 1)
+
+                ranked.sort(key=lambda x: (-x["score"], -x["appointments"], -x["conversion_pct"], -x["followups"], x["cce_name"].lower()))
+                for idx, item in enumerate(ranked, start=1):
+                    item["rank"] = idx
+                return ranked
+
+            today_toppers = _compute_board(target_date, target_date)
+            as_on_date_toppers = _compute_board(month_start, target_date)
+            today_winner = today_toppers[0] if (today_toppers and today_toppers[0]["followups"] > 0 and today_toppers[0]["score"] > 0) else None
+            as_on_winner = as_on_date_toppers[0] if (as_on_date_toppers and as_on_date_toppers[0]["followups"] > 0 and as_on_date_toppers[0]["score"] > 0) else None
+
+            return jsonify({
+                "status": "success",
+                "date": target_date,
+                "month_start": month_start,
+                "ticker": today_toppers,
+                "today_toppers": today_toppers,
+                "today_winner": today_winner,
+                "as_on_date_toppers": as_on_date_toppers,
+                "as_on_date_winner": as_on_winner,
+            })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/psf_cards", methods=["GET"])
+def api_get_psf_cards():
+    """Return Advisor PSF Cards with 72h SLA, 3h/15h Not Started flags, Ageing, and no-phone Tech WA messages."""
+    role = str(request.args.get("role") or "").strip().lower()
+    if role == "cce":
+        return jsonify({"status": "success", "cards": []})
+    user_name = str(request.args.get("user") or "").strip()
+    status_filter = str(request.args.get("status") or "").strip().lower()
+    init_db()
+    try:
+        from service_schedule import get_active_message_template, render_template_placeholders
+        now_dt = datetime.now()
+        with db_session() as conn:
+            sql = "SELECT * FROM psf_cards WHERE COALESCE(NULLIF(TRIM(delivery_date), ''), NULLIF(TRIM(psf_date), ''), TRIM(jc_date), '') >= ?"
+            params = [PSF_COMPLAINT_CUTOFF_DATE]
+            if role == "advisor" and user_name:
+                sql += " AND LOWER(TRIM(advisor_name)) = ?"
+                params.append(user_name.lower())
+            if status_filter and status_filter != "all":
+                sql += " AND LOWER(TRIM(status)) = ?"
+                params.append(status_filter)
+            sql += " ORDER BY psf_date DESC, id DESC"
+            tech_map = get_tech_mobile_lookup(conn)
+            tpl_nc = get_active_message_template("psf_not_contactable", "Customer")
+            tpl_cb = get_active_message_template("psf_callback_freepd", "Customer")
+            tpl_ap = get_active_message_template("psf_appt_confirmed", "Customer")
+            tpl_t1 = get_active_message_template("psf_tech_complaint", "Technician")
+            tpl_t2 = get_active_message_template("psf_tech_appt", "Technician")
+            host_base = request.host_url.rstrip("/")
+
+            cards = []
+            for r in conn.execute(sql, params).fetchall():
+                d = dict(r)
+                t_key = str(d.get("technician_name") or "").strip().lower()
+                t_info = tech_map.get(t_key, {})
+                d["technician_mobile"] = str(t_info.get("mobile") or "")
+                st_low = str(d.get("status") or "").strip().lower()
+                is_closed = st_low.startswith("closed")
+                created_dt = parse_dt_flexible(d.get("created_at")) or now_dt
+                hours_elapsed = max(0.0, (now_dt - created_dt).total_seconds() / 3600.0)
+                age_days = max(1, int(hours_elapsed // 24) + 1)
+                age_bucket = "4-Day+" if age_days >= 4 else f"{age_days}-Day"
+                has_fu = bool(str(d.get("first_followup_at") or "").strip()) or (st_low not in ("", "open"))
+                d["hours_elapsed"] = round(hours_elapsed, 1)
+                d["sla_remaining_hours"] = 0.0 if is_closed else max(0.0, round(72.0 - hours_elapsed, 1))
+                d["sla_breached"] = bool((not is_closed) and hours_elapsed > 72.0)
+                d["age_days"] = age_days
+                d["age_bucket"] = age_bucket
+                d["not_started_3h"] = bool((not is_closed) and (not has_fu) and hours_elapsed >= 3.0)
+                d["not_started_15h"] = bool((not is_closed) and (not has_fu) and hours_elapsed >= 15.0)
+
+                ctx = {
+                    "customer_name": d.get("customer_name") or "வாடிக்கையாளர்",
+                    "vehicle_no": d.get("reg_no") or "",
+                    "reg_no": d.get("reg_no") or "",
+                    "model": d.get("model") or "TVS",
+                    "due_date": d.get("delivery_date") or d.get("jc_date") or "-",
+                    "advisor_name": d.get("advisor_name") or "Service Advisor",
+                    "technician_name": d.get("technician_name") or "Technician",
+                    "complaint_text": d.get("complaint_text") or "",
+                    "appointment_date": d.get("psf_appointment_date") or "",
+                    "branch": d.get("branch") or "Rathinam Nagar",
+                    "appointment_link": f"{host_base}/revised_booking/{d.get('customer_id') or d.get('id')}?s={customer_link_sig(d.get('customer_id') or d.get('id'))}",
+                }
+                d["technician_wa_complaint_msg"] = render_template_placeholders(tpl_t1, ctx) if tpl_t1 else (
+                    f"வணக்கம் {ctx['technician_name']},\nகடந்த {ctx['due_date']} அன்று சர்வீஸ் செய்த {ctx['vehicle_no']} ({ctx['model']}) வாகனத்திற்கு {ctx['customer_name']} PSF புகார் தெரிவித்துள்ளார்.\n• புகார்: {ctx['complaint_text']}\n• Advisor {ctx['advisor_name']} ஃபாலோ-அப் செய்கிறார்."
+                )
+                d["technician_wa_appt_msg"] = render_template_placeholders(tpl_t2, ctx) if tpl_t2 else (
+                    f"வணக்கம் {ctx['technician_name']},\nPSF புகார் சரிசெய்ய {ctx['vehicle_no']} ({ctx['model']}) வாகனம் {ctx['appointment_date'] or '-'} அன்று வருகிறது.\n• புகார்: {ctx['complaint_text']}\n• Advisor: {ctx['advisor_name']}"
+                )
+                d["cust_not_contacted_msg"] = render_template_placeholders(tpl_nc, ctx) if tpl_nc else ""
+                d["cust_callback_msg"] = render_template_placeholders(tpl_cb, ctx) if tpl_cb else ""
+                d["cust_appt_msg"] = render_template_placeholders(tpl_ap, ctx) if tpl_ap else ""
+                d["technician_wa_message"] = d["technician_wa_complaint_msg"]
+                cards.append(d)
+        return jsonify({"status": "success", "cards": cards})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@followup_bp.route("/api/psf_cards/action", methods=["POST"])
+def api_psf_card_action():
+    """Handle PSF calling actions, shared Free P&D booking, rare-case close request, and JC-gated final close."""
+    data = request.get_json(silent=True) or {}
+    card_id = data.get("id")
+    action = str(data.get("action") or "").strip().lower()
+    actor = str(data.get("actor_name") or "Advisor").strip()
+    if not card_id or not action:
+        return jsonify({"status": "error", "message": "id and action are required"}), 400
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    init_db()
+    with db_session() as conn:
+        card = conn.execute("SELECT * FROM psf_cards WHERE id = ?", (int(card_id),)).fetchone()
+        if not card:
+            return jsonify({"status": "error", "message": "PSF Card not found"}), 404
+        c_dict = dict(card)
+        first_fu = str(c_dict.get("first_followup_at") or "").strip() or now_str
+
+        if action == "not_contacted":
+            nc_reason = str(data.get("reason") or "Not Reachable").strip()
+            if "wrong" in nc_reason.lower():
+                return jsonify({"status": "error", "message": "Wrong Number is not allowed in PSF Flow!"}), 400
+            new_cnt = int(c_dict.get("not_contacted_count") or 0) + 1
+            new_st = f"Not Contacted ({nc_reason}) - #{new_cnt}"
+            conn.execute(
+                """
+                UPDATE psf_cards
+                SET not_contacted_count = ?, not_contacted_reason = ?, status = ?,
+                    first_followup_at = ?, last_followup_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (new_cnt, nc_reason, new_st, first_fu, now_str, now_str, int(card_id)),
+            )
+            return jsonify({"status": "success", "message": f"PSF marked {new_st} (No auto-close)."})
+
+        if action == "callback":
+            cb_dt = str(data.get("callback_date") or "").strip()
+            rem = str(data.get("remarks") or "").strip()
+            if not cb_dt:
+                return jsonify({"status": "error", "message": "callback_date is required"}), 400
+            new_st = f"Call Back ({cb_dt})"
+            conn.execute(
+                """
+                UPDATE psf_cards
+                SET callback_date = ?, status = ?, remarks = ?,
+                    first_followup_at = ?, last_followup_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (cb_dt, new_st, rem, first_fu, now_str, now_str, int(card_id)),
+            )
+            return jsonify({"status": "success", "message": f"PSF Call Back scheduled for {cb_dt}."})
+
+        if action == "psf_appointment":
+            appt_dt = str(data.get("appointment_date") or "").strip()
+            pd_req = str(data.get("pd_required") or "No").strip()
+            eff_br = normalize_branch_label(data.get("branch") or c_dict.get("branch") or "") or "Rathinam Nagar"
+            rem = str(data.get("remarks") or "").strip()
+            if not appt_dt:
+                return jsonify({"status": "error", "message": "appointment_date is required"}), 400
+            ok_bd, err_bd = validate_not_backdated(appt_dt, "PSF Appointment Date")
+            if not ok_bd:
+                return jsonify({"status": "error", "message": err_bd}), 400
+
+            pd_id_val = c_dict.get("pd_id")
+            assigned_cce = str(c_dict.get("assigned_cce") or "").strip()
+            if pd_req in ("Yes", "ஆம்"):
+                p_dt = str(data.get("pd_pickup_dt") or appt_dt).strip()
+                d_dt = str(data.get("pd_drop_dt") or "").strip()
+                p_loc = str(data.get("pd_pickup_location") or "").strip()
+                d_loc = str(data.get("pd_dropping_location") or p_loc).strip()
+                p_d, p_s = extract_date_and_slot_12h(p_dt)
+                if p_d and p_s and p_s in get_booked_slots_for_date(conn, p_d, eff_br):
+                    return jsonify({"status": "error", "message": f"{eff_br} ({p_d} - {p_s}) Pickup slot is already booked!"}), 400
+                if d_dt:
+                    d_d, d_s = extract_date_and_slot_12h(d_dt)
+                    if d_d and d_s and d_s in get_booked_slots_for_date(conn, d_d, eff_br):
+                        return jsonify({"status": "error", "message": f"{eff_br} ({d_d} - {d_s}) Drop slot is already booked!"}), 400
+
+                # Allocate CCE: existing followup CCE if any, else random active CCE in same branch
+                if not assigned_cce and c_dict.get("customer_id"):
+                    cu_r = conn.execute("SELECT cce_name, f1_status FROM customers WHERE id = ?", (c_dict["customer_id"],)).fetchone()
+                    if cu_r and str(cu_r["cce_name"] or "").strip() and str(cu_r["f1_status"] or "").strip():
+                        assigned_cce = str(cu_r["cce_name"]).strip()
+                if not assigned_cce:
+                    br_cces = [
+                        str(r["name"]).strip()
+                        for r in conn.execute("SELECT name, branch FROM cces WHERE COALESCE(is_left, 0) = 0").fetchall()
+                        if normalize_branch_label(r["branch"] or "").lower() == eff_br.lower()
+                    ]
+                    if not br_cces:
+                        br_cces = [str(r["name"]).strip() for r in conn.execute("SELECT name FROM cces WHERE COALESCE(is_left, 0) = 0").fetchall() if r["name"]]
+                    if br_cces:
+                        assigned_cce = br_cces[int(card_id) % len(br_cces)]
+
+                p_otp = generate_4digit_otp()
+                d_otp = generate_4digit_otp()
+                cur_pd = conn.execute(
+                    """
+                    INSERT INTO pickup_drop (
+                        customer_id, reg_no, frame_no, customer_name, mobile, model,
+                        branch, source, type_of_request, vehicle_condition,
+                        pickup_req_time, drop_req_time, pickup_location, dropping_location,
+                        pickup_km, drop_km, pickup_charge, drop_charge, total_pd_charge,
+                        pickup_otp, drop_otp, pickup_status, drop_status,
+                        booking_confirmation_status, allocated_advisor, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, ?, ?, 'Pending', 'Pending', 'Confirmed', ?, ?, ?)
+                    """,
+                    (
+                        c_dict.get("customer_id"), c_dict.get("reg_no") or "", c_dict.get("frame_no") or "",
+                        c_dict.get("customer_name") or "", c_dict.get("mobile") or "", c_dict.get("model") or "",
+                        eff_br, f"PSF Complaint Pickup & Drop ({assigned_cce})", "Pickup & Drop", "Running Condition",
+                        p_dt, d_dt, p_loc, d_loc, p_otp, d_otp, c_dict.get("advisor_name") or "", now_str, now_str,
+                    ),
+                )
+                pd_id_val = cur_pd.lastrowid
+                if c_dict.get("customer_id") and assigned_cce:
+                    conn.execute(
+                        "UPDATE customers SET cce_name = COALESCE(NULLIF(TRIM(cce_name), ''), ?) WHERE id = ?",
+                        (assigned_cce, c_dict["customer_id"]),
+                    )
+
+            new_st = f"PSF Appointment Created ({appt_dt})" + (" [Free P&D]" if pd_req in ("Yes", "ஆம்") else "")
+            conn.execute(
+                """
+                UPDATE psf_cards
+                SET psf_appointment_date = ?, pd_required = ?, pd_id = ?, assigned_cce = ?,
+                    branch = ?, status = ?, remarks = ?,
+                    first_followup_at = ?, last_followup_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (appt_dt, pd_req, pd_id_val, assigned_cce, eff_br, new_st, rem, first_fu, now_str, now_str, int(card_id)),
+            )
+            return jsonify({"status": "success", "message": f"PSF Appointment saved! Free P&D CCE: {assigned_cce or 'N/A'}"})
+
+        if action == "request_rare_close":
+            c_reason = str(data.get("closure_reason") or "").strip()
+            c_rem = str(data.get("closure_remarks") or "").strip()
+            if not c_reason or not c_rem:
+                return jsonify({"status": "error", "message": "Closure reason and remarks are required for Admin approval."}), 400
+            conn.execute(
+                """
+                UPDATE psf_cards
+                SET closure_reason = ?, closure_remarks = ?, admin_approval_status = 'pending',
+                    status = 'Pending Admin Close Approval', first_followup_at = ?, last_followup_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (c_reason, c_rem, first_fu, now_str, now_str, int(card_id)),
+            )
+            return jsonify({"status": "success", "message": "Rare-case closure request sent to Admin / Super Admin for approval!"})
+
+        if action == "final_close":
+            if not str(c_dict.get("rework_jc_no") or "").strip() or not str(c_dict.get("rework_jc_closed_at") or "").strip():
+                return jsonify({
+                    "status": "error",
+                    "message": "Cannot close PSF Card without opening & closing a Rework Job Card (JC)! Use Admin Rare-Case Approval if customer refuses.",
+                }), 400
+            rem = str(data.get("remarks") or "Customer Satisfied after Rework JC").strip()
+            conn.execute(
+                """
+                UPDATE psf_cards
+                SET status = 'Closed - Resolved', closure_reason = 'Rework JC Completed & Satisfied',
+                    closure_remarks = ?, first_followup_at = ?, last_followup_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (rem, first_fu, now_str, now_str, int(card_id)),
+            )
+            return jsonify({"status": "success", "message": f"PSF Card #{card_id} Final Closed (Resolved)!"})
+
+        return jsonify({"status": "error", "message": f"Unsupported action '{action}'"}), 400
+
+
+@followup_bp.route("/api/psf_cards/admin_close_action", methods=["POST"])
+def api_psf_admin_close_action():
+    """Admin / Super Admin approves or rejects rare-case PSF closure without JC."""
+    data = request.get_json(silent=True) or {}
+    card_id = data.get("id")
+    decision = str(data.get("decision") or "").strip().lower()
+    actor = str(data.get("actor_name") or "Admin").strip()
+    role = str(data.get("role") or "").strip().lower()
+    if role not in ("admin", "super_admin"):
+        return jsonify({"status": "error", "message": "Only Admin or Super Admin can approve rare-case PSF closure!"}), 403
+    if not card_id or decision not in ("approve", "reject"):
+        return jsonify({"status": "error", "message": "id and valid decision (approve/reject) are required"}), 400
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with db_session() as conn:
+        card = conn.execute("SELECT * FROM psf_cards WHERE id = ?", (int(card_id),)).fetchone()
+        if not card:
+            return jsonify({"status": "error", "message": "PSF Card not found"}), 404
+        if decision == "approve":
+            cr = str(card["closure_reason"] or "Complaint Not Resolved Closed").strip()
+            conn.execute(
+                """
+                UPDATE psf_cards
+                SET admin_approval_status = 'approved', admin_approved_by = ?,
+                    status = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (actor, f"Closed - {cr}", now_str, int(card_id)),
+            )
+            return jsonify({"status": "success", "message": f"PSF Card #{card_id} approved & closed ({cr})."})
+        conn.execute(
+            """
+            UPDATE psf_cards
+            SET admin_approval_status = 'rejected', admin_approved_by = ?,
+                status = 'Open', updated_at = ?
+            WHERE id = ?
+            """,
+            (actor, now_str, int(card_id)),
+        )
+    return jsonify({"status": "success", "message": f"PSF Card #{card_id} rejected & returned to Advisor."})
+
+
+@followup_bp.route("/api/psf_cards/sla_analytics", methods=["GET"])
+def api_psf_sla_analytics():
+    """Return 3h/15h Not Started, 72h SLA breached, and 1d/2d/3d/4d+ Ageing PSF summary & rows."""
+    role = str(request.args.get("role") or "").strip().lower()
+    user_name = str(request.args.get("user") or "").strip()
+    if role == "cce":
+        return jsonify({"status": "error", "message": "Access restricted to Advisor / Admin / Super Admin"}), 403
+    now_dt = datetime.now()
+    with db_session() as conn:
+        sql = "SELECT * FROM psf_cards WHERE COALESCE(NULLIF(TRIM(delivery_date), ''), NULLIF(TRIM(psf_date), ''), TRIM(jc_date), '') >= ? AND LOWER(COALESCE(status, '')) NOT LIKE 'closed%'"
+        params = [PSF_COMPLAINT_CUTOFF_DATE]
+        if role == "advisor" and user_name:
+            sql += " AND LOWER(TRIM(advisor_name)) = ?"
+            params.append(user_name.lower())
+        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+    buckets = {"not_started_3h": [], "not_started_15h": [], "age_1d": [], "age_2d": [], "age_3d": [], "age_4d_plus": [], "sla_breached": [], "pending_admin": []}
+    for d in rows:
+        st_low = str(d.get("status") or "").strip().lower()
+        created_dt = parse_dt_flexible(d.get("created_at")) or now_dt
+        hrs = max(0.0, (now_dt - created_dt).total_seconds() / 3600.0)
+        days = max(1, int(hrs // 24) + 1)
+        has_fu = bool(str(d.get("first_followup_at") or "").strip()) or (st_low not in ("", "open"))
+        d["hours_elapsed"] = round(hrs, 1)
+        if not has_fu and hrs >= 3.0:
+            buckets["not_started_3h"].append(d)
+        if not has_fu and hrs >= 15.0:
+            buckets["not_started_15h"].append(d)
+        if hrs > 72.0:
+            buckets["sla_breached"].append(d)
+        if str(d.get("admin_approval_status") or "").lower() == "pending":
+            buckets["pending_admin"].append(d)
+        if days == 1:
+            buckets["age_1d"].append(d)
+        elif days == 2:
+            buckets["age_2d"].append(d)
+        elif days == 3:
+            buckets["age_3d"].append(d)
+        else:
+            buckets["age_4d_plus"].append(d)
+    return jsonify({
+        "status": "success",
+        "counts": {k: len(v) for k, v in buckets.items()},
+        "buckets": buckets,
+    })
+
+
+@followup_bp.route("/api/psf_cards/update", methods=["POST"])
+def api_update_psf_card():
+    data = request.get_json() or {}
+    card_id = data.get("id")
+    new_status = str(data.get("status") or "").strip()
+    if not card_id or not new_status:
+        return jsonify({"status": "error", "message": "id and status are required!"}), 400
+    init_db()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with db_session() as conn:
+            conn.execute(
+                "UPDATE psf_cards SET status = ?, updated_at = ? WHERE id = ?",
+                (new_status, now_str, card_id),
+            )
+        return jsonify({"status": "success", "message": f"PSF Card #{card_id} updated to {new_status}!"})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/admin/blacklist_audit", methods=["GET"])
+def api_get_blacklist_audit():
+    init_db()
+    status_f = str(request.args.get("status") or "").strip().lower()
+    try:
+        with db_session() as conn:
+            sql = "SELECT * FROM blacklisted_reentry_audit"
+            params = []
+            if status_f and status_f != "all":
+                sql += " WHERE LOWER(TRIM(verification_status)) = ?"
+                params.append(status_f)
+            sql += " ORDER BY id DESC LIMIT 300"
+            rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        return jsonify({"status": "success", "rows": rows})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/admin/blacklist_audit/resolve", methods=["POST"])
+def api_resolve_blacklist_audit():
+    data = request.get_json() or {}
+    audit_id = data.get("id")
+    action = str(data.get("action") or "").strip().lower()
+    note = str(data.get("explanation_note") or "").strip()
+    actor = str(data.get("actor_name") or "Admin").strip()
+    if not audit_id or not action:
+        return jsonify({"status": "error", "message": "id and action are required!"}), 400
+
+    init_db()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with db_session() as conn:
+            row = conn.execute("SELECT * FROM blacklisted_reentry_audit WHERE id = ?", (audit_id,)).fetchone()
+            if not row:
+                return jsonify({"status": "error", "message": "Audit record not found!"}), 404
+
+            if action == "approve_unblacklist":
+                new_status = "Mobile Updated & Unblacklisted"
+                first_new = str(row["new_mobiles"] or "").split(",")[0].strip()
+                if row["customer_id"]:
+                    conn.execute(
+                        """
+                        UPDATE customers
+                        SET blacklist_status = '',
+                            dropped_reason = '',
+                            mobile_1 = CASE WHEN ? != '' THEN ? ELSE mobile_1 END,
+                            current_status = 'Not Started',
+                            remarks = TRIM(COALESCE(remarks, '') || ' | [Unblacklisted via Audit: ' || ? || ']'),
+                            updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (first_new, first_new, now_str, now_str, row["customer_id"]),
+                    )
+            elif action == "verify_genuine":
+                new_status = "Verified - Genuine"
+            else:
+                new_status = "Kept Blacklisted"
+
+            conn.execute(
+                """
+                UPDATE blacklisted_reentry_audit
+                SET verification_status = ?, explanation_note = ?, resolved_by = ?, resolved_at = ?
+                WHERE id = ?
+                """,
+                (new_status, note, actor, now_str, audit_id),
+            )
+        return jsonify({"status": "success", "message": f"Audit #{audit_id} updated: {new_status}"})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/stock/allocate_advisor", methods=["POST"])
+def api_stock_allocate_advisor():
+    """Allocate an Advisor to an unallocated S604 In-Stock vehicle."""
+    data = request.get_json() or {}
+    sv_id = data.get("sv_id")
+    advisor_name = str(data.get("advisor_name") or "").strip()
+    if not sv_id or not advisor_name:
+        return jsonify({"status": "error", "message": "sv_id and advisor_name are required!"}), 400
+    init_db()
+    try:
+        with db_session() as conn:
+            conn.execute(
+                "UPDATE service_vehicles SET advisor_name = ? WHERE id = ?",
+                (advisor_name, sv_id),
+            )
+        return jsonify({"status": "success", "message": f"Stock vehicle #{sv_id} allocated to {advisor_name}!"})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+# ==============================================================================
+# P&D MANPOWER ALLOCATION (TODAY / NEXT DAY, CHECKBOXES, TEMP REMOVE, DROPPING SYNC)
+# ==============================================================================
+
+def _parse_hhmm_minutes(t_str):
+    s = str(t_str or "").strip().upper()
+    if not s:
+        return None
+    m = re.search(r"(\d{1,2}):(\d{2})\s*(AM|PM)?", s)
+    if not m:
+        return None
+    hr = int(m.group(1))
+    mn = int(m.group(2))
+    ap = m.group(3) or ""
+    if ap == "PM" and hr < 12:
+        hr += 12
+    elif ap == "AM" and hr == 12:
+        hr = 0
+    return hr * 60 + mn
+
+
+@followup_bp.route("/api/pickup_drop/manpower_state", methods=["GET"])
+def api_pd_manpower_state():
+    """Return Today & Next Day P&D Manpower checkboxes (branch-filtered), stepwise Add pools, and 5:00 PM warning."""
+    now_dt = datetime.now()
+    today_iso = now_dt.strftime("%Y-%m-%d")
+    next_day_iso = skip_sunday_date(now_dt.date() + timedelta(days=1)).strftime("%Y-%m-%d")
+    req_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or next_day_iso
+    if req_date not in (today_iso, next_day_iso):
+        req_date = next_day_iso
+    branch_f = normalize_branch_label(str(request.args.get("branch") or "").strip())
+    cce_name = str(request.args.get("cce_name") or "CCE").strip()
+
+    init_db()
+    try:
+        with db_session() as conn:
+            scope_key = f"pd_manpower:{branch_f or 'All'}:{req_date}"
+            sel_row = conn.execute("SELECT selected_names FROM allocation_selections WHERE scope_key = ?", (scope_key,)).fetchone()
+            selected_set = {x.strip().lower() for x in _parse_saved_names_raw(sel_row["selected_names"])} if sel_row else set()
+
+            excl_rows = conn.execute(
+                "SELECT staff_name, removed_at, replaced_by, replace_after_time FROM pd_daily_exclusions WHERE target_date = ?",
+                (req_date,),
+            ).fetchall()
+            excluded_map = {str(r["staff_name"] or "").strip().lower(): dict(r) for r in excl_rows}
+
+            all_techs = conn.execute("SELECT name, branch, designation, mobile, status FROM technicians ORDER BY id ASC").fetchall()
+            pd_staff = []
+            asst_techs = []
+            add_step1_pd = []
+            add_step2_asst = []
+            add_step3_tech = []
+
+            for t in all_techs:
+                if str(t["status"] or "Active").strip().lower() != "active":
+                    continue
+                t_br = normalize_branch_label(t["branch"] or "")
+                if branch_f and t_br and t_br.lower() != branch_f.lower():
+                    continue
+                nm = str(t["name"] or "").strip()
+                nl = nm.lower()
+                desig = str(t["designation"] or "Technician").strip()
+                dl = desig.lower()
+                is_sel = nl in selected_set
+                is_excl = nl in excluded_map
+                item = {
+                    "name": nm, "branch": t_br, "designation": desig,
+                    "mobile": str(t["mobile"] or "").strip(),
+                    "checked": is_sel and not is_excl,
+                    "excluded_today": is_excl,
+                }
+                if "pickup" in dl or "drop" in dl or "breakdown" in dl:
+                    pd_staff.append(item)
+                    if not is_sel and not is_excl:
+                        add_step1_pd.append(item)
+                elif "assistant" in dl:
+                    asst_techs.append(item)
+                    if not is_sel and not is_excl:
+                        add_step2_asst.append(item)
+                else:
+                    if not is_sel and not is_excl:
+                        add_step3_tech.append(item)
+
+            # Check 5:00 PM Next-Day Reminder
+            nxt_sel = conn.execute(
+                "SELECT COUNT(*) AS c FROM allocation_selections WHERE scope_key LIKE ? AND TRIM(COALESCE(selected_names, '')) != ''",
+                (f"pd_manpower:%:{next_day_iso}",),
+            ).fetchone()["c"]
+            is_after_5pm = now_dt.hour >= 17
+            admin_rows = conn.execute("SELECT name, COALESCE(NULLIF(official_mobile, ''), mobile) AS mobile FROM admins ORDER BY id ASC").fetchall()
+            warn_msg = f"நாளைக்கு ({next_day_iso}) Pickup & Drop-க்கு manpower allot பண்ணவில்லை, Pickup & Drop manpower allot பண்ணவும் — {cce_name}"
+            admin_wa = [
+                {"name": r["name"], "mobile": clean_mobile_str(r["mobile"]), "wa_url": f"https://wa.me/91{clean_mobile_str(r['mobile'])[-10:]}?text={quote(warn_msg)}"}
+                for r in admin_rows if clean_mobile_str(r["mobile"])
+            ]
+
+        return jsonify({
+            "status": "success",
+            "today_iso": today_iso,
+            "next_day_iso": next_day_iso,
+            "active_date": req_date,
+            "branch": branch_f or "All",
+            "pd_staff": pd_staff,
+            "assistant_techs": asst_techs,
+            "add_pools": {"step1_pd": add_step1_pd, "step2_asst": add_step2_asst, "step3_tech": add_step3_tech},
+            "excluded_today": list(excluded_map.values()),
+            "is_tomorrow_allotted": nxt_sel > 0,
+            "show_5pm_cce_reminder": bool(is_after_5pm and nxt_sel == 0),
+            "cce_reminder_text": warn_msg,
+            "admin_wa_links": admin_wa,
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/pickup_drop/save_day_manpower", methods=["POST"])
+def api_pd_save_day_manpower():
+    """
+    Save Today or Next Day P&D Manpower checkboxes, auto-inherit Dropping from Pickup,
+    and handle temporary One-Day-Only Remove + Time-After replacement on Dropping.
+    """
+    data = request.get_json() or {}
+    now_dt = datetime.now()
+    today_iso = now_dt.strftime("%Y-%m-%d")
+    next_day_iso = skip_sunday_date(now_dt.date() + timedelta(days=1)).strftime("%Y-%m-%d")
+    target_date = normalize_date_iso(str(data.get("date") or "").strip()) or next_day_iso
+    if target_date not in (today_iso, next_day_iso):
+        return jsonify({"status": "error", "message": "Only Today and Next Day dates are allowed for P&D allocation!"}), 400
+
+    branch_f = normalize_branch_label(str(data.get("branch") or "").strip())
+    action = str(data.get("action") or "save").strip().lower()
+    selected_names = [str(x).strip() for x in (data.get("selected_names") or []) if str(x).strip()]
+    removed_staff = str(data.get("removed_staff") or "").strip()
+    replacement_staff = str(data.get("replacement_staff") or "").strip()
+    replace_after_time = str(data.get("replace_after_time") or now_dt.strftime("%H:%M")).strip()
+    now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+
+    init_db()
+    try:
+        with db_session() as conn:
+            scope_key = f"pd_manpower:{branch_f or 'All'}:{target_date}"
+            if action == "remove_today":
+                cur_sel = conn.execute("SELECT selected_names FROM allocation_selections WHERE scope_key = ?", (scope_key,)).fetchone()
+                cur_list = _parse_saved_names_raw(cur_sel["selected_names"]) if cur_sel else []
+                to_excl = [removed_staff] if removed_staff else cur_list
+                for nm in to_excl:
+                    conn.execute(
+                        """
+                        INSERT INTO pd_daily_exclusions (staff_name, target_date, branch, removed_at, replaced_by, replace_after_time)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(staff_name, target_date) DO UPDATE SET
+                            removed_at = excluded.removed_at,
+                            replaced_by = excluded.replaced_by,
+                            replace_after_time = excluded.replace_after_time
+                        """,
+                        (nm, target_date, branch_f, now_str, replacement_staff, replace_after_time),
+                    )
+                new_list = [nm for nm in cur_list if nm.lower() not in {x.lower() for x in to_excl}]
+                if replacement_staff and replacement_staff.lower() not in {x.lower() for x in new_list}:
+                    new_list.append(replacement_staff)
+                conn.execute(
+                    """
+                    INSERT INTO allocation_selections (scope_key, selected_names, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(scope_key) DO UPDATE SET selected_names = excluded.selected_names, updated_at = excluded.updated_at
+                    """,
+                    (scope_key, ", ".join(new_list), now_str),
+                )
+
+                # Time-After Replacement on Dropping ONLY (morning Pickups/completed trips stay untouched!)
+                updated_drops = 0
+                if removed_staff and replacement_staff:
+                    cutoff_mins = _parse_hhmm_minutes(replace_after_time) or (now_dt.hour * 60 + now_dt.minute)
+                    pd_rows = conn.execute(
+                        "SELECT id, drop_req_time, allocated_drop_person, allocated_technician, drop_status FROM pickup_drop WHERE SUBSTR(COALESCE(drop_req_time, ''), 1, 10) = ?",
+                        (target_date,),
+                    ).fetchall()
+                    for pr in pd_rows:
+                        if str(pr["drop_status"] or "").lower() in ("completed", "dropped", "done"):
+                            continue
+                        dt_mins = _parse_hhmm_minutes(pr["drop_req_time"])
+                        if dt_mins is not None and dt_mins <= cutoff_mins:
+                            continue
+                        cur_dp = str(pr["allocated_drop_person"] or pr["allocated_technician"] or "").strip()
+                        if removed_staff.lower() in cur_dp.lower():
+                            parts = [p.strip() for p in cur_dp.split(",") if p.strip()]
+                            new_parts = [replacement_staff if p.lower() == removed_staff.lower() else p for p in parts]
+                            conn.execute(
+                                "UPDATE pickup_drop SET allocated_drop_person = ?, updated_at = ? WHERE id = ?",
+                                (", ".join(new_parts), now_str, pr["id"]),
+                            )
+                            updated_drops += 1
+                return jsonify({
+                    "status": "success",
+                    "updated_drops": updated_drops,
+                    "message": f"Temporary One-Day removal applied for {target_date}. Updated {updated_drops} scheduled Drop(s) after {replace_after_time}.",
+                })
+
+            # Save selected checkboxes & allocate Pickup + Auto-Inherit Dropping for target_date
+            conn.execute(
+                """
+                INSERT INTO allocation_selections (scope_key, selected_names, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(scope_key) DO UPDATE SET selected_names = excluded.selected_names, updated_at = excluded.updated_at
+                """,
+                (scope_key, ", ".join(selected_names), now_str),
+            )
+            allocated_trips = 0
+            if selected_names:
+                pd_trips = conn.execute(
+                    "SELECT id, branch, pickup_req_time, drop_req_time FROM pickup_drop WHERE SUBSTR(COALESCE(pickup_req_time, ''), 1, 10) = ? OR SUBSTR(COALESCE(drop_req_time, ''), 1, 10) = ?",
+                    (target_date, target_date),
+                ).fetchall()
+                for idx_t, tr in enumerate(pd_trips):
+                    tr_br = normalize_branch_label(tr["branch"] or "")
+                    if branch_f and tr_br and tr_br.lower() != branch_f.lower():
+                        continue
+                    chosen = selected_names[idx_t % len(selected_names)]
+                    if normalize_date_iso(tr["pickup_req_time"]) == target_date:
+                        # Auto-inherit Dropping from Pickup!
+                        conn.execute(
+                            "UPDATE pickup_drop SET allocated_technician = ?, allocated_drop_person = ?, updated_at = ? WHERE id = ?",
+                            (chosen, chosen, now_str, tr["id"]),
+                        )
+                    elif normalize_date_iso(tr["drop_req_time"]) == target_date:
+                        conn.execute(
+                            "UPDATE pickup_drop SET allocated_drop_person = ?, updated_at = ? WHERE id = ?",
+                            (chosen, now_str, tr["id"]),
+                        )
+                    allocated_trips += 1
+
+        return jsonify({
+            "status": "success",
+            "allocated_trips": allocated_trips,
+            "message": f"Saved {len(selected_names)} staff for {target_date} ({branch_f or 'All'}) & synced Pickup + Dropping ({allocated_trips} trip(s)).",
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+
+@followup_bp.route("/api/super_admin/override_status", methods=["POST"])
+def api_super_admin_override_status():
+    """Point 2: Super Admin ONLY status override / reverse with mandatory reason & clean field reset."""
+    data = request.get_json() or {}
+    role = str(data.get("role") or "").strip().lower()
+    actor = str(data.get("actor_name") or "Super Admin").strip()
+    row_index = data.get("row_index")
+    target_status = str(data.get("target_status") or "").strip()
+    reason = str(data.get("reason") or "").strip()
+    target_date = str(data.get("target_date") or "").strip()
+
+    if role != "super_admin":
+        return jsonify({"status": "error", "message": "Only Super Admin is authorized to override or reverse Current Status!"}), 403
+    if not row_index or not target_status:
+        return jsonify({"status": "error", "message": "Customer ID and Target Status are required!"}), 400
+    if not reason:
+        return jsonify({"status": "error", "message": "Reason is mandatory to override or reverse Current Status!"}), 400
+
+    init_db()
+    try:
+        with db_session() as conn:
+            cust_row = get_customer_by_ref(conn, row_index)
+            if not cust_row:
+                return jsonify({"status": "error", "message": "Customer not found!"}), 404
+
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            old_status = str(cust_row["current_status"] or "").strip()
+            old_rem = str(cust_row["remarks"] or "").strip()
+            audit_note = f"[{now_str}] Super Admin Status Override ({old_status or 'Pending'} -> {target_status}) | Reason: {reason} | By: {actor}"
+            final_rem = f"{old_rem} | {audit_note}".strip(" |") if old_rem and old_rem.lower() != "nan" else audit_note
+
+            updates = {"updated_at": now_str, "remarks": final_rem}
+            tl = target_status.lower()
+            if tl in ("pending", "not started", "fresh follow-up", "follow-up not started"):
+                is_full_reset = (tl == "follow-up not started")
+                clean_rem = f"[{now_str}] Super Admin Reset -> Follow-up Not Started | Remarks: {reason} | By: {actor}" if is_full_reset else final_rem
+                updates.update({
+                    "current_status": "Follow-up Not Started" if is_full_reset else "Pending",
+                    "remarks": clean_rem,
+                    "f1_date": "", "f1_status": "", "f2_due": "", "f2_actual": "", "f2_status": "",
+                    "f3_due": "", "f3_actual": "", "f3_status": "",
+                    "contacted_status": "", "cb1_date": "", "cb1_actual": "", "cb1_status": "",
+                    "cb2_date": "", "cb2_actual": "", "cb2_status": "",
+                    "cb3_date": "", "cb3_actual": "", "cb3_status": "",
+                    "appointment_date": "", "appointment_status": "", "appointment_through": "",
+                    "appointment_not_done_reason": "", "appointment_calling_date": "",
+                    "resched_1_date": "", "resched_1_status": "", "resched_1_not_done_reason": "", "resched_1_calling_date": "",
+                    "resched_2_date": "",
+                    "reentry_creation_date": "", "reentry_creation_through": "", "reentry_due_date": "", "reentry_status": "",
+                    "dropped_reason": "", "not_interested_reason": "", "actual_service_date": "", "local_service_date": "",
+                    "out_of_station_type": "", "other_dealer_service_status": "", "blacklist_status": "",
+                    "complaint_datetime": "", "customer_complaints": "", "complaint_status": "",
+                    "advisor_calling_datetime": "", "advisor_calling_status": "",
+                    "advisor_retry_1_datetime": "", "advisor_retry_1_status": "",
+                    "advisor_retry_2_datetime": "", "advisor_retry_2_status": "",
+                    "advisor_retry_3_datetime": "", "advisor_retry_3_status": "",
+                    "advisor_action_taken": "", "dissatisfied_reason": "", "advisor_remarks": "",
+                    "psf_source": "", "psf_rating": "", "psf_date": "", "psf_advisor": "", "psf_technician": "", "psf_branch": "",
+                })
+            elif tl == "1st call back":
+                cb_dt = target_date or datetime.now().strftime("%Y-%m-%d 10:00 AM")
+                updates.update({
+                    "current_status": f"Call Back Scheduled ({cb_dt})",
+                    "f1_status": "Contacted", "contacted_status": "Call Back",
+                    "cb1_date": cb_dt, "cb1_actual": "", "cb1_status": "",
+                    "cb2_date": "", "cb2_actual": "", "cb2_status": "",
+                    "cb3_date": "", "cb3_actual": "", "cb3_status": "",
+                    "appointment_date": "", "appointment_status": "",
+                    "resched_1_date": "", "resched_1_status": "", "resched_2_date": "",
+                    "dropped_reason": "",
+                })
+            elif tl == "2nd call back":
+                cb_dt = target_date or datetime.now().strftime("%Y-%m-%d 10:00 AM")
+                updates.update({
+                    "current_status": f"2nd Call Back Scheduled ({cb_dt})",
+                    "cb1_status": "Call Back", "cb2_date": cb_dt, "cb2_actual": "", "cb2_status": "",
+                    "cb3_date": "", "cb3_actual": "", "cb3_status": "",
+                    "appointment_date": "", "appointment_status": "",
+                    "dropped_reason": "",
+                })
+            elif tl == "3rd call back":
+                cb_dt = target_date or datetime.now().strftime("%Y-%m-%d 10:00 AM")
+                updates.update({
+                    "current_status": f"3rd Call Back Scheduled ({cb_dt})",
+                    "cb2_status": "Call Back", "cb3_date": cb_dt, "cb3_actual": "", "cb3_status": "",
+                    "appointment_date": "", "appointment_status": "",
+                    "dropped_reason": "",
+                })
+            elif tl == "appointment fixed":
+                ap_dt = target_date or str(cust_row["appointment_date"] or "").strip() or (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d 10:00 AM")
+                updates.update({
+                    "current_status": f"Appointment Fixed ({ap_dt})",
+                    "contacted_status": "Appointment Fixed",
+                    "appointment_date": ap_dt, "appointment_status": "Pending",
+                    "dropped_reason": "", "actual_service_date": "",
+                })
+            elif tl == "dropped / cancelled":
+                updates.update({
+                    "current_status": f"Dropped / Cancelled ({reason})",
+                    "dropped_reason": reason,
+                })
+            else:
+                updates["current_status"] = target_status
+
+            set_sql = ", ".join(f"{k} = ?" for k in updates.keys())
+            conn.execute(f"UPDATE customers SET {set_sql} WHERE id = ?", list(updates.values()) + [cust_row["id"]])
+            if tl in ("follow-up not started", "not started"):
+                conn.execute("DELETE FROM followup_activity_logs WHERE customer_id = ?", (cust_row["id"],))
+            log_followup_transition(
+                conn,
+                cust_row,
+                action_type="super_admin_status_override",
+                actor_name=actor,
+                actor_role="super_admin",
+                updates_applied=updates,
+                notes=audit_note,
+            )
+        return jsonify({
+            "status": "success",
+            "row_index": cust_row["id"],
+            "new_status": updates["current_status"],
+            "message": f"Status updated to '{updates['current_status']}' & logged in Audit Trail.",
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+def _classify_fuel_type(model_str):
+    m = str(model_str or "").strip().upper()
+    if re.search(r"\b(IQUBE|I-QUBE|ORBITER|TVS\s+X|ELECTRIC|EV)\b", m):
+        return "EV"
+    return "ICE"
+
+
+def _workshop_job_bucket(raw_st, fuel_type="ICE"):
+    s = str(raw_st or "").strip().lower()
+    if "accident" in s:
+        return "Accident Work"
+    if "psf" in s:
+        return "PSF"
+    if "rework" in s or "running" in s:
+        return "Running Repair / Rework"
+    if "free" in s:
+        return "Paid Service" if fuel_type == "EV" else "Free Service"
+    return "Paid Service"
+
+
+def _compute_workshop_stock_data(conn, fuel_filter="All", branch_filter=""):
+    today_iso = datetime.now().strftime("%Y-%m-%d")
+    today_dt = parse_date_obj(today_iso) or datetime.now().date()
+    br_filter_norm = normalize_branch_label(branch_filter) if branch_filter else ""
+    ff_norm = str(fuel_filter or "All").strip().upper()
+
+    ice_types = ["Free Service", "Paid Service", "Running Repair / Rework", "PSF", "Accident Work"]
+    ev_types = ["Paid Service", "Running Repair / Rework", "PSF", "Accident Work"]
+    cols = [
+        "open_1d", "open_2d", "open_3d", "open_gt3d", "open_total",
+        "today_in",
+        "del_today", "del_1d", "del_2d", "del_3d", "del_gt3d", "del_total",
+        "close_today", "close_1d", "close_2d", "close_3d", "close_gt3d", "close_total",
+    ]
+
+    def _blank_row(fuel, jt, is_sub=False, is_grand=False):
+        r = {"fuel": fuel, "job_type": jt, "is_subtotal": is_sub, "is_grand": is_grand}
+        for c in cols:
+            r[c] = 0
+        return r
+
+    grid = {}
+    for jt in ice_types:
+        grid[("ICE", jt)] = _blank_row("ICE", jt)
+    for jt in ev_types:
+        grid[("EV", jt)] = _blank_row("EV", jt)
+
+    detail_items = []
+    rows = conn.execute(
+        """
+        SELECT id, reg_no, frame_no, customer_name, model, jc_no, job_card_date, inflow_date,
+               delivery_date, veh_in_time, veh_out_time, jc_closed_time, has_s604, has_s605, sheet_type,
+               service_type, advisor_name, branch, resolved_branch
+        FROM service_vehicles
+        WHERE (COALESCE(has_s604, 0) = 1 OR COALESCE(has_s605, 0) = 1 OR sheet_type IN ('S604', 'S605'))
+          AND COALESCE(is_pdi, 0) = 0
+          AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
+          AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+        ORDER BY job_card_date DESC, id DESC
+        """
+    ).fetchall()
+
+    for sr in rows:
+        has_604 = bool(sr["has_s604"] or sr["sheet_type"] == "S604")
+        has_605 = bool(sr["has_s605"] or sr["sheet_type"] == "S605")
+        jc_iso = normalize_date_iso(sr["job_card_date"] or sr["inflow_date"])
+        del_iso = normalize_date_iso(sr["delivery_date"] or sr["veh_out_time"] or (sr["jc_closed_time"] if has_605 else ""))
+        if has_605 and not del_iso:
+            del_iso = jc_iso
+        is_delivered = bool((has_605 or str(sr["delivery_date"] or "").strip()) and del_iso and (not jc_iso or del_iso >= jc_iso))
+        # For S605-only rows (no S604), only count today's deliveries (not historical S605)
+        if not has_604 and not (is_delivered and del_iso == today_iso):
+            continue
+        if not jc_iso or jc_iso < STOCK_CUTOFF_DATE or jc_iso > today_iso:
+            continue
+        eff_br = resolve_branch_by_jc_or_staff(
+            conn, sr["jc_no"], "advisor", sr["advisor_name"], jc_iso,
+            fallback_branch=sr["resolved_branch"] or sr["branch"] or "",
+        ) or "Rathinam Nagar"
+        if br_filter_norm and eff_br.lower() != br_filter_norm.lower():
+            continue
+
+        fuel = _classify_fuel_type(sr["model"])
+        if ff_norm in ("ICE", "EV") and fuel != ff_norm:
+            continue
+        jt = _workshop_job_bucket(sr["service_type"], fuel_type=fuel)
+
+        jc_dt = parse_date_obj(jc_iso) or today_dt
+        del_dt = parse_date_obj(del_iso) if del_iso else None
+        age_days = max(0, (today_dt - jc_dt).days)
+        turn_days = max(0, (del_dt - jc_dt).days) if del_dt else 0
+
+        buckets = []
+        row_obj = grid[(fuel, jt)]
+        if has_604 and jc_iso < today_iso and (not is_delivered or del_iso >= today_iso):
+            ob = "open_1d" if age_days == 1 else ("open_2d" if age_days == 2 else ("open_3d" if age_days == 3 else "open_gt3d"))
+            row_obj[ob] += 1
+            row_obj["open_total"] += 1
+            buckets.extend([ob, "open_total"])
+        if has_604 and jc_iso == today_iso:
+            row_obj["today_in"] += 1
+            buckets.append("today_in")
+        if is_delivered and del_iso == today_iso:
+            db_k = "del_today" if turn_days == 0 else ("del_1d" if turn_days == 1 else ("del_2d" if turn_days == 2 else ("del_3d" if turn_days == 3 else "del_gt3d")))
+            row_obj[db_k] += 1
+            row_obj["del_total"] += 1
+            buckets.extend([db_k, "del_total"])
+        if has_604 and ((not is_delivered) or (del_iso > today_iso)):
+            cb_k = "close_today" if age_days == 0 else ("close_1d" if age_days == 1 else ("close_2d" if age_days == 2 else ("close_3d" if age_days == 3 else "close_gt3d")))
+            row_obj[cb_k] += 1
+            row_obj["close_total"] += 1
+            buckets.extend([cb_k, "close_total"])
+
+        if buckets:
+            detail_items.append({
+                "reg_no": sr["reg_no"] or "",
+                "frame_no": sr["frame_no"] or "",
+                "customer_name": sr["customer_name"] or "",
+                "model": sr["model"] or "",
+                "fuel": fuel,
+                "job_type": jt,
+                "advisor": str(sr["advisor_name"] or "").strip() or "Unassigned",
+                "branch": eff_br,
+                "jc_no": sr["jc_no"] or "",
+                "jc_date": jc_iso,
+                "delivery_date": del_iso if is_delivered else "",
+                "aging_days": age_days,
+                "buckets": buckets,
+            })
+
+    out_rows = []
+    grand = _blank_row("ALL", "Grand Total (ICE + EV)", is_grand=True)
+    for f_grp, jt_list in (("ICE", ice_types), ("EV", ev_types)):
+        if ff_norm in ("ICE", "EV") and f_grp != ff_norm:
+            continue
+        sub = _blank_row(f_grp, f"{f_grp} Total", is_sub=True)
+        for jt in jt_list:
+            r = grid[(f_grp, jt)]
+            out_rows.append(r)
+            for c in cols:
+                sub[c] += r[c]
+                grand[c] += r[c]
+        out_rows.append(sub)
+    if ff_norm not in ("ICE", "EV"):
+        out_rows.append(grand)
+    return out_rows, detail_items, today_iso
+
+
+@followup_bp.route("/api/reports/workshop_stock/export", methods=["GET"])
+def api_workshop_stock_export():
+    fuel = str(request.args.get("fuel") or "ALL").strip().upper()
+    job_type = str(request.args.get("job_type") or "ALL").strip()
+    bucket = str(request.args.get("bucket") or "close_total").strip()
+    branch_filter = str(request.args.get("branch") or "").strip()
+    init_db()
+    with db_session() as conn:
+        _, items, today_iso = _compute_workshop_stock_data(conn, fuel_filter="All", branch_filter=branch_filter)
+    matched = []
+    for it in items:
+        if fuel not in ("", "ALL") and it["fuel"] != fuel:
+            continue
+        if job_type not in ("", "ALL") and "total" not in job_type.lower() and it["job_type"] != job_type:
+            continue
+        if bucket and bucket not in it["buckets"]:
+            continue
+        matched.append(it)
+
+    import csv
+    import io
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["Regn No", "Frame No", "Customer Name", "Model", "Fuel (ICE/EV)", "Job Type", "Advisor", "Branch", "JC No", "In Date (JC Date)", "Delivery Date", "Aging Days"])
+    for it in matched:
+        w.writerow([it["reg_no"], it["frame_no"], it["customer_name"], it["model"], it["fuel"], it["job_type"], it["advisor"], it["branch"], it["jc_no"], it["jc_date"], it["delivery_date"], it["aging_days"]])
+    csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    return Response(
+        csv_bytes,
+        mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename=workshop_stock_{today_iso}_{bucket}.csv"},
+    )
+
+
+@followup_bp.route("/api/reports/workshop_6_core", methods=["GET"])
+def api_workshop_6_core():
+    from_date = normalize_date_iso(str(request.args.get("from_date") or "").strip())
+    to_date = normalize_date_iso(str(request.args.get("to_date") or "").strip())
+    branch_filter = str(request.args.get("branch") or "").strip()
+    fuel_filter = str(request.args.get("fuel") or "All").strip()
+    advisors_param = str(request.args.get("advisors") or "").strip()
+    sel_advisors = {a.strip().lower() for a in advisors_param.split(",") if a.strip()} if advisors_param else set()
+    br_filter_norm = normalize_branch_label(branch_filter) if branch_filter else ""
+
+    init_db()
+    with db_session() as conn:
+        # Canonical advisor map
+        adv_cmap = {}
+        for mr in conn.execute("SELECT name, dms_aliases FROM advisors ORDER BY id ASC").fetchall():
+            cn = str(mr["name"] or "").strip()
+            if not cn:
+                continue
+            adv_cmap[cn.lower()] = cn
+            for al in str(mr["dms_aliases"] or "").split(","):
+                if al.strip():
+                    adv_cmap[al.strip().lower()] = cn
+
+        def _c_adv(raw_nm):
+            s = re.sub(r"\s+", " ", str(raw_nm or "").strip())
+            if not s or s.lower() == "unassigned":
+                return "Unassigned"
+            return adv_cmap.setdefault(s.lower(), s)
+
+        # Report 1: As-on Live Workshop Stock
+        r1_rows, _, r1_as_on = _compute_workshop_stock_data(conn, fuel_filter=fuel_filter, branch_filter=branch_filter)
+
+        # Report 2, 3, 5, 6 from S605
+        slots = [f"{h:02d}:00-{h+1:02d}:00" for h in range(8, 20)]
+        r2_adv = {}
+        r3_grid = {}
+        r5_adv = {}
+        r6_buckets = {}
+        all_adv_names = set()
+
+        s605_rows = conn.execute(
+            """
+            SELECT jc_no, job_card_date, delivery_date, veh_in_time, veh_out_time, jc_closed_time,
+                   service_type, model, advisor_name, branch, resolved_branch,
+                   invoiced_parts, invoiced_labour, total_bill,
+                   parts_discount, labour_disc, header_disc, is_amc, is_pdi
+            FROM service_vehicles
+            WHERE (COALESCE(has_s605, 0) = 1 OR sheet_type = 'S605')
+              AND COALESCE(is_pdi, 0) = 0
+              AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
+            """
+        ).fetchall()
+
+        for r in s605_rows:
+            jc_iso = normalize_date_iso(r["job_card_date"])
+            del_iso = normalize_date_iso(r["jc_closed_time"] or r["delivery_date"] or r["veh_out_time"]) or jc_iso
+            eff_br = resolve_branch_by_jc_or_staff(conn, r["jc_no"], "advisor", r["advisor_name"], jc_iso, fallback_branch=r["resolved_branch"] or r["branch"] or "") or "Rathinam Nagar"
+            if br_filter_norm and eff_br.lower() != br_filter_norm.lower():
+                continue
+            adv = _c_adv(r["advisor_name"])
+            all_adv_names.add(adv)
+            fuel = _classify_fuel_type(r["model"])
+            jt = _workshop_job_bucket(r["service_type"], fuel_type=fuel)
+
+            # Report 2: Hourly S605 In (veh_in_time) & Delivered (veh_out_time)
+            vin_dt = _parse_any_dt_safe(r["veh_in_time"])
+            vout_dt = _parse_any_dt_safe(r["veh_out_time"])
+            in_d_iso = vin_dt.strftime("%Y-%m-%d") if vin_dt else jc_iso
+            out_d_iso = vout_dt.strftime("%Y-%m-%d") if vout_dt else del_iso
+            if vin_dt and 8 <= vin_dt.hour < 20 and (not from_date or in_d_iso >= from_date) and (not to_date or in_d_iso <= to_date):
+                sl = f"{vin_dt.hour:02d}:00-{vin_dt.hour+1:02d}:00"
+                ra = r2_adv.setdefault(adv, {"advisor": adv, "in_slots": {s: 0 for s in slots}, "del_slots": {s: 0 for s in slots}, "in_total": 0, "del_total": 0})
+                ra["in_slots"][sl] += 1
+                ra["in_total"] += 1
+            if vout_dt and 8 <= vout_dt.hour < 20 and (not from_date or out_d_iso >= from_date) and (not to_date or out_d_iso <= to_date):
+                sl = f"{vout_dt.hour:02d}:00-{vout_dt.hour+1:02d}:00"
+                ra = r2_adv.setdefault(adv, {"advisor": adv, "in_slots": {s: 0 for s in slots}, "del_slots": {s: 0 for s in slots}, "in_total": 0, "del_total": 0})
+                ra["del_slots"][sl] += 1
+                ra["del_total"] += 1
+
+            # Reports 3, 5, 6: STRICTLY Delivery Date based!
+            if not del_iso:
+                continue
+            if from_date and del_iso < from_date:
+                continue
+            if to_date and del_iso > to_date:
+                continue
+
+            parts = float(r["invoiced_parts"] or 0)
+            labour = float(r["invoiced_labour"] or 0)
+            tot = float(r["total_bill"] or (parts + labour))
+            pdisc = float(r["parts_discount"] or 0)
+            ldisc = float(r["labour_disc"] or 0)
+            hdisc = float(r["header_disc"] or 0)
+            is_amc_yes = str(r["is_amc"] or "").strip().lower() == "yes"
+
+            # Report 3: Labor & Spares (Delivery Date Based, ICE & EV)
+            r3_e = r3_grid.setdefault((fuel, jt), {"fuel": fuel, "job_type": jt, "count": 0, "labour": 0.0, "spares": 0.0, "total": 0.0})
+            r3_e["count"] += 1
+            r3_e["labour"] = round(r3_e["labour"] + labour, 2)
+            r3_e["spares"] = round(r3_e["spares"] + parts, 2)
+            r3_e["total"] = round(r3_e["total"] + tot, 2)
+
+            # Report 5: Advisor-wise Revenue (ICE & EV)
+            if not sel_advisors or adv.lower() in sel_advisors:
+                a5 = r5_adv.setdefault(adv, {
+                    "advisor": adv,
+                    "ICE": {"count": 0, "labour": 0.0, "spares": 0.0, "total": 0.0},
+                    "EV": {"count": 0, "labour": 0.0, "spares": 0.0, "total": 0.0},
+                    "total": {"count": 0, "labour": 0.0, "spares": 0.0, "total": 0.0},
+                })
+                for k in (fuel, "total"):
+                    a5[k]["count"] += 1
+                    a5[k]["labour"] = round(a5[k]["labour"] + labour, 2)
+                    a5[k]["spares"] = round(a5[k]["spares"] + parts, 2)
+                    a5[k]["total"] = round(a5[k]["total"] + tot, 2)
+
+            # Report 6: Discount Report (Free Service, Paid Service, AMC, Non-AMC)
+            d_keys = []
+            if jt == "Free Service":
+                d_keys.append("Free Service")
+            elif jt == "Paid Service":
+                d_keys.append("Paid Service")
+            d_keys.append("AMC" if is_amc_yes else "Non-AMC")
+            for dk in d_keys:
+                b6 = r6_buckets.setdefault(dk, {"category": dk, "count": 0, "labour_disc": 0.0, "spares_disc": 0.0, "header_disc": 0.0, "total_disc": 0.0})
+                b6["count"] += 1
+                b6["labour_disc"] = round(b6["labour_disc"] + ldisc, 2)
+                b6["spares_disc"] = round(b6["spares_disc"] + pdisc, 2)
+                b6["header_disc"] = round(b6["header_disc"] + hdisc, 2)
+                b6["total_disc"] = round(b6["total_disc"] + ldisc + pdisc + hdisc, 2)
+
+        # Report 4: Same-Day Delivery (S604 + S605 Combined, ICE & EV)
+        r4_adv = {}
+        r4_fuel = {
+            "ICE": {"fuel": "ICE", "inflow": 0, "same_day": 0, "not_delivered": 0},
+            "EV": {"fuel": "EV", "inflow": 0, "same_day": 0, "not_delivered": 0},
+        }
+        s604_rows = conn.execute(
+            """
+            SELECT jc_no, inflow_date, job_card_date, delivery_date, veh_in_time, veh_out_time, jc_closed_time,
+                   model, advisor_name, branch, resolved_branch, has_s605, service_type, is_pdi, jc_status
+            FROM service_vehicles
+            WHERE (COALESCE(has_s604, 0) = 1 OR sheet_type = 'S604')
+              AND COALESCE(is_pdi, 0) = 0
+              AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
+              AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+            """
+        ).fetchall()
+        for r in s604_rows:
+            d_iso = normalize_date_iso(r["inflow_date"] or r["job_card_date"])
+            if from_date and d_iso and d_iso < from_date:
+                continue
+            if to_date and d_iso and d_iso > to_date:
+                continue
+            eff_br = resolve_branch_by_jc_or_staff(conn, r["jc_no"], "advisor", r["advisor_name"], d_iso, fallback_branch=r["resolved_branch"] or r["branch"] or "") or "Rathinam Nagar"
+            if br_filter_norm and eff_br.lower() != br_filter_norm.lower():
+                continue
+            adv = _c_adv(r["advisor_name"])
+            fuel = _classify_fuel_type(r["model"])
+            jc_d = normalize_date_iso(r["job_card_date"] or r["inflow_date"])
+            del_d = normalize_date_iso(r["jc_closed_time"] or r["delivery_date"] or r["veh_out_time"])
+            vin_d = _parse_any_dt_safe(r["veh_in_time"])
+            vout_d = _parse_any_dt_safe(r["jc_closed_time"]) or _parse_any_dt_safe(r["veh_out_time"])
+            is_sd = bool(r["has_s605"]) and ((vin_d and vout_d and vin_d.date() == vout_d.date()) or (jc_d and del_d and del_d == jc_d))
+
+            r4_fuel[fuel]["inflow"] += 1
+            if is_sd:
+                r4_fuel[fuel]["same_day"] += 1
+            else:
+                r4_fuel[fuel]["not_delivered"] += 1
+
+            a4 = r4_adv.setdefault(adv, {"advisor": adv, "ice_in": 0, "ice_sd": 0, "ev_in": 0, "ev_sd": 0, "total_in": 0, "total_sd": 0})
+            if fuel == "EV":
+                a4["ev_in"] += 1
+                a4["ev_sd"] += (1 if is_sd else 0)
+            else:
+                a4["ice_in"] += 1
+                a4["ice_sd"] += (1 if is_sd else 0)
+            a4["total_in"] += 1
+            a4["total_sd"] += (1 if is_sd else 0)
+
+        zb_s30 = _scan_zero_billing_and_short30(conn, from_date=from_date, to_date=to_date, branch_filter=branch_filter)
+
+    r2_bot_in = {s: sum(x["in_slots"][s] for x in r2_adv.values()) for s in slots}
+    r2_bot_del = {s: sum(x["del_slots"][s] for x in r2_adv.values()) for s in slots}
+    r3_order = [("ICE", "Free Service"), ("ICE", "Paid Service"), ("ICE", "Running Repair / Rework"), ("ICE", "PSF"), ("ICE", "Accident Work"),
+                ("EV", "Paid Service"), ("EV", "Running Repair / Rework"), ("EV", "PSF"), ("EV", "Accident Work")]
+    r3_rows = [r3_grid.get(k, {"fuel": k[0], "job_type": k[1], "count": 0, "labour": 0.0, "spares": 0.0, "total": 0.0}) for k in r3_order]
+    r6_order = ["Free Service", "Paid Service", "AMC", "Non-AMC"]
+    r6_rows = [r6_buckets.get(k, {"category": k, "count": 0, "labour_disc": 0.0, "spares_disc": 0.0, "header_disc": 0.0, "total_disc": 0.0}) for k in r6_order]
+
+    return jsonify({
+        "status": "success",
+        "report1_stock": {"as_on": r1_as_on, "rows": r1_rows},
+        "report2_hourly": {
+            "slots": slots,
+            "rows": sorted(r2_adv.values(), key=lambda x: (-x["in_total"], x["advisor"].lower())),
+            "bottom_in": r2_bot_in,
+            "bottom_del": r2_bot_del,
+            "grand_in": sum(r2_bot_in.values()),
+            "grand_del": sum(r2_bot_del.values()),
+        },
+        "report3_labor_spares": {"rows": r3_rows},
+        "report4_same_day": {
+            "fuel_summary": [
+                {**r4_fuel["ICE"], "pct": round(r4_fuel["ICE"]["same_day"] * 100.0 / r4_fuel["ICE"]["inflow"], 1) if r4_fuel["ICE"]["inflow"] else 0.0},
+                {**r4_fuel["EV"], "pct": round(r4_fuel["EV"]["same_day"] * 100.0 / r4_fuel["EV"]["inflow"], 1) if r4_fuel["EV"]["inflow"] else 0.0},
+            ],
+            "by_advisor": sorted(r4_adv.values(), key=lambda x: (-x["total_in"], x["advisor"].lower())),
+        },
+        "report5_advisor_revenue": {
+            "advisors_list": sorted(all_adv_names),
+            "rows": sorted(r5_adv.values(), key=lambda x: (-x["total"]["total"], x["advisor"].lower())),
+        },
+        "report6_discount": {"rows": r6_rows},
+        "report7_zero_billing": zb_s30["zero_billing"],
+        "report8_short_30m": zb_s30["short_30m"],
+    })
+
+
+def _scan_zero_billing_and_short30(conn, from_date="", to_date="", branch_filter="", batch_ids=None):
+    br_filter_norm = normalize_branch_label(branch_filter) if branch_filter else ""
+    where_extra = ""
+    params = []
+    if batch_ids:
+        ph = ",".join("?" for _ in batch_ids)
+        where_extra = f" AND upload_batch_id IN ({ph})"
+        params.extend([str(b) for b in batch_ids])
+
+    rows = conn.execute(
+        f"""
+        SELECT jc_no, reg_no, frame_no, customer_name, model, job_card_date, delivery_date,
+               veh_in_time, veh_out_time, jc_closed_time, service_type, advisor_name,
+               branch, resolved_branch, invoiced_parts, invoiced_labour, is_amc
+        FROM service_vehicles
+        WHERE (COALESCE(has_s605, 0) = 1 OR sheet_type = 'S605')
+          AND COALESCE(is_pdi, 0) = 0
+          AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
+          {where_extra}
+        """,
+        params,
+    ).fetchall()
+
+    zb_by_dt = {}
+    s30_by_dt = {}
+    zb_items = []
+    s30_items = []
+
+    for r in rows:
+        jt_raw = str(r["service_type"] or "").strip()
+        jt = _workshop_job_bucket(jt_raw, fuel_type=_classify_fuel_type(r["model"]))
+        # Exclude Running Repair / Rework and PSF as required
+        if jt not in ("Free Service", "Paid Service", "Accident Work"):
+            continue
+        jc_iso = normalize_date_iso(r["job_card_date"])
+        del_iso = normalize_date_iso(r["jc_closed_time"] or r["delivery_date"] or r["veh_out_time"]) or jc_iso
+        if not del_iso:
+            continue
+        if from_date and del_iso < from_date:
+            continue
+        if to_date and del_iso > to_date:
+            continue
+        eff_br = resolve_branch_by_jc_or_staff(conn, r["jc_no"], "advisor", r["advisor_name"], jc_iso, fallback_branch=r["resolved_branch"] or r["branch"] or "") or "Rathinam Nagar"
+        if br_filter_norm and eff_br.lower() != br_filter_norm.lower():
+            continue
+
+        parts = float(r["invoiced_parts"] or 0.0)
+        labour = float(r["invoiced_labour"] or 0.0)
+        is_amc_yes = str(r["is_amc"] or "").strip().lower() == "yes"
+        amc_lbl = "AMC" if is_amc_yes else "Non-AMC"
+        adv = str(r["advisor_name"] or "").strip() or "Unassigned"
+
+        # 1. Zero Billing checks
+        zb_tags = []
+        if jt == "Free Service" and parts == 0:
+            zb_tags.extend(["free_parts_zero", "total_zero"])
+        elif jt == "Accident Work" and (parts == 0 or labour == 0):
+            zb_tags.extend(["acc_zero", "total_zero"])
+        elif jt == "Paid Service" and (parts == 0 or labour == 0):
+            zb_tags.extend(["paid_total", "total_zero"])
+            if is_amc_yes:
+                if labour == 0:
+                    zb_tags.append("paid_amc_labour_zero")
+                if parts == 0:
+                    zb_tags.append("paid_amc_parts_zero")
+            else:
+                if labour == 0:
+                    zb_tags.append("paid_non_amc_labour_zero")
+                if parts == 0:
+                    zb_tags.append("paid_non_amc_parts_zero")
+            if parts == 0 and labour == 0:
+                zb_tags.append("paid_both_zero")
+
+        if zb_tags:
+            zrow = zb_by_dt.setdefault(del_iso, {
+                "date": del_iso, "free_parts_zero": 0,
+                "paid_amc_labour_zero": 0, "paid_non_amc_labour_zero": 0,
+                "paid_amc_parts_zero": 0, "paid_non_amc_parts_zero": 0,
+                "paid_both_zero": 0, "paid_total": 0,
+                "acc_zero": 0, "total_zero": 0,
+            })
+            for tg in zb_tags:
+                zrow[tg] += 1
+            zb_items.append({
+                "date": del_iso, "jc_no": r["jc_no"] or "", "reg_no": r["reg_no"] or "",
+                "customer_name": r["customer_name"] or "", "model": r["model"] or "",
+                "job_type": jt, "amc": amc_lbl, "advisor": adv, "branch": eff_br,
+                "in_time": r["veh_in_time"] or "", "out_time": r["veh_out_time"] or r["jc_closed_time"] or "",
+                "duration_mins": "", "parts": parts, "labour": labour,
+                "reason": ", ".join(zb_tags), "tags": zb_tags,
+            })
+
+        # 2. Short-Time Delivery <= 30 Minutes checks (require explicit HH:MM time on both IN & OUT/CLOSED)
+        vin_dt = _parse_dt_with_time(r["veh_in_time"])
+        vout_dt = _parse_dt_with_time(r["jc_closed_time"]) or _parse_dt_with_time(r["veh_out_time"])
+        if vin_dt and vout_dt:
+            mins = round((vout_dt - vin_dt).total_seconds() / 60.0, 1)
+            if 0.0 <= mins <= 30.0:
+                s_tag = "free_30m" if jt == "Free Service" else ("paid_30m" if jt == "Paid Service" else "acc_30m")
+                srow = s30_by_dt.setdefault(del_iso, {
+                    "date": del_iso, "free_30m": 0, "paid_30m": 0, "acc_30m": 0, "total_30m": 0,
+                })
+                srow[s_tag] += 1
+                srow["total_30m"] += 1
+                s30_items.append({
+                    "date": del_iso, "jc_no": r["jc_no"] or "", "reg_no": r["reg_no"] or "",
+                    "customer_name": r["customer_name"] or "", "model": r["model"] or "",
+                    "job_type": jt, "amc": amc_lbl, "advisor": adv, "branch": eff_br,
+                    "in_time": r["veh_in_time"] or "", "out_time": r["veh_out_time"] or r["jc_closed_time"] or "",
+                    "duration_mins": mins, "parts": parts, "labour": labour,
+                    "reason": f"Delivered in {mins} mins (<=30m)", "tags": [s_tag, "total_30m"],
+                })
+
+    zb_list = sorted(zb_by_dt.values(), key=lambda x: x["date"], reverse=True)
+    s30_list = sorted(s30_by_dt.values(), key=lambda x: x["date"], reverse=True)
+    zb_tot = {k: sum(x[k] for x in zb_list) for k in (
+        "free_parts_zero", "paid_amc_labour_zero", "paid_non_amc_labour_zero",
+        "paid_amc_parts_zero", "paid_non_amc_parts_zero", "paid_both_zero", "paid_total", "acc_zero", "total_zero"
+    )}
+    s30_tot = {k: sum(x[k] for x in s30_list) for k in ("free_30m", "paid_30m", "acc_30m", "total_30m")}
+    return {
+        "zero_billing": {"rows": zb_list, "totals": zb_tot, "items": zb_items},
+        "short_30m": {"rows": s30_list, "totals": s30_tot, "items": s30_items},
+    }
+
+
+@followup_bp.route("/api/reports/zero_short_export", methods=["GET"])
+def api_zero_short_export():
+    kind = str(request.args.get("kind") or "zero_billing").strip().lower()
+    tag = str(request.args.get("tag") or "total_zero").strip()
+    dt = normalize_date_iso(str(request.args.get("date") or "").strip())
+    from_date = normalize_date_iso(str(request.args.get("from_date") or "").strip())
+    to_date = normalize_date_iso(str(request.args.get("to_date") or "").strip())
+    branch_filter = str(request.args.get("branch") or "").strip()
+    fmt = str(request.args.get("format") or "json").strip().lower()
+
+    if dt:
+        from_date = dt
+        to_date = dt
+    init_db()
+    with db_session() as conn:
+        res = _scan_zero_billing_and_short30(conn, from_date=from_date, to_date=to_date, branch_filter=branch_filter)
+    items = (res["short_30m"]["items"] if kind == "short_30m" else res["zero_billing"]["items"])
+    matched = [it for it in items if not tag or tag in ("ALL", "") or tag in it["tags"]]
+
+    if fmt == "csv":
+        import csv
+        import io
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["Delivery Date", "JC No", "Regn No", "Customer Name", "Model", "Job Type", "AMC", "Advisor", "Branch", "In Time", "Out / Closed Time", "Duration (Mins)", "Parts Bill", "Labour Bill", "Detail"])
+        for it in matched:
+            w.writerow([it["date"], it["jc_no"], it["reg_no"], it["customer_name"], it["model"], it["job_type"], it["amc"], it["advisor"], it["branch"], it["in_time"], it["out_time"], it["duration_mins"], it["parts"], it["labour"], it["reason"]])
+        csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+        return Response(
+            csv_bytes,
+            mimetype="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f"attachment; filename={kind}_{tag}_{dt or 'all'}.csv"},
+        )
+    return jsonify({"status": "success", "count": len(matched), "rows": matched})
+
+
+def _parse_dms_verify_file(file_storage):
+    import csv
+    import io
+    import os
+    import pandas as pd
+    fname = str(file_storage.filename or "").strip()
+    ext = os.path.splitext(fname)[1].lower()
+    raw_bytes = file_storage.read()
+    rows_out = []
+    if ext in (".txt", ".tsv", ".csv"):
+        text = raw_bytes.decode("utf-8-sig", errors="replace")
+        lines = [ln for ln in text.splitlines() if ln.strip()]
+        hdr_idx = 0
+        delim = "\t" if "\t" in (lines[min(2, len(lines)-1)] if lines else "") else ","
+        for i, ln in enumerate(lines[:15]):
+            low = ln.lower()
+            if ("jc no" in low or "job card no" in low) and ("regn" in low or "frame" in low):
+                hdr_idx = i
+                delim = "\t" if "\t" in ln else ","
+                break
+        reader = csv.DictReader(lines[hdr_idx:], delimiter=delim)
+        df = pd.DataFrame(list(reader))
+    else:
+        raw_df = pd.read_excel(io.BytesIO(raw_bytes), header=None)
+        hdr_idx = 0
+        for i in range(min(20, len(raw_df))):
+            row_txt = " ".join(str(x).lower() for x in raw_df.iloc[i].tolist() if pd.notna(x))
+            if ("jc no" in row_txt or "job card no" in row_txt) and ("regn" in row_txt or "frame" in row_txt):
+                hdr_idx = i
+                break
+        df = pd.read_excel(io.BytesIO(raw_bytes), header=hdr_idx)
+
+    norm_cols = {re.sub(r"[^a-z0-9]+", "", str(c or "").strip().lower()): c for c in df.columns}
+    def _col(*cands):
+        for ca in cands:
+            k = re.sub(r"[^a-z0-9]+", "", ca.lower())
+            if k in norm_cols:
+                return norm_cols[k]
+        return None
+
+    c_jc = _col("Jc No", "Job Card No")
+    c_reg = _col("RegnNo", "Regn No", "Reg No")
+    c_jcdt = _col("Jc Date", "Job Card Date")
+    c_jctype = _col("Jc Type", "Job Type")
+    c_jcstat = _col("Jc Status")
+    c_model = _col("Vehicle Model", "Model")
+    c_cust = _col("Customer Name", "Customer")
+
+    for _, r in df.iterrows():
+        def _g(c):
+            if not c or pd.isna(r[c]):
+                return ""
+            s = str(r[c]).strip()
+            return "" if s.lower() in {"nan", "nat", "none"} else s
+        jc_no = _g(c_jc).split(".")[0].strip()
+        reg_no = clean_vehicle_id(_g(c_reg))
+        jtype = _g(c_jctype)
+        jstat = _g(c_jcstat)
+        if not jc_no and not reg_no:
+            continue
+        if "pdi" in jtype.lower() or "cancel" in jstat.lower():
+            continue
+        rows_out.append({
+            "jc_no": jc_no,
+            "reg_no": reg_no,
+            "jc_date": normalize_date_iso(_g(c_jcdt)) or _g(c_jcdt),
+            "jc_type": jtype,
+            "jc_status": jstat,
+            "model": _g(c_model),
+            "customer": _g(c_cust),
+            "source_file": fname,
+        })
+    return rows_out
+
+
+@followup_bp.route("/api/reports/dms_stock_verify", methods=["POST"])
+def api_dms_stock_verify():
+    """Read-only comparison of uploaded DMS Opening/Closing stock file(s) against Portal DB."""
+    files = request.files.getlist("files[]")
+    if not files or not files[0].filename:
+        files = request.files.getlist("file")
+    if not files or not files[0].filename:
+        return jsonify({"status": "error", "message": "Please select at least one DMS file (.xlsx / .xls / .csv / .txt)!"}), 400
+
+    target_date = normalize_date_iso(str(request.form.get("target_date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
+    mode = str(request.form.get("mode") or "opening").strip().lower()
+    branch_filter = str(request.form.get("branch") or "").strip()
+    br_filter_norm = normalize_branch_label(branch_filter) if branch_filter else ""
+
+    dms_rows = []
+    for f in files:
+        if f and f.filename:
+            dms_rows.extend(_parse_dms_verify_file(f))
+
+    dms_by_jc = {}
+    for dr in dms_rows:
+        key = dr["jc_no"] or dr["reg_no"]
+        if br_filter_norm:
+            jc_br = resolve_branch_from_jc_no(dr["jc_no"])
+            if jc_br and jc_br.lower() != br_filter_norm.lower():
+                continue
+        dms_by_jc[key] = dr
+
+    init_db()
+    with db_session() as conn:
+        all_sv = conn.execute(
+            """
+            SELECT id, jc_no, reg_no, frame_no, customer_name, model, job_card_date, inflow_date,
+                   delivery_date, veh_out_time, jc_closed_time, jc_status, service_type,
+                   advisor_name, branch, resolved_branch, has_s604, has_s605, is_pdi
+            FROM service_vehicles
+            WHERE COALESCE(is_pdi, 0) = 0
+              AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
+              AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+            ORDER BY id DESC
+            """
+        ).fetchall()
+
+        sv_by_jc = {}
+        portal_stock = {}
+        for sr in all_sv:
+            jc_no = str(sr["jc_no"] or "").strip().split(".")[0]
+            reg_no = clean_vehicle_id(sr["reg_no"])
+            key = jc_no or reg_no
+            if key and key not in sv_by_jc:
+                sv_by_jc[key] = sr
+            if not sr["has_s604"]:
+                continue
+            jc_iso = normalize_date_iso(sr["job_card_date"] or sr["inflow_date"])
+            if not jc_iso or jc_iso < STOCK_CUTOFF_DATE:
+                continue
+            if mode == "closing":
+                if jc_iso > target_date:
+                    continue
+            else:
+                if jc_iso >= target_date:
+                    continue
+            eff_br = resolve_branch_by_jc_or_staff(conn, jc_no, "advisor", sr["advisor_name"], jc_iso, fallback_branch=sr["resolved_branch"] or sr["branch"] or "") or "Rathinam Nagar"
+            if br_filter_norm and eff_br.lower() != br_filter_norm.lower():
+                continue
+            del_iso = normalize_date_iso(sr["jc_closed_time"] or sr["delivery_date"] or sr["veh_out_time"])
+            if sr["has_s605"] and not del_iso:
+                del_iso = jc_iso
+            is_delivered = bool(sr["has_s605"] and del_iso and del_iso >= jc_iso)
+            cutoff_del = target_date if mode == "opening" else (parse_date_obj(target_date) + timedelta(days=1)).strftime("%Y-%m-%d")
+            if is_delivered and del_iso < cutoff_del:
+                continue
+            portal_stock[key] = {
+                "jc_no": jc_no, "reg_no": reg_no, "jc_date": jc_iso,
+                "jc_status": sr["jc_status"] or "", "service_type": sr["service_type"] or "",
+                "model": sr["model"] or "", "customer": sr["customer_name"] or "",
+                "advisor": sr["advisor_name"] or "", "branch": eff_br,
+            }
+
+    matched = [k for k in dms_by_jc if k in portal_stock]
+    extra_in_portal = []
+    for k, pv in portal_stock.items():
+        if k not in dms_by_jc:
+            reason = "S604 Closed without S605" if str(pv["jc_status"]).strip().lower() == "closed" else "Pending in Portal (Delivered/Closed in DMS — S605 not uploaded yet)"
+            extra_in_portal.append({**pv, "reason": reason})
+
+    missing_in_portal = []
+    for k, dv in dms_by_jc.items():
+        if k not in portal_stock:
+            sr = sv_by_jc.get(k)
+            if not sr:
+                reason = "Not in Portal DB (Upload S604)"
+            elif sr["has_s605"]:
+                reason = f"Marked Delivered in DB (S605 Delivery Date: {sr['delivery_date'] or '-'}) — Cross-day Invoice"
+            else:
+                reason = f"In DB under different branch/date ({sr['resolved_branch']} | {sr['job_card_date']})"
+            missing_in_portal.append({**dv, "reason": reason})
+
+    return jsonify({
+        "status": "success",
+        "target_date": target_date,
+        "mode": mode,
+        "branch": br_filter_norm or "All Branches",
+        "dms_count": len(dms_by_jc),
+        "portal_count": len(portal_stock),
+        "exact_match_count": len(matched),
+        "extra_in_portal": extra_in_portal,
+        "missing_in_portal": missing_in_portal,
+    })
+
+
+@followup_bp.route("/api/followup/recalculate_low_km", methods=["POST"])
+def api_recalculate_low_km():
+    """Calculate actual km/day and reschedule follow-up date when customer reports low odometer KM."""
+    data = request.get_json(silent=True) or {}
+    cid = data.get("customer_id")
+    cur_km = data.get("current_km")
+    apply_resched = bool(data.get("apply_reschedule"))
+    actor_name = str(data.get("actor_name") or "CCE").strip()
+    if not cid:
+        return jsonify({"status": "error", "message": "customer_id is required"}), 400
+    from service_schedule import calculate_low_km_reschedule_date
+    with db_session() as conn:
+        row = conn.execute("SELECT * FROM customers WHERE id = ?", (int(cid),)).fetchone()
+        if not row:
+            return jsonify({"status": "error", "message": "Customer not found"}), 404
+        r = dict(row)
+        calc = calculate_low_km_reschedule_date(
+            current_km=cur_km,
+            last_km=r.get("last_service_km") or 0,
+            last_dt_str=r.get("last_service_date") or r.get("actual_service_date") or "",
+            sale_dt_str=r.get("sale_date") or "",
+            raw_model=r.get("model") or "",
+            current_due_date_str=r.get("service_due_date") or "",
+        )
+        if calc.get("status") != "success":
+            return jsonify(calc), 400
+        if apply_resched:
+            new_due = calc["new_due_date"]
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            cb_dt = f"{new_due}T09:00"
+            note = f"[Low KM Reschedule: Current {calc['current_km']} km | Ran {calc['ran_km']} km (~{calc['km_per_day']} km/day) -> Next Due: {new_due}]"
+            old_rem = str(r.get("remarks") or "").strip()
+            new_rem = f"{old_rem} | {note}" if old_rem else note
+            new_st = f"Call Back ({cb_dt})"
+            conn.execute(
+                """
+                UPDATE customers
+                SET service_due_date = ?, current_status = ?, cb1_date = ?, cb1_status = 'Low KM Reschedule',
+                    remarks = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (new_due, new_st, cb_dt, new_rem, now_str, int(cid)),
+            )
+            log_followup_transition(
+                conn, r,
+                action_type="low_km_reschedule",
+                actor_name=actor_name,
+                actor_role="cce",
+                updates_applied={"service_due_date": new_due, "current_status": new_st},
+                to_stage_override=new_st,
+                notes=note,
+            )
+            calc["applied"] = True
+            calc["message"] = f"Follow-up rescheduled to {new_due} (Current {calc['current_km']} km, ~{calc['km_per_day']} km/day)!"
+        return jsonify(calc)
+
+
+@followup_bp.route("/api/followup/inbound_lookup", methods=["GET"])
+def api_inbound_lookup():
+    """Search any non-terminal vehicle across all CCEs for inbound customer appointment booking."""
+    q = str(request.args.get("q") or "").strip()
+    if len(q) < 3:
+        return jsonify({"status": "error", "message": "Enter at least 3 characters (Reg No / Frame No / Mobile)."}), 400
+    q_clean = clean_vehicle_id(q).upper()
+    q_digits = re.sub(r"\D", "", q)
+    with db_session() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, reg_no, frame_no, customer_name, model, branch, cce_name,
+                   mobile_1, mobile_2, mobile_3, mobile_4, service_type, service_due_date, current_status
+            FROM customers
+            WHERE LOWER(COALESCE(current_status, '')) NOT LIKE '%service done%'
+              AND LOWER(COALESCE(current_status, '')) NOT LIKE '%blacklisted%'
+              AND LOWER(COALESCE(current_status, '')) NOT LIKE '%vehicle sold%'
+              AND LOWER(COALESCE(current_status, '')) NOT LIKE '%dropped%'
+              AND LOWER(COALESCE(current_status, '')) NOT LIKE '%skipped%'
+              AND (
+                  REPLACE(UPPER(COALESCE(reg_no, '')), ' ', '') LIKE ?
+                  OR REPLACE(UPPER(COALESCE(frame_no, '')), ' ', '') LIKE ?
+                  OR (? != '' AND (mobile_1 LIKE ? OR mobile_2 LIKE ? OR mobile_3 LIKE ? OR mobile_4 LIKE ?))
+              )
+            ORDER BY id DESC LIMIT 15
+            """,
+            (f"%{q_clean}%", f"%{q_clean}%", q_digits, f"%{q_digits}%", f"%{q_digits}%", f"%{q_digits}%", f"%{q_digits}%"),
+        ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            st_low = str(d.get("current_status") or "").lower()
+            has_appt = ("appointment" in st_low) or ("reschedule" in st_low)
+            d["all_mobiles"] = extract_customer_mobiles(d)
+            d["can_book"] = not has_appt
+            d["block_reason"] = f"Already has Appointment under {d.get('cce_name') or 'CCE'}" if has_appt else ""
+            out.append(d)
+    return jsonify({"status": "success", "data": out})
+
+
+@followup_bp.route("/api/followup/inbound_book_appointment", methods=["POST"])
+def api_inbound_book_appointment():
+    """Allow a 2nd CCE to book an appointment on an inbound customer call and transfer ownership."""
+    data = request.get_json(silent=True) or {}
+    cid = data.get("customer_id")
+    appt_dt = str(data.get("appointment_date") or "").strip()
+    booking_cce = str(data.get("booking_cce_name") or "").strip()
+    remarks = str(data.get("remarks") or "").strip()
+    if not cid or not appt_dt or not booking_cce:
+        return jsonify({"status": "error", "message": "customer_id, appointment_date, and booking_cce_name are required."}), 400
+    ok_bd, err_bd = validate_not_backdated(appt_dt, "Appointment Date")
+    if not ok_bd:
+        return jsonify({"status": "error", "message": err_bd}), 400
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with db_session() as conn:
+        row = conn.execute("SELECT * FROM customers WHERE id = ?", (int(cid),)).fetchone()
+        if not row:
+            return jsonify({"status": "error", "message": "Customer not found"}), 404
+        r = dict(row)
+        st_low = str(r.get("current_status") or "").lower()
+        if "appointment" in st_low or "reschedule" in st_low:
+            return jsonify({"status": "error", "message": f"Appointment already exists under {r.get('cce_name')}!"}), 400
+        old_cce = str(r.get("cce_name") or "").strip()
+        is_cross_cce = bool(old_cce and old_cce.lower() != booking_cce.lower())
+        note = f"Inbound Appt by {booking_cce} (Pending Uploader/Admin Transfer Approval from {old_cce})" if is_cross_cce else "Booked on Inbound Call"
+        old_rem = str(r.get("remarks") or "").strip()
+        final_rem = f"{old_rem} | {note}" + (f" ({remarks})" if remarks else "") if old_rem else (note + (f" ({remarks})" if remarks else ""))
+        new_st = f"Appointment Fixed ({appt_dt}) - Inbound Call"
+        conn.execute(
+            """
+            UPDATE customers
+            SET cce_transfer_note = ?,
+                contacted_status = 'Appointment Fixed', appointment_date = ?,
+                first_appointment_date = COALESCE(NULLIF(TRIM(first_appointment_date), ''), ?),
+                first_appt_created_at = COALESCE(NULLIF(TRIM(first_appt_created_at), ''), ?),
+                appointment_calling_date = COALESCE(NULLIF(TRIM(appointment_calling_date), ''), ?),
+                appointment_through = 'Inbound Call', appointment_status = 'Pending',
+                current_status = ?, f1_status = COALESCE(NULLIF(TRIM(f1_status), ''), 'Contacted'),
+                f1_date = COALESCE(NULLIF(TRIM(f1_date), ''), ?),
+                remarks = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (note, appt_dt, appt_dt, now_str, now_str, new_st, now_str, final_rem, now_str, int(cid)),
+        )
+        if is_cross_cce:
+            conn.execute(
+                """
+                INSERT INTO transfer_requests (customer_id, from_cce, to_cce, reason, requested_by, status)
+                VALUES (?, ?, ?, ?, ?, 'pending')
+                """,
+                (int(cid), old_cce, booking_cce, f"Inbound Appointment booked for {appt_dt}" + (f" ({remarks})" if remarks else ""), booking_cce),
+            )
+        log_followup_transition(
+            conn, r,
+            action_type="inbound_appointment_book",
+            actor_name=booking_cce,
+            actor_role="cce",
+            updates_applied={"appointment_date": appt_dt, "current_status": new_st, "transfer_request_to": booking_cce if is_cross_cce else ""},
+            to_stage_override="Appointment Fixed",
+            notes=note,
+        )
+    msg_out = (
+        f"Appointment booked for {appt_dt}! Transfer request from {old_cce} to {booking_cce} sent to Uploader/Admin for approval."
+        if is_cross_cce
+        else f"Appointment booked for {appt_dt} under {booking_cce}!"
+    )
+    return jsonify({"status": "success", "message": msg_out, "transfer_requested": is_cross_cce})
+
+
+@followup_bp.route("/api/followup/cherry_pick_audit", methods=["GET", "POST"])
+def api_cherry_pick_audit():
+    """Log or fetch CCE cherry-picking block attempts (trying Not Started while Call Back / Due Follow-up is pending)."""
+    init_db()
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        cce_name = str(data.get("cce_name") or "").strip()
+        attempted_reg = str(data.get("attempted_reg") or "").strip()
+        pending_count = int(data.get("pending_count") or 0)
+        pending_sample = str(data.get("pending_sample") or "").strip()
+        cid = int(data.get("customer_id") or 0)
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        today_iso = now_str[:10]
+        with db_session() as conn:
+            conn.execute(
+                """
+                INSERT INTO followup_activity_logs (
+                    customer_id, cce_name, actor_name, actor_role, action_type,
+                    from_stage, to_stage, event_timestamp, event_date, remarks
+                ) VALUES (?, ?, ?, 'cce', 'cherry_pick_blocked', 'Follow-up Not Started', 'Pending Call Back Required', ?, ?, ?)
+                """,
+                (
+                    cid or None, cce_name, cce_name, now_str, today_iso,
+                    f"Blocked opening {attempted_reg or 'New Card'} while {pending_count} Call Back / Due Follow-up(s) pending (e.g. {pending_sample})",
+                ),
+            )
+        return jsonify({"status": "success"})
+
+    date_f = normalize_date_iso(str(request.args.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
+    with db_session() as conn:
+        rows = conn.execute(
+            """
+            SELECT cce_name, event_timestamp, remarks
+            FROM followup_activity_logs
+            WHERE action_type = 'cherry_pick_blocked' AND event_date = ?
+            ORDER BY id DESC LIMIT 100
+            """,
+            (date_f,),
+        ).fetchall()
+    return jsonify({"status": "success", "date": date_f, "data": [dict(r) for r in rows]})
+
+
+def _infer_complaint_responsibility(explicit_val, complaint_text):
+    ev = str(explicit_val or "").strip()
+    if ev in ("Advisor", "Technician", "Both"):
+        return ev
+    low_ct = str(complaint_text or "").lower()
+    if any(k in low_ct for k in ("billing", "bill", "amount", "behavior", "behaviour", "delivery", "delay", "advisor", "estimate", "promise", "overcharge", "rude")):
+        return "Advisor"
+    return "Technician"
+
+
+@followup_bp.route("/api/advisor/psf_ranking", methods=["GET"])
+def api_advisor_psf_ranking():
+    """
+    Comprehensive Service Advisor Ranking:
+    Plus: Free Service (+2), Paid Service (+3), Accident (+4),
+          Labour & Spares (+1 per Rs.5000), Same-Day Delivery % (up to +20),
+          PSF Satisfied (+1 each), PSF Closing Speed (1d:+6, 2d:+4, 3d:+2),
+          CCE Dissatisfied Advisor-tagged Recovered/Service-Came (+6).
+    Minus: PSF Dissatisfied (-5 each), PSF >3 Days Overdue/Late (-5/day),
+           CCE Dissatisfied Advisor-tagged Pending (-5) or Unfollowed (-8).
+    """
+    import math
+    target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
+    month_start = max(PSF_COMPLAINT_CUTOFF_DATE, f"{target_date[:7]}-01")
+    init_db()
+    now_dt = datetime.now()
+    with db_session() as conn:
+        adv_rows = conn.execute("SELECT name, mobile, branch FROM advisors ORDER BY id ASC").fetchall()
+        board = {}
+        for ar in adv_rows:
+            nm = str(ar["name"] or "").strip()
+            if nm:
+                board[nm.lower()] = {
+                    "advisor_name": nm,
+                    "mobile": str(ar["mobile"] or ""),
+                    "branch": str(ar["branch"] or ""),
+                    "total_del": 0,
+                    "free_jc_count": 0,
+                    "paid_jc_count": 0,
+                    "accident_jc_count": 0,
+                    "labour_amt": 0.0,
+                    "parts_amt": 0.0,
+                    "same_day_del": 0,
+                    "same_day_pct": 0.0,
+                    "psf_satisfied_cnt": 0,
+                    "dissat_cnt": 0,
+                    "dissat_pct": 0.0,
+                    "closed_1d": 0,
+                    "closed_2d": 0,
+                    "closed_3d": 0,
+                    "closed_72h": 0,
+                    "sla_72h_pct": 100.0,
+                    "psf_over3d_days": 0,
+                    "cce_dissat_recovered": 0,
+                    "cce_dissat_pending": 0,
+                    "cce_dissat_unfollowed": 0,
+                    "plus_pts": 0.0,
+                    "minus_pts": 0.0,
+                    "score": 0.0,
+                    "gap_to_first": 0.0,
+                    "rank": 0,
+                }
+
+        sv_rows = conn.execute(
+            """
+            SELECT advisor_name, branch, resolved_branch, service_type, job_card_date,
+                   jc_closed_time, delivery_date, veh_out_time, invoiced_labour, invoiced_parts, total_bill,
+                   has_s605, is_pdi, jc_status
+            FROM service_vehicles
+            WHERE job_card_date >= ? AND job_card_date <= ?
+              AND COALESCE(is_pdi, 0) = 0
+              AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
+              AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+            """,
+            (month_start, target_date),
+        ).fetchall()
+
+        for sr in sv_rows:
+            adv = str(sr["advisor_name"] or "").strip()
+            if not adv:
+                continue
+            ent = board.get(adv.lower())
+            if not ent:
+                ent = {
+                    "advisor_name": adv, "mobile": "", "branch": str(sr["resolved_branch"] or sr["branch"] or ""),
+                    "total_del": 0, "free_jc_count": 0, "paid_jc_count": 0, "accident_jc_count": 0,
+                    "labour_amt": 0.0, "parts_amt": 0.0, "same_day_del": 0, "same_day_pct": 0.0,
+                    "psf_satisfied_cnt": 0, "dissat_cnt": 0, "dissat_pct": 0.0,
+                    "closed_1d": 0, "closed_2d": 0, "closed_3d": 0, "closed_72h": 0,
+                    "sla_72h_pct": 100.0, "psf_over3d_days": 0,
+                    "cce_dissat_recovered": 0, "cce_dissat_pending": 0, "cce_dissat_unfollowed": 0,
+                    "plus_pts": 0.0, "minus_pts": 0.0, "score": 0.0, "gap_to_first": 0.0, "rank": 0,
+                }
+                board[adv.lower()] = ent
+            svc_low = str(sr["service_type"] or "").lower()
+            if "accident" in svc_low or "acc" in svc_low or "body" in svc_low or "insurance" in svc_low:
+                ent["accident_jc_count"] += 1
+            elif "free" in svc_low:
+                ent["free_jc_count"] += 1
+            elif "paid" in svc_low:
+                ent["paid_jc_count"] += 1
+
+            jc_iso = normalize_date_iso(sr["job_card_date"])
+            del_iso = normalize_date_iso(sr["delivery_date"] or sr["veh_out_time"] or (sr["jc_closed_time"] if sr["has_s605"] else ""))
+            if sr["has_s605"] and not del_iso:
+                del_iso = jc_iso
+            if sr["has_s605"] or str(sr["delivery_date"] or "").strip():
+                ent["total_del"] += 1
+                if del_iso and jc_iso and del_iso == jc_iso:
+                    ent["same_day_del"] += 1
+            ent["labour_amt"] += float(sr["invoiced_labour"] or 0.0)
+            ent["parts_amt"] += float(sr["invoiced_parts"] or 0.0)
+
+        psf_rows = conn.execute(
+            """
+            SELECT advisor_name, status, created_at, updated_at
+            FROM psf_cards
+            WHERE COALESCE(NULLIF(TRIM(delivery_date), ''), NULLIF(TRIM(psf_date), ''), TRIM(jc_date), '') >= ?
+            """,
+            (month_start,),
+        ).fetchall()
+        for pr in psf_rows:
+            adv = str(pr["advisor_name"] or "").strip()
+            if not adv or adv.lower() not in board:
+                continue
+            ent = board[adv.lower()]
+            ent["dissat_cnt"] += 1
+            st_low = str(pr["status"] or "").lower()
+            is_closed = st_low.startswith("closed")
+            c_dt = parse_dt_flexible(pr["created_at"]) or now_dt
+            u_dt = parse_dt_flexible(pr["updated_at"]) or now_dt
+            hrs = max(0.0, ((u_dt if is_closed else now_dt) - c_dt).total_seconds() / 3600.0)
+            if is_closed:
+                if hrs <= 24.0:
+                    ent["closed_1d"] += 1
+                    ent["closed_72h"] += 1
+                elif hrs <= 48.0:
+                    ent["closed_2d"] += 1
+                    ent["closed_72h"] += 1
+                elif hrs <= 72.0:
+                    ent["closed_3d"] += 1
+                    ent["closed_72h"] += 1
+                else:
+                    ent["psf_over3d_days"] += max(1, math.ceil((hrs - 72.0) / 24.0))
+            else:
+                if hrs > 72.0:
+                    ent["psf_over3d_days"] += max(1, math.ceil((hrs - 72.0) / 24.0))
+
+        cce_comp_rows = conn.execute(
+            """
+            SELECT prev_service_advisor, customer_complaints, complaint_responsibility,
+                   complaint_status, advisor_calling_status, current_status, complaint_datetime
+            FROM customers
+            WHERE TRIM(COALESCE(customer_complaints, '')) != ''
+              AND SUBSTR(COALESCE(complaint_datetime, updated_at, ''), 1, 10) >= ?
+            """,
+            (month_start,),
+        ).fetchall()
+        for cr in cce_comp_rows:
+            adv = str(cr["prev_service_advisor"] or "").strip()
+            if not adv or adv.lower() not in board:
+                continue
+            resp = _infer_complaint_responsibility(cr["complaint_responsibility"], cr["customer_complaints"])
+            if resp not in ("Advisor", "Both"):
+                continue
+            ent = board[adv.lower()]
+            cur_l = str(cr["current_status"] or "").lower()
+            cs_l = str(cr["complaint_status"] or "").lower()
+            adv_call_l = str(cr["advisor_calling_status"] or "").strip().lower()
+            if "service done" in cur_l or "appointment fixed" in cur_l or cs_l == "satisfied" or "closed" in cs_l or "resolved" in cs_l:
+                ent["cce_dissat_recovered"] += 1
+            elif not adv_call_l and cs_l in ("", "open"):
+                ent["cce_dissat_unfollowed"] += 1
+            else:
+                ent["cce_dissat_pending"] += 1
+
+    items = list(board.values())
+    for x in items:
+        x["labour_amt"] = round(x["labour_amt"], 0)
+        x["parts_amt"] = round(x["parts_amt"], 0)
+        x["weighted_rev"] = round((x["labour_amt"] * 0.70) + (x["parts_amt"] * 0.30), 0)
+        x["same_day_pct"] = round((x["same_day_del"] / x["total_del"]) * 100.0, 1) if x["total_del"] > 0 else 0.0
+        x["dissat_pct"] = round((x["dissat_cnt"] / x["total_del"]) * 100.0, 1) if x["total_del"] > 0 else 0.0
+        x["sla_72h_pct"] = round((x["closed_72h"] / x["dissat_cnt"]) * 100.0, 1) if x["dissat_cnt"] > 0 else 100.0
+        x["psf_satisfied_cnt"] = max(0, x["total_del"] - x["dissat_cnt"])
+        x["raw_jc_pts"] = (x["free_jc_count"] * 2.0) + (x["paid_jc_count"] * 3.0) + (x["accident_jc_count"] * 4.0)
+        x["raw_psf_pts"] = (x["psf_satisfied_cnt"] * 1.0) + (x["closed_1d"] * 6.0) + (x["closed_2d"] * 4.0) + (x["closed_3d"] * 2.0)
+
+    max_jc_pts = max([x["raw_jc_pts"] for x in items] or [1.0]) or 1.0
+    max_w_rev = max([x["weighted_rev"] for x in items] or [1.0]) or 1.0
+    max_psf_pts = max([x["raw_psf_pts"] for x in items] or [1.0]) or 1.0
+    max_recov = max([x["cce_dissat_recovered"] for x in items] or [1]) or 1
+
+    for x in items:
+        if x["total_del"] == 0 and x["raw_jc_pts"] == 0:
+            x["plus_pts"] = 0.0
+            x["minus_pts"] = 0.0
+            x["score"] = 0.0
+            continue
+        p_jc = (x["raw_jc_pts"] / float(max_jc_pts)) * 25.0
+        p_rev = (x["weighted_rev"] / float(max_w_rev)) * 25.0
+        p_sd = (x["same_day_pct"] / 100.0) * 20.0
+        p_psf = (x["raw_psf_pts"] / float(max_psf_pts)) * 20.0
+        p_recov = (x["cce_dissat_recovered"] / float(max_recov)) * 10.0 if x["cce_dissat_recovered"] > 0 else 10.0 if (x["cce_dissat_pending"] == 0 and x["cce_dissat_unfollowed"] == 0) else 0.0
+        plus_pts = p_jc + p_rev + p_sd + p_psf + p_recov
+        minus_pts = (
+            (x["dissat_cnt"] * 5.0)
+            + (x["psf_over3d_days"] * 5.0)
+            + (x["cce_dissat_pending"] * 5.0)
+            + (x["cce_dissat_unfollowed"] * 8.0)
+        )
+        x["plus_pts"] = round(plus_pts, 1)
+        x["minus_pts"] = round(minus_pts, 1)
+        x["score"] = round(min(100.0, max(0.0, plus_pts - minus_pts)), 1)
+
+    items.sort(key=lambda r: (-r["score"], r["dissat_pct"], -r["same_day_pct"], -r["total_del"]))
+    top_score = items[0]["score"] if items else 0.0
+    for idx, x in enumerate(items, 1):
+        x["rank"] = idx
+        x["gap_to_first"] = round(max(0.0, top_score - x["score"]), 1)
+
+    return jsonify({
+        "status": "success",
+        "month_start": month_start,
+        "target_date": target_date,
+        "formula": "Free(+2) + Paid(+3) + Accident(+4) + Rev/5000 + SameDay(20) + PSF_Sat(+1) + Close(1d:+6,2d:+4,3d:+2) + CCE_Recov(+6) - PSF_Dissat(-5) - >3d_Overdue(-5/d) - CCE_Pend(-5) - CCE_Unfol(-8)",
+        "ranking": items,
+        "today_winner": items[0] if items else None,
+    })
+
+
+@followup_bp.route("/api/technician/ranking", methods=["GET"])
+def api_technician_ranking():
+    """
+    Technician KPIs & Ranking:
+    Plus: Free Service (+2), Paid Service (+3), Total Service (+1),
+          Labour & Spares (+1 per Rs.5000), PSF Satisfied (+1 each).
+    Minus: PSF Dissatisfied (-5 each), CCE Follow-up Dissatisfied Technician-tagged (-5 each; Advisor complaints excluded).
+    """
+    target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
+    month_start = max(PSF_COMPLAINT_CUTOFF_DATE, f"{target_date[:7]}-01")
+    init_db()
+    with db_session() as conn:
+        tech_rows = conn.execute("SELECT name, mobile, branch FROM technicians ORDER BY id ASC").fetchall()
+        board = {}
+        for tr in tech_rows:
+            nm = str(tr["name"] or "").strip()
+            if nm:
+                board[nm.lower()] = {
+                    "technician_name": nm,
+                    "mobile": str(tr["mobile"] or ""),
+                    "branch": str(tr["branch"] or ""),
+                    "free_jc_count": 0,
+                    "paid_jc_count": 0,
+                    "total_service_count": 0,
+                    "labour_amt": 0.0,
+                    "parts_amt": 0.0,
+                    "psf_satisfied_cnt": 0,
+                    "psf_dissat_cnt": 0,
+                    "cce_tech_dissat_cnt": 0,
+                    "plus_pts": 0.0,
+                    "minus_pts": 0.0,
+                    "score": 0.0,
+                    "gap_to_first": 0.0,
+                    "rank": 0,
+                }
+
+        sv_rows = conn.execute(
+            """
+            SELECT technician_name, branch, resolved_branch, service_type,
+                   invoiced_labour, invoiced_parts, has_s605, delivery_date, jc_closed_time
+            FROM service_vehicles
+            WHERE job_card_date >= ? AND job_card_date <= ?
+              AND COALESCE(is_pdi, 0) = 0
+              AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
+              AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+            """,
+            (month_start, target_date),
+        ).fetchall()
+        for sr in sv_rows:
+            tn = str(sr["technician_name"] or "").strip()
+            if not tn:
+                continue
+            ent = board.get(tn.lower())
+            if not ent:
+                ent = {
+                    "technician_name": tn, "mobile": "", "branch": str(sr["resolved_branch"] or sr["branch"] or ""),
+                    "free_jc_count": 0, "paid_jc_count": 0, "total_service_count": 0,
+                    "labour_amt": 0.0, "parts_amt": 0.0, "psf_satisfied_cnt": 0,
+                    "psf_dissat_cnt": 0, "cce_tech_dissat_cnt": 0,
+                    "plus_pts": 0.0, "minus_pts": 0.0, "score": 0.0, "gap_to_first": 0.0, "rank": 0,
+                }
+                board[tn.lower()] = ent
+            svc_low = str(sr["service_type"] or "").lower()
+            if "free" in svc_low:
+                ent["free_jc_count"] += 1
+            elif "paid" in svc_low:
+                ent["paid_jc_count"] += 1
+            ent["total_service_count"] += 1
+            if sr["has_s605"] or str(sr["delivery_date"] or "").strip():
+                ent["psf_satisfied_cnt"] += 1
+            ent["labour_amt"] += float(sr["invoiced_labour"] or 0.0)
+            ent["parts_amt"] += float(sr["invoiced_parts"] or 0.0)
+
+        psf_rows = conn.execute(
+            """
+            SELECT technician_name
+            FROM psf_cards
+            WHERE COALESCE(NULLIF(TRIM(delivery_date), ''), NULLIF(TRIM(psf_date), ''), TRIM(jc_date), '') >= ?
+            """,
+            (month_start,),
+        ).fetchall()
+        for pr in psf_rows:
+            tn = str(pr["technician_name"] or "").strip()
+            if tn and tn.lower() in board:
+                board[tn.lower()]["psf_dissat_cnt"] += 1
+
+        cce_comp_rows = conn.execute(
+            """
+            SELECT prev_service_technician, customer_complaints, complaint_responsibility, complaint_datetime
+            FROM customers
+            WHERE TRIM(COALESCE(customer_complaints, '')) != ''
+              AND SUBSTR(COALESCE(complaint_datetime, updated_at, ''), 1, 10) >= ?
+            """,
+            (month_start,),
+        ).fetchall()
+        for cr in cce_comp_rows:
+            tn = str(cr["prev_service_technician"] or "").strip()
+            if not tn or tn.lower() not in board:
+                continue
+            resp = _infer_complaint_responsibility(cr["complaint_responsibility"], cr["customer_complaints"])
+            if resp in ("Technician", "Both"):
+                board[tn.lower()]["cce_tech_dissat_cnt"] += 1
+
+    items = list(board.values())
+    for x in items:
+        x["labour_amt"] = round(x["labour_amt"], 0)
+        x["parts_amt"] = round(x["parts_amt"], 0)
+        x["weighted_rev"] = round((x["labour_amt"] * 0.70) + (x["parts_amt"] * 0.30), 0)
+        x["psf_satisfied_cnt"] = max(0, x["psf_satisfied_cnt"] - x["psf_dissat_cnt"])
+        x["raw_svc_pts"] = (x["free_jc_count"] * 2.0) + (x["paid_jc_count"] * 3.0) + (x["total_service_count"] * 1.0)
+
+    max_svc_pts = max([x["raw_svc_pts"] for x in items] or [1.0]) or 1.0
+    max_w_rev = max([x["weighted_rev"] for x in items] or [1.0]) or 1.0
+    max_psf_sat = max([x["psf_satisfied_cnt"] for x in items] or [1]) or 1
+
+    for x in items:
+        if x["total_service_count"] == 0:
+            x["plus_pts"] = 0.0
+            x["minus_pts"] = 0.0
+            x["score"] = 0.0
+            continue
+        p_svc = (x["raw_svc_pts"] / float(max_svc_pts)) * 35.0
+        p_rev = (x["weighted_rev"] / float(max_w_rev)) * 35.0
+        p_psf = (x["psf_satisfied_cnt"] / float(max_psf_sat)) * 30.0
+        plus_pts = p_svc + p_rev + p_psf
+        minus_pts = (x["psf_dissat_cnt"] * 5.0) + (x["cce_tech_dissat_cnt"] * 5.0)
+        x["plus_pts"] = round(plus_pts, 1)
+        x["minus_pts"] = round(minus_pts, 1)
+        x["score"] = round(min(100.0, max(0.0, plus_pts - minus_pts)), 1)
+
+    items.sort(key=lambda r: (-r["score"], -r["total_service_count"], r["psf_dissat_cnt"]))
+    top_score = items[0]["score"] if items else 0.0
+    for idx, x in enumerate(items, 1):
+        x["rank"] = idx
+        x["gap_to_first"] = round(max(0.0, top_score - x["score"]), 1)
+
+    return jsonify({
+        "status": "success",
+        "month_start": month_start,
+        "target_date": target_date,
+        "ranking": items,
+        "today_winner": items[0] if items else None,
+    })
+
+
+@followup_bp.route("/api/cce/overtake_alerts", methods=["GET"])
+def api_get_cce_overtake_alerts():
+    """Return pending mandatory overtake alerts (Online Booking, Pickup OTP Taken, Service Done after Follow-up) for a CCE."""
+    cce_name = str(request.args.get("cce_name") or "").strip()
+    role = str(request.args.get("role") or "").strip().lower()
+    if role != "cce" or not cce_name:
+        return jsonify({"status": "success", "alerts": []})
+    init_db()
+    with db_session() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, cce_name, alert_type, customer_id, reg_no, customer_name, mobile,
+                   title, message, payload_json, status, created_at
+            FROM cce_overtake_alerts
+            WHERE LOWER(TRIM(cce_name)) = LOWER(TRIM(?))
+              AND status = 'pending'
+            ORDER BY id ASC
+            LIMIT 10
+            """,
+            (cce_name,),
+        ).fetchall()
+        alerts = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["payload"] = json.loads(d.get("payload_json") or "{}")
+            except Exception:
+                d["payload"] = {}
+            alerts.append(d)
+    return jsonify({"status": "success", "alerts": alerts})
+
+
+@followup_bp.route("/api/cce/overtake_alerts/ack", methods=["POST"])
+def api_ack_cce_overtake_alert():
+    """Acknowledge a CCE overtake alert after CCE confirms / checks & updates."""
+    data = request.get_json(silent=True) or {}
+    alert_id = data.get("alert_id")
+    ack_by = str(data.get("ack_by") or "CCE").strip()
+    if not alert_id:
+        return jsonify({"status": "error", "message": "alert_id required"}), 400
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    init_db()
+    with db_session() as conn:
+        conn.execute(
+            """
+            UPDATE cce_overtake_alerts
+            SET status = 'acknowledged', ack_at = ?, ack_by = ?
+            WHERE id = ?
+            """,
+            (now_str, ack_by, int(alert_id)),
+        )
+    return jsonify({"status": "success"})

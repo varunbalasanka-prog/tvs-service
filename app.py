@@ -1,0 +1,356 @@
+import gzip
+import os
+import re
+import secrets
+import threading
+import time
+from datetime import timedelta
+
+from flask import Flask, jsonify, redirect, render_template, request, session
+from werkzeug.middleware.proxy_fix import ProxyFix
+
+from security import customer_link_sig, role_rank, verify_customer_link_sig
+from upload import upload_bp
+from master import master_bp
+from followup import followup_bp
+from allocation import allocation_bp
+from calling import calling_bp
+from callback import callback_bp
+from login import login_bp
+from complaint import complaint_bp
+from pickup_drop import pickup_drop_bp
+from technician_otp import tech_otp_bp
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+app = Flask(__name__)
+if os.environ.get("TRUST_PROXY", "").strip() == "1":
+    # Behind exactly one reverse proxy / tunnel: trust its X-Forwarded-* headers.
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+
+UPLOAD_FOLDER = os.path.join(BASE_DIR, 'uploads')
+os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
+app.config['MAX_CONTENT_LENGTH'] = int(os.environ.get('MAX_UPLOAD_MB', '64')) * 1024 * 1024
+
+
+def _load_or_create_secret_key():
+    env_k = os.environ.get('SECRET_KEY', '').strip()
+    if env_k:
+        return env_k
+    sql_dir = os.path.join(BASE_DIR, 'sql_data')
+    os.makedirs(sql_dir, exist_ok=True)
+    key_path = os.path.join(sql_dir, '.secret_key')
+    if os.path.isfile(key_path):
+        try:
+            with open(key_path, 'r', encoding='utf-8') as f:
+                k = f.read().strip()
+            if len(k) >= 32:
+                return k
+        except OSError:
+            pass
+    new_k = secrets.token_hex(32)
+    try:
+        with open(key_path, 'w', encoding='utf-8') as f:
+            f.write(new_k)
+    except OSError:
+        pass
+    return new_k
+
+
+app.config['SECRET_KEY'] = _load_or_create_secret_key()
+app.jinja_env.globals['link_sig'] = customer_link_sig
+app.config['SESSION_COOKIE_HTTPONLY'] = True
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+app.config['SESSION_COOKIE_SECURE'] = os.environ.get('SESSION_COOKIE_SECURE', '').strip() == '1'
+app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(hours=int(os.environ.get('SESSION_HOURS', '14')))
+
+_PUBLIC_API_PATHS = {
+    '/api/login',
+    '/api/logout',
+    '/api/session/heartbeat',
+    '/api/technician_otp/verify',
+    '/api/pickup_drop/calculate_charge',
+    '/api/pickup_drop/booked_slots',
+}
+
+# Pages only staff may open (they show customer data).
+_STAFF_PAGE_PREFIXES = ('/dashboard', '/followup_dashboard', '/calling/', '/callback/', '/complaint/', '/pickup_drop/')
+# Customer / technician facing pages: need a signed link (?s=...) unless a staff member is logged in.
+_SIGNED_PAGE_RE = re.compile(r'^/(revised_booking|tech_otp|booking)/(\d+)/?$')
+
+# Minimum role per API path (exact path or prefix ending in '/'). Checked in order; first match wins.
+_ROUTE_MIN_ROLE = [
+    ('/api/super_admin/', 'super_admin'),
+    ('/api/super_admin_users/', 'super_admin'),
+    ('/api/admin_user/save', 'super_admin'),
+    ('/api/admin_user/delete', 'super_admin'),
+    ('/api/admin/', 'admin'),
+    ('/api/admin_user/', 'admin'),
+    ('/api/user/reset_password', 'admin'),
+    ('/api/uploader_user/', 'admin'),
+    ('/api/cce/save', 'admin'),
+    ('/api/cce/delete', 'admin'),
+    ('/api/cce/reshuffle', 'admin'),
+    ('/api/cce/reshuffle_sources', 'admin'),
+    ('/api/advisor/save', 'admin'),
+    ('/api/advisor/delete', 'admin'),
+    ('/api/technician/save', 'admin'),
+    ('/api/technician/delete', 'admin'),
+    ('/api/technician/resolve_match', 'admin'),
+    ('/api/technician/pending_matches', 'admin'),
+    ('/api/pd_charge/save', 'admin'),
+    ('/api/service_schedule_master/save', 'admin'),
+    ('/api/service_schedule_master/delete', 'admin'),
+    ('/api/staff_branch_history/save', 'admin'),
+    ('/api/staff_branch_history/delete', 'admin'),
+    ('/api/templates/save', 'admin'),
+    ('/api/templates/delete', 'admin'),
+    ('/api/broadcast/send', 'admin'),
+    ('/api/error_report/delete', 'admin'),
+    ('/api/error_report/list', 'admin'),
+    ('/api/security_audit_logs', 'admin'),
+    ('/api/upload_excel', 'uploader'),
+    ('/api/upload_smart', 'uploader'),
+    ('/api/upload_service_vehicles', 'uploader'),
+    ('/api/upload/', 'uploader'),
+    ('/api/allocate_cce', 'uploader'),
+    ('/api/allocation/summary', 'uploader'),
+    ('/api/sync_service_done', 'uploader'),
+    ('/api/followup/sync_30d_return', 'uploader'),
+    ('/api/followup/sync_3m_due', 'uploader'),
+]
+
+# Request fields in which the browser states "who I am". They may never claim more than the session.
+_ROLE_CLAIM_FIELDS = ('role', 'user_role', 'actor_role', 'uploader_role', 'reporter_role', 'requester_role')
+
+
+def _required_role(path):
+    for prefix, role in _ROUTE_MIN_ROLE:
+        if path == prefix or (prefix.endswith('/') and path.startswith(prefix)):
+            return role
+    return None
+
+
+def _norm_role(r):
+    r = str(r or '').strip().lower()
+    return 'cce' if r == 'user' else r
+
+
+def _claimed_roles():
+    claims = []
+    hdr = request.headers.get('X-User-Role')
+    if hdr:
+        claims.append(hdr)
+    for src in (request.args, request.form):
+        for k in _ROLE_CLAIM_FIELDS:
+            v = src.get(k)
+            if v:
+                claims.append(v)
+    if request.is_json:
+        body = request.get_json(silent=True)
+        if isinstance(body, dict):
+            for k in _ROLE_CLAIM_FIELDS:
+                v = body.get(k)
+                if isinstance(v, str) and v:
+                    claims.append(v)
+    return [_norm_role(c) for c in claims if _norm_role(c) in _KNOWN_ROLES]
+
+
+_KNOWN_ROLES = {'super_admin', 'admin', 'uploader', 'cce', 'advisor', 'technician'}
+
+
+def _role_claim_allowed(sess_role, claimed):
+    if role_rank(sess_role) >= role_rank('admin'):
+        return role_rank(claimed) <= role_rank(sess_role)
+    return claimed == sess_role
+
+
+# --- server-side session revocation (force logout / security-code rotation) ---
+_SESSION_CHECK_CACHE = {}
+_SESSION_CHECK_LOCK = threading.Lock()
+_SESSION_CHECK_TTL = 20.0
+
+
+def _login_session_is_valid(session_id, sess_role):
+    if not session_id:
+        return True
+    now = time.time()
+    with _SESSION_CHECK_LOCK:
+        hit = _SESSION_CHECK_CACHE.get(session_id)
+        if hit and now - hit[0] < _SESSION_CHECK_TTL:
+            return hit[1]
+    from db import db_session, get_or_rotate_security_code, init_db
+
+    valid = True
+    try:
+        init_db()
+        with db_session() as conn:
+            row = conn.execute(
+                "SELECT logout_time, force_logged_out, code_version FROM login_sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+            if row is not None:
+                if int(row['force_logged_out'] or 0) == 1 or str(row['logout_time'] or '').strip():
+                    valid = False
+                elif sess_role != 'super_admin':
+                    code_info = get_or_rotate_security_code(conn)
+                    if int(row['code_version'] or 0) != int(code_info['code_version']):
+                        valid = False
+    except Exception:
+        valid = True  # fail open on DB hiccups; auth itself is still enforced by the session
+    with _SESSION_CHECK_LOCK:
+        if len(_SESSION_CHECK_CACHE) > 5000:
+            _SESSION_CHECK_CACHE.clear()
+        _SESSION_CHECK_CACHE[session_id] = (now, valid)
+    return valid
+
+
+def _log_tamper(sess_role, claimed):
+    try:
+        from db import log_security_tamper
+
+        log_security_tamper(
+            str(session.get('user_name') or ''),
+            sess_role,
+            claimed,
+            request.path,
+            ip_address=str(request.remote_addr or ''),
+            details='Request claimed a role above the logged-in session',
+        )
+    except Exception:
+        pass
+
+
+_MARKUP_CHARS = re.compile(r'[<>"`]')
+
+
+def _has_markup(values):
+    return any(_MARKUP_CHARS.search(str(v or '')) for v in values)
+
+
+@app.before_request
+def enforce_access_policy():
+    path = request.path or '/'
+    sess_role = _norm_role(session.get('user_role'))
+
+    if sess_role and path not in ('/api/login', '/api/logout'):
+        if not _login_session_is_valid(session.get('session_id'), sess_role):
+            session.clear()
+            if path.startswith('/api/'):
+                return jsonify({'status': 'error', 'session_expired': True,
+                                'message': 'Your session has ended. Please login again.'}), 401
+            return redirect('/')
+
+    if not path.startswith('/api/'):
+        if path.startswith(_STAFF_PAGE_PREFIXES) and not sess_role:
+            return redirect('/')
+        m = _SIGNED_PAGE_RE.match(path)
+        if m and not sess_role:
+            has_booking_token = m.group(1) == 'booking' and (request.args.get('t') or request.form.get('token'))
+            if not has_booking_token and not verify_customer_link_sig(m.group(2), request.args.get('s')):
+                return ("This link is invalid or has expired. Please contact the service centre for a new link.", 403)
+        if m and request.method == 'POST' and _has_markup(request.form.values()):
+            # Public form text is later shown inside staff pages (innerHTML) - block script injection.
+            return ("Please remove the characters < > \" ` from the form and try again.", 400)
+        return None
+
+    if path in _PUBLIC_API_PATHS or path.startswith('/api/public/'):
+        if not sess_role and request.is_json:
+            body = request.get_json(silent=True)
+            if isinstance(body, dict) and _has_markup(v for v in body.values() if isinstance(v, str)):
+                return jsonify({'status': 'error', 'message': 'Invalid characters in request.'}), 400
+        return None
+    if not sess_role:
+        return jsonify({'status': 'error', 'message': 'Authentication required. Please login.'}), 401
+
+    need = _required_role(path)
+    if need and role_rank(sess_role) < role_rank(need):
+        return jsonify({'status': 'error', 'message': 'You do not have permission for this action.'}), 403
+
+    for claimed in _claimed_roles():
+        if not _role_claim_allowed(sess_role, claimed):
+            _log_tamper(sess_role, claimed)
+            return jsonify({'status': 'error', 'message': 'Role mismatch with your login session.'}), 403
+
+    if path.endswith('/export') or path == '/api/reports/zero_short_export':
+        if sess_role not in ('super_admin', 'admin', 'uploader'):
+            return jsonify({'status': 'error', 'message': 'Export restricted to Admin / Super Admin.'}), 403
+    return None
+
+
+@app.after_request
+def security_headers(response):
+    response.headers.setdefault('X-Content-Type-Options', 'nosniff')
+    response.headers.setdefault('X-Frame-Options', 'SAMEORIGIN')
+    response.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
+    if request.path.startswith('/api/'):
+        response.headers.setdefault('Cache-Control', 'no-store')
+    return response
+
+
+@app.after_request
+def compress_response(response):
+    if (
+        response.status_code < 200
+        or response.status_code >= 300
+        or response.direct_passthrough
+        or "Content-Encoding" in response.headers
+        or "gzip" not in request.headers.get("Accept-Encoding", "").lower()
+    ):
+        return response
+    ctype = (response.content_type or "").lower()
+    if not any(t in ctype for t in ("application/json", "text/html", "text/css", "javascript")):
+        return response
+    raw = response.get_data()
+    if len(raw) < 1024:
+        return response
+    gz = gzip.compress(raw, compresslevel=5)
+    response.set_data(gz)
+    response.headers["Content-Encoding"] = "gzip"
+    response.headers["Content-Length"] = str(len(gz))
+    response.headers["Vary"] = "Accept-Encoding"
+    return response
+
+# Showroom & Branch Locations (Rathinam Nagar Main Showroom & Palanichettipatti Branch)
+app.config['SHOWROOM_LOCATIONS'] = {
+    "Rathinam Nagar": {
+        "name": "Rathinam Nagar (Main Showroom)",
+        "maps_link": "https://goo.gl/maps/ZAG4BBywhDhNkeR49?g_st=ac",
+        "lat": 10.038379,
+        "lng": 77.486997
+    },
+    "Palanichettipatti": {
+        "name": "Palanichettipatti Branch",
+        "maps_link": "https://maps.app.goo.gl/Bfnq59AJ6hxp7h4q8?g_st=aw",
+        "lat": 9.996576,
+        "lng": 77.464349
+    }
+}
+
+# Register Blueprints
+app.register_blueprint(upload_bp)
+app.register_blueprint(master_bp)
+app.register_blueprint(followup_bp)
+app.register_blueprint(allocation_bp)
+app.register_blueprint(calling_bp)
+app.register_blueprint(callback_bp)
+app.register_blueprint(login_bp)
+app.register_blueprint(complaint_bp)
+app.register_blueprint(pickup_drop_bp)
+app.register_blueprint(tech_otp_bp)
+
+
+@app.route('/')
+def index():
+    return render_template('login.html')
+
+
+@app.route('/dashboard')
+def dashboard():
+    return render_template('dashboard.html')
+
+
+if __name__ == '__main__':
+    # Development server only. For production use:  python serve.py
+    app.run(host='127.0.0.1', port=int(os.environ.get('PORT', '5000')), debug=(os.environ.get('FLASK_DEBUG') == '1'))

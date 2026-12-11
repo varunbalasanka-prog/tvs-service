@@ -1,0 +1,22 @@
+# secrets
+.env
+credentials.json
+sql_data/
+# live / customer data - never commit
+*.db
+*.db-wal
+*.db-shm
+*.xlsx
+*.xls
+*.csv
+uploads/
+static/user_photos/
+static/error_audio/
+testing_Sheet/
+stock_checking/
+allocation_sheet/
+service_details/
+# python
+__pycache__/
+.venv/
+venv/

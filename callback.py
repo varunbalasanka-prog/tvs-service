@@ -1,0 +1,334 @@
+from datetime import datetime, timedelta
+from flask import Blueprint, jsonify, render_template, request
+
+from db import (
+    BRANCH_LOCATIONS,
+    auto_pick_technician_pair,
+    compute_next_working_day_10am,
+    customer_row_to_sheet_dict,
+    db_session,
+    extract_customer_mobiles,
+    extract_date_and_slot_12h,
+    format_commitment_window,
+    generate_4digit_otp,
+    get_booked_slots_for_date,
+    get_cce_mobile_mapping,
+    get_customer_by_ref,
+    get_pd_charge_config,
+    init_db,
+    is_valid_location_link,
+    log_followup_transition,
+    sanitize_4digit_otp,
+    sync_pickup_drop_row,
+    validate_not_backdated,
+)
+
+callback_bp = Blueprint("callback_bp", __name__)
+
+
+@callback_bp.route("/callback/<int:row_index>")
+def callback_page(row_index):
+    return render_template("callback.html", row_index=row_index)
+
+
+@callback_bp.route("/api/callback/get_customer_details", methods=["GET"])
+def get_callback_customer_details():
+    row_index = request.args.get("row_index")
+    if not row_index:
+        return jsonify({"status": "error", "message": "Invalid row index!"}), 400
+
+    init_db()
+    try:
+        with db_session() as conn:
+            cust_row = get_customer_by_ref(conn, row_index)
+            if not cust_row:
+                return jsonify({"status": "error", "message": "Customer not found!"}), 404
+
+            cce_mob_map = get_cce_mobile_mapping(conn)
+            cust_data = customer_row_to_sheet_dict(cust_row, cce_mobile_map=cce_mob_map)
+            cust_data["extracted_mobiles"] = extract_customer_mobiles(cust_data)
+            cust_data["branch_locations"] = BRANCH_LOCATIONS
+            cust_data["pd_charge_config"] = get_pd_charge_config(conn)
+
+            # Resolve customer's registered CCE Mobile
+            cce_name = str(cust_data.get("CCE Name") or "").strip()
+            cce_mob = str(cust_data.get("CCE Mobile") or "").strip()
+            if not cce_mob and cce_name:
+                cce_mob = cce_mob_map.get(cce_name.lower(), "")
+            cust_data["CCE Mobile"] = cce_mob or "9842610910"
+
+        return jsonify({"status": "success", "data": cust_data})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@callback_bp.route("/api/callback/save_status", methods=["POST"])
+def save_callback_status():
+    data = request.get_json() or {}
+    row_index = data.get("row_index")
+    cb_status = str(data.get("callback_status", "")).strip()
+    sub_date = str(data.get("sub_date", "")).strip()
+    remarks = str(data.get("remarks", "")).strip()
+
+    selected_branch = str(data.get("branch", "")).strip()
+    pickup_required = str(data.get("pickup_required", "No")).strip()
+    type_of_request = str(data.get("type_of_request", "Pickup & Drop")).strip()
+    vehicle_condition = str(data.get("vehicle_condition", "Running Condition")).strip()
+    pickup_date = str(data.get("pickup_date", "")).strip()
+    pickup_time = str(data.get("pickup_time", "")).strip()
+    drop_date = str(data.get("drop_date", "")).strip()
+    drop_time = str(data.get("drop_time", "")).strip()
+    custom_address = str(data.get("customer_address", "")).strip()
+    custom_landmark = str(data.get("landmark", "")).strip()
+    pickup_location = str(data.get("pickup_location", "")).strip()
+    dropping_location = str(data.get("dropping_location", "")).strip()
+    pickup_charge = data.get("pickup_charge", None)
+    drop_charge = data.get("drop_charge", None)
+    total_pd_charge = data.get("total_pd_charge", None)
+    pickup_km = data.get("pickup_km", None)
+    drop_km = data.get("drop_km", None)
+    client_pickup_otp = sanitize_4digit_otp(data.get("pickup_otp", ""))
+    client_drop_otp = sanitize_4digit_otp(data.get("drop_otp", ""))
+
+    if not row_index or not cb_status:
+        return jsonify({"status": "error", "message": "Missing required fields!"}), 400
+
+    if cb_status == "Appointment Fixed":
+        if not selected_branch:
+            return jsonify({"status": "error", "message": "Please select Branch!"}), 400
+        if pickup_required in ["Yes", "ஆம்"]:
+            if type_of_request in ["Pickup Only", "Pickup & Drop"]:
+                if not pickup_date or not pickup_time:
+                    return jsonify({"status": "error", "message": "Please select Pickup Date and Slot!"}), 400
+                if not is_valid_location_link(pickup_location):
+                    return jsonify({"status": "error", "message": "முதலில் Choose Location (Map) மூலம் Pickup Location தேர்வு செய்யவும்."}), 400
+            if type_of_request in ["Drop Only", "Pickup & Drop"]:
+                if not drop_date or not drop_time:
+                    return jsonify({"status": "error", "message": "Please select Dropping Date and Slot!"}), 400
+                if not is_valid_location_link(dropping_location or pickup_location):
+                    return jsonify({"status": "error", "message": "முதலில் Choose Location (Map) மூலம் Dropping Location தேர்வு செய்யவும்."}), 400
+            if type_of_request == "Drop Only" and not sub_date:
+                return jsonify({"status": "error", "message": "Please select Appointment Date & Time!"}), 400
+        else:
+            if not sub_date:
+                return jsonify({"status": "error", "message": "Please select Appointment Date & Time!"}), 400
+    elif cb_status == "Call Back" and not sub_date:
+        return jsonify({"status": "error", "message": "Please select Next Call Back Date & Time!"}), 400
+    for chk_val, chk_lbl in ((sub_date, "Appointment / Call Back Date"), (pickup_date, "Pickup Date"), (drop_date, "Dropping Date")):
+        if chk_val:
+            ok_bd, err_bd = validate_not_backdated(chk_val, chk_lbl)
+            if not ok_bd:
+                return jsonify({"status": "error", "message": err_bd}), 400
+
+    init_db()
+    try:
+        with db_session() as conn:
+            cust_row = get_customer_by_ref(conn, row_index)
+            if not cust_row:
+                return jsonify({"status": "error", "message": "Customer not found!"}), 404
+
+            cce_name = str(cust_row["cce_name"] or "").strip() or "CCE"
+            actual_calling_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+            cb1_status = str(cust_row["cb1_status"] or "").strip()
+            cb2_status = str(cust_row["cb2_status"] or "").strip()
+
+            generated_p_otp = ""
+            generated_d_otp = ""
+            assigned_tech = ""
+
+            updates = {}
+            if selected_branch:
+                updates["branch"] = selected_branch
+            if custom_address:
+                updates["address"] = custom_address
+            if custom_landmark:
+                updates["landmark"] = custom_landmark
+
+            if cb_status == "Appointment Fixed":
+                final_appt_dt = sub_date
+                pickup_req_time = ""
+                drop_req_time = ""
+                pickup_commitment = ""
+                drop_commitment = ""
+
+                if pickup_required in ["Yes", "ஆம்"]:
+                    if type_of_request in ["Pickup Only", "Pickup & Drop"]:
+                        booked_p = get_booked_slots_for_date(conn, pickup_date, selected_branch, exclude_customer_id=cust_row["id"])
+                        if pickup_time in booked_p:
+                            return jsonify({"status": "error", "message": f"{selected_branch} ({pickup_date} - {pickup_time}) Pickup slot is already booked!"}), 400
+                        pickup_req_time = f"{pickup_date} {pickup_time}".strip()
+                        pickup_commitment = format_commitment_window(pickup_req_time)
+                        if not final_appt_dt:
+                            final_appt_dt = pickup_req_time
+                    if type_of_request in ["Drop Only", "Pickup & Drop"]:
+                        booked_d = get_booked_slots_for_date(conn, drop_date, selected_branch, exclude_customer_id=cust_row["id"])
+                        if drop_time in booked_d:
+                            return jsonify({"status": "error", "message": f"{selected_branch} ({drop_date} - {drop_time}) Dropping slot is already booked!"}), 400
+                        drop_req_time = f"{drop_date} {drop_time}".strip()
+                        drop_commitment = format_commitment_window(drop_req_time)
+                        if not final_appt_dt:
+                            final_appt_dt = drop_req_time
+
+                    updates["current_status"] = f"Appointment Fixed (P&D: {final_appt_dt})"
+                    if type_of_request in ["Pickup Only", "Pickup & Drop"]:
+                        generated_p_otp = client_pickup_otp or generate_4digit_otp()
+                    if type_of_request in ["Drop Only", "Pickup & Drop"]:
+                        generated_d_otp = client_drop_otp or generate_4digit_otp()
+                else:
+                    updates["current_status"] = f"Appointment Fixed ({final_appt_dt})"
+
+                updates["appointment_date"] = final_appt_dt
+                updates["appointment_through"] = "CCE"
+                updates["appointment_status"] = "Pending"
+                updates["contacted_status"] = "Appointment Fixed"
+
+                if not cb1_status or cb1_status.lower() == "nan":
+                    updates["cb1_actual"] = actual_calling_time
+                    updates["cb1_status"] = cb_status
+                elif not cb2_status or cb2_status.lower() == "nan":
+                    updates["cb2_actual"] = actual_calling_time
+                    updates["cb2_status"] = cb_status
+                else:
+                    updates["cb3_actual"] = actual_calling_time
+                    updates["cb3_status"] = cb_status
+            else:
+                if not cb1_status or cb1_status.lower() == "nan":
+                    updates["cb1_actual"] = actual_calling_time
+                    updates["cb1_status"] = cb_status
+                    if cb_status == "Call Back":
+                        updates["current_status"] = f"2nd Call Back ({sub_date})"
+                        updates["cb2_date"] = sub_date
+                    elif cb_status in ("Not Contactable", "Not Reachable", "Switch Off", "Ringing Not Response"):
+                        next_day_10 = compute_next_working_day_10am()
+                        updates["current_status"] = f"2nd Call Back ({next_day_10})"
+                        updates["cb2_date"] = next_day_10
+                    elif cb_status == "Dropped / Cancelled":
+                        return jsonify({"status": "error", "message": "1st Call Back cannot be Dropped / Cancelled! Choose Reschedule, Not Contactable, or Complaint."}), 400
+                    elif cb_status == "Other Dealer Service":
+                        willing = str(data.get("next_service_willing") or "Yes").strip().lower()
+                        ods_raw = str(data.get("other_dealer_service_date") or sub_date or "").strip()
+                        if willing == "no":
+                            lbl = "Blacklisted - Other Dealer Service (Not Returning)"
+                            updates["blacklist_status"] = lbl
+                            updates["dropped_reason"] = lbl
+                            updates["current_status"] = lbl
+                        else:
+                            if ods_raw and ods_raw != str(cust_row["last_service_date"] or "").strip():
+                                updates["last_service_date"] = ods_raw
+                            updates["other_dealer_service_status"] = "Other Dealer Service"
+                            updates["current_status"] = f"Other Dealer Service ({ods_raw})" if ods_raw else "Other Dealer Service"
+                    elif cb_status == "Local Service":
+                        willing = str(data.get("next_service_willing") or "Yes").strip().lower()
+                        loc_raw = str(data.get("local_service_date") or sub_date or "").strip()
+                        if willing == "no":
+                            updates["not_interested_reason"] = "Customer Not Interested in Service"
+                            updates["dropped_reason"] = "Customer Not Interested in Service"
+                            updates["current_status"] = "Customer Not Interested in Service"
+                        else:
+                            if loc_raw:
+                                updates["local_service_date"] = loc_raw
+                            updates["current_status"] = f"Local Service ({loc_raw})" if loc_raw else "Local Service"
+                elif not cb2_status or cb2_status.lower() == "nan":
+                    updates["cb2_actual"] = actual_calling_time
+                    updates["cb2_status"] = cb_status
+                    if cb_status == "Call Back":
+                        updates["current_status"] = f"3rd Call Back ({sub_date})"
+                        updates["cb3_date"] = sub_date
+                    elif cb_status in ("Not Contactable", "Not Reachable", "Switch Off", "Ringing Not Response"):
+                        next_day_10 = compute_next_working_day_10am()
+                        updates["current_status"] = f"3rd Call Back ({next_day_10})"
+                        updates["cb3_date"] = next_day_10
+                    elif cb_status == "Dropped / Cancelled":
+                        dr_reason = str(data.get("dropped_reason") or "").strip()
+                        if not dr_reason:
+                            return jsonify({"status": "error", "message": "Please select a Dropped / Cancelled Reason!"}), 400
+                        updates["current_status"] = "Appointment Dropped / Cancelled"
+                        updates["dropped_reason"] = dr_reason
+                else:
+                    if cb_status in ("Call Back", "Not Contactable", "Not Reachable", "Switch Off", "Ringing Not Response"):
+                        return jsonify({"status": "error", "message": "3rd Call Back cannot be rescheduled! Choose Appointment Fixed, Dropped / Cancelled (with Reason), or Customer Complaint."}), 400
+                    if cb_status == "Dropped / Cancelled":
+                        dr_reason = str(data.get("dropped_reason") or "").strip()
+                        if not dr_reason:
+                            return jsonify({"status": "error", "message": "Please select a Dropped / Cancelled Reason!"}), 400
+                        updates["dropped_reason"] = dr_reason
+                    else:
+                        updates["dropped_reason"] = f"3rd Call Back {cb_status}"
+                    updates["cb3_actual"] = actual_calling_time
+                    updates["cb3_status"] = cb_status
+                    updates["current_status"] = "Appointment Dropped / Cancelled"
+
+            if remarks:
+                existing_rem = str(cust_row["remarks"] or "").strip()
+                updates["remarks"] = (
+                    f"{existing_rem}, {remarks}"
+                    if existing_rem and existing_rem.lower() != "nan"
+                    else remarks
+                )
+
+            updates["updated_at"] = actual_calling_time
+            set_sql = ", ".join(f"{k} = ?" for k in updates.keys())
+            conn.execute(
+                f"UPDATE customers SET {set_sql} WHERE id = ?",
+                list(updates.values()) + [cust_row["id"]],
+            )
+            log_followup_transition(
+                conn,
+                cust_row,
+                action_type="callback_update",
+                actor_name=cce_name,
+                actor_role="cce",
+                updates_applied=updates,
+                notes=remarks or cb_status,
+            )
+
+            # Refresh customer row before creating pickup_drop row (no inbuilt/pre-allocated staff)
+            if cb_status == "Appointment Fixed" and pickup_required in ["Yes", "ஆம்"]:
+                updated_cust = conn.execute("SELECT * FROM customers WHERE id = ?", (cust_row["id"],)).fetchone()
+                assigned_tech = ""
+
+                def _opt_num(val):
+                    try:
+                        return float(val) if val not in (None, "") else None
+                    except Exception:
+                        return None
+
+                pd_updates = {
+                    "created_at": actual_calling_time,
+                    "source": f"Through CCE ({cce_name})",
+                    "branch": selected_branch,
+                    "vehicle_condition": vehicle_condition,
+                    "type_of_request": type_of_request,
+                    "pickup_req_time": pickup_req_time,
+                    "drop_req_time": drop_req_time,
+                    "pickup_commitment_time": pickup_commitment,
+                    "drop_commitment_time": drop_commitment,
+                    "pickup_location": pickup_location,
+                    "dropping_location": dropping_location if type_of_request == "Pickup & Drop" else (dropping_location if type_of_request == "Drop Only" else ""),
+                    "pickup_km": _opt_num(pickup_km),
+                    "drop_km": _opt_num(drop_km),
+                    "pickup_charge": _opt_num(pickup_charge),
+                    "drop_charge": _opt_num(drop_charge),
+                    "total_pd_charge": _opt_num(total_pd_charge),
+                    "booking_confirmation_status": "Confirmed",
+                    "pickup_otp": generated_p_otp,
+                    "drop_otp": generated_d_otp,
+                    "pickup_otp_status": "Generated" if generated_p_otp else "",
+                    "drop_otp_status": "Generated" if generated_d_otp else "",
+                    "allocated_technician": assigned_tech,
+                    "pickup_status": "Pending",
+                    "drop_status": "Pending",
+                    "allow_revised": "Yes",
+                }
+                sync_pickup_drop_row(conn, updated_cust, pd_updates, allow_external_geo=False)
+
+        return jsonify({
+            "status": "success",
+            "message": "Call Back status saved successfully!",
+            "pickup_otp": generated_p_otp,
+            "drop_otp": generated_d_otp,
+            "allocated_technician": assigned_tech,
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500

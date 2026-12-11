@@ -1,0 +1,12 @@
+Flask>=3.0,<4
+Werkzeug>=3.0,<4
+pandas>=2.0
+openpyxl>=3.1
+xlrd>=2.0
+defusedxml>=0.7
+waitress>=3.0
+# only for the one-off migrate_from_sheets.py script:
+# gspread>=6.0
+# google-auth>=2.0
+psycopg[binary]>=3.2
+psycopg-pool>=3.2

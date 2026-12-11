@@ -1,0 +1,1480 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Customer Calling & Follow-up Pipeline</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
+        body { background-color: #f0f4f8; padding: 20px; }
+        .container { width: 100%; max-width: 820px; margin: 0 auto; background: white; padding: 25px; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,0.08); }
+
+        .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #1a365d; padding-bottom: 12px; margin-bottom: 20px; gap: 10px; flex-wrap: wrap; }
+        .lh-logo { height: 40px; width: auto; max-width: 82px; object-fit: contain; }
+        .header h2 { color: #1a365d; font-size: 20px; }
+
+        .back-btn { background-color: #319795; color: white; padding: 8px 16px; border: none; border-radius: 6px; font-size: 13px; font-weight: bold; cursor: pointer; text-decoration: none; }
+        .back-btn:hover { background-color: #2c7a7b; }
+
+        .section-box { background: #f7fafc; border: 1px solid #cbd5e0; border-radius: 8px; padding: 18px; margin-bottom: 20px; }
+        .section-box h3 { color: #1a365d; font-size: 16px; margin-bottom: 12px; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; }
+
+        .req-star { color: #c53030; font-weight: bold; }
+
+        .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 13px; color: #2d3748; }
+        .info-grid p { margin-bottom: 6px; }
+        .info-grid span { font-weight: bold; color: #1a365d; }
+
+        .history-box { background: #edf2f7; border: 1px solid #cbd5e0; border-radius: 6px; padding: 10px 12px; margin-top: 12px; font-size: 12px; color: #2d3748; line-height: 1.5; }
+
+        .call-action-box { display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+        .call-btn { background-color: #319795; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-size: 12px; font-weight: bold; }
+        .wa-btn { background-color: #38a169; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-size: 12px; font-weight: bold; }
+
+        .form-group { margin-bottom: 12px; }
+        .form-group label { display: block; font-weight: bold; color: #2d3748; font-size: 13px; margin-bottom: 4px; }
+        .form-control { width: 100%; padding: 8px 10px; border: 1px solid #cbd5e0; border-radius: 6px; font-size: 13px; background: white; }
+
+        .datetime-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        .pickup-box { background: #ffffff; border: 1px solid #cbd5e0; border-radius: 6px; padding: 12px; margin-top: 10px; margin-bottom: 12px; }
+        .sunday-block-msg { color: #c53030; font-size: 12px; font-weight: bold; margin-top: 5px; display: none; }
+
+        .map-picker-box { background: #f0f9ff; border: 1px solid #93c5fd; border-radius: 6px; padding: 10px; margin-top: 8px; }
+        .map-search-row { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+        .map-canvas { height: 220px; width: 100%; border-radius: 6px; border: 1px solid #cbd5e1; margin-bottom: 8px; }
+        .btn-choose-loc { background: #1a365d; color: #fff; border: none; border-radius: 5px; padding: 7px 12px; font-size: 12px; font-weight: bold; cursor: pointer; }
+        .charge-summary-box { background: #ecfdf5; border: 1px solid #6ee7b7; color: #065f46; border-radius: 6px; padding: 10px 12px; margin-top: 10px; font-size: 12.5px; line-height: 1.55; }
+        .help-info-box { background: #fffbeb; border: 1px solid #f59e0b; color: #78350f; padding: 9px 11px; border-radius: 6px; font-size: 12px; margin-top: 8px; line-height: 1.45; }
+
+        .whatsapp-preview-box { background: #e6fffa; border: 1px solid #319795; padding: 12px; border-radius: 6px; margin-top: 10px; font-size: 13px; color: #234e52; line-height: 1.55; }
+        .admin-alert-box { background: #ebf8ff; border: 1px solid #2b6cb0; padding: 12px; border-radius: 6px; margin-top: 10px; font-size: 12px; color: #1a365d; line-height: 1.5; }
+        .warning-confirm-box { background: #fff5f5; border: 1px solid #feb2b2; color: #9b2c2c; padding: 10px 12px; border-radius: 6px; font-size: 12px; font-weight: bold; margin-top: 10px; line-height: 1.4; }
+        .complaint-cta-box { background: #fff5f5; border: 1px solid #feb2b2; padding: 12px; border-radius: 6px; margin-top: 10px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+        .btn-complaint { background-color: #c53030; color: white; padding: 9px 16px; border: none; border-radius: 6px; font-size: 13px; font-weight: bold; cursor: pointer; }
+        .btn-complaint:hover { background-color: #9b2c2c; }
+
+        .btn-save { background-color: #1a365d; color: white; padding: 10px 20px; border: none; border-radius: 6px; font-size: 14px; font-weight: bold; cursor: pointer; width: 100%; margin-top: 10px; }
+        .btn-save:hover { background-color: #2b6cb0; }
+        #pipelineMsg { margin-top: 8px; font-weight: bold; font-size: 12px; text-align: center; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <div style="display:flex; align-items:center; gap:10px;">
+                <img src="{{ url_for('static', filename='balasanka_logo.png') }}" alt="Balasanga Logo" class="lh-logo">
+                <h2 id="pageHeaderTitle">📞 Customer Calling & Follow-up Pipeline</h2>
+            </div>
+            <div style="display:flex; align-items:center; gap:10px;">
+                <a href="javascript:void(0)" onclick="returnToFollowupDashboard()" class="back-btn">Back to Dashboard</a>
+            </div>
+        </div>
+
+        <div id="loadingMsg" style="text-align: center; font-weight: bold; color: #d69e2e; padding: 20px;">Loading customer details...</div>
+
+        <div id="mainContent" style="display: none;">
+            <div class="section-box">
+                <h3>Customer Information</h3>
+                <div class="info-grid" id="customerInfoGrid"></div>
+                <div id="followupHistoryBox"></div>
+                <div style="margin-top: 12px;">
+                    <label style="font-weight: bold; font-size: 12px; color: #4a5568; display: block; margin-bottom: 5px;">Quick Call Actions:</label>
+                    <div class="call-action-box" id="callActionsBox"></div>
+                </div>
+            </div>
+
+            <div class="section-box">
+                <h3 id="pipelineSectionTitle">Follow-up Call Pipeline</h3>
+                <div class="form-group">
+                    <label id="followupStatusLabel">1st Follow-up Status <span class="req-star">*</span>:</label>
+                    <select id="followupStatusSelect" class="form-control" required onchange="handleStatusChange(this.value)">
+                        <option value="">-- Select Status --</option>
+                        <option value="Contacted">Contacted</option>
+                        <option value="Switch Off">Switch Off</option>
+                        <option value="Not Reachable">Not Reachable</option>
+                        <option value="Ringing Not Response">Ringing Not Response</option>
+                        <option value="Cut the Call">Cut the Call</option>
+                        <option value="Incoming Call Cut">Incoming Call Cut</option>
+                    </select>
+                </div>
+
+                <div id="dynamicFields"></div>
+
+                <button class="btn-save" id="mainCallingSaveBtn" onclick="saveFollowupStatus()">Save Follow-up Status</button>
+                <div id="pipelineMsg"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const rowIndex = Number("{{ row_index }}");
+        const linkSig = "{{ link_sig(row_index) }}";
+        let customerData = {};
+        let currentFollowupRound = 1;
+
+        let branchCoordsMap = {
+            "Rathinam Nagar": { lat: 10.038379, lng: 77.486997 },
+            "Palanichettipatti": { lat: 9.996576, lng: 77.464349 }
+        };
+
+        let leafletMap = null;
+        let leafletMarker = null;
+        let activeMapTarget = "pickup";
+        let pickupGeo = { lat: null, lng: null, label: "" };
+        let dropGeo = { lat: null, lng: null, label: "" };
+        let computedChargeState = { pickupKm: 0, dropKm: 0, pickupCharge: 0, dropCharge: 0, totalCharge: 0 };
+        let sessionPickupOtp = "";
+        let sessionDropOtp = "";
+
+        function roundKmHalfUp(kmVal) {
+            const n = Math.max(0, Number(kmVal || 0));
+            const whole = Math.floor(n);
+            return (n - whole) >= 0.5 ? whole + 1 : whole;
+        }
+
+        function roundChargeClean(chgVal) {
+            return Math.round(Math.max(0, Number(chgVal || 0)));
+        }
+
+        function create4DigitOtp() {
+            return String(Math.floor(1000 + Math.random() * 9000));
+        }
+
+        function ensurePreSaveOtps(isPickupOnly) {
+            if (!sessionPickupOtp) {
+                sessionPickupOtp = create4DigitOtp();
+            }
+            if (!isPickupOnly && !sessionDropOtp) {
+                sessionDropOtp = create4DigitOtp();
+            }
+        }
+
+        function returnToFollowupDashboard() {
+            sessionStorage.setItem('followupFocusRow', String(rowIndex));
+            if (window.parent && window.parent !== window && typeof window.parent.closeInlinePageModal === 'function') {
+                window.parent.closeInlinePageModal();
+            } else {
+                window.location.href = '/followup_dashboard';
+            }
+        }
+
+        const slotList = [
+            { label: "08:00 AM", minutes: 8 * 60 }, { label: "08:30 AM", minutes: 8 * 60 + 30 },
+            { label: "09:00 AM", minutes: 9 * 60 }, { label: "09:30 AM", minutes: 9 * 60 + 30 },
+            { label: "10:00 AM", minutes: 10 * 60 }, { label: "10:30 AM", minutes: 10 * 60 + 30 },
+            { label: "11:00 AM", minutes: 11 * 60 }, { label: "11:30 AM", minutes: 11 * 60 + 30 },
+            { label: "12:00 PM", minutes: 12 * 60 }, { label: "12:30 PM", minutes: 12 * 60 + 30 },
+            { label: "01:00 PM", minutes: 13 * 60 }, { label: "01:30 PM", minutes: 13 * 60 + 30 },
+            { label: "02:00 PM", minutes: 14 * 60 }, { label: "02:30 PM", minutes: 14 * 60 + 30 },
+            { label: "03:00 PM", minutes: 15 * 60 }, { label: "03:30 PM", minutes: 15 * 60 + 30 },
+            { label: "04:00 PM", minutes: 16 * 60 }, { label: "04:30 PM", minutes: 16 * 60 + 30 },
+            { label: "05:00 PM", minutes: 17 * 60 }, { label: "05:30 PM", minutes: 17 * 60 + 30 },
+            { label: "06:00 PM", minutes: 18 * 60 }, { label: "06:30 PM", minutes: 18 * 60 + 30 },
+            { label: "07:00 PM", minutes: 19 * 60 }, { label: "07:30 PM", minutes: 19 * 60 + 30 },
+            { label: "08:00 PM", minutes: 20 * 60 }
+        ];
+
+        const OPEN_MIN = 8 * 60;
+        const CLOSE_MIN = 20 * 60;
+        const LEAD_MIN = 6 * 60;
+
+        window.onload = function() {
+            loadCustomerDetails();
+        }
+
+        function getSelectedBranchValue() {
+            const bEl = document.getElementById('callBranchSelect');
+            return bEl ? bEl.value.trim() : '';
+        }
+
+        function openMapPicker(targetType) {
+            const br = getSelectedBranchValue();
+            if (!br) {
+                alert("❌ முதலில் கிளையைத் தேர்ந்தெடுக்கவும் (Rathinam Nagar / Palanichettipatti).");
+                return;
+            }
+            activeMapTarget = targetType;
+            const panel = document.getElementById('callMapPickerPanel');
+            if (!panel) return;
+            panel.style.display = 'block';
+
+            const center = branchCoordsMap[br] || branchCoordsMap["Rathinam Nagar"];
+
+            setTimeout(() => {
+                if (!leafletMap) {
+                    leafletMap = L.map('callMapCanvas').setView([center.lat, center.lng], 13);
+                    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                        attribution: '&copy; OpenStreetMap'
+                    }).addTo(leafletMap);
+                    leafletMarker = L.marker([center.lat, center.lng], { draggable: true }).addTo(leafletMap);
+                    leafletMap.on('click', function(e) {
+                        leafletMarker.setLatLng(e.latlng);
+                    });
+                    leafletMarker.on('dragend', async function() {
+                        await previewCurrentMarkerDistance();
+                    });
+                } else {
+                    leafletMap.setView([center.lat, center.lng], 13);
+                    leafletMarker.setLatLng([center.lat, center.lng]);
+                    leafletMap.invalidateSize();
+                }
+            }, 120);
+        }
+
+        async function reverseGeocodeLabel(lat, lng) {
+            try {
+                const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&zoom=16&addressdetails=1`);
+                const data = await res.json();
+                if (data && data.address) {
+                    const a = data.address;
+                    const place = a.suburb || a.neighbourhood || a.village || a.town || a.city_district || a.city || '';
+                    const district = a.county || a.state_district || '';
+                    if (place && district && place.toLowerCase() !== district.toLowerCase()) {
+                        return `${place}, ${district}`;
+                    }
+                    if (place) return place;
+                }
+            } catch (e) {}
+            return `${Number(lat).toFixed(4)}, ${Number(lng).toFixed(4)}`;
+        }
+
+        async function previewCurrentMarkerDistance() {
+            if (!leafletMarker) return;
+            const pos = leafletMarker.getLatLng();
+            const placeName = await reverseGeocodeLabel(pos.lat, pos.lng);
+            if (activeMapTarget === 'drop') {
+                dropGeo = { lat: pos.lat, lng: pos.lng, label: placeName };
+            } else {
+                pickupGeo = { lat: pos.lat, lng: pos.lng, label: placeName };
+            }
+            await recalculatePdCharges();
+            updateWhatsAppPreview();
+        }
+
+        async function searchPlaceOnMap() {
+            const qEl = document.getElementById('mapPlaceSearchInput');
+            const q = qEl ? qEl.value.trim() : '';
+            if (!q) return;
+            try {
+                const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q + ' Theni Tamil Nadu')}&limit=1`);
+                const list = await res.json();
+                if (Array.isArray(list) && list.length > 0 && leafletMap && leafletMarker) {
+                    const lat = parseFloat(list[0].lat);
+                    const lon = parseFloat(list[0].lon);
+                    leafletMap.setView([lat, lon], 15);
+                    leafletMarker.setLatLng([lat, lon]);
+                    await previewCurrentMarkerDistance();
+                }
+            } catch (e) {}
+        }
+
+        async function chooseThisMapLocation() {
+            if (!leafletMarker) return;
+            const pos = leafletMarker.getLatLng();
+            const mapLink = `https://maps.google.com/?q=${pos.lat.toFixed(6)},${pos.lng.toFixed(6)}`;
+            const placeName = await reverseGeocodeLabel(pos.lat, pos.lng);
+
+            if (activeMapTarget === 'drop') {
+                dropGeo = { lat: pos.lat, lng: pos.lng, label: placeName };
+                const dInput = document.getElementById('callDropLocation');
+                if (dInput) dInput.value = mapLink;
+            } else {
+                pickupGeo = { lat: pos.lat, lng: pos.lng, label: placeName };
+                const pInput = document.getElementById('callPickupLocation');
+                if (pInput) pInput.value = mapLink;
+            }
+
+            document.getElementById('callMapPickerPanel').style.display = 'none';
+            await recalculatePdCharges();
+            updateWhatsAppPreview();
+        }
+
+        function onDropLocationModeChange() {
+            const modeEl = document.getElementById('callDropLocMode');
+            const newBox = document.getElementById('callNewDropLocBox');
+            if (!modeEl || !newBox) return;
+            newBox.style.display = (modeEl.value === 'new') ? 'block' : 'none';
+            if (modeEl.value === 'same') {
+                const pInput = document.getElementById('callPickupLocation');
+                const dInput = document.getElementById('callDropLocation');
+                if (pInput && dInput) dInput.value = pInput.value;
+                dropGeo = { lat: pickupGeo.lat, lng: pickupGeo.lng, label: pickupGeo.label };
+            }
+            recalculatePdCharges();
+            updateWhatsAppPreview();
+        }
+
+        async function recalculatePdCharges() {
+            const pReqEl = document.getElementById('callPickupRequired');
+            const sumBox = document.getElementById('callChargeSummaryBox');
+            if (!pReqEl || pReqEl.value !== 'Yes' || !sumBox) return;
+
+            const branch = getSelectedBranchValue();
+            if (!branch) {
+                sumBox.innerHTML = `<b>📏 தூரம் & கட்டணக் கணக்கீடு:</b> முதலில் கிளையைத் தேர்ந்தெடுக்கவும்.`;
+                return;
+            }
+
+            const reqType = document.getElementById('callTypeOfRequest')?.value || 'Pickup & Drop';
+            const isPickupOnly = reqType.toLowerCase() === 'pickup only';
+            const cond = document.getElementById('callVehicleCondition')?.value || 'Running Condition';
+            const dropMode = document.getElementById('callDropLocMode')?.value || '';
+            const sameAsPickup = (dropMode === 'same');
+
+            try {
+                const res = await fetch('/api/pickup_drop/calculate_charge', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        branch,
+                        vehicle_condition: cond,
+                        type_of_request: reqType,
+                        same_as_pickup: sameAsPickup,
+                        pickup_lat: pickupGeo.lat,
+                        pickup_lng: pickupGeo.lng,
+                        drop_lat: sameAsPickup ? pickupGeo.lat : dropGeo.lat,
+                        drop_lng: sameAsPickup ? pickupGeo.lng : dropGeo.lng
+                    })
+                });
+                const data = await res.json();
+                if (res.ok) {
+                    const pKm = roundKmHalfUp(data.pickup_km);
+                    const pChg = roundChargeClean(data.pickup_charge);
+                    let dKm = isPickupOnly ? 0 : roundKmHalfUp(data.drop_km);
+                    let dChg = isPickupOnly ? 0 : roundChargeClean(data.drop_charge);
+                    if (!isPickupOnly && dKm === 0 && pKm > 0) {
+                        dKm = pKm;
+                        dChg = pChg;
+                    }
+                    const totChg = pChg + dChg;
+                    computedChargeState = {
+                        pickupKm: pKm,
+                        dropKm: dKm,
+                        pickupCharge: pChg,
+                        dropCharge: dChg,
+                        totalCharge: totChg
+                    };
+                    const pPlaceLine = pickupGeo.label ? ` (${pickupGeo.label})` : '';
+                    const dPlaceLine = (!sameAsPickup && dropGeo.label) ? ` (${dropGeo.label})` : (sameAsPickup && pickupGeo.label ? ` (${pickupGeo.label})` : '');
+                    sumBox.innerHTML = `
+                        <b>📏 தூரம் & கட்டணக் கணக்கீடு (${branch} - ${cond}):</b><br>
+                        • Pickup Distance${pPlaceLine}: <b>${computedChargeState.pickupKm} KM</b> | Pickup Charge: <b>₹${computedChargeState.pickupCharge}</b><br>
+                        ${!isPickupOnly ? `• Drop Distance${dPlaceLine}: <b>${computedChargeState.dropKm} KM</b> | Drop Charge: <b>₹${computedChargeState.dropCharge}</b><br>` : ''}
+                        • <b>Total PD Charge: ₹${computedChargeState.totalCharge}</b>
+                    `;
+                }
+            } catch (e) {}
+        }
+
+        async function fetchBookedSlots(dateStr, branchName = '') {
+            if (!dateStr) return { pickup: [], drop: [] };
+            const br = branchName || getSelectedBranchValue();
+            try {
+                const params = new URLSearchParams({ date: dateStr, branch: br, _t: String(Date.now()) });
+                const res = await fetch(`/api/pickup_drop/booked_slots?${params.toString()}`, { cache: 'no-store' });
+                const data = await res.json();
+                if (res.ok) {
+                    return {
+                        pickup: data.booked_pickup_slots || [],
+                        drop: data.booked_drop_slots || []
+                    };
+                }
+            } catch (e) {}
+            return { pickup: [], drop: [] };
+        }
+
+        function formatReadableDate(dateStr) {
+            if (!dateStr || dateStr === 'N/A') return '';
+            const s = String(dateStr).trim();
+            if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+                const dt = new Date(s + 'T00:00:00');
+                return !isNaN(dt) ? dt.toLocaleDateString('en-IN', { dateStyle: 'medium' }) : s;
+            }
+            if (/^\d{4}-\d{2}-\d{2}[T\s]00:00(:00)?$/.test(s)) {
+                const dt = new Date(s.slice(0, 10) + 'T00:00:00');
+                return !isNaN(dt) ? dt.toLocaleDateString('en-IN', { dateStyle: 'medium' }) : s.slice(0, 10);
+            }
+            try {
+                const dt = new Date(s);
+                if (!isNaN(dt)) {
+                    return dt.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+                }
+            } catch(e) {}
+            return s;
+        }
+
+        function getTomorrowISO() {
+            const d = new Date();
+            d.setDate(d.getDate() + 1);
+            const y = d.getFullYear();
+            const m = String(d.getMonth() + 1).padStart(2, '0');
+            const day = String(d.getDate()).padStart(2, '0');
+            return `${y}-${m}-${day}`;
+        }
+
+        function isSundayDate(dateStr) {
+            if (!dateStr) return false;
+            const d = new Date(dateStr + "T00:00:00");
+            return d.getDay() === 0;
+        }
+
+        function formatDateISO(dateObj) {
+            const y = dateObj.getFullYear();
+            const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+            const d = String(dateObj.getDate()).padStart(2, '0');
+            return `${y}-${m}-${d}`;
+        }
+
+        function skipSundayIfNeeded(dateObj) {
+            const copy = new Date(dateObj.getTime());
+            if (copy.getDay() === 0) copy.setDate(copy.getDate() + 1);
+            return copy;
+        }
+
+        function minutesTo12hLabel(totalMins) {
+            let mins = ((totalMins % 1440) + 1440) % 1440;
+            let hrs24 = Math.floor(mins / 60);
+            let m = mins % 60;
+            let period = hrs24 >= 12 ? "PM" : "AM";
+            let hrs12 = hrs24 % 12;
+            if (hrs12 === 0) hrs12 = 12;
+            return `${String(hrs12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${period}`;
+        }
+
+        function buildNonContactableMessage(statusVal, isFinalThirdDrop) {
+            const cName = customerData['Customer Name'] || 'Customer';
+            const model = customerData['Model'] || 'Vehicle';
+            const regNo = customerData['Regn. No'] || customerData['Frame Number'] || '';
+            const cceMobile = customerData['CCE Mobile'] || "9842610910";
+            const _origCur = window.location.origin || '';
+            const bookingLink = (_origCur.includes('127.0.0.1') || _origCur.includes('localhost'))
+                ? ''
+                : (window._issuedBookingLink || `${_origCur}/booking/${rowIndex}?s=${linkSig}`);
+
+            const f1Date = customerData['1st Follow-up Date'] ? formatReadableDate(customerData['1st Follow-up Date']) : '';
+            const f2Date = customerData['2nd Follow-up Actual'] ? formatReadableDate(customerData['2nd Follow-up Actual']) : '';
+            const nowText = new Date().toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+
+            if (isFinalThirdDrop) {
+                const threeDates = [f1Date, f2Date, nowText].filter(Boolean).join(', ');
+                return `அன்பார்ந்த ${cName} அவர்களே, தங்களது வாகனம் ${model} ${regNo} சர்வீஸிற்காக ${threeDates} ஆகிய மூன்று தேதிகளிலும் தொடர்பு கொண்டும் தங்களைத் தொடர்பு கொள்ள முடியவில்லை. ஆகவே தங்களது வாகனத்தை சர்வீஸுக்குக் கொண்டு வருவதற்கு முன் ${cceMobile} என்ற எண்ணைத் தொடர்பு கொண்டோ அல்லது கீழே உள்ள லிங்க்கிலோ தங்களுக்கு வசதியான விரும்பிய தேதியில் சர்வீஸைப் பதிவு செய்து கொள்ளவும்:\n${bookingLink}\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`;
+            }
+
+            if (currentFollowupRound === 2) {
+                const twoDates = [f1Date, nowText].filter(Boolean).join(' மற்றும் ');
+                return `அன்பார்ந்த ${cName} அவர்களே, தங்களது வாகனம் ${model} ${regNo} சர்வீஸிற்காக ${twoDates} ஆகிய தேதிகளில் தொடர்பு கொண்டும் தங்களைத் தொடர்பு கொள்ள முடியவில்லை. தாங்கள் சர்வீஸுக்கு வருவதற்கு முன் ${cceMobile} என்ற எண்ணைத் தொடர்பு கொண்டு சர்வீஸ் புக்கிங் செய்து கொள்ளவும்.\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`;
+            }
+
+            return `அன்பார்ந்த ${cName} அவர்களே, தங்களது வாகனம் ${model} ${regNo} சர்வீஸிற்காக ${nowText} தேதியில் தொடர்பு கொண்ட பொழுது தங்களைத் தொடர்பு கொள்ள முடியவில்லை. தாங்கள் சர்வீஸுக்கு வருவதற்கு முன் ${cceMobile} என்ற எண்ணைத் தொடர்பு கொள்ளவும் அல்லது கீழே உள்ள லிங்கைப் பயன்படுத்தி தாங்கள் விரும்பிய தேதியில் சர்வீஸ் அப்பாயின்ட்மென்ட்டைப் பதிவு செய்து கொள்ளவும்:\n${bookingLink}\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`;
+        }
+
+        function renderNonContactablePreview(statusVal, isFinalThirdDrop) {
+            const primaryMob = customerData.extracted_mobiles && customerData.extracted_mobiles.length > 0 ? customerData.extracted_mobiles[0] : '';
+            const msgText = buildNonContactableMessage(statusVal, isFinalThirdDrop);
+
+            return `
+                <div class="whatsapp-preview-box">
+                    <b>📤 Message Preview (WhatsApp & SMS):</b><br>${msgText.replace(/\n/g, '<br>')}<br><br>
+                    <div style="display: flex; gap: 10px;">
+                        <a href="https://wa.me/91${primaryMob}?text=${encodeURIComponent(msgText)}" target="_blank" style="background: #25d366; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; display: inline-block;">💬 Send via WhatsApp</a>
+                        <a href="sms:${primaryMob}?body=${encodeURIComponent(msgText)}" style="background: #319795; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; display: inline-block;">💬 Send via SMS</a>
+                    </div>
+                </div>
+            `;
+        }
+
+        async function loadCustomerDetails() {
+            try {
+                const res = await fetch(`/api/calling/get_customer_details?row_index=${rowIndex}`);
+                const data = await res.json();
+
+                document.getElementById('loadingMsg').style.display = 'none';
+                if (res.ok && data.data) {
+                    document.getElementById('mainContent').style.display = 'block';
+                    customerData = data.data;
+                    try {
+                        fetch('/api/booking_link/issue', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ row_index: rowIndex, actor_name: localStorage.getItem('userName') || 'CCE' })
+                        }).then(r => r.json()).then(ld => {
+                            if (ld && ld.path) window._issuedBookingLink = `${window.location.origin || ''}${ld.path}`;
+                        }).catch(() => {});
+                    } catch (e) {}
+                    if (customerData.branch_locations) {
+                        branchCoordsMap = customerData.branch_locations;
+                    }
+
+                    const hasF1 = Boolean(customerData['1st Follow-up Date'] || customerData['1st Follow-up Status']);
+                    const hasF2Actual = Boolean(customerData['2nd Follow-up Actual']);
+                    const hasF3Actual = Boolean(customerData['3rd Follow-up Actual']);
+
+                    if (hasF2Actual || hasF3Actual) {
+                        currentFollowupRound = 3;
+                        document.getElementById('pageHeaderTitle').innerText = "📞 3rd Follow-up Call Pipeline";
+                        document.getElementById('pipelineSectionTitle').innerText = "3rd Follow-up Call Pipeline";
+                        document.getElementById('followupStatusLabel').innerHTML = '3rd Follow-up Status <span class="req-star">*</span>:';
+                    } else if (hasF1) {
+                        currentFollowupRound = 2;
+                        document.getElementById('pageHeaderTitle').innerText = "📞 2nd Follow-up Call Pipeline";
+                        document.getElementById('pipelineSectionTitle').innerText = "2nd Follow-up Call Pipeline";
+                        document.getElementById('followupStatusLabel').innerHTML = '2nd Follow-up Status <span class="req-star">*</span>:';
+                    } else {
+                        currentFollowupRound = 1;
+                        document.getElementById('pageHeaderTitle').innerText = "📞 Customer Calling & Follow-up Pipeline";
+                        document.getElementById('pipelineSectionTitle').innerText = "1st Follow-up Call Pipeline";
+                        document.getElementById('followupStatusLabel').innerHTML = '1st Follow-up Status <span class="req-star">*</span>:';
+                    }
+
+                    const grid = document.getElementById('customerInfoGrid');
+                    grid.innerHTML = `
+                        <p>Customer Name: <span>${customerData['Customer Name'] || 'N/A'}</span></p>
+                        <p>Service Type: <span>${customerData['Service Type'] || 'N/A'}</span></p>
+                        <p>Vehicle Model: <span>${customerData['Model'] || 'N/A'}</span></p>
+                        <p>Regn. No: <span>${customerData['Regn. No'] || 'N/A'}</span></p>
+                        <p>Frame Number: <span>${customerData['Frame Number'] || 'N/A'}</span></p>
+                        ${(customerData['AMC Joining Date'] || customerData['AMC Valid Till'] || customerData['AMC Pending'] || customerData['AMC Availed']) ? `<p>AMC: <span>Joined ${customerData['AMC Joining Date'] || '-'} | Valid ${customerData['AMC Valid Till'] || '-'} | Done: ${customerData['AMC Availed'] || '0'} | Due: ${customerData['AMC Pending'] || '0'}</span></p>` : ''}
+                        <p>Last Service Date: <span>${customerData['Last Service Date'] || 'N/A'}</span></p>
+                        <p>Previous Service KM: <span style="color:#1e3a8a; font-weight:700;">${customerData['Last Service KM'] ? customerData['Last Service KM'] + ' km' : 'N/A'}</span></p>
+                        <p>Source: <span>${customerData['Follow-up Source'] || 'N/A'}</span></p>
+                        <p>Assigned CCE: <span>${customerData['CCE Name'] || 'N/A'}</span></p>
+                        <p>CCE Mobile: <span style="color: #2b6cb0;">${customerData['CCE Mobile'] || '9842610910'}</span></p>
+                    `;
+
+                    let histLines = [];
+                    if (customerData['1st Follow-up Date'] || customerData['1st Follow-up Status']) {
+                        histLines.push(`• <b>1st Follow-up:</b> ${customerData['1st Follow-up Status'] || 'N/A'} (Date: ${formatReadableDate(customerData['1st Follow-up Date']) || 'N/A'})`);
+                    }
+                    if (customerData['2nd Follow-up Due'] || customerData['2nd Follow-up Actual'] || customerData['2nd Follow-up Status']) {
+                        const f2Info = `Due: ${formatReadableDate(customerData['2nd Follow-up Due']) || 'N/A'} | Actual: ${formatReadableDate(customerData['2nd Follow-up Actual']) || 'Not Called Yet'}`;
+                        histLines.push(`• <b>2nd Follow-up:</b> ${customerData['2nd Follow-up Status'] || 'Pending'} (${f2Info})`);
+                    }
+                    if (customerData['3rd Follow-up Due'] || customerData['3rd Follow-up Actual'] || customerData['3rd Follow-up Status']) {
+                        const f3Info = `Due: ${formatReadableDate(customerData['3rd Follow-up Due']) || 'N/A'} | Actual: ${formatReadableDate(customerData['3rd Follow-up Actual']) || 'Not Called Yet'}`;
+                        histLines.push(`• <b>3rd Follow-up:</b> ${customerData['3rd Follow-up Status'] || 'Pending'} (${f3Info})`);
+                    }
+                    if (customerData['Remarks']) {
+                        histLines.push(`• <b>Remarks:</b> ${customerData['Remarks']}`);
+                    }
+
+                    let prevHistHtml = '';
+                    const ph = customerData.previous_history;
+                    if (ph && typeof ph === 'object') {
+                        const prevLines = [];
+                        if (ph.previous_source || ph.previous_cce) prevLines.push(`• <b>Previous Cycle:</b> ${ph.previous_source || 'N/A'} (CCE: ${ph.previous_cce || 'N/A'})`);
+                        if (ph.last_followup_date || ph.previous_current_status) prevLines.push(`• <b>Last Status:</b> ${ph.previous_current_status || 'N/A'} (${formatReadableDate(ph.last_followup_date) || 'N/A'})`);
+                        if (ph.f1_date || ph.f1_status) prevLines.push(`• <b>Prev 1st Follow-up:</b> ${ph.f1_status || 'N/A'} (${formatReadableDate(ph.f1_date) || 'N/A'})`);
+                        if (ph.f2_due || ph.f2_status) prevLines.push(`• <b>Prev 2nd Follow-up:</b> ${ph.f2_status || 'Pending'} (Due: ${formatReadableDate(ph.f2_due) || 'N/A'})`);
+                        if (ph.f3_due || ph.f3_status) prevLines.push(`• <b>Prev 3rd Follow-up:</b> ${ph.f3_status || 'Pending'} (Due: ${formatReadableDate(ph.f3_due) || 'N/A'})`);
+                        if (ph.cb1_date || ph.cb1_status) prevLines.push(`• <b>Prev 1st Call Back:</b> ${ph.cb1_status || 'Pending'} (${formatReadableDate(ph.cb1_date) || 'N/A'})`);
+                        if (ph.appointment_date) prevLines.push(`• <b>Prev Appointment:</b> ${formatReadableDate(ph.appointment_date)}`);
+                        if (ph.previous_dropped_reason) prevLines.push(`• <b>Dropped Reason:</b> ${ph.previous_dropped_reason}`);
+                        if (ph.customer_complaints) prevLines.push(`• <b>Prev Complaints:</b> ${ph.customer_complaints}`);
+                        if (ph.remarks) prevLines.push(`• <b>Prev Remarks:</b> ${ph.remarks}`);
+                        if (prevLines.length > 0) {
+                            prevHistHtml = `<div class="history-box" style="margin-top:8px; background:#fffbeb; border:1px solid #f6ad55; color:#744210;"><b>🔁 30-Day Return - Previous History (#${ph.previous_customer_id || ''}):</b><br>${prevLines.join('<br>')}</div>`;
+                        }
+                    }
+
+                    const histBox = document.getElementById('followupHistoryBox');
+                    const currHtml = histLines.length > 0 ? `<div class="history-box"><b>📜 Follow-up History:</b><br>${histLines.join('<br>')}</div>` : '';
+                    histBox.innerHTML = currHtml + prevHistHtml;
+
+                    const callBox = document.getElementById('callActionsBox');
+                    callBox.innerHTML = '';
+                    if (customerData.extracted_mobiles && customerData.extracted_mobiles.length > 0) {
+                        customerData.extracted_mobiles.forEach((mob, i) => {
+                            callBox.innerHTML += `
+                                <div>
+                                    <span style="font-size: 11px; font-weight: bold;">Mob ${i+1}: ${mob}</span><br>
+                                    <a href="tel:${mob}" class="call-btn">📞 Call</a>
+                                    <a href="https://wa.me/91${mob}?text=Hello%20from%20Shri%20Murugesan%20Motor%20LLP" target="_blank" class="wa-btn">💬 WA</a>
+                                </div>
+                            `;
+                        });
+                    } else {
+                        callBox.innerHTML = '<span style="color: #718096; font-size: 12px;">No mobile numbers available.</span>';
+                    }
+                } else {
+                    alert("Error loading customer details: " + data.message);
+                }
+            } catch (e) {
+                document.getElementById('loadingMsg').innerText = "Connection error loading details!";
+            }
+        }
+
+        function handleStatusChange(statusVal) {
+            const dynamicDiv = document.getElementById('dynamicFields');
+            const mainBtn = document.getElementById('mainCallingSaveBtn');
+            dynamicDiv.innerHTML = "";
+            if (mainBtn) mainBtn.style.display = "block";
+
+            if (statusVal === "Contacted") {
+                dynamicDiv.innerHTML = `
+                    <div class="form-group">
+                        <label>Contact Status <span class="req-star">*</span>:</label>
+                        <select id="contactStatusSub" class="form-control" required onchange="handleContactStatusSubChange(this.value)">
+                            <option value="">-- Select Contact Status --</option>
+                            <option value="Appointment Fixed">Appointment Fixed</option>
+                            <option value="Call Back">Call Back</option>
+                            <option value="Dissatisfied">Dissatisfied</option>
+                            <option value="Other Dealer Service">Other Dealer Service</option>
+                            <option value="Local Service">Local Service</option>
+                            <option value="Out of Station">Out of Station</option>
+                            <option value="Vehicle Sold">Vehicle Sold</option>
+                            <option value="Shifting to">Shifting to</option>
+                            <option value="Wrong Number">Wrong Number</option>
+                            <option value="Customer Not Available">Customer Not Available</option>
+                        </select>
+                    </div>
+                    <div id="subDynamicFields"></div>
+                    <div class="form-group">
+                        <label>Remarks / Complaints:</label>
+                        <input type="text" id="followupRemarks" class="form-control" placeholder="Enter remarks or customer complaints">
+                    </div>
+                `;
+            } else if (statusVal && statusVal !== "") {
+                let noteHtml = "";
+                let isFinalDrop = false;
+
+                if (currentFollowupRound === 1) {
+                    noteHtml = `<div style="font-size: 12px; color: #1a365d; font-weight: bold; background: #ebf8ff; padding: 8px; border-radius: 4px; margin-bottom: 10px;">📌 சேவ் செய்தவுடன் தானாகவே <b>அடுத்த வேலை நாளுக்கு (Next Working Day - ஞாயிறு தவிர்த்து, 2nd Follow-up Due)</b> மாற்றப்படும்.</div>`;
+                } else if (currentFollowupRound === 2) {
+                    noteHtml = `<div style="font-size: 12px; color: #1a365d; font-weight: bold; background: #ebf8ff; padding: 8px; border-radius: 4px; margin-bottom: 10px;">📌 சேவ் செய்தவுடன் தானாகவே <b>அடுத்த வேலை நாளுக்கு (Next Working Day - ஞாயிறு தவிர்த்து, 3rd Follow-up Due)</b> மாற்றப்படும்.</div>`;
+                } else {
+                    isFinalDrop = true;
+                    noteHtml = `<div style="font-size: 12px; color: #9b2c2c; font-weight: bold; background: #fff5f5; border: 1px solid #feb2b2; padding: 8px; border-radius: 4px; margin-bottom: 10px;">⚠️ 3rd Follow-up-லும் தொடர்பு கொள்ள முடியாததால் தானாகவே <b>Dropped</b> ஆகி ஆக்டிவ் லிஸ்ட்டிலிருந்து வெளியேறும்.</div>`;
+                }
+
+                dynamicDiv.innerHTML = `
+                    ${noteHtml}
+                    ${renderNonContactablePreview(statusVal, isFinalDrop)}
+                    <div class="form-group" style="margin-top: 12px;">
+                        <label>Remarks:</label>
+                        <input type="text" id="followupRemarks" class="form-control" placeholder="Enter optional remarks">
+                    </div>
+                `;
+            }
+        }
+
+        function handleContactStatusSubChange(subVal) {
+            const subDiv = document.getElementById('subDynamicFields');
+            const mainBtn = document.getElementById('mainCallingSaveBtn');
+            subDiv.innerHTML = "";
+            if (mainBtn) mainBtn.style.display = "block";
+
+            if (subVal === "Dissatisfied") {
+                if (mainBtn) mainBtn.style.display = "none";
+                subDiv.innerHTML = `
+                    <div class="complaint-cta-box">
+                        <span style="font-size: 13px; color: #9b2c2c; font-weight: bold;">🚨 Customer Dissatisfied</span>
+                        <button type="button" class="btn-complaint" onclick="openGenerateComplaintPage()">Generate Customer Complaint</button>
+                    </div>
+                `;
+                return;
+            }
+
+            if (subVal === "Other Dealer Service") {
+                subDiv.innerHTML = `
+                    <div class="warning-confirm-box" style="background:#eff6ff; border-color:#93c5fd; color:#1e3a8a; text-align:left;">
+                        <b>Other Dealer Service — அடுத்த சர்வீஸ்க்கு இங்க வருவீங்களா?</b><br>
+                        <select id="odsWillingSelect" class="form-control" style="margin-top:8px;" onchange="document.getElementById('odsDateWrap').style.display=(this.value==='Yes'?'block':'none')">
+                            <option value="Yes">Yes — இங்க வருவாங்க (Last Service Date பதிவு செய்யவும்)</option>
+                            <option value="No">No — வரமாட்டாங்க (Auto Blacklisted)</option>
+                        </select>
+                        <div id="odsDateWrap" style="margin-top:8px;">
+                            <label>Other Dealer Last Service Date (90D Auto Return):</label>
+                            <input type="date" id="odsServiceDate" class="form-control" value="">
+                        </div>
+                    </div>
+                `;
+                return;
+            }
+
+            if (subVal === "Local Service") {
+                subDiv.innerHTML = `
+                    <div class="warning-confirm-box" style="background:#f0fdf4; border-color:#86efac; color:#14532d; text-align:left;">
+                        <b>Local Service — அடுத்த சர்வீஸ்க்கு கம்பெனிக்கு வருவீங்களா?</b><br>
+                        <select id="localWillingSelect" class="form-control" style="margin-top:8px;" onchange="document.getElementById('localDateWrap').style.display=(this.value==='Yes'?'block':'none')">
+                            <option value="Yes">Yes — கம்பெனிக்கு வருவாங்க (Separate Local Service Date)</option>
+                            <option value="No">No — வரமாட்டாங்க (Customer Not Interested in Service)</option>
+                        </select>
+                        <div id="localDateWrap" style="margin-top:8px;">
+                            <label>Local Service Date (Dealer Last Service Date மாறாது; 90D Auto Return):</label>
+                            <input type="date" id="localServiceDateInput" class="form-control" value="">
+                        </div>
+                    </div>
+                `;
+                return;
+            }
+
+            if (subVal === "Vehicle Sold") {
+                subDiv.innerHTML = `
+                    <div class="warning-confirm-box">
+                        ⚠️ Vehicle Sold எனத் தேர்ந்தெடுக்கப்பட்டுள்ளது. இந்த சர்வீஸ் பதிவை நிரந்தரமாக மூடுவதில் உறுதியாக உள்ளீர்களா?<br>
+                        <label style="display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; cursor: pointer;">
+                            <input type="checkbox" id="vehicleSoldConfirmChk">
+                            <span>Yes, Confirm Vehicle Sold & Close</span>
+                        </label>
+                    </div>
+                `;
+                return;
+            }
+
+            if (subVal === "Out of Station") {
+                subDiv.innerHTML = `
+                    <div class="form-group">
+                        <label>Out of Station Type (Permanent / Temporary) <span class="req-star">*</span>:</label>
+                        <select id="outOfStationType" class="form-control" required onchange="handleOutOfStationTypeChange(this.value)">
+                            <option value="">-- Select Permanent or Temporary --</option>
+                            <option value="Permanent">Permanent</option>
+                            <option value="Temporary">Temporary</option>
+                        </select>
+                    </div>
+                    <div id="outOfStationSubFields"></div>
+                `;
+                return;
+            }
+
+            if (subVal === "Appointment Fixed") {
+                const now = new Date();
+                now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
+                const minDateTime = now.toISOString().slice(0, 16);
+                const minDateOnly = getTomorrowISO();
+                const existingAddr = customerData['Address'] || '';
+                const existingLand = customerData['Near By Land Mark'] || '';
+                const existingBranch = customerData['Branch'] || '';
+
+                subDiv.innerHTML = `
+                    <div class="form-group" id="callPickupReqGroup">
+                        <label>பிக்கப் & டிராப் வசதி தேவையா? (Pickup & Drop Required?) <span class="req-star">*</span>:</label>
+                        <select id="callPickupRequired" class="form-control" onchange="toggleCallPickupFields()">
+                            <option value="No">இல்லை (No)</option>
+                            <option value="Yes">ஆம் (Yes - Pickup & Drop)</option>
+                        </select>
+                    </div>
+
+                    <div id="callBranchGroup" class="form-group">
+                        <label>கிளையைத் தேர்ந்தெடுக்கவும் <span class="req-star">*</span>:</label>
+                        <select id="callBranchSelect" class="form-control" required onchange="onCallBranchChanged()">
+                            <option value="">-- கிளையைத் தேர்ந்தெடுக்கவும் --</option>
+                            <option value="Rathinam Nagar" ${existingBranch === 'Rathinam Nagar' ? 'selected' : ''}>Rathinam Nagar</option>
+                            <option value="Palanichettipatti" ${existingBranch === 'Palanichettipatti' ? 'selected' : ''}>Palanichettipatti</option>
+                        </select>
+                    </div>
+
+                    <div id="callStandardApptRow" class="form-group">
+                        <label>Appointment Date & Time <span class="req-star">*</span>:</label>
+                        <input type="datetime-local" id="subDateTime" class="form-control" required min="${minDateTime}" onchange="updateWhatsAppPreview()">
+                    </div>
+
+                    <div id="callPickupDetailsBox" class="pickup-box" style="display: none;">
+                        <div class="form-group">
+                            <label>பிக்கப் வகை (Type Of Request) <span class="req-star">*</span>:</label>
+                            <select id="callTypeOfRequest" class="form-control" onchange="toggleCallPickupFields()">
+                                <option value="Pickup & Drop">Pickup & Drop</option>
+                                <option value="Pickup Only">Pickup Only</option>
+                            </select>
+                        </div>
+
+                        <div id="callVehicleConditionGroup" class="form-group">
+                            <label>வாகனம் ரன்னிங் கண்டிஷனில் உள்ளதா? (Vehicle Condition):</label>
+                            <select id="callVehicleCondition" class="form-control" onchange="recalculatePdCharges(); updateWhatsAppPreview();">
+                                <option value="Running Condition">Running Condition</option>
+                                <option value="Not in Running Condition">Not in Running Condition</option>
+                            </select>
+                        </div>
+
+                        <div id="callPickupDtRow" class="form-group">
+                            <label>பிக்கப் தேதி & நேரம் (Pickup Date & Time) <span class="req-star">*</span>:</label>
+                            <div class="datetime-grid">
+                                <input type="date" id="callPickupDate" class="form-control" min="${minDateOnly}" onchange="onCallPickupDateChange()">
+                                <select id="callPickupTime" class="form-control" onchange="calculateCallDropOptions()"></select>
+                            </div>
+                            <div id="callPickupSundayMsg" class="sunday-block-msg">❌ ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது.</div>
+                        </div>
+
+                        <div id="callDropDtRow" class="form-group">
+                            <label>டிராப்பிங் தேதி & நேரம் (Dropping Date & Time) <span class="req-star">*</span>:</label>
+                            <div class="datetime-grid">
+                                <input type="date" id="callDropDate" class="form-control" min="${minDateOnly}" onchange="onCallDropDateChange()">
+                                <select id="callDropTime" class="form-control" onchange="updateWhatsAppPreview()"></select>
+                            </div>
+                            <div id="callDropSundayMsg" class="sunday-block-msg">❌ ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது.</div>
+                        </div>
+
+                        <div class="form-group">
+                            <label>Pickup Location (பிக்கப் இடம்) <span class="req-star">*</span>:</label>
+                            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                                <input type="text" id="callPickupLocation" class="form-control" style="flex:1; min-width:190px;" readonly placeholder="Choose Location (Map) மூலம் இடத்தைத் தேர்ந்தெடுக்கவும்" oninput="updateWhatsAppPreview()">
+                                <button type="button" class="btn-choose-loc" onclick="openMapPicker('pickup')">🗺️ Choose Location (Map)</button>
+                            </div>
+                        </div>
+
+                        <div id="callDropLocSection" class="form-group">
+                            <label>Dropping Location (டிராப் இடம்):</label>
+                            <select id="callDropLocMode" class="form-control" onchange="onDropLocationModeChange()">
+                                <option value="">-- Select --</option>
+                                <option value="same">Same as Pickup Location</option>
+                                <option value="new">Add New Drop Location</option>
+                            </select>
+                            <div id="callNewDropLocBox" style="display:none; margin-top:8px;">
+                                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                                    <input type="text" id="callDropLocation" class="form-control" style="flex:1; min-width:190px;" readonly placeholder="Choose Location (Map) மூலம் டிராப் இடத்தைத் தேர்ந்தெடுக்கவும்" oninput="updateWhatsAppPreview()">
+                                    <button type="button" class="btn-choose-loc" onclick="openMapPicker('drop')">🗺️ Choose Location (Map)</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div id="callMapPickerPanel" class="map-picker-box" style="display:none;">
+                            <div class="map-search-row">
+                                <input type="text" id="mapPlaceSearchInput" class="form-control" placeholder="Search area / street / town...">
+                                <button type="button" class="btn-choose-loc" onclick="searchPlaceOnMap()">Search</button>
+                            </div>
+                            <div id="callMapCanvas" class="map-canvas"></div>
+                            <button type="button" class="btn-choose-loc" style="width:100%;" onclick="chooseThisMapLocation()">✅ Choose This Location</button>
+                        </div>
+
+                        <div class="help-info-box">
+                            <b>ℹ️ புக்கிங் விதி:</b> வாடிக்கையாளரிடம் பேசி பகுதி / தெரு / ஊர் கேட்டு Choose Location (Map) மூலம் பிக்கப் இடத்தைக் கட்டாயம் தேர்ந்தெடுக்க வேண்டும். அதன் பிறகே டிராப் இடத்திற்கான ஆப்ஷனைத் தேர்ந்தெடுத்து உறுதி செய்ய வேண்டும்.
+                        </div>
+
+                        <div id="callChargeSummaryBox" class="charge-summary-box">
+                            <b>📏 தூரம் & கட்டணக் கணக்கீடு:</b> கிளை மற்றும் இடம் தேர்வு செய்தவுடன் தூரம் மற்றும் கட்டணம் கணக்கிடப்படும்.
+                        </div>
+
+                        <div id="callAddressLandmarkGroup">
+                            <div class="form-group">
+                                <label>முகவரி (Customer Address):</label>
+                                <input type="text" id="callAddress" class="form-control" value="${existingAddr}" placeholder="Enter Customer Address" oninput="updateWhatsAppPreview()">
+                            </div>
+
+                            <div class="form-group">
+                                <label>அருகிலுள்ள அடையாளம் (Near By Land Mark):</label>
+                                <input type="text" id="callLandmark" class="form-control" value="${existingLand}" placeholder="Enter Near By Land Mark" oninput="updateWhatsAppPreview()">
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label>Message Preview & Send (WhatsApp & SMS):</label>
+                        <div id="whatsappPreview" class="whatsapp-preview-box">கிளை மற்றும் அப்பாயின்ட்மென்ட் / பிக்கப் தேதி, நேரத்தைத் தேர்ந்தெடுக்கவும்...</div>
+                        <div id="adminPickupAlertBox"></div>
+                    </div>
+                `;
+                toggleCallPickupFields();
+                populateCallSlots('callPickupDate', 'callPickupTime');
+                populateCallDropSlots();
+            } else if (subVal === "Call Back") {
+                const todayIso = new Date().toISOString().slice(0, 10);
+                const slotOpts = ['08:30 AM','09:00 AM','09:30 AM','10:00 AM','10:30 AM','11:00 AM','11:30 AM','12:00 PM','12:30 PM','01:00 PM','01:30 PM','02:00 PM','02:30 PM','03:00 PM','03:30 PM','04:00 PM','04:30 PM','05:00 PM','05:30 PM','06:00 PM','06:30 PM','07:00 PM']
+                    .map(s => `<option value="${s}">${s}</option>`).join('');
+
+                subDiv.innerHTML = `
+                    <div class="form-group">
+                        <label>1st Call Back Date &amp; Time Slot <span class="req-star">*</span>:</label>
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                            <input type="date" id="cbSlotDate" class="form-control" min="${todayIso}" value="${todayIso}" onchange="document.getElementById('subDateTime').value = this.value ? (this.value + ' ' + document.getElementById('cbSlotTime').value) : ''; updateCallbackWhatsAppPreview();">
+                            <select id="cbSlotTime" class="form-control" onchange="document.getElementById('subDateTime').value = document.getElementById('cbSlotDate').value ? (document.getElementById('cbSlotDate').value + ' ' + this.value) : ''; updateCallbackWhatsAppPreview();">
+                                <option value="">-- Select Time Slot --</option>${slotOpts}
+                            </select>
+                        </div>
+                        <input type="hidden" id="subDateTime" value="">
+                    </div>
+                    <div class="form-group">
+                        <label>Message Preview & Send (WhatsApp & SMS):</label>
+                        <div id="callbackWhatsappPreview" class="whatsapp-preview-box">Select 1st Call Back Date & Time above to generate message...</div>
+                    </div>
+                `;
+            }
+        }
+
+        async function onCallBranchChanged() {
+            await populateCallSlots('callPickupDate', 'callPickupTime');
+            await populateCallDropSlots();
+            await recalculatePdCharges();
+            updateWhatsAppPreview();
+        }
+
+        async function openGenerateComplaintPage() {
+            const remEl = document.getElementById('followupRemarks');
+            const remarks = remEl ? remEl.value.trim() : "";
+            await fetch('/api/calling/save_status', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    row_index: rowIndex,
+                    followup_status: 'Contacted',
+                    contact_status: 'Dissatisfied',
+                    remarks: remarks
+                })
+            });
+            if (window.parent && window.parent !== window && typeof window.parent.openInlinePageModal === 'function') {
+                window.parent.openInlinePageModal(`/complaint/${rowIndex}`, `Customer Complaint - ${customerData['Customer Name'] || ''}`);
+            } else {
+                window.location.href = `/complaint/${rowIndex}`;
+            }
+        }
+
+        function handleOutOfStationTypeChange(oosVal) {
+            const oosSub = document.getElementById('outOfStationSubFields');
+            if (!oosSub) return;
+            oosSub.innerHTML = "";
+
+            if (oosVal === "Permanent") {
+                oosSub.innerHTML = `
+                    <div class="warning-confirm-box">
+                        🚫 Permanent Out of Station: சேவ் செய்தவுடன் Blacklisted ஆகி மெயின் லிஸ்ட்டிலிருந்து வெளியேறும்.
+                    </div>
+                `;
+            } else if (oosVal === "Temporary") {
+                const todayIso = new Date().toISOString().slice(0, 10);
+                const slotOpts = ['08:30 AM','09:00 AM','09:30 AM','10:00 AM','10:30 AM','11:00 AM','11:30 AM','12:00 PM','12:30 PM','01:00 PM','01:30 PM','02:00 PM','02:30 PM','03:00 PM','03:30 PM','04:00 PM','04:30 PM','05:00 PM','05:30 PM','06:00 PM','06:30 PM','07:00 PM']
+                    .map(s => `<option value="${s}">${s}</option>`).join('');
+
+                oosSub.innerHTML = `
+                    <div class="form-group">
+                        <label>1st Call Back Date &amp; Time Slot (Temporary Out of Station) <span class="req-star">*</span>:</label>
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                            <input type="date" id="oosSlotDate" class="form-control" min="${todayIso}" value="${todayIso}" onchange="document.getElementById('subDateTime').value = this.value ? (this.value + ' ' + document.getElementById('oosSlotTime').value) : '';">
+                            <select id="oosSlotTime" class="form-control" onchange="document.getElementById('subDateTime').value = document.getElementById('oosSlotDate').value ? (document.getElementById('oosSlotDate').value + ' ' + this.value) : '';">
+                                <option value="">-- Select Time Slot --</option>${slotOpts}
+                            </select>
+                        </div>
+                        <input type="hidden" id="subDateTime" value="">
+                    </div>
+                `;
+            }
+        }
+
+        function toggleCallPickupFields() {
+            const pReq = document.getElementById('callPickupRequired').value;
+            const box = document.getElementById('callPickupDetailsBox');
+            const branchGroup = document.getElementById('callBranchGroup');
+            const pReqGroup = document.getElementById('callPickupReqGroup');
+            const pRow = document.getElementById('callPickupDtRow');
+            const dRow = document.getElementById('callDropDtRow');
+            const stdRow = document.getElementById('callStandardApptRow');
+            const condGroup = document.getElementById('callVehicleConditionGroup');
+            const dropLocSec = document.getElementById('callDropLocSection');
+            const subDtInput = document.getElementById('subDateTime');
+            const subDiv = document.getElementById('subDynamicFields');
+
+            if (pReq === "Yes") {
+                if (subDiv && pReqGroup && branchGroup) {
+                    pReqGroup.insertAdjacentElement('afterend', branchGroup);
+                }
+                box.style.display = "block";
+                const reqType = document.getElementById('callTypeOfRequest').value;
+                if (reqType === "Pickup Only") {
+                    condGroup.style.display = "block";
+                    pRow.style.display = "block";
+                    dRow.style.display = "none";
+                    stdRow.style.display = "none";
+                    if (dropLocSec) dropLocSec.style.display = "none";
+                    if (subDtInput) subDtInput.required = false;
+                } else {
+                    condGroup.style.display = "block";
+                    pRow.style.display = "block";
+                    dRow.style.display = "block";
+                    stdRow.style.display = "none";
+                    if (dropLocSec) dropLocSec.style.display = "block";
+                    if (subDtInput) subDtInput.required = false;
+                    calculateCallDropOptions();
+                }
+                recalculatePdCharges();
+            } else {
+                box.style.display = "none";
+                stdRow.style.display = "block";
+                if (subDtInput) subDtInput.required = true;
+                if (subDiv && pReqGroup && branchGroup && stdRow) {
+                    pReqGroup.insertAdjacentElement('afterend', branchGroup);
+                    branchGroup.insertAdjacentElement('afterend', stdRow);
+                }
+            }
+            updateWhatsAppPreview();
+        }
+
+        async function populateCallSlots(dateId, timeId) {
+            const dEl = document.getElementById(dateId);
+            const tEl = document.getElementById(timeId);
+            if (!dEl || !tEl) return;
+
+            const currentVal = tEl.value;
+            const isSun = isSundayDate(dEl.value);
+            let blockedSet = new Set();
+
+            if (dEl.value) {
+                const booked = await fetchBookedSlots(dEl.value);
+                blockedSet = new Set(booked.pickup);
+            }
+
+            const allowed = (isSun ? slotList.filter(s => s.minutes <= 750) : slotList).filter(s => !blockedSet.has(s.label));
+            tEl.innerHTML = '<option value="">-- Select Time --</option>';
+            allowed.forEach(s => {
+                const opt = document.createElement('option');
+                opt.value = s.label;
+                opt.text = s.label;
+                if (s.label === currentVal && !blockedSet.has(s.label)) opt.selected = true;
+                tEl.appendChild(opt);
+            });
+        }
+
+        async function onCallPickupDateChange() {
+            const dEl = document.getElementById('callPickupDate');
+            const msgEl = document.getElementById('callPickupSundayMsg');
+            if (dEl && isSundayDate(dEl.value)) {
+                dEl.value = "";
+                if (msgEl) msgEl.style.display = "block";
+                alert("❌ ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது.");
+                return;
+            }
+            if (msgEl) msgEl.style.display = "none";
+            await populateCallSlots('callPickupDate', 'callPickupTime');
+            await calculateCallDropOptions();
+            updateWhatsAppPreview();
+        }
+
+        async function onCallDropDateChange() {
+            const dEl = document.getElementById('callDropDate');
+            const msgEl = document.getElementById('callDropSundayMsg');
+            if (dEl && isSundayDate(dEl.value)) {
+                dEl.value = "";
+                if (msgEl) msgEl.style.display = "block";
+                alert("❌ ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது.");
+                return;
+            }
+            if (msgEl) msgEl.style.display = "none";
+            await populateCallDropSlots();
+            updateWhatsAppPreview();
+        }
+
+        function computeCallEarliestDrop(pDateStr, pTimeLabel) {
+            const pSlot = slotList.find(s => s.label === pTimeLabel);
+            if (!pDateStr || !pSlot) return { dateStr: pDateStr || "", minMinutes: OPEN_MIN };
+
+            let targetDate = new Date(pDateStr + "T00:00:00");
+            const targetMinutes = pSlot.minutes + LEAD_MIN;
+
+            if (targetMinutes <= CLOSE_MIN) {
+                targetDate = skipSundayIfNeeded(targetDate);
+                return { dateStr: formatDateISO(targetDate), minMinutes: targetMinutes };
+            } else {
+                const overflow = targetMinutes - CLOSE_MIN;
+                targetDate.setDate(targetDate.getDate() + 1);
+                targetDate = skipSundayIfNeeded(targetDate);
+                return { dateStr: formatDateISO(targetDate), minMinutes: Math.max(OPEN_MIN, OPEN_MIN + overflow) };
+            }
+        }
+
+        async function calculateCallDropOptions() {
+            const reqType = document.getElementById('callTypeOfRequest') ? document.getElementById('callTypeOfRequest').value : "";
+            if (reqType !== "Pickup & Drop") return;
+
+            const pDateStr = document.getElementById('callPickupDate').value;
+            const pTimeLabel = document.getElementById('callPickupTime').value;
+            const dropDateEl = document.getElementById('callDropDate');
+            if (!pDateStr || !pTimeLabel || !dropDateEl) return;
+
+            const earliest = computeCallEarliestDrop(pDateStr, pTimeLabel);
+            dropDateEl.value = earliest.dateStr;
+            dropDateEl.min = earliest.dateStr;
+            await populateCallDropSlots();
+            updateWhatsAppPreview();
+        }
+
+        async function populateCallDropSlots() {
+            const dEl = document.getElementById('callDropDate');
+            const tEl = document.getElementById('callDropTime');
+            if (!dEl || !tEl) return;
+
+            const isSun = isSundayDate(dEl.value);
+            let minMin = OPEN_MIN;
+            const reqType = document.getElementById('callTypeOfRequest') ? document.getElementById('callTypeOfRequest').value : "";
+            if (reqType === "Pickup & Drop") {
+                const pDateStr = document.getElementById('callPickupDate').value;
+                const pTimeLabel = document.getElementById('callPickupTime').value;
+                const earliest = computeCallEarliestDrop(pDateStr, pTimeLabel);
+                if (dEl.value === earliest.dateStr) minMin = earliest.minMinutes;
+            }
+
+            let blockedDropSet = new Set();
+            if (dEl.value) {
+                const booked = await fetchBookedSlots(dEl.value);
+                blockedDropSet = new Set(booked.drop);
+            }
+
+            let allowed = slotList.filter(s => s.minutes >= minMin && !blockedDropSet.has(s.label));
+            if (isSun) allowed = allowed.filter(s => s.minutes <= 750);
+
+            tEl.innerHTML = '<option value="">-- Select Drop Time --</option>';
+            allowed.forEach(s => {
+                const opt = document.createElement('option');
+                opt.value = s.label;
+                opt.text = s.label;
+                tEl.appendChild(opt);
+            });
+        }
+
+        function updateCallbackWhatsAppPreview() {
+            const cbInput = document.getElementById('subDateTime');
+            const previewBox = document.getElementById('callbackWhatsappPreview');
+            if (!cbInput || !cbInput.value) return;
+
+            const cbDateVal = new Date(cbInput.value);
+            const formattedCbDate = cbDateVal.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+
+            const cName = customerData['Customer Name'] || 'Customer';
+            const model = customerData['Model'] || 'Vehicle';
+            const regNo = customerData['Regn. No'] || customerData['Frame Number'] || '';
+            const cceMobile = customerData['CCE Mobile'] || "9842610910";
+            const primaryMob = customerData.extracted_mobiles && customerData.extracted_mobiles.length > 0 ? customerData.extracted_mobiles[0] : '';
+            const _origCur = window.location.origin || '';
+            const bookingLink = (_origCur.includes('127.0.0.1') || _origCur.includes('localhost'))
+                ? ''
+                : (window._issuedBookingLink || `${_origCur}/booking/${rowIndex}?s=${linkSig}`);
+
+            const msgText = `அன்பார்ந்த ${cName} அவர்களே, தங்களது வாகனம் ${model} ${regNo} சர்வீஸிற்காகத் தொடர்பு கொண்ட பொழுது ${formattedCbDate} அன்று நினைவுபடுத்தச் சொல்லியிருந்தீர்கள். அதற்கு முன்கூட்டியே தாங்கள் சர்வீஸிற்குக் கொண்டு வருவதாக இருந்தால், தாங்களே கீழே உள்ள லிங்க்கைக் கிளிக் செய்து வசதியான தேதிக்கு அப்பாயின்ட்மென்ட் (Booking) செய்து கொள்ளலாம் அல்லது ${cceMobile} இந்த எண்ணைத் தொடர்பு கொண்டு புக்கிங் செய்து கொள்ளலாம்.\n\n🔗 Booking Link: ${bookingLink}\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`;
+
+            previewBox.innerHTML = `
+                <b>📤 Call Back Message Ready (WhatsApp & SMS):</b><br>${msgText.replace(/\n/g, '<br>')}<br><br>
+                <div style="display: flex; gap: 10px;">
+                    <a href="https://wa.me/91${primaryMob}?text=${encodeURIComponent(msgText)}" target="_blank" style="background: #25d366; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; display: inline-block;">💬 Send via WhatsApp</a>
+                    <a href="sms:${primaryMob}?body=${encodeURIComponent(msgText)}" style="background: #319795; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; display: inline-block;">💬 Send via SMS</a>
+                </div>
+            `;
+        }
+
+        function updateWhatsAppPreview() {
+            const previewBox = document.getElementById('whatsappPreview');
+            const adminAlertBox = document.getElementById('adminPickupAlertBox');
+            if (!previewBox) return;
+
+            const cName = customerData['Customer Name'] || 'Customer';
+            const model = customerData['Model'] || 'Vehicle';
+            const regNo = customerData['Regn. No'] || customerData['Frame Number'] || '';
+            const cceName = customerData['CCE Name'] || 'CCE';
+            const cceMobile = customerData['CCE Mobile'] || "9842610910";
+            const primaryMob = customerData.extracted_mobiles && customerData.extracted_mobiles.length > 0 ? customerData.extracted_mobiles[0] : '';
+            const selectedBranch = getSelectedBranchValue();
+
+            const pReqEl = document.getElementById('callPickupRequired');
+            const isPickupEnabled = pReqEl && pReqEl.value === "Yes";
+
+            let displayAppt = "";
+            let detailsBlock = selectedBranch ? `\n🏢 கிளை: ${selectedBranch}` : "";
+            let reqType = "";
+            let isPickupOnly = false;
+            let pDate = "", pTime = "", dDate = "", dTime = "", addr = "", landmark = "", pLoc = "", dLoc = "";
+
+            if (isPickupEnabled) {
+                reqType = document.getElementById('callTypeOfRequest').value;
+                isPickupOnly = reqType.toLowerCase() === 'pickup only';
+                ensurePreSaveOtps(isPickupOnly);
+
+                pDate = document.getElementById('callPickupDate') ? document.getElementById('callPickupDate').value : "";
+                pTime = document.getElementById('callPickupTime') ? document.getElementById('callPickupTime').value : "";
+                dDate = document.getElementById('callDropDate') ? document.getElementById('callDropDate').value : "";
+                dTime = document.getElementById('callDropTime') ? document.getElementById('callDropTime').value : "";
+                addr = document.getElementById('callAddress') ? document.getElementById('callAddress').value.trim() : "";
+                landmark = document.getElementById('callLandmark') ? document.getElementById('callLandmark').value.trim() : "";
+                pLoc = document.getElementById('callPickupLocation') ? document.getElementById('callPickupLocation').value.trim() : "";
+                const dropMode = document.getElementById('callDropLocMode') ? document.getElementById('callDropLocMode').value : "";
+                dLoc = (dropMode === "same") ? pLoc : (document.getElementById('callDropLocation') ? document.getElementById('callDropLocation').value.trim() : "");
+
+                if (pDate && pTime) {
+                    displayAppt = `${pDate} ${pTime}`;
+                    const pSlot = slotList.find(s => s.label === pTime);
+                    if (pSlot) {
+                        detailsBlock += `\n🚚 பிக்கப் கமிட்மென்ட் நேரம் (${pDate}): ${minutesTo12hLabel(pSlot.minutes - 30)} முதல் ${minutesTo12hLabel(pSlot.minutes + 30)} வரை வாகனம் பிக்கப் செய்யப்படும்.`;
+                    }
+                }
+
+                if (!isPickupOnly && dDate && dTime) {
+                    const dSlot = slotList.find(s => s.label === dTime);
+                    if (dSlot) {
+                        detailsBlock += `\n🏠 டிராப்பிங் கமிட்மென்ட் நேரம் (${dDate}): ${minutesTo12hLabel(dSlot.minutes - 30)} முதல் ${minutesTo12hLabel(dSlot.minutes + 30)} வரை வாகனம் டிராப் செய்யப்படும்.`;
+                    }
+                }
+                if (pickupGeo.label) detailsBlock += `\n📍 பிக்கப் இடம்: ${pickupGeo.label}`;
+                if (!isPickupOnly) {
+                    const dPlaceName = (dropMode === 'same') ? pickupGeo.label : dropGeo.label;
+                    if (dPlaceName) detailsBlock += `\n📌 டிராப்பிங் இடம்: ${dPlaceName}`;
+                }
+
+                const pKmVal = roundKmHalfUp(computedChargeState.pickupKm);
+                const pChgVal = roundChargeClean(computedChargeState.pickupCharge);
+                let dKmVal = isPickupOnly ? 0 : roundKmHalfUp(computedChargeState.dropKm);
+                let dChgVal = isPickupOnly ? 0 : roundChargeClean(computedChargeState.dropCharge);
+                if (!isPickupOnly && dKmVal === 0 && pKmVal > 0) {
+                    dKmVal = pKmVal;
+                    dChgVal = pChgVal;
+                }
+                const totChgVal = pChgVal + dChgVal;
+
+                if (isPickupOnly) {
+                    detailsBlock += `\n📏 தூரம் & கட்டண விவரம்: Pickup ${pKmVal} KM | மொத்த கட்டணம்: ₹${totChgVal}`;
+                } else {
+                    detailsBlock += `\n📏 தூரம் & கட்டண விவரம்: Pickup ${pKmVal} KM (₹${pChgVal}) | Drop ${dKmVal} KM (₹${dChgVal}) | மொத்த கட்டணம்: ₹${totChgVal}`;
+                }
+
+                detailsBlock += `\n🔐 Pickup OTP: ${sessionPickupOtp}`;
+                if (!isPickupOnly && sessionDropOtp) {
+                    detailsBlock += `\n🔐 Dropping OTP: ${sessionDropOtp}`;
+                }
+
+                if (addr) detailsBlock += `\n🏠 முகவரி: ${addr}`;
+                if (landmark) detailsBlock += `\n🚩 அடையாளம்: ${landmark}`;
+            } else {
+                const apptInput = document.getElementById('subDateTime');
+                if (!apptInput || !apptInput.value) return;
+                displayAppt = new Date(apptInput.value).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+            }
+
+            if (!displayAppt) return;
+
+            const actionInstruction = isPickupEnabled
+                ? (isPickupOnly
+                    ? `வாகனத்தை பிக்கப் செய்ய வரும் எங்களது பணியாளரிடம் (Staff) Pickup OTP-யைத் தெரிவிக்கவும்.`
+                    : `வாகனத்தை பிக்கப் செய்ய வரும் எங்களது பணியாளரிடம் (Staff) Pickup OTP-யையும், சர்வீஸ் முடிந்து வாகனத்தை டெலிவரி கொடுக்க வரும்போது Dropping OTP-யையும் தெரிவிக்கவும்.`)
+                : `சர்வீஸிற்காக வரும் பொழுது இந்த மெசேஜை செக்யூரிட்டியிடம் காண்பித்து அப்பாயின்ட்மென்ட் வண்டிக்கான டோக்கனைப் பெற்றுக் கொள்ளவும்.`;
+
+            const msgText = `அன்பார்ந்த ${cName} அவர்களே, தங்களது வாகனம் ${model} ${regNo} சர்வீஸிற்காக ${displayAppt} அன்று சர்வீஸ் புக்கிங் உறுதி செய்யப்பட்டது.${detailsBlock} ${actionInstruction} வேறு ஏதேனும் தகவல் தேவைப்பட்டால் ${cceMobile} இந்த எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`;
+
+            previewBox.innerHTML = `
+                <b>📤 Message Ready (WhatsApp & SMS):</b><br>${msgText.replace(/\n/g, '<br>')}<br><br>
+                <div style="display: flex; gap: 10px;">
+                    <a href="https://wa.me/91${primaryMob}?text=${encodeURIComponent(msgText)}" target="_blank" style="background: #25d366; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; display: inline-block;">💬 Send via WhatsApp</a>
+                    <a href="sms:${primaryMob}?body=${encodeURIComponent(msgText)}" style="background: #319795; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; display: inline-block;">💬 Send via SMS</a>
+                </div>
+            `;
+
+            if (adminAlertBox) {
+                if (isPickupEnabled) {
+                    const _origCardCur = window.location.origin || '';
+                    const directCardLink = (_origCardCur.includes('127.0.0.1') || _origCardCur.includes('localhost')) ? '' : `${_origCardCur}/followup_dashboard?focus_row=${rowIndex}&open_pd=1`;
+                    const adminMsg = `PICKUP & DROP ALLOCATION REQUEST\n• Branch: ${selectedBranch || '-'}\n• CCE: ${cceName}\n• Customer: ${cName} (${primaryMob})\n• Vehicle: ${model} (${regNo})\n• Type: ${reqType}\n• Pickup: ${pDate || '-'} ${pTime || ''}\n• Drop: ${dDate || '-'} ${dTime || ''}\n• Pickup Area: ${pickupGeo.label || '-'}\n• Total Charge: ₹${roundChargeClean(computedChargeState.totalCharge)}\n• Direct Card Link: ${directCardLink}`;
+                    adminAlertBox.innerHTML = `
+                        <div class="admin-alert-box">
+                            <b>🔔 Admin Direct Card Link Message (Pickup & Drop Allocation):</b><br>${adminMsg.replace(/\n/g, '<br>')}<br><br>
+                            <a href="https://wa.me/?text=${encodeURIComponent(adminMsg)}" target="_blank" style="background: #1a365d; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; display: inline-block;">📲 Send to Admin on WhatsApp</a>
+                        </div>
+                    `;
+                } else {
+                    adminAlertBox.innerHTML = '';
+                }
+            }
+        }
+
+        async function saveFollowupStatus() {
+            const statusSelect = document.getElementById('followupStatusSelect').value;
+            const msgDiv = document.getElementById('pipelineMsg');
+
+            if (!statusSelect) {
+                msgDiv.style.color = "red";
+                msgDiv.innerText = "Please select a Follow-up Status!";
+                return;
+            }
+
+            let contactStatus = "";
+            let outOfStationType = "";
+            let vehicleSoldConfirmed = false;
+            let subDate = "";
+            let remarks = "";
+            let branchVal = "";
+            let pickupRequired = "No";
+            let typeOfRequest = "";
+            let vehicleCondition = "Running Condition";
+            let pickupDate = "";
+            let pickupTime = "";
+            let dropDate = "";
+            let dropTime = "";
+            let customerAddress = "";
+            let landmark = "";
+            let pickupLocation = "";
+            let droppingLocation = "";
+
+            if (statusSelect === "Contacted") {
+                const csEl = document.getElementById('contactStatusSub');
+                const remEl = document.getElementById('followupRemarks');
+
+                contactStatus = csEl ? csEl.value : "";
+                remarks = remEl ? remEl.value : "";
+
+                if (!contactStatus) {
+                    msgDiv.style.color = "red";
+                    msgDiv.innerText = "Please select a Contact Status!";
+                    return;
+                }
+
+                const todayIso = new Date(Date.now() + (5.5 * 3600000)).toISOString().split('T')[0];
+                const subDtEl = document.getElementById('subDateTime');
+                if (subDtEl) subDate = subDtEl.value;
+                if (subDate && subDate.split('T')[0] < todayIso) {
+                    msgDiv.style.color = "red";
+                    msgDiv.innerText = "பழைய தேதியில் (Backdate) பதிவு செய்ய முடியாது! இன்றோ அல்லது வரும் தேதியையோ தேர்ந்தெடுக்கவும்.";
+                    return;
+                }
+
+                if (contactStatus === "Vehicle Sold") {
+                    const chk = document.getElementById('vehicleSoldConfirmChk');
+                    vehicleSoldConfirmed = chk ? chk.checked : false;
+                    if (!vehicleSoldConfirmed) {
+                        msgDiv.style.color = "red";
+                        msgDiv.innerText = "Please tick 'Yes, Confirm Vehicle Sold & Close' before saving!";
+                        return;
+                    }
+                } else if (contactStatus === "Out of Station") {
+                    const oosEl = document.getElementById('outOfStationType');
+                    outOfStationType = oosEl ? oosEl.value : "";
+                    if (!outOfStationType) {
+                        msgDiv.style.color = "red";
+                        msgDiv.innerText = "Please select Permanent or Temporary!";
+                        return;
+                    }
+                    if (outOfStationType === "Temporary" && !subDate) {
+                        msgDiv.style.color = "red";
+                        msgDiv.innerText = "Please select 1st Call Back Date & Time!";
+                        return;
+                    }
+                } else if (contactStatus === "Appointment Fixed") {
+                    branchVal = getSelectedBranchValue();
+                    if (!branchVal) {
+                        msgDiv.style.color = "red";
+                        msgDiv.innerText = "கிளையைத் தேர்ந்தெடுக்கவும் (Rathinam Nagar / Palanichettipatti).";
+                        return;
+                    }
+
+                    const pReqEl = document.getElementById('callPickupRequired');
+                    pickupRequired = pReqEl ? pReqEl.value : "No";
+                    if (pickupRequired === "Yes") {
+                        typeOfRequest = document.getElementById('callTypeOfRequest').value;
+                        vehicleCondition = document.getElementById('callVehicleCondition') ? document.getElementById('callVehicleCondition').value : "Running Condition";
+                        pickupDate = document.getElementById('callPickupDate') ? document.getElementById('callPickupDate').value : "";
+                        pickupTime = document.getElementById('callPickupTime') ? document.getElementById('callPickupTime').value : "";
+                        dropDate = document.getElementById('callDropDate') ? document.getElementById('callDropDate').value : "";
+                        dropTime = document.getElementById('callDropTime') ? document.getElementById('callDropTime').value : "";
+                        customerAddress = document.getElementById('callAddress') ? document.getElementById('callAddress').value.trim() : "";
+                        landmark = document.getElementById('callLandmark') ? document.getElementById('callLandmark').value.trim() : "";
+                        pickupLocation = document.getElementById('callPickupLocation') ? document.getElementById('callPickupLocation').value.trim() : "";
+                        const dropMode = document.getElementById('callDropLocMode') ? document.getElementById('callDropLocMode').value : "";
+                        if (typeOfRequest === "Pickup & Drop" && !dropMode) {
+                            msgDiv.style.color = "red";
+                            msgDiv.innerText = "முதலில் Dropping Location ஆப்ஷனைத் தேர்ந்தெடுக்கவும்.";
+                            return;
+                        }
+                        droppingLocation = (dropMode === "same") ? pickupLocation : (document.getElementById('callDropLocation') ? document.getElementById('callDropLocation').value.trim() : "");
+
+                        if (!pickupLocation || (!pickupLocation.includes('http') && !pickupLocation.includes('maps.google') && !pickupLocation.includes('goo.gl'))) {
+                            msgDiv.style.color = "red";
+                            msgDiv.innerText = "CCE புக்கிங்கில் Pickup Location கட்டாயம்! Choose Location (Map) மூலம் தேர்வு செய்யவும்.";
+                            return;
+                        }
+                        if (typeOfRequest === "Pickup & Drop" && (!droppingLocation || (!droppingLocation.includes('http') && !droppingLocation.includes('maps.google') && !droppingLocation.includes('goo.gl')))) {
+                            msgDiv.style.color = "red";
+                            msgDiv.innerText = "CCE புக்கிங்கில் Dropping Location கட்டாயம்! Choose Location (Map) மூலம் தேர்வு செய்யவும்.";
+                            return;
+                        }
+                        if (pickupDate < todayIso || (dropDate && dropDate < todayIso)) {
+                            msgDiv.style.color = "red";
+                            msgDiv.innerText = "பழைய தேதியில் (Backdate) பிக்கப் / டிராப் பதிவு செய்ய முடியாது!";
+                            return;
+                        }
+                        if (!pickupDate || !pickupTime) {
+                            msgDiv.style.color = "red";
+                            msgDiv.innerText = "Please select Pickup Date & Time!";
+                            return;
+                        }
+                        if (typeOfRequest === "Pickup & Drop" && (!dropDate || !dropTime)) {
+                            msgDiv.style.color = "red";
+                            msgDiv.innerText = "Please select Dropping Date & Time!";
+                            return;
+                        }
+                        ensurePreSaveOtps(typeOfRequest.toLowerCase() === 'pickup only');
+                    } else if (!subDate) {
+                        msgDiv.style.color = "red";
+                        msgDiv.innerText = "Please select Appointment Date & Time!";
+                        return;
+                    }
+                } else if (contactStatus === "Call Back" && !subDate) {
+                    msgDiv.style.color = "red";
+                    msgDiv.innerText = "Please select Call Back Date & Time!";
+                    return;
+                }
+            } else {
+                const remEl = document.getElementById('followupRemarks');
+                remarks = remEl ? remEl.value : "";
+            }
+
+            const nextServiceWilling = (contactStatus === "Other Dealer Service")
+                ? ((document.getElementById('odsWillingSelect') || {}).value || "Yes")
+                : ((contactStatus === "Local Service") ? ((document.getElementById('localWillingSelect') || {}).value || "Yes") : "");
+            const otherDealerServiceDate = (document.getElementById('odsServiceDate') || {}).value || "";
+            const localServiceDateVal = (document.getElementById('localServiceDateInput') || {}).value || "";
+
+            msgDiv.style.color = "#d69e2e";
+            msgDiv.innerText = "Saving follow-up status...";
+
+            try {
+                const res = await fetch('/api/calling/save_status', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        row_index: rowIndex,
+                        followup_status: statusSelect,
+                        contact_status: contactStatus,
+                        out_of_station_type: outOfStationType,
+                        vehicle_sold_confirmed: vehicleSoldConfirmed,
+                        next_service_willing: nextServiceWilling,
+                        other_dealer_service_date: otherDealerServiceDate,
+                        local_service_date: localServiceDateVal,
+                        sub_date: subDate,
+                        remarks: remarks,
+                        branch: branchVal,
+                        pickup_required: pickupRequired,
+                        type_of_request: typeOfRequest,
+                        vehicle_condition: vehicleCondition,
+                        pickup_date: pickupDate,
+                        pickup_time: pickupTime,
+                        drop_date: dropDate,
+                        drop_time: dropTime,
+                        customer_address: customerAddress,
+                        landmark: landmark,
+                        pickup_location: pickupLocation,
+                        dropping_location: droppingLocation,
+                        pickup_charge: roundChargeClean(computedChargeState.pickupCharge),
+                        drop_charge: roundChargeClean(computedChargeState.dropCharge),
+                        total_pd_charge: roundChargeClean(computedChargeState.totalCharge),
+                        pickup_km: roundKmHalfUp(computedChargeState.pickupKm),
+                        drop_km: roundKmHalfUp(computedChargeState.dropKm),
+                        pickup_otp: sessionPickupOtp,
+                        drop_otp: sessionDropOtp
+                    })
+                });
+
+                const data = await res.json();
+                if (res.ok) {
+                    if (data.pickup_otp) sessionPickupOtp = data.pickup_otp;
+                    if (data.drop_otp) sessionDropOtp = data.drop_otp;
+                    updateWhatsAppPreview();
+                    msgDiv.style.color = "green";
+                    msgDiv.innerText = data.message;
+                    sessionStorage.setItem('followupFocusRow', String(rowIndex));
+                    setTimeout(() => {
+                        returnToFollowupDashboard();
+                    }, 1000);
+                } else {
+                    msgDiv.style.color = "red";
+                    msgDiv.innerText = data.message;
+                }
+            } catch (e) {
+                msgDiv.style.color = "red";
+                msgDiv.innerText = "Connection error while saving status!";
+            }
+        }
+    </script>
+<script src="/static/broadcast_popup.js"></script>
+</body>
+</html>

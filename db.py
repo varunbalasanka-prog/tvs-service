@@ -1,0 +1,4018 @@
+import json
+import math
+import os
+import random
+import re
+import secrets
+import sqlite3
+import threading
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta
+from urllib.parse import parse_qs, quote, urlparse
+from urllib.request import Request, urlopen
+
+from security import customer_link_sig
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load_dotenv(path):
+    """Minimal .env loader (KEY=VALUE lines); real environment variables take precedence."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k, v = k.strip(), v.strip().strip('"').strip("'")
+                if k and k not in os.environ:
+                    os.environ[k] = v
+    except OSError:
+        pass
+
+
+_load_dotenv(os.path.join(BASE_DIR, ".env"))
+
+SQL_DATA_DIR = os.path.join(BASE_DIR, "sql_data")
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+USE_POSTGRES = DATABASE_URL.startswith(("postgres://", "postgresql://"))
+DB_PATH = DATABASE_URL if USE_POSTGRES else os.environ.get("TVS_DB_PATH", os.path.join(SQL_DATA_DIR, "tvs_followup.db"))
+SUPER_ADMIN_WHATSAPP = "9842610910"
+
+DEFAULT_PD_SLABS = [
+    {
+        "vehicle_condition": "Running Condition",
+        "base_max_km": 5.0,
+        "base_charge": 0.0,
+        "mid_max_km": 15.0,
+        "mid_per_km": 10.0,
+        "high_per_km": 15.0,
+    },
+    {
+        "vehicle_condition": "Not in Running Condition",
+        "base_max_km": 5.0,
+        "base_charge": 150.0,
+        "mid_max_km": 15.0,
+        "mid_per_km": 15.0,
+        "high_per_km": 20.0,
+    },
+]
+
+NON_IMMEDIATE_SERVICE_TYPES = {
+    "psf",
+    "rework",
+    "re-work",
+    "re work",
+    "running repair",
+    "accident work",
+}
+
+BLOCKED_STATUS_TOKENS = (
+    "blacklisted",
+    "wrong number",
+    "wrong no",
+    "vehicle sold",
+    "permanently out",
+    "out of station",
+    "not available",
+    "shifted",
+    "theft",
+    "stolen",
+)
+
+
+def ensure_sql_data_dir():
+    """Ensure the sql_data directory exists."""
+    os.makedirs(SQL_DATA_DIR if USE_POSTGRES else os.path.dirname(DB_PATH), exist_ok=True)
+
+
+def get_connection():
+    """Supabase/Postgres connection when DATABASE_URL is set, else a configured SQLite connection."""
+    if USE_POSTGRES:
+        from pg_compat import get_pg_connection
+
+        return get_pg_connection(DATABASE_URL, max_size=int(os.environ.get("DB_POOL_SIZE", "15")))
+    ensure_sql_data_dir()
+    conn = sqlite3.connect(DB_PATH, timeout=30.0, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    conn.execute("PRAGMA cache_size=-64000;")
+    conn.execute("PRAGMA temp_store=MEMORY;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    conn.execute("PRAGMA busy_timeout=10000;")
+    return conn
+
+
+@contextmanager
+def db_session():
+    """Transactional context manager for SQLite operations."""
+    conn = get_connection()
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def normalize_header_key(h):
+    """Normalize a column header to lowercase alphanumeric for flexible matching."""
+    return re.sub(r"[^a-z0-9]+", "", str(h or "").strip().lower())
+
+
+def clean_vehicle_id(raw_val):
+    """Normalize registration or frame numbers by stripping spaces and uppercasing."""
+    if raw_val is None:
+        return ""
+    s = str(raw_val).strip()
+    if not s or s.lower() in {"nan", "nat", "none", "null", "0", "n/a"}:
+        return ""
+    if re.match(r"^\d+\.0$", s):
+        s = s[:-2]
+    return re.sub(r"\s+", "", s).upper()
+
+
+def clean_mobile_str(raw_val):
+    """Extract a normalized 10-digit (or >=5-digit) mobile string."""
+    if raw_val is None:
+        return ""
+    s = str(raw_val).strip()
+    if not s or s.lower() in {"nan", "nat", "none", "null", "0", "n/a"}:
+        return ""
+    if re.match(r"^\d+\.0$", s):
+        s = s[:-2]
+    digits = re.sub(r"\D+", "", s)
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    return digits if len(digits) >= 5 else ""
+
+
+_MONTH_NAME_MAP = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
+
+
+def parse_date_obj(raw_val):
+    """Parse dates across ISO, DD/MM/YYYY, DD-MMM-YYYY, MM/DD/YYYY, timestamps, text, and Excel serials."""
+    if raw_val is None:
+        return None
+    if isinstance(raw_val, datetime):
+        return raw_val.date()
+    if isinstance(raw_val, date):
+        return raw_val
+
+    if isinstance(raw_val, (int, float)):
+        try:
+            num = float(raw_val)
+            if 20000 <= num <= 70000:
+                return (datetime(1899, 12, 30) + timedelta(days=int(num))).date()
+        except Exception:
+            pass
+
+    s = str(raw_val).strip()
+    if not s or s.lower() in {"nan", "nat", "none", "n/a", "null", "0"}:
+        return None
+
+    if re.match(r"^\d{5}(\.\d+)?$", s):
+        try:
+            num = float(s)
+            if 20000 <= num <= 70000:
+                return (datetime(1899, 12, 30) + timedelta(days=int(num))).date()
+        except Exception:
+            pass
+
+    # 1) YYYY-MM-DD / YYYY/MM/DD / YYYY.MM.DD (with optional ISO timestamp/text)
+    m_iso = re.search(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})", s)
+    if m_iso:
+        try:
+            return datetime(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))).date()
+        except ValueError:
+            pass
+
+    # 2) DD-MMM-YYYY / DD MMM YYYY / DD/MMM/YY / timestamps (e.g. 28-Nov-2026 14:30:00)
+    m_dmy_mon = re.search(
+        r"\b(\d{1,2})[-/\s,.]+([A-Za-z]{3,9})[-/\s,.]+(\d{2,4})\b", s
+    )
+    if m_dmy_mon:
+        mon = _MONTH_NAME_MAP.get(m_dmy_mon.group(2).lower())
+        if mon:
+            day_i = int(m_dmy_mon.group(1))
+            yr_i = int(m_dmy_mon.group(3))
+            if yr_i < 100:
+                yr_i += 2000 if yr_i <= 69 else 1900
+            try:
+                return datetime(yr_i, mon, day_i).date()
+            except ValueError:
+                pass
+
+    # 3) MMM DD, YYYY or YYYY-MMM-DD
+    m_mdy_mon = re.search(
+        r"\b([A-Za-z]{3,9})[-/\s,.]+(\d{1,2})[-/\s,.]+(\d{2,4})\b", s
+    )
+    if m_mdy_mon:
+        mon = _MONTH_NAME_MAP.get(m_mdy_mon.group(1).lower())
+        if mon:
+            day_i = int(m_mdy_mon.group(2))
+            yr_i = int(m_mdy_mon.group(3))
+            if yr_i < 100:
+                yr_i += 2000 if yr_i <= 69 else 1900
+            try:
+                return datetime(yr_i, mon, day_i).date()
+            except ValueError:
+                pass
+
+    m_ym_mon = re.search(r"\b(\d{4})[-/\s,.]+([A-Za-z]{3,9})[-/\s,.]+(\d{1,2})\b", s)
+    if m_ym_mon:
+        mon = _MONTH_NAME_MAP.get(m_ym_mon.group(2).lower())
+        if mon:
+            try:
+                return datetime(int(m_ym_mon.group(1)), mon, int(m_ym_mon.group(3))).date()
+            except ValueError:
+                pass
+
+    # 4) DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY (with optional US MM/DD/YYYY fallback if 2nd > 12)
+    m_dmy = re.search(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})", s)
+    if m_dmy:
+        p1, p2, yr_i = int(m_dmy.group(1)), int(m_dmy.group(2)), int(m_dmy.group(3))
+        if yr_i < 100:
+            yr_i += 2000 if yr_i <= 69 else 1900
+        try:
+            return datetime(yr_i, p2, p1).date()
+        except ValueError:
+            if p1 <= 12 and p2 > 12:
+                try:
+                    return datetime(yr_i, p1, p2).date()
+                except ValueError:
+                    pass
+
+    return None
+
+
+def format_date_iso(d_obj):
+    """Format a date/datetime as YYYY-MM-DD, or empty string if None."""
+    if not d_obj:
+        return ""
+    return d_obj.strftime("%Y-%m-%d")
+
+
+def format_exact_service_type(raw_val, filename_str=""):
+    """Normalize service type labels such as First..Fifth Free Service or Paid Service."""
+    raw_clean = re.sub(r"\s+", " ", str(raw_val or "").strip().lower())
+    f_clean = re.sub(r"\s+", " ", str(filename_str or "").strip().lower())
+
+    # If the cell explicitly states Paid Service (without 'free'), trust Paid Service first
+    if raw_clean and "paid" in raw_clean and "free" not in raw_clean:
+        return "Paid Service"
+
+    source_for_ordinal = raw_clean if raw_clean else f_clean
+    if "free" in raw_clean and not re.search(r"\b(1st|first|2nd|second|3rd|third|4th|fourth|5th|fifth)\b", raw_clean):
+        source_for_ordinal = f"{raw_clean} {f_clean}".strip()
+
+    if "free" in raw_clean or (not raw_clean and "free" in f_clean and "paid" not in f_clean):
+        if re.search(r"\b(1st|first)\b", source_for_ordinal):
+            return "First Free Service"
+        if re.search(r"\b(2nd|second)\b", source_for_ordinal):
+            return "Second Free Service"
+        if re.search(r"\b(3rd|third)\b", source_for_ordinal):
+            return "Third Free Service"
+        if re.search(r"\b(4th|fourth)\b", source_for_ordinal):
+            return "Fourth Free Service"
+        if re.search(r"\b(5th|fifth)\b", source_for_ordinal):
+            return "Fifth Free Service"
+        return "Free Service"
+
+    if not raw_clean and re.search(r"\b(1st|first|2nd|second|3rd|third|4th|fourth|5th|fifth)\b.*\bfree\b", f_clean):
+        if re.search(r"\b(1st|first)\b", f_clean):
+            return "First Free Service"
+        if re.search(r"\b(2nd|second)\b", f_clean):
+            return "Second Free Service"
+        if re.search(r"\b(3rd|third)\b", f_clean):
+            return "Third Free Service"
+        if re.search(r"\b(4th|fourth)\b", f_clean):
+            return "Fourth Free Service"
+        if re.search(r"\b(5th|fifth)\b", f_clean):
+            return "Fifth Free Service"
+
+    return "Paid Service"
+
+
+def get_service_category(service_type):
+    """Map exact service types (First..Fifth Free Service, Paid Service) to 'Free Service' or 'Paid Service'."""
+    st = str(service_type or "").strip().lower()
+    if "free" in st and "paid" not in st:
+        return "Free Service"
+    return "Paid Service"
+
+
+def pick_matching_cces(cce_list, service_type, branch=""):
+    """
+    Match CCEs to a customer's canonical service category ('Free Service' vs 'Paid Service')
+    and optionally filter by branch (routing Branch inflow to Branch-allocated CCEs).
+    Never falls back to Paid-only CCEs for Free Service if any Free Service/All CCE exists.
+    """
+    if not cce_list:
+        return []
+    target_cat = get_service_category(service_type).lower()
+    matched = []
+    for c in cce_list:
+        ct = str(c.get("type") or c.get("followup_type") or "").strip().lower()
+        if ct in {"all", "both", "all service", "all services"}:
+            matched.append(c)
+        elif target_cat == "free service" and "free" in ct and "paid" not in ct:
+            matched.append(c)
+        elif target_cat == "paid service" and ("paid" in ct or not ct):
+            matched.append(c)
+    cat_pool = matched if matched else list(cce_list)
+    br_norm = normalize_branch_label(branch) if branch else ""
+    if br_norm:
+        br_low = br_norm.lower()
+        br_matched = [
+            c for c in cat_pool
+            if normalize_branch_label(c.get("branch") or "").lower() == br_low
+            or str(c.get("branch") or "").strip().lower() in {"all", "both"}
+        ]
+        if br_matched:
+            return br_matched
+    return cat_pool
+
+
+def compute_service_gap_info(last_service_date_str, ref_date=None):
+    """
+    Compute days and Month-wise Service Gap bucket ('0m', '1m', '2m', '3m', '4m', '5m+', or 'none')
+    from a vehicle's Last Service Date.
+    """
+    d_obj = parse_date_obj(last_service_date_str)
+    if not d_obj:
+        return {"days": None, "months": None, "bucket": "none", "label": "No Prev Date"}
+    today_d = ref_date or datetime.now().date()
+    days = (today_d - d_obj).days
+    if days < 0:
+        return {"days": days, "months": 0, "bucket": "0m", "label": "< 1 Month"}
+    months = days // 30
+    if months < 1:
+        return {"days": days, "months": 0, "bucket": "0m", "label": "< 1 Month"}
+    if months == 1:
+        return {"days": days, "months": 1, "bucket": "1m", "label": "1 Month"}
+    if months == 2:
+        return {"days": days, "months": 2, "bucket": "2m", "label": "2 Months"}
+    if months == 3:
+        return {"days": days, "months": 3, "bucket": "3m", "label": "3 Months"}
+    if months == 4:
+        return {"days": days, "months": 4, "bucket": "4m", "label": "4 Months"}
+    return {"days": days, "months": months, "bucket": "5m+", "label": "5+ Months"}
+
+
+def classify_service_vehicle_entry(raw_jc_type, filename_str=""):
+    """
+    Classify a Service_Vehicles row according to business rules:
+    - PDI -> None (exclude completely)
+    - PSF, Rework, Running Repair, Accident Work -> stored in Service_Vehicles,
+      do NOT trigger immediate Service Done follow-up sync, and after 90 days
+      with no newer service get pulled into customers as 'Paid Service'.
+    - Free Service / Paid Service -> trigger immediate Service Done sync and
+      90-day pull under their category ('Free Service' or 'Paid Service').
+    """
+    raw_s = re.sub(r"\s+", " ", str(raw_jc_type or "").strip())
+    t_low = raw_s.lower()
+    f_low = str(filename_str or "").strip().lower()
+
+    if "pdi" in t_low:
+        return None
+
+    if "running repair" in t_low:
+        return {
+            "label": "Running Repair",
+            "is_service_done": False,
+            "affects_last_service": False,
+            "category": "Paid Service",
+        }
+    if "psf" in t_low:
+        return {
+            "label": "PSF",
+            "is_service_done": False,
+            "affects_last_service": False,
+            "category": "Paid Service",
+        }
+    if "accident" in t_low:
+        lbl = "Accident Work" if ("work" in t_low or t_low == "accident") else raw_s.title()
+        return {
+            "label": lbl,
+            "is_service_done": False,
+            "affects_last_service": False,
+            "category": "Paid Service",
+        }
+    if "rework" in t_low or "re-work" in t_low or "re work" in t_low:
+        return {
+            "label": "Rework",
+            "is_service_done": False,
+            "affects_last_service": False,
+            "category": "Paid Service",
+        }
+
+    if "paid" in t_low or "free" in t_low:
+        exact_lbl = format_exact_service_type(raw_jc_type, filename_str)
+        cat = "Free Service" if "free" in exact_lbl.lower() else "Paid Service"
+        return {
+            "label": exact_lbl,
+            "is_service_done": True,
+            "affects_last_service": True,
+            "category": cat,
+        }
+
+    if not t_low:
+        if "free" in f_low and "paid" not in f_low:
+            exact_lbl = format_exact_service_type("", filename_str)
+            return {
+                "label": exact_lbl,
+                "is_service_done": True,
+                "affects_last_service": True,
+                "category": "Free Service",
+            }
+        if "paid" in f_low:
+            return {
+                "label": "Paid Service",
+                "is_service_done": True,
+                "affects_last_service": True,
+                "category": "Paid Service",
+            }
+
+    return {
+        "label": raw_s.title() if raw_s else "Paid Service",
+        "is_service_done": False,
+        "affects_last_service": False,
+        "category": "Paid Service",
+    }
+
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS super_admin (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL DEFAULT 'Super Admin',
+    login_id TEXT NOT NULL UNIQUE,
+    password TEXT NOT NULL DEFAULT '',
+    personal_mobile TEXT DEFAULT '',
+    address TEXT DEFAULT '',
+    dob TEXT DEFAULT '',
+    email TEXT DEFAULT '',
+    marital_status TEXT DEFAULT '',
+    photo_url TEXT DEFAULT '',
+    profile_updated_at TEXT DEFAULT '',
+    updated_at TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS admins (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    mobile TEXT DEFAULT '',
+    login_id TEXT NOT NULL UNIQUE,
+    password TEXT NOT NULL DEFAULT '',
+    personal_mobile TEXT DEFAULT '',
+    address TEXT DEFAULT '',
+    dob TEXT DEFAULT '',
+    email TEXT DEFAULT '',
+    marital_status TEXT DEFAULT '',
+    photo_url TEXT DEFAULT '',
+    profile_updated_at TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS uploaders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    mobile TEXT DEFAULT '',
+    login_id TEXT DEFAULT '',
+    password TEXT NOT NULL DEFAULT '',
+    personal_mobile TEXT DEFAULT '',
+    address TEXT DEFAULT '',
+    dob TEXT DEFAULT '',
+    email TEXT DEFAULT '',
+    marital_status TEXT DEFAULT '',
+    photo_url TEXT DEFAULT '',
+    profile_updated_at TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS cces (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    branch TEXT DEFAULT '',
+    followup_type TEXT DEFAULT 'Paid Service',
+    mobile TEXT DEFAULT '',
+    login_id TEXT DEFAULT '',
+    password TEXT NOT NULL DEFAULT '',
+    personal_mobile TEXT DEFAULT '',
+    address TEXT DEFAULT '',
+    dob TEXT DEFAULT '',
+    email TEXT DEFAULT '',
+    marital_status TEXT DEFAULT '',
+    photo_url TEXT DEFAULT '',
+    profile_updated_at TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS advisors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    branch TEXT DEFAULT '',
+    mobile TEXT DEFAULT '',
+    login_id TEXT DEFAULT '',
+    password TEXT NOT NULL DEFAULT '',
+    status TEXT DEFAULT 'Active',
+    personal_mobile TEXT DEFAULT '',
+    address TEXT DEFAULT '',
+    dob TEXT DEFAULT '',
+    email TEXT DEFAULT '',
+    marital_status TEXT DEFAULT '',
+    photo_url TEXT DEFAULT '',
+    profile_updated_at TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS technicians (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    branch TEXT DEFAULT '',
+    designation TEXT DEFAULT 'Technician',
+    mobile TEXT DEFAULT '',
+    login_id TEXT DEFAULT '',
+    password TEXT NOT NULL DEFAULT '',
+    status TEXT DEFAULT 'Active',
+    personal_mobile TEXT DEFAULT '',
+    address TEXT DEFAULT '',
+    dob TEXT DEFAULT '',
+    email TEXT DEFAULT '',
+    marital_status TEXT DEFAULT '',
+    photo_url TEXT DEFAULT '',
+    profile_updated_at TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS pd_charge_slabs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    vehicle_condition TEXT NOT NULL UNIQUE,
+    base_max_km REAL NOT NULL DEFAULT 5.0,
+    base_charge REAL NOT NULL DEFAULT 0.0,
+    mid_max_km REAL NOT NULL DEFAULT 15.0,
+    mid_per_km REAL NOT NULL DEFAULT 10.0,
+    high_per_km REAL NOT NULL DEFAULT 15.0
+);
+
+CREATE TABLE IF NOT EXISTS allocation_selections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope_key TEXT NOT NULL UNIQUE,
+    list_type TEXT NOT NULL DEFAULT '',
+    branch TEXT DEFAULT '',
+    selected_names TEXT DEFAULT '',
+    updated_at TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS customers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    s_no INTEGER,
+    sheet_row_index INTEGER,
+    parent_customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+    uploaded_at TEXT DEFAULT '',
+    customer_name TEXT DEFAULT '',
+    address TEXT DEFAULT '',
+    landmark TEXT DEFAULT '',
+    mobile_1 TEXT DEFAULT '',
+    mobile_2 TEXT DEFAULT '',
+    mobile_3 TEXT DEFAULT '',
+    mobile_4 TEXT DEFAULT '',
+    reg_no TEXT DEFAULT '',
+    model TEXT DEFAULT '',
+    frame_no TEXT DEFAULT '',
+    sale_date TEXT DEFAULT '',
+    service_type TEXT DEFAULT 'Paid Service',
+    amc_joining_date TEXT DEFAULT '',
+    amc_valid_till TEXT DEFAULT '',
+    amc_availed TEXT DEFAULT '',
+    amc_pending TEXT DEFAULT '',
+    service_due_date TEXT DEFAULT '',
+    last_service_location TEXT DEFAULT '',
+    last_service_date TEXT DEFAULT '',
+    last_service_type TEXT DEFAULT '',
+    last_service_km TEXT DEFAULT '',
+    source TEXT DEFAULT '',
+    cce_name TEXT DEFAULT '',
+    cce_mobile TEXT DEFAULT '',
+    branch TEXT DEFAULT '',
+
+    f1_date TEXT DEFAULT '',
+    f1_status TEXT DEFAULT '',
+    f2_due TEXT DEFAULT '',
+    f2_actual TEXT DEFAULT '',
+    f2_status TEXT DEFAULT '',
+    f3_due TEXT DEFAULT '',
+    f3_actual TEXT DEFAULT '',
+    f3_status TEXT DEFAULT '',
+
+    contacted_status TEXT DEFAULT '',
+    out_of_station_type TEXT DEFAULT '',
+    other_dealer_service_status TEXT DEFAULT '',
+    blacklist_status TEXT DEFAULT '',
+    dropped_reason TEXT DEFAULT '',
+
+    cb1_date TEXT DEFAULT '',
+    cb1_actual TEXT DEFAULT '',
+    cb1_status TEXT DEFAULT '',
+    cb2_date TEXT DEFAULT '',
+    cb2_actual TEXT DEFAULT '',
+    cb2_status TEXT DEFAULT '',
+    cb3_date TEXT DEFAULT '',
+    cb3_actual TEXT DEFAULT '',
+    cb3_status TEXT DEFAULT '',
+
+    appointment_date TEXT DEFAULT '',
+    appointment_through TEXT DEFAULT '',
+    appointment_status TEXT DEFAULT '',
+    appointment_not_done_reason TEXT DEFAULT '',
+    appointment_calling_date TEXT DEFAULT '',
+
+    resched_1_date TEXT DEFAULT '',
+    resched_1_status TEXT DEFAULT '',
+    resched_1_not_done_reason TEXT DEFAULT '',
+    resched_1_calling_date TEXT DEFAULT '',
+    resched_2_date TEXT DEFAULT '',
+
+    reentry_creation_date TEXT DEFAULT '',
+    reentry_creation_through TEXT DEFAULT '',
+    reentry_due_date TEXT DEFAULT '',
+    reentry_status TEXT DEFAULT '',
+
+    actual_service_date TEXT DEFAULT '',
+    current_status TEXT DEFAULT '',
+    remarks TEXT DEFAULT '',
+
+    prev_service_advisor TEXT DEFAULT '',
+    prev_service_technician TEXT DEFAULT '',
+    complaint_datetime TEXT DEFAULT '',
+    customer_complaints TEXT DEFAULT '',
+    complaint_status TEXT DEFAULT '',
+    advisor_calling_datetime TEXT DEFAULT '',
+    advisor_calling_status TEXT DEFAULT '',
+    advisor_retry_1_datetime TEXT DEFAULT '',
+    advisor_retry_1_status TEXT DEFAULT '',
+    advisor_retry_2_datetime TEXT DEFAULT '',
+    advisor_retry_2_status TEXT DEFAULT '',
+    advisor_retry_3_datetime TEXT DEFAULT '',
+    advisor_retry_3_status TEXT DEFAULT '',
+    advisor_action_taken TEXT DEFAULT '',
+    dissatisfied_reason TEXT DEFAULT '',
+    advisor_remarks TEXT DEFAULT '',
+
+    previous_history_json TEXT DEFAULT '',
+    extra_json TEXT DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_customers_reg_no ON customers(reg_no);
+CREATE INDEX IF NOT EXISTS idx_customers_frame_no ON customers(frame_no);
+CREATE INDEX IF NOT EXISTS idx_customers_cce_name ON customers(cce_name);
+CREATE INDEX IF NOT EXISTS idx_customers_current_status ON customers(current_status);
+CREATE INDEX IF NOT EXISTS idx_customers_source ON customers(source);
+CREATE INDEX IF NOT EXISTS idx_customers_sheet_row ON customers(sheet_row_index);
+CREATE INDEX IF NOT EXISTS idx_customers_mobile_1 ON customers(mobile_1);
+
+CREATE TABLE IF NOT EXISTS service_vehicles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    s_no INTEGER,
+    uploaded_at TEXT DEFAULT '',
+    reg_no TEXT DEFAULT '',
+    frame_no TEXT DEFAULT '',
+    model TEXT DEFAULT '',
+    customer_name TEXT DEFAULT '',
+    mobile TEXT DEFAULT '',
+    mobile_1 TEXT DEFAULT '',
+    mobile_2 TEXT DEFAULT '',
+    branch TEXT DEFAULT '',
+    job_card_date TEXT DEFAULT '',
+    service_type TEXT DEFAULT '',
+    service_category TEXT DEFAULT 'Paid Service',
+    km TEXT DEFAULT '',
+    source TEXT DEFAULT '',
+    dedup_key TEXT NOT NULL UNIQUE,
+    extra_json TEXT DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_sv_reg_no ON service_vehicles(reg_no);
+CREATE INDEX IF NOT EXISTS idx_sv_frame_no ON service_vehicles(frame_no);
+CREATE INDEX IF NOT EXISTS idx_sv_jc_date ON service_vehicles(job_card_date);
+CREATE INDEX IF NOT EXISTS idx_sv_mobile ON service_vehicles(mobile);
+CREATE INDEX IF NOT EXISTS idx_sv_mobile_1 ON service_vehicles(mobile_1);
+
+CREATE TABLE IF NOT EXISTS pickup_drop (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+    sheet_row_index INTEGER,
+    created_at TEXT DEFAULT '',
+    reg_no TEXT DEFAULT '',
+    frame_no TEXT DEFAULT '',
+    model TEXT DEFAULT '',
+    customer_name TEXT DEFAULT '',
+    address TEXT DEFAULT '',
+    landmark TEXT DEFAULT '',
+    mobile_1 TEXT DEFAULT '',
+    mobile_2 TEXT DEFAULT '',
+    mobile_3 TEXT DEFAULT '',
+    source TEXT DEFAULT '',
+    branch TEXT DEFAULT '',
+    vehicle_condition TEXT DEFAULT 'Running Condition',
+    type_of_request TEXT DEFAULT 'Pickup & Drop',
+    pickup_location TEXT DEFAULT '',
+    dropping_location TEXT DEFAULT '',
+    pickup_place_name TEXT DEFAULT '',
+    drop_place_name TEXT DEFAULT '',
+    pickup_req_time TEXT DEFAULT '',
+    drop_req_time TEXT DEFAULT '',
+    pickup_commitment_time TEXT DEFAULT '',
+    drop_commitment_time TEXT DEFAULT '',
+    pickup_status TEXT DEFAULT 'Pending',
+    drop_status TEXT DEFAULT 'Pending',
+    allocated_technician TEXT DEFAULT '',
+    allow_revised TEXT DEFAULT 'Yes',
+    pickup_km REAL DEFAULT 0,
+    drop_km REAL DEFAULT 0,
+    pickup_charge REAL DEFAULT 0,
+    drop_charge REAL DEFAULT 0,
+    total_pd_charge REAL DEFAULT 0,
+    revised_charge TEXT DEFAULT '',
+    booking_confirmation_status TEXT DEFAULT 'Pending',
+    pickup_otp TEXT DEFAULT '',
+    drop_otp TEXT DEFAULT '',
+    pickup_otp_status TEXT DEFAULT '',
+    drop_otp_status TEXT DEFAULT '',
+    pickup_verified_time TEXT DEFAULT '',
+    actual_pickup_time TEXT DEFAULT '',
+    actual_drop_time TEXT DEFAULT '',
+    allocated_advisor TEXT DEFAULT '',
+    advisor_assigned_status TEXT DEFAULT '',
+    advisor_assigned_time TEXT DEFAULT '',
+    resched_1_pickup_date TEXT DEFAULT '',
+    resched_1_pickup_commitment TEXT DEFAULT '',
+    resched_1_pickup_status TEXT DEFAULT '',
+    resched_2_pickup_date TEXT DEFAULT '',
+    resched_2_pickup_commitment TEXT DEFAULT '',
+    resched_2_pickup_status TEXT DEFAULT '',
+    revised_created_through TEXT DEFAULT '',
+    revised_request_type TEXT DEFAULT '',
+    revised_created_time TEXT DEFAULT '',
+    revised_pickup_req_date TEXT DEFAULT '',
+    revised_pickup_commitment_date TEXT DEFAULT '',
+    revised_pickup_status TEXT DEFAULT '',
+    delay_reason TEXT DEFAULT '',
+    extra_json TEXT DEFAULT '',
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_pd_customer_id ON pickup_drop(customer_id);
+CREATE INDEX IF NOT EXISTS idx_pd_reg_no ON pickup_drop(reg_no);
+CREATE INDEX IF NOT EXISTS idx_pd_frame_no ON pickup_drop(frame_no);
+CREATE INDEX IF NOT EXISTS idx_pd_branch ON pickup_drop(branch);
+
+CREATE TABLE IF NOT EXISTS place_cache (
+    coord_key TEXT PRIMARY KEY,
+    place_name TEXT NOT NULL,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS sync_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    action_type TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'success',
+    summary TEXT DEFAULT '',
+    details_json TEXT DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS followup_activity_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INTEGER REFERENCES customers(id) ON DELETE CASCADE,
+    cce_name TEXT DEFAULT '',
+    actor_name TEXT DEFAULT '',
+    actor_role TEXT DEFAULT '',
+    action_type TEXT DEFAULT '',
+    from_stage TEXT DEFAULT '',
+    to_stage TEXT DEFAULT '',
+    followup_status TEXT DEFAULT '',
+    contacted_status TEXT DEFAULT '',
+    appointment_date TEXT DEFAULT '',
+    event_timestamp TEXT NOT NULL,
+    event_date TEXT NOT NULL,
+    assigned_date TEXT DEFAULT '',
+    remarks TEXT DEFAULT '',
+    details_json TEXT DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_fal_event_date ON followup_activity_logs(event_date);
+CREATE INDEX IF NOT EXISTS idx_fal_cce_name ON followup_activity_logs(cce_name);
+CREATE INDEX IF NOT EXISTS idx_fal_customer_id ON followup_activity_logs(customer_id);
+CREATE INDEX IF NOT EXISTS idx_fal_to_stage ON followup_activity_logs(to_stage);
+
+CREATE TABLE IF NOT EXISTS upload_batches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_type TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    uploaded_by TEXT DEFAULT '',
+    uploader_role TEXT DEFAULT '',
+    uploaded_at TEXT NOT NULL,
+    total_input_rows INTEGER DEFAULT 0,
+    added_count INTEGER DEFAULT 0,
+    skipped_dup INTEGER DEFAULT 0,
+    blocked_skipped INTEGER DEFAULT 0,
+    excluded_count INTEGER DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active',
+    rolled_back_at TEXT DEFAULT '',
+    rolled_back_by TEXT DEFAULT '',
+    details_json TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS login_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_role TEXT NOT NULL,
+    user_name TEXT DEFAULT '',
+    login_id TEXT DEFAULT '',
+    session_date TEXT NOT NULL,
+    login_time TEXT NOT NULL,
+    logout_time TEXT DEFAULT '',
+    last_seen_at TEXT DEFAULT '',
+    duration_minutes REAL DEFAULT 0.0
+);
+
+CREATE INDEX IF NOT EXISTS idx_ls_session_date ON login_sessions(session_date);
+CREATE INDEX IF NOT EXISTS idx_ls_user_role ON login_sessions(user_role);
+
+CREATE TABLE IF NOT EXISTS error_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    reporter_name TEXT DEFAULT '',
+    reporter_role TEXT DEFAULT '',
+    page_context TEXT DEFAULT '',
+    description TEXT DEFAULT '',
+    audio_path TEXT DEFAULT '',
+    status TEXT DEFAULT 'Open',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS portal_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sender_name TEXT NOT NULL,
+    sender_role TEXT DEFAULT 'cce',
+    recipient_name TEXT NOT NULL,
+    customer_id INTEGER,
+    vehicle_no TEXT DEFAULT '',
+    message_type TEXT DEFAULT 'general',
+    message_text TEXT NOT NULL,
+    is_read INTEGER DEFAULT 0,
+    deleted_by_recipient INTEGER DEFAULT 0,
+    deleted_by_sender INTEGER DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pm_recipient ON portal_messages(recipient_name);
+CREATE INDEX IF NOT EXISTS idx_pm_sender ON portal_messages(sender_name);
+
+CREATE TABLE IF NOT EXISTS dismissed_notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_key TEXT NOT NULL,
+    notif_key TEXT NOT NULL,
+    dismissed_at TEXT NOT NULL,
+    UNIQUE(user_key, notif_key)
+);
+
+CREATE TABLE IF NOT EXISTS pd_staff_leaves (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    staff_name TEXT NOT NULL,
+    leave_date TEXT NOT NULL,
+    leave_slot TEXT DEFAULT 'full_day',
+    branch TEXT DEFAULT '',
+    reason TEXT DEFAULT '',
+    created_by TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE(staff_name, leave_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_pd_leaves_date ON pd_staff_leaves(leave_date);
+
+CREATE TABLE IF NOT EXISTS staff_branch_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    staff_role TEXT NOT NULL,
+    staff_name TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    effective_from TEXT NOT NULL,
+    effective_to TEXT DEFAULT '',
+    notes TEXT DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_sbh_role_name ON staff_branch_history(staff_role, staff_name);
+CREATE INDEX IF NOT EXISTS idx_sbh_eff_from ON staff_branch_history(effective_from);
+
+CREATE TABLE IF NOT EXISTS role_permissions_matrix (
+    role_name TEXT PRIMARY KEY,
+    permissions_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS blacklisted_reentry_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INTEGER,
+    reg_no TEXT DEFAULT '',
+    frame_no TEXT DEFAULT '',
+    customer_name TEXT DEFAULT '',
+    blacklist_reason TEXT DEFAULT '',
+    blacklisted_by TEXT DEFAULT '',
+    blacklisted_at TEXT DEFAULT '',
+    old_mobiles TEXT DEFAULT '',
+    new_mobiles TEXT DEFAULT '',
+    match_type TEXT DEFAULT '',
+    new_advisor TEXT DEFAULT '',
+    new_branch TEXT DEFAULT '',
+    service_date TEXT DEFAULT '',
+    source_sheet TEXT DEFAULT '',
+    verification_status TEXT DEFAULT 'Pending Verification',
+    explanation_note TEXT DEFAULT '',
+    resolved_by TEXT DEFAULT '',
+    resolved_at TEXT DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_bra_status ON blacklisted_reentry_audit(verification_status);
+CREATE INDEX IF NOT EXISTS idx_bra_reg ON blacklisted_reentry_audit(reg_no);
+
+CREATE TABLE IF NOT EXISTS psf_cards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INTEGER,
+    reg_no TEXT NOT NULL,
+    frame_no TEXT DEFAULT '',
+    customer_name TEXT DEFAULT '',
+    mobile TEXT DEFAULT '',
+    model TEXT DEFAULT '',
+    jc_date TEXT DEFAULT '',
+    psf_date TEXT DEFAULT '',
+    advisor_name TEXT DEFAULT '',
+    technician_name TEXT DEFAULT '',
+    branch TEXT DEFAULT '',
+    rating TEXT DEFAULT '',
+    complaint_text TEXT DEFAULT '',
+    parts_amount REAL DEFAULT 0,
+    labour_amount REAL DEFAULT 0,
+    total_amount REAL DEFAULT 0,
+    status TEXT DEFAULT 'Open',
+    source TEXT DEFAULT 'S702',
+    dedup_key TEXT UNIQUE,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_psf_advisor ON psf_cards(advisor_name);
+CREATE INDEX IF NOT EXISTS idx_psf_status ON psf_cards(status);
+CREATE INDEX IF NOT EXISTS idx_psf_reg ON psf_cards(reg_no);
+
+CREATE TABLE IF NOT EXISTS pd_daily_exclusions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    staff_name TEXT NOT NULL,
+    target_date TEXT NOT NULL,
+    branch TEXT DEFAULT '',
+    removed_at TEXT DEFAULT '',
+    replaced_by TEXT DEFAULT '',
+    replace_after_time TEXT DEFAULT '',
+    UNIQUE(staff_name, target_date)
+);
+
+CREATE TABLE IF NOT EXISTS upload_rejected_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id TEXT NOT NULL DEFAULT '',
+    sheet_type TEXT NOT NULL DEFAULT '',
+    source_file TEXT NOT NULL DEFAULT '',
+    reg_no TEXT DEFAULT '',
+    frame_no TEXT DEFAULT '',
+    customer_name TEXT DEFAULT '',
+    jc_no TEXT DEFAULT '',
+    jc_date TEXT DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_upload_rejected_batch ON upload_rejected_records(batch_id);
+CREATE INDEX IF NOT EXISTS idx_upload_rejected_created ON upload_rejected_records(created_at);
+
+CREATE TABLE IF NOT EXISTS portal_broadcasts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message TEXT NOT NULL,
+    sender_name TEXT NOT NULL DEFAULT 'Super Admin',
+    is_active INTEGER DEFAULT 1,
+    created_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS portal_broadcast_acks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    broadcast_id INTEGER NOT NULL,
+    user_key TEXT NOT NULL,
+    acked_at TEXT DEFAULT (datetime('now', 'localtime')),
+    UNIQUE(broadcast_id, user_key)
+);
+
+CREATE TABLE IF NOT EXISTS technician_match_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    incoming_name TEXT NOT NULL,
+    candidate_name TEXT NOT NULL,
+    similarity REAL DEFAULT 0.0,
+    source_file TEXT DEFAULT '',
+    status TEXT DEFAULT 'pending',
+    resolved_action TEXT DEFAULT '',
+    created_at TEXT DEFAULT (datetime('now', 'localtime')),
+    UNIQUE(incoming_name, candidate_name)
+);
+
+CREATE TABLE IF NOT EXISTS vehicle_sales (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    frame_no TEXT NOT NULL UNIQUE,
+    engine_no TEXT DEFAULT '',
+    invoice_no TEXT DEFAULT '',
+    invoice_date TEXT DEFAULT '',
+    model_color TEXT DEFAULT '',
+    model_family TEXT DEFAULT '',
+    customer_name TEXT DEFAULT '',
+    phone TEXT DEFAULT '',
+    mobile TEXT DEFAULT '',
+    address TEXT DEFAULT '',
+    ref_customer TEXT DEFAULT '',
+    is_ad INTEGER DEFAULT 0,
+    sub_dealer_name TEXT DEFAULT '',
+    mfd_plant TEXT DEFAULT '',
+    upload_batch_id INTEGER DEFAULT NULL,
+    created_at TEXT DEFAULT (datetime('now', 'localtime')),
+    updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_vehicle_sales_frame ON vehicle_sales(frame_no);
+CREATE INDEX IF NOT EXISTS idx_vehicle_sales_ad ON vehicle_sales(is_ad);
+
+CREATE TABLE IF NOT EXISTS transfer_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INTEGER NOT NULL,
+    from_cce TEXT DEFAULT '',
+    to_cce TEXT NOT NULL,
+    reason TEXT DEFAULT '',
+    requested_by TEXT DEFAULT '',
+    status TEXT DEFAULT 'pending',
+    reviewed_by TEXT DEFAULT '',
+    reviewed_at TEXT DEFAULT '',
+    created_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS service_schedule_master (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    model_keyword TEXT NOT NULL UNIQUE,
+    model_family TEXT NOT NULL,
+    category TEXT DEFAULT 'motorcycle',
+    is_ev INTEGER DEFAULT 0,
+    paid_days INTEGER DEFAULT 120,
+    paid_km INTEGER DEFAULT 6000,
+    free_steps_json TEXT DEFAULT '[]',
+    is_active INTEGER DEFAULT 1,
+    updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS security_audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_name TEXT DEFAULT '',
+    actual_role TEXT DEFAULT '',
+    attempted_role TEXT DEFAULT '',
+    endpoint TEXT DEFAULT '',
+    ip_address TEXT DEFAULT '',
+    details TEXT DEFAULT '',
+    created_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS message_templates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    template_key TEXT NOT NULL,
+    title TEXT NOT NULL,
+    target_role TEXT DEFAULT 'Customer',
+    trigger_stage TEXT DEFAULT '',
+    body TEXT NOT NULL,
+    is_active INTEGER DEFAULT 1,
+    is_builtin INTEGER DEFAULT 0,
+    updated_by TEXT DEFAULT '',
+    updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS vehicle_free_service_overrides (
+    frame_no TEXT PRIMARY KEY,
+    reg_no TEXT DEFAULT '',
+    model TEXT DEFAULT '',
+    max_free_ord INTEGER DEFAULT 3,
+    service_type TEXT DEFAULT '',
+    service_due_date TEXT DEFAULT '',
+    source_file TEXT DEFAULT '',
+    updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS security_code_state (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slot_key TEXT UNIQUE NOT NULL,
+    code_value TEXT NOT NULL,
+    code_version INTEGER NOT NULL DEFAULT 1,
+    rotated_by TEXT DEFAULT 'auto_schedule',
+    next_rotation_at TEXT DEFAULT '',
+    created_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS portal_settings (
+    setting_key TEXT PRIMARY KEY,
+    setting_value TEXT NOT NULL,
+    updated_by TEXT DEFAULT '',
+    updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS booking_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INTEGER NOT NULL,
+    token TEXT UNIQUE NOT NULL,
+    expiry_at TEXT NOT NULL,
+    is_active INTEGER DEFAULT 1,
+    invalidated_reason TEXT DEFAULT '',
+    created_by TEXT DEFAULT '',
+    created_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_bl_customer ON booking_links(customer_id, is_active);
+CREATE INDEX IF NOT EXISTS idx_bl_token ON booking_links(token);
+
+CREATE TABLE IF NOT EXISTS cce_overtake_alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cce_name TEXT NOT NULL,
+    alert_type TEXT NOT NULL,
+    customer_id INTEGER DEFAULT NULL,
+    reg_no TEXT DEFAULT '',
+    customer_name TEXT DEFAULT '',
+    mobile TEXT DEFAULT '',
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    payload_json TEXT DEFAULT '{}',
+    status TEXT DEFAULT 'pending',
+    created_at TEXT DEFAULT (datetime('now', 'localtime')),
+    ack_at TEXT DEFAULT '',
+    ack_by TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_coa_cce_status ON cce_overtake_alerts(cce_name, status);
+"""
+
+
+def haversine_km(lat1, lng1, lat2, lng2):
+    """Compute great-circle distance in kilometers between two lat/lng pairs."""
+    r = 6371.0
+    p1 = math.radians(float(lat1))
+    p2 = math.radians(float(lat2))
+    dp = math.radians(float(lat2) - float(lat1))
+    dl = math.radians(float(lng2) - float(lng1))
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return r * 2 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+
+
+def extract_coords_from_location(loc_str):
+    """Extract (lat, lng) floats from a Google Maps URL or raw 'lat,lng' string."""
+    s = str(loc_str or "").strip()
+    if not s:
+        return None
+    m = re.search(r"(-?\d{1,3}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)", s)
+    if not m:
+        return None
+    try:
+        return (float(m.group(1)), float(m.group(2)))
+    except Exception:
+        return None
+
+
+def parse_permissions_list(raw_val):
+    """Parse JSON list or CSV of permission keys into a clean list of strings."""
+    if isinstance(raw_val, list):
+        return [str(x).strip() for x in raw_val if str(x).strip()]
+    s = str(raw_val or "").strip()
+    if not s:
+        return []
+    if s.startswith("["):
+        try:
+            arr = json.loads(s)
+            if isinstance(arr, list):
+                return [str(x).strip() for x in arr if str(x).strip()]
+        except Exception:
+            pass
+    return [x.strip() for x in s.split(",") if x.strip()]
+
+
+_INIT_DB_LOCK = threading.Lock()
+_INIT_DB_DONE = {"path": None}
+
+
+def init_db(force=False):
+    """Create/migrate schema once per process (it used to run on almost every request)."""
+    if not force and _INIT_DB_DONE["path"] == DB_PATH:
+        return
+    with _INIT_DB_LOCK:
+        if not force and _INIT_DB_DONE["path"] == DB_PATH:
+            return
+        _init_db_impl()
+        _hash_plaintext_passwords()
+        _INIT_DB_DONE["path"] = DB_PATH
+
+
+def _hash_plaintext_passwords():
+    """One-time migration: replace any plaintext staff passwords with salted hashes."""
+    from security import hash_password, is_password_hashed
+
+    with db_session() as conn:
+        for tbl in ("super_admin", "admins", "uploaders", "cces", "advisors", "technicians"):
+            try:
+                rows = conn.execute(f"SELECT id, password FROM {tbl}").fetchall()
+            except sqlite3.Error:
+                continue
+            for r in rows:
+                pw = str(r["password"] or "").strip()
+                if pw and not is_password_hashed(pw):
+                    conn.execute(f"UPDATE {tbl} SET password = ? WHERE id = ?", (hash_password(pw), r["id"]))
+
+
+def _init_db_impl():
+    """Create SQLite tables, indexes, and seed default PD charge slabs if empty."""
+    ensure_sql_data_dir()
+    with db_session() as conn:
+        conn.executescript(SCHEMA_SQL)
+
+        pd_cols = {r["name"] for r in conn.execute("PRAGMA table_info(pickup_drop)").fetchall()}
+        if "delay_reason" not in pd_cols:
+            conn.execute("ALTER TABLE pickup_drop ADD COLUMN delay_reason TEXT DEFAULT ''")
+        if "allocated_drop_person" not in pd_cols:
+            conn.execute("ALTER TABLE pickup_drop ADD COLUMN allocated_drop_person TEXT DEFAULT ''")
+        if "pd_mode" not in pd_cols:
+            conn.execute("ALTER TABLE pickup_drop ADD COLUMN pd_mode TEXT DEFAULT 'pair'")
+
+        ls_cols = {r["name"] for r in conn.execute("PRAGMA table_info(login_sessions)").fetchall()}
+        for col_name, col_def in [
+            ("code_version", "INTEGER DEFAULT 0"),
+            ("device_type", "TEXT DEFAULT 'Desktop'"),
+            ("ip_address", "TEXT DEFAULT ''"),
+            ("force_logged_out", "INTEGER DEFAULT 0"),
+            ("force_logout_reason", "TEXT DEFAULT ''"),
+            ("idle_minutes", "REAL DEFAULT 0.0"),
+            ("active_minutes", "REAL DEFAULT 0.0"),
+        ]:
+            if col_name not in ls_cols:
+                conn.execute(f"ALTER TABLE login_sessions ADD COLUMN {col_name} {col_def}")
+
+        cust_cols = {r["name"] for r in conn.execute("PRAGMA table_info(customers)").fetchall()}
+        for col_name, col_def in [
+            ("upload_batch_id", "INTEGER DEFAULT NULL"),
+            ("deferred_until", "TEXT DEFAULT ''"),
+            ("excluded_90d_reason", "TEXT DEFAULT ''"),
+            ("prior_alert_cce", "TEXT DEFAULT ''"),
+            ("local_service_date", "TEXT DEFAULT ''"),
+            ("not_interested_reason", "TEXT DEFAULT ''"),
+            ("psf_source", "TEXT DEFAULT ''"),
+            ("psf_rating", "TEXT DEFAULT ''"),
+            ("psf_date", "TEXT DEFAULT ''"),
+            ("psf_advisor", "TEXT DEFAULT ''"),
+            ("psf_technician", "TEXT DEFAULT ''"),
+            ("psf_branch", "TEXT DEFAULT ''"),
+            ("cross_branch_note", "TEXT DEFAULT ''"),
+            ("cce_transfer_note", "TEXT DEFAULT ''"),
+            ("temp_assigned_cce", "TEXT DEFAULT ''"),
+            ("temp_cce_from", "TEXT DEFAULT ''"),
+            ("temp_cce_to", "TEXT DEFAULT ''"),
+            ("temp_leave_reason", "TEXT DEFAULT ''"),
+            ("first_msg_sent_date", "TEXT DEFAULT ''"),
+            ("first_msg_channel", "TEXT DEFAULT ''"),
+            ("first_msg_sent_by", "TEXT DEFAULT ''"),
+            ("first_appt_created_at", "TEXT DEFAULT ''"),
+            ("first_appointment_date", "TEXT DEFAULT ''"),
+            ("resched_2_calling_date", "TEXT DEFAULT ''"),
+            ("complaint_responsibility", "TEXT DEFAULT ''"),
+        ]:
+            if col_name not in cust_cols:
+                conn.execute(f"ALTER TABLE customers ADD COLUMN {col_name} {col_def}")
+        psf_cols = {r["name"] for r in conn.execute("PRAGMA table_info(psf_cards)").fetchall()}
+        if "complaint_responsibility" not in psf_cols:
+            conn.execute("ALTER TABLE psf_cards ADD COLUMN complaint_responsibility TEXT DEFAULT ''")
+        conn.execute(
+            """
+            UPDATE customers
+            SET first_appointment_date = appointment_date,
+                first_appt_created_at = COALESCE(NULLIF(TRIM(first_appt_created_at), ''), NULLIF(TRIM(appointment_calling_date), ''), NULLIF(TRIM(f1_date), ''), updated_at, '')
+            WHERE TRIM(COALESCE(first_appointment_date, '')) = '' AND TRIM(COALESCE(appointment_date, '')) != ''
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_customers_upload_batch ON customers(upload_batch_id)")
+
+        sa_cols = {r["name"] for r in conn.execute("PRAGMA table_info(super_admin)").fetchall()}
+        if "category" not in sa_cols:
+            conn.execute("ALTER TABLE super_admin ADD COLUMN category TEXT DEFAULT 'Owner'")
+        if "permissions_json" not in sa_cols:
+            conn.execute("ALTER TABLE super_admin ADD COLUMN permissions_json TEXT DEFAULT '[\"all\"]'")
+        if "official_mobile" not in sa_cols:
+            conn.execute("ALTER TABLE super_admin ADD COLUMN official_mobile TEXT DEFAULT ''")
+
+        adm_cols = {r["name"] for r in conn.execute("PRAGMA table_info(admins)").fetchall()}
+        if "permissions_json" not in adm_cols:
+            conn.execute("ALTER TABLE admins ADD COLUMN permissions_json TEXT DEFAULT '[]'")
+        if "official_mobile" not in adm_cols:
+            conn.execute("ALTER TABLE admins ADD COLUMN official_mobile TEXT DEFAULT ''")
+
+        for tbl_staff in ("cces", "advisors", "uploaders"):
+            t_cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl_staff})").fetchall()}
+            if "official_mobile" not in t_cols:
+                conn.execute(f"ALTER TABLE {tbl_staff} ADD COLUMN official_mobile TEXT DEFAULT ''")
+            conn.execute(
+                f"UPDATE {tbl_staff} SET official_mobile = mobile WHERE TRIM(COALESCE(official_mobile, '')) = '' AND TRIM(COALESCE(mobile, '')) != ''"
+            )
+        for tbl_dms in ("advisors", "technicians"):
+            d_cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl_dms})").fetchall()}
+            if "dms_aliases" not in d_cols:
+                conn.execute(f"ALTER TABLE {tbl_dms} ADD COLUMN dms_aliases TEXT DEFAULT ''")
+        cce_cols = {r["name"] for r in conn.execute("PRAGMA table_info(cces)").fetchall()}
+        if "is_left" not in cce_cols:
+            conn.execute("ALTER TABLE cces ADD COLUMN is_left INTEGER DEFAULT 0")
+        conn.execute(
+            "UPDATE admins SET official_mobile = mobile WHERE TRIM(COALESCE(official_mobile, '')) = '' AND TRIM(COALESCE(mobile, '')) != ''"
+        )
+
+        upl_cols = {r["name"] for r in conn.execute("PRAGMA table_info(uploaders)").fetchall()}
+        if "allow_followup_dashboard" not in upl_cols:
+            conn.execute("ALTER TABLE uploaders ADD COLUMN allow_followup_dashboard INTEGER DEFAULT 0")
+        if "cce_scope_json" not in upl_cols:
+            conn.execute("ALTER TABLE uploaders ADD COLUMN cce_scope_json TEXT DEFAULT '[]'")
+
+        pm_cols = {r["name"] for r in conn.execute("PRAGMA table_info(portal_messages)").fetchall()}
+        if "recipient_role" not in pm_cols:
+            conn.execute("ALTER TABLE portal_messages ADD COLUMN recipient_role TEXT DEFAULT 'cce'")
+
+        sv_cols = {r["name"] for r in conn.execute("PRAGMA table_info(service_vehicles)").fetchall()}
+        for col_name, col_def in [
+            ("upload_batch_id", "INTEGER DEFAULT NULL"),
+            ("jc_no", "TEXT DEFAULT ''"),
+            ("jc_status", "TEXT DEFAULT ''"),
+            ("jc_closed_time", "TEXT DEFAULT ''"),
+            ("veh_in_time", "TEXT DEFAULT ''"),
+            ("veh_out_time", "TEXT DEFAULT ''"),
+            ("delivery_date", "TEXT DEFAULT ''"),
+            ("has_s904", "INTEGER DEFAULT 0"),
+            ("sale_date", "TEXT DEFAULT ''"),
+            ("advisor_name", "TEXT DEFAULT ''"),
+            ("technician_name", "TEXT DEFAULT ''"),
+            ("service_mode", "TEXT DEFAULT ''"),
+            ("convenience_mode", "TEXT DEFAULT ''"),
+            ("invoiced_parts", "REAL DEFAULT 0"),
+            ("invoiced_labour", "REAL DEFAULT 0"),
+            ("total_bill", "REAL DEFAULT 0"),
+            ("parts_discount", "REAL DEFAULT 0"),
+            ("labour_disc", "REAL DEFAULT 0"),
+            ("header_disc", "REAL DEFAULT 0"),
+            ("is_amc", "TEXT DEFAULT ''"),
+            ("psf_rating", "TEXT DEFAULT ''"),
+            ("psf_status", "TEXT DEFAULT ''"),
+            ("psf_date", "TEXT DEFAULT ''"),
+            ("psf_remarks", "TEXT DEFAULT ''"),
+            ("appoint_date", "TEXT DEFAULT ''"),
+            ("appointment_no", "TEXT DEFAULT ''"),
+            ("customer_mobile_1", "TEXT DEFAULT ''"),
+            ("customer_mobile_2", "TEXT DEFAULT ''"),
+            ("customer_mobile_3", "TEXT DEFAULT ''"),
+            ("customer_mobile_4", "TEXT DEFAULT ''"),
+            ("resolved_branch", "TEXT DEFAULT ''"),
+            ("sheet_type", "TEXT DEFAULT ''"),
+            ("inflow_date", "TEXT DEFAULT ''"),
+            ("is_pdi", "INTEGER DEFAULT 0"),
+            ("has_s604", "INTEGER DEFAULT 0"),
+            ("has_s605", "INTEGER DEFAULT 0"),
+        ]:
+            if col_name not in sv_cols:
+                conn.execute(f"ALTER TABLE service_vehicles ADD COLUMN {col_name} {col_def}")
+        conn.execute("UPDATE service_vehicles SET has_s604 = 1 WHERE sheet_type = 'S604' AND COALESCE(has_s604, 0) = 0")
+        conn.execute("UPDATE service_vehicles SET has_s605 = 1 WHERE sheet_type = 'S605' AND COALESCE(has_s605, 0) = 0")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sv_upload_batch ON service_vehicles(upload_batch_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sv_sheet_type ON service_vehicles(sheet_type)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sv_inflow_date ON service_vehicles(inflow_date)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sv_jc_date ON service_vehicles(job_card_date)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sv_jc_no ON service_vehicles(jc_no)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sv_frame_no ON service_vehicles(frame_no)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sv_reg_no ON service_vehicles(reg_no)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cust_frame_no ON customers(frame_no)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cust_reg_no ON customers(reg_no)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cust_cce_name ON customers(cce_name)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cust_cce_nocase ON customers(cce_name COLLATE NOCASE)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cust_status_nocase ON customers(current_status COLLATE NOCASE)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sv_jc_closed ON service_vehicles(has_s604, has_s605, job_card_date)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_fal_date_cce ON followup_activity_logs(event_date, cce_name COLLATE NOCASE)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_psf_del_date ON psf_cards(delivery_date, status)")
+
+        # Seed default Service Schedule Master (insert any missing model_keyword)
+        default_scheds = [
+            ("XL100", "TVS XL100", "moped", 0, 90, 3000, [[30, 750, "First Free Service"], [90, 3000, "Second Free Service"], [180, 6000, "Third Free Service"]]),
+            ("ZEST", "TVS Zest 110", "scooter", 0, 120, 6000, [[60, 750, "First Free Service"], [180, 6000, "Second Free Service"], [365, 12000, "Third Free Service"]]),
+            ("JUPITER 125", "TVS Jupiter 125", "scooter", 0, 120, 6000, [[60, 750, "First Free Service"], [180, 6000, "Second Free Service"], [365, 12000, "Third Free Service"]]),
+            ("JUPITER", "TVS Jupiter 110", "scooter", 0, 120, 6000, [[60, 750, "First Free Service"], [180, 6000, "Second Free Service"], [365, 12000, "Third Free Service"]]),
+            ("NTORQ 150", "TVS Ntorq 150", "scooter", 0, 120, 6000, [[60, 750, "First Free Service"], [180, 6000, "Second Free Service"], [365, 12000, "Third Free Service"]]),
+            ("NTORQ", "TVS Ntorq 125", "scooter", 0, 120, 6000, [[60, 750, "First Free Service"], [180, 6000, "Second Free Service"], [365, 12000, "Third Free Service"]]),
+            ("SPORT", "TVS Sport", "motorcycle", 0, 120, 3000, [[30, 750, "First Free Service"], [90, 3000, "Second Free Service"], [180, 6000, "Third Free Service"], [270, 9000, "Fourth Free Service"], [365, 12000, "Fifth Free Service"]]),
+            ("STAR CITY", "TVS Star City+", "motorcycle", 0, 120, 3000, [[30, 750, "First Free Service"], [90, 3000, "Second Free Service"], [180, 6000, "Third Free Service"], [270, 9000, "Fourth Free Service"], [365, 12000, "Fifth Free Service"]]),
+            ("RADEON", "TVS Radeon", "motorcycle", 0, 120, 6000, [[30, 750, "First Free Service"], [180, 6000, "Second Free Service"], [365, 12000, "Third Free Service"]]),
+            ("APACHE", "TVS Apache", "motorcycle", 0, 120, 6000, [[30, 750, "First Free Service"], [180, 6000, "Second Free Service"], [365, 12000, "Third Free Service"]]),
+            ("RAIDER", "TVS Raider", "motorcycle", 0, 120, 6000, [[30, 750, "First Free Service"], [180, 6000, "Second Free Service"], [365, 12000, "Third Free Service"]]),
+            ("RONIN", "TVS Ronin", "motorcycle", 0, 120, 6000, [[30, 750, "First Free Service"], [180, 6000, "Second Free Service"], [365, 12000, "Third Free Service"]]),
+            ("IQUBE", "TVS iQube", "ev", 1, 120, 4000, []),
+            ("ORBITER", "TVS Orbiter", "ev", 1, 120, 4000, []),
+            ("MOTORCYCLE_DEFAULT", "TVS Motorcycle", "motorcycle", 0, 120, 6000, [[30, 750, "First Free Service"], [180, 6000, "Second Free Service"], [365, 12000, "Third Free Service"]]),
+        ]
+        for kw, fam, cat, ev, pdays, pkm, steps in default_scheds:
+            if not conn.execute("SELECT id FROM service_schedule_master WHERE model_keyword = ?", (kw,)).fetchone():
+                conn.execute(
+                    "INSERT INTO service_schedule_master (model_keyword, model_family, category, is_ev, paid_days, paid_km, free_steps_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (kw, fam, cat, ev, pdays, pkm, json.dumps(steps)),
+                )
+        # Sync existing DB rows to the new rule: only Sport & Star City+ have 5 Free Services; EV has 0; others have 3
+        for kw_upd, pd_upd, pk_upd, st_upd in [
+            ("ZEST", 120, 6000, [[60, 750, "First Free Service"], [180, 6000, "Second Free Service"], [365, 12000, "Third Free Service"]]),
+            ("RADEON", 120, 6000, [[30, 750, "First Free Service"], [180, 6000, "Second Free Service"], [365, 12000, "Third Free Service"]]),
+            ("APACHE", 120, 6000, [[30, 750, "First Free Service"], [180, 6000, "Second Free Service"], [365, 12000, "Third Free Service"]]),
+        ]:
+            conn.execute(
+                "UPDATE service_schedule_master SET paid_days = ?, paid_km = ?, free_steps_json = ? WHERE UPPER(model_keyword) = ?",
+                (pd_upd, pk_upd, json.dumps(st_upd), kw_upd),
+            )
+        conn.execute("UPDATE service_schedule_master SET free_steps_json = '[]' WHERE is_ev = 1 OR UPPER(model_keyword) IN ('IQUBE', 'ORBITER')")
+
+        # Seed default Built-in Message Templates (insert any missing template_key)
+        if True:
+            builtin_tpls = [
+                (
+                    "1st_free_petrol",
+                    "1st Free Service 7-Day Reminder (Petrol)",
+                    "Customer",
+                    "1st_free_petrol",
+                    "வணக்கம் {customer_name} அவர்களே,\n\nமுருகேசன் மோட்டார் எல்எல்பி சார்பாகத் தாங்கள் எங்களிடம் {model} வாகனம் வாங்கியதற்கு மனமார்ந்த நன்றி!\n\nதங்களது {model} வாகனத்தின் இன்ஜின் நீண்ட காலம் சிறப்பாகவும், நல்ல மைலேஜுடனும் இயங்க முதல் சர்வீஸ் மிகவும் முக்கியம். இதில் இன்ஜின் ஆயில் மாற்றுவதால் வாகனத்தின் பெர்ஃபார்மன்ஸ் சிறப்பாக இருக்கும்.\n\n• சர்வீஸ் பார்க்க வேண்டிய கடைசி தேதி: {due_date}\n• கிலோமீட்டர் வரம்பு: {cutoff_km} km-க்குள்\n\nகிலோமீட்டர் அல்லது மாதம் — இவற்றில் எது முதலில் வருகிறதோ அதற்குள் சர்வீஸுக்கு வர வேண்டும். குறிப்பிட்ட கிலோமீட்டர் அல்லது மாதம் கடந்துவிட்டால், முதல் இலவச சர்வீஸை (Free Service) என்ட்ரி செய்ய இயலாது என்பதைத் தாழ்மையுடன் தெரிவித்துக் கொள்கிறோம்.\n\nசர்வீஸுக்கு வருவதற்கு முன்பே கீழ்க்கண்ட லிங்க் மூலமாகவோ அல்லது எங்களது மொபைல் நம்பருக்குத் தொடர்பு கொண்டோ அப்பாயின்மென்ட் புக்கிங் செய்து கொண்டு வாகனத்தைக் கொண்டு வரவும்:\n{appointment_link}\n\nநன்றி!\n{cce_name} ({cce_mobile})\nமுருகேசன் மோட்டார் எல்எல்பி — TVS அங்கீகரிக்கப்பட்ட சர்வீஸ் மையம்",
+                ),
+                (
+                    "1st_free_ev",
+                    "1st Periodic Service 7-Day Reminder (EV)",
+                    "Customer",
+                    "1st_free_ev",
+                    "வணக்கம் {customer_name} அவர்களே,\n\nமுருகேசன் மோட்டார் எல்எல்பி சார்பாகத் தாங்கள் எங்களிடம் {model} வாகனம் வாங்கியதற்கு மனமார்ந்த நன்றி!\n\nதங்களது {model} வாகனத்தின் பேட்டரி மற்றும் எலெக்ட்ரிக் பாகங்கள் நீண்ட காலம் சிறப்பாகவும், நல்ல ரேஞ்சுடனும் இயங்க முதல் சர்வீஸ் மிகவும் முக்கியம்.\n\n• சர்வீஸ் பார்க்க வேண்டிய கடைசி தேதி: {due_date}\n• கிலோமீட்டர் வரம்பு: {cutoff_km} km-க்குள்\n\nசர்வீஸுக்கு வருவதற்கு முன்பே கீழ்க்கண்ட லிங்க் மூலமாகவோ அல்லது எங்களது மொபைல் நம்பருக்குத் தொடர்பு கொண்டோ அப்பாயின்மென்ட் புக்கிங் செய்து கொண்டு வாகனத்தைக் கொண்டு வரவும்:\n{appointment_link}\n\nநன்றி!\n{cce_name} ({cce_mobile})\nமுருகேசன் மோட்டார் எல்எல்பி — TVS அங்கீகரிக்கப்பட்ட சர்வீஸ் மையம்",
+                ),
+                (
+                    "appt_confirmed",
+                    "Appointment Confirmed (Customer)",
+                    "Customer",
+                    "appt_confirmed",
+                    "வணக்கம் {customer_name} அவர்களே, உங்கள் {model} ({vehicle_no}) வாகனத்திற்கான சர்வீஸ் அப்பாயின்மென்ட் {appointment_date} {appointment_time}-க்கு {branch} கிளையில் உறுதி செய்யப்பட்டுள்ளது. நன்றி! - {cce_name} ({cce_mobile})",
+                ),
+                (
+                    "appt_rescheduled",
+                    "Appointment Rescheduled (Customer)",
+                    "Customer",
+                    "appt_rescheduled",
+                    "வணக்கம் {customer_name} அவர்களே, உங்கள் {model} ({vehicle_no}) வாகனத்திற்கான சர்வீஸ் அப்பாயின்மென்ட் {appointment_date} {appointment_time}-க்கு மாற்றப்பட்டுள்ளது. நன்றி! - {cce_name} ({cce_mobile})",
+                ),
+                (
+                    "in_followup_not_contactable",
+                    "In Follow-up / 1st Follow-up Not Contactable",
+                    "Customer",
+                    "in_followup_not_contactable",
+                    "வணக்கம் {customer_name} அவர்களே, தங்களது {model} ({vehicle_no}) வாகனத்திற்கான சர்வீஸ் நினைவூட்டலுக்காக {cce_name} ({cce_mobile}) தொடர்பு கொள்ள முயற்சித்தோம். தயவுசெய்து சர்வீஸ் அப்பாயின்ட்மென்ட் பதிவு செய்ய எங்களைத் தொடர்பு கொள்ளவும் அல்லது கீழ்க்கண்ட லிங்க் மூலம் புக்கிங் செய்யவும்:\n{appointment_link}\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.",
+                ),
+                (
+                    "appt_rescheduled_final",
+                    "Appointment Rescheduled (2nd / Final Reschedule)",
+                    "Customer",
+                    "appt_rescheduled_final",
+                    "அன்பார்ந்த {customer_name} அவர்களே, தங்களது வாகனம் {model} {vehicle_no} வாகனத்திற்கான சர்வீஸ் அப்பாயின்ட்மென்ட் {due_date} தேதியிலிருந்து தாங்கள் கேட்டுக்கொண்டபடி {appointment_date} {appointment_time} தேதிக்கு மாற்றப்பட்டுள்ளது. இதற்குப் பிறகு தங்களது சர்வீஸ் அப்பாயின்ட்மென்ட்டை மேலும் நீட்டிக்க முடியாது என்பதை வருத்தத்துடன் தெரிவித்துக் கொள்கிறோம். வேறு ஏதேனும் தகவல் தேவைப்பட்டால் {cce_mobile} இந்த எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.",
+                ),
+                (
+                    "appt_not_contactable_1st",
+                    "Appointment Not Contactable (1st Reschedule)",
+                    "Customer",
+                    "appt_not_contactable_1st",
+                    "அன்பார்ந்த {customer_name} அவர்களே, தங்களது வாகனம் {model} {vehicle_no} சர்வீஸிற்காக {due_date} அன்று வருவீர்கள் என அப்பாயின்ட்மென்ட் செய்யப்பட்டிருந்தது. ஆனால் தாங்கள் குறிப்பிட்டபடி சர்வீஸிற்கு வரவில்லை. தாங்கள் தொடர்புகொள்ள இயலாத காரணத்தினால், தங்களது வாகனத்திற்கான சர்வீஸ் அப்பாயின்ட்மென்ட் {appointment_date} தேதிக்கு மாற்றி அமைக்கப்பட்டுள்ளது. வேறு ஏதேனும் தகவல் தேவைப்பட்டால் {cce_mobile} இந்த எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.",
+                ),
+                (
+                    "appt_not_contactable_2nd",
+                    "Appointment Not Contactable (2nd / Final Reschedule)",
+                    "Customer",
+                    "appt_not_contactable_2nd",
+                    "அன்பார்ந்த {customer_name} அவர்களே, தங்களது வாகனம் {model} {vehicle_no} சர்வீஸிற்காக {due_date} அன்று வருவீர்கள் என அப்பாயின்ட்மென்ட் செய்யப்பட்டிருந்தது. ஆனால் தாங்கள் குறிப்பிட்டபடி சர்வீஸிற்கு வரவில்லை. தாங்கள் தொடர்புகொள்ள இயலாத காரணத்தினால், தங்களது வாகனத்திற்கான சர்வீஸ் அப்பாயின்ட்மென்ட் {appointment_date} தேதிக்கு மாற்றி அமைக்கப்பட்டுள்ளது. இதற்குப் பிறகு தங்களது சர்வீஸ் அப்பாயின்ட்மென்ட்டை மேலும் நீட்டிக்க முடியாது என்பதை வருத்தத்துடன் தெரிவித்துக் கொள்கிறோம். வேறு ஏதேனும் தகவல் தேவைப்பட்டால் {cce_mobile} இந்த எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.",
+                ),
+                (
+                    "appt_dropped_cancelled",
+                    "Appointment Dropped / Cancelled",
+                    "Customer",
+                    "appt_dropped_cancelled",
+                    "அன்பார்ந்த {customer_name} அவர்களே, தங்களது வாகனம் {model} {vehicle_no} வாகனத்திற்கான சர்வீஸ் அப்பாயின்ட்மென்ட் {due_date} தேதியில் செய்யப்பட்டிருந்தது. தாங்கள் வர முடியாத காரணத்தினால் தங்களது அப்பாயின்ட்மென்ட்டை மேலும் நீட்டிக்க முடியாது என்பதை வருத்தத்துடன் தெரிவித்துக் கொள்கிறோம். தாங்கள் சர்வீஸுக்கு வருவதற்கு முன் {cce_mobile} இந்த எண்ணைத் தொடர்பு கொள்ளவும் அல்லது கீழே உள்ள லிங்கை பயன்படுத்தி தாங்கள் விரும்பிய தேதியில் சர்வீஸ் புக்கிங் செய்து கொள்ளவும்:\n{appointment_link}\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.",
+                ),
+                (
+                    "appt_max_resched_drop",
+                    "2nd Reschedule Max Limit Drop",
+                    "Customer",
+                    "appt_max_resched_drop",
+                    "அன்பார்ந்த {customer_name} அவர்களே, தங்களது வாகனம் {model} {vehicle_no} வாகனத்திற்கான சர்வீஸ் அப்பாயின்ட்மென்ட் {due_date} என மாற்றப்பட்டிருந்தது. இதற்குப் பிறகு தங்களது சர்வீஸ் அப்பாயின்ட்மென்ட்டை மேலும் நீட்டிக்க முடியாது என்பதை வருத்தத்துடன் தெரிவித்துக் கொள்கிறோம். தாங்கள் சர்வீஸுக்கு வருவதற்கு முன் {cce_mobile} இந்த எண்ணைத் தொடர்பு கொள்ளவும் அல்லது கீழே உள்ள லிங்கை பயன்படுத்தி தாங்கள் விரும்பிய தேதியில் சர்வீஸ் புக்கிங் செய்து கொள்ளவும்:\n{appointment_link}\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.",
+                ),
+                (
+                    "pd_otp_confirmed",
+                    "Pickup & Drop Confirmed + OTP (Customer)",
+                    "Customer",
+                    "pd_otp_confirmed",
+                    "அன்பார்ந்த {customer_name} அவர்களே, தங்களது வாகனம் {model} {vehicle_no} சர்வீஸிற்கான பிக்கப் & டிராப் புக்கிங் {branch} கிளையில் உறுதி செய்யப்பட்டது. மேலும் விவரங்களுக்கு {cce_mobile} எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.",
+                ),
+                (
+                    "pd_pickup_advisor",
+                    "Pickup OTP Verified Alert (Advisor)",
+                    "Advisor",
+                    "pd_pickup_advisor",
+                    "அன்பார்ந்த {advisor_name} அவர்களே,\nவாகனம் {model} ({vehicle_no}) பிக்கப் செய்யப்பட்டு OTP உறுதி செய்யப்பட்டது.\nஇந்த வாகனம் Job Card உருவாக்க உங்கள் பெயரில் ஒதுக்கப்பட்டுள்ளது (Customer: {customer_name}, கிளை: {branch}).\nவாகனம் ஷோரூமிற்கு வந்தவுடன் உடனடியாக Job Card உருவாக்கவும்.\n\n- ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.",
+                ),
+                (
+                    "pd_pickup_customer",
+                    "Pickup OTP Verified Confirmation (Customer)",
+                    "Customer",
+                    "pd_pickup_customer",
+                    "அன்பார்ந்த {customer_name} அவர்களே,\nதங்களது வாகனம் {model} {vehicle_no} பிக்கப் செய்யப்பட்டு OTP உறுதி செய்யப்பட்டது.\nவாகனம் ஷோரூமிற்கு வந்தவுடன் எங்களது சர்வீஸ் அட்வைசர் {advisor_name} தங்களைத் தொடர்பு கொள்வார்.\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.",
+                ),
+                (
+                    "staff_s605_alert",
+                    "S605 Zero Billing & <=30m Alert (Staff)",
+                    "Admin / Super Admin",
+                    "staff_s605_alert",
+                    "S605 Upload Alert: Zero Billing & <=30m Delivery summary for {branch} on {due_date}.",
+                ),
+                (
+                    "psf_not_contactable",
+                    "PSF Complaint Not Contactable (Customer)",
+                    "Customer",
+                    "psf_not_contactable",
+                    "வணக்கம் {customer_name} அவர்களே, தங்களது {model} ({vehicle_no}) வாகனத்தின் சர்வீஸ் குறித்த தங்களது கருத்தைத் தொடர்ந்து பேச எங்களது சர்வீஸ் அட்வைசர் {advisor_name} தொடர்பு கொள்ள முயற்சித்தோம். தயவுசெய்து மீண்டும் சர்வீஸ் மையத்தைத் தொடர்பு கொள்ளவும் அல்லது கீழ்க்கண்ட லிங்க் மூலம் முன்பதிவு செய்யவும்:\n{appointment_link}\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.",
+                ),
+                (
+                    "psf_callback_freepd",
+                    "PSF Call Back / Free Pickup & Drop Link (Customer)",
+                    "Customer",
+                    "psf_callback_freepd",
+                    "வணக்கம் {customer_name} அவர்களே, தங்களது {model} ({vehicle_no}) வாகனத்தின் சர்வீஸ் புகாரைச் சரிசெய்ய எங்கள் சர்வீஸ் மையத்தில் இலவச பிக்கப் & டிராப் (Free of Cost) வசதி உள்ளது. தாங்கள் விரும்பும் தேதி & நேரத்தைத் தேர்வு செய்ய:\n{appointment_link}\n\nநன்றி, {advisor_name} — ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.",
+                ),
+                (
+                    "psf_appt_confirmed",
+                    "PSF Appointment Confirmed (Customer)",
+                    "Customer",
+                    "psf_appt_confirmed",
+                    "வணக்கம் {customer_name} அவர்களே, தங்களது {model} ({vehicle_no}) வாகனத்தின் புகார் சரிசெய்ய {appointment_date} அன்று {branch} கிளையில் PSF அப்பாயின்ட்மென்ட் உறுதி செய்யப்பட்டுள்ளது. நன்றி! - {advisor_name}",
+                ),
+                (
+                    "psf_tech_complaint",
+                    "PSF Complaint Alert (Technician - No Phone No)",
+                    "Technician",
+                    "psf_tech_complaint",
+                    "வணக்கம் {technician_name},\nகடந்த {due_date} அன்று தாங்கள் சர்வீஸ் செய்த {vehicle_no} ({model}) வாகனத்திற்கு வாடிக்கையாளர் {customer_name} PSF புகார் தெரிவித்துள்ளார்.\n• புகார்: {complaint_text}\n• Advisor {advisor_name} ஃபாலோ-அப் செய்து வருகிறார்.\nவண்டி வந்தவுடன் இப்புகாரை முழுமையாகச் சரிசெய்து கொடுக்குமாறு கேட்டுக்கொள்கிறோம்.",
+                ),
+                (
+                    "psf_tech_appt",
+                    "PSF Appointment Confirmed Alert (Technician - No Phone No)",
+                    "Technician",
+                    "psf_tech_appt",
+                    "வணக்கம் {technician_name},\nPSF புகார் சரிசெய்ய {vehicle_no} ({model}) வாகனம் {appointment_date} அன்று {branch} கிளைக்கு வருகிறது.\n• சரிசெய்ய வேண்டிய புகார்: {complaint_text}\n• Advisor: {advisor_name}\nதயவுசெய்து முன்னுரிமை கொடுத்து முழுமையாகச் சரிசெய்து கொடுக்கவும்.",
+                ),
+            ]
+            for tkey, title, trole, tstage, body in builtin_tpls:
+                if not conn.execute("SELECT id FROM message_templates WHERE template_key = ?", (tkey,)).fetchone():
+                    conn.execute(
+                        "INSERT INTO message_templates (template_key, title, target_role, trigger_stage, body, is_active, is_builtin, updated_by) VALUES (?, ?, ?, ?, ?, 1, 1, 'System')",
+                        (tkey, title, trole, tstage, body),
+                    )
+
+        psf_cols = {r["name"] for r in conn.execute("PRAGMA table_info(psf_cards)").fetchall()}
+        for pcol, pdef in [
+            ("original_advisor", "TEXT DEFAULT ''"),
+            ("is_relieved_advisor", "INTEGER DEFAULT 0"),
+            ("delivery_date", "TEXT DEFAULT ''"),
+            ("psf_appointment_date", "TEXT DEFAULT ''"),
+            ("callback_date", "TEXT DEFAULT ''"),
+            ("not_contacted_count", "INTEGER DEFAULT 0"),
+            ("not_contacted_reason", "TEXT DEFAULT ''"),
+            ("first_followup_at", "TEXT DEFAULT ''"),
+            ("last_followup_at", "TEXT DEFAULT ''"),
+            ("rework_jc_no", "TEXT DEFAULT ''"),
+            ("rework_jc_date", "TEXT DEFAULT ''"),
+            ("rework_jc_closed_at", "TEXT DEFAULT ''"),
+            ("closure_reason", "TEXT DEFAULT ''"),
+            ("closure_remarks", "TEXT DEFAULT ''"),
+            ("admin_approval_status", "TEXT DEFAULT ''"),
+            ("admin_approved_by", "TEXT DEFAULT ''"),
+            ("is_repeat_complaint", "INTEGER DEFAULT 0"),
+            ("pd_required", "TEXT DEFAULT 'No'"),
+            ("pd_id", "INTEGER DEFAULT NULL"),
+            ("assigned_cce", "TEXT DEFAULT ''"),
+            ("sla_deadline_at", "TEXT DEFAULT ''"),
+            ("remarks", "TEXT DEFAULT ''"),
+        ]:
+            if pcol not in psf_cols:
+                conn.execute(f"ALTER TABLE psf_cards ADD COLUMN {pcol} {pdef}")
+        pb_cols = {r[1] for r in conn.execute("PRAGMA table_info(portal_broadcasts)").fetchall()}
+        if "target_roles" not in pb_cols:
+            conn.execute("ALTER TABLE portal_broadcasts ADD COLUMN target_roles TEXT DEFAULT 'all'")
+
+        seed_default_role_permissions_matrix(conn)
+
+        cur = conn.execute("SELECT COUNT(*) AS cnt FROM pd_charge_slabs")
+        if cur.fetchone()["cnt"] == 0:
+            for slab in DEFAULT_PD_SLABS:
+                conn.execute(
+                    """
+                    INSERT INTO pd_charge_slabs (
+                        vehicle_condition, base_max_km, base_charge,
+                        mid_max_km, mid_per_km, high_per_km
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        slab["vehicle_condition"],
+                        slab["base_max_km"],
+                        slab["base_charge"],
+                        slab["mid_max_km"],
+                        slab["mid_per_km"],
+                        slab["high_per_km"],
+                    ),
+                )
+
+        cur_sa = conn.execute("SELECT COUNT(*) AS cnt FROM super_admin")
+        if cur_sa.fetchone()["cnt"] == 0:
+            conn.execute(
+                """
+                INSERT INTO super_admin (name, login_id, password, personal_mobile, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                ("Super Admin", "superadmin", _initial_super_admin_password(), SUPER_ADMIN_WHATSAPP, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+            )
+        else:
+            conn.execute(
+                "UPDATE super_admin SET personal_mobile = ? WHERE TRIM(COALESCE(personal_mobile, '')) = ''",
+                (SUPER_ADMIN_WHATSAPP,),
+            )
+
+
+def _initial_super_admin_password():
+    """Password for a brand-new database: from TVS_INITIAL_SUPERADMIN_PASSWORD, else random (printed once)."""
+    from security import hash_password
+
+    pw = os.environ.get("TVS_INITIAL_SUPERADMIN_PASSWORD", "").strip()
+    if not pw:
+        pw = secrets.token_urlsafe(12)
+        print(f"[TVS] New database: initial Super Admin login 'superadmin' / password '{pw}' (change it after first login)")
+    return hash_password(pw)
+
+
+def validate_not_backdated(raw_dt_str, label="Date"):
+    """Return (True, '') if empty or today/future; (False, error_msg) if strictly before today."""
+    s = str(raw_dt_str or "").strip()
+    if not s:
+        return True, ""
+    parsed_date = parse_date_obj(s[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", s) else s)
+    if parsed_date is None:
+        dt = parse_dt_flexible(s)
+        parsed_date = dt.date() if dt else None
+    if parsed_date is None:
+        return True, ""
+    today = datetime.now().date()
+    if parsed_date < today:
+        return False, f"{label} cannot be a past date ({parsed_date.strftime('%Y-%m-%d')})! Please select Today or a Future date."
+    return True, ""
+
+
+def compute_next_working_day_10am(now_dt=None):
+    """Return next non-Sunday day formatted as 'YYYY-MM-DD 10:00'."""
+    base = (now_dt or datetime.now()).date() + timedelta(days=1)
+    nxt_date = skip_sunday_date(base)
+    return f"{nxt_date.strftime('%Y-%m-%d')} 10:00"
+
+
+def log_sync_event(conn, action_type, summary, status="success", details=None):
+    """Record a migration, upload, or sync audit entry."""
+    conn.execute(
+        """
+        INSERT INTO sync_logs (action_type, status, summary, details_json, created_at)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (
+            action_type,
+            status,
+            summary,
+            json.dumps(details or {}, ensure_ascii=False),
+            datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        ),
+    )
+
+
+def get_cached_place(coord_key):
+    """Look up a reverse-geocoded place label from SQLite cache."""
+    if not coord_key:
+        return None
+    with db_session() as conn:
+        row = conn.execute(
+            "SELECT place_name FROM place_cache WHERE coord_key = ?",
+            (coord_key,),
+        ).fetchone()
+        return row["place_name"] if row else None
+
+
+def save_cached_place(coord_key, place_name):
+    """Persist a reverse-geocoded place label into SQLite cache."""
+    if not coord_key or not place_name:
+        return
+    with db_session() as conn:
+        conn.execute(
+            """
+            INSERT INTO place_cache (coord_key, place_name, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(coord_key) DO UPDATE SET
+                place_name = excluded.place_name,
+                updated_at = excluded.updated_at
+            """,
+            (coord_key, place_name, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+        )
+
+
+def is_blocked_customer_dict(row_dict):
+    """Return True if a customer dict contains Blacklisted, Wrong Number, or Vehicle Sold."""
+    for k, v in (row_dict or {}).items():
+        vl = str(v or "").strip().lower()
+        if not vl:
+            continue
+        if any(tok in vl for tok in BLOCKED_STATUS_TOKENS):
+            return True
+    return False
+
+
+# ==============================================================================
+# Shared Domain Constants & Helpers (Locations, Slabs, Scheduling, Customer Map)
+# ==============================================================================
+
+BRANCH_LOCATIONS = {
+    "Rathinam Nagar": {
+        "name": "Rathinam Nagar (Main Showroom)",
+        "maps_link": "https://goo.gl/maps/ZAG4BBywhDhNkeR49?g_st=ac",
+        "lat": 10.038379,
+        "lng": 77.486997,
+    },
+    "Palanichettipatti": {
+        "name": "Palanichettipatti Branch",
+        "maps_link": "https://maps.app.goo.gl/Bfnq59AJ6hxp7h4q8?g_st=aw",
+        "lat": 9.996576,
+        "lng": 77.464349,
+    },
+}
+
+DEFAULT_PD_CHARGE_CONFIG = {
+    s["vehicle_condition"]: dict(s) for s in DEFAULT_PD_SLABS
+}
+
+MASTER_TVS_MODELS = [
+    "XL 100",
+    "Scooty Pep+",
+    "Scooty Zest",
+    "Jupiter 110",
+    "Jupiter 125",
+    "Ntorq 125",
+    "Raider",
+    "Ronin",
+    "Apache RTR 160",
+    "Apache RTR 180",
+    "Apache RTR 200",
+    "Apache RR 310",
+    "Radeon",
+    "Sport",
+    "Star City+",
+    "iQube",
+    "Orbiter",
+    "Victor",
+    "Wego",
+    "Phoenix",
+    "Streak",
+    "Max4R",
+    "Jive",
+    "Heavy Duty / Super XL",
+    "Other TVS Model",
+]
+
+
+def normalize_master_vehicle_model(raw_model):
+    """Map raw TVS variant/color/BSVI strings cleanly to a canonical base TVS Master Model."""
+    s = re.sub(r"\s+", " ", str(raw_model or "").strip().lower())
+    if not s or s in {"nan", "n/a", "none", "null"}:
+        return ""
+    rules = [
+        ("rr 310", "Apache RR 310"), ("rr310", "Apache RR 310"), ("rr series", "Apache RR 310"),
+        ("rtr 200", "Apache RTR 200"), ("rtr200", "Apache RTR 200"), ("200 4v", "Apache RTR 200"),
+        ("rtr 180", "Apache RTR 180"), ("rtr180", "Apache RTR 180"),
+        ("rtr 160", "Apache RTR 160"), ("rtr160", "Apache RTR 160"), ("160 4v", "Apache RTR 160"), ("160 2v", "Apache RTR 160"), ("apache", "Apache RTR 160"),
+        ("jupiter 125", "Jupiter 125"), ("jupiter125", "Jupiter 125"),
+        ("jupiter", "Jupiter 110"),
+        ("ntorq", "Ntorq 125"), ("n torq", "Ntorq 125"),
+        ("raider", "Raider"),
+        ("ronin", "Ronin"),
+        ("zest", "Scooty Zest"),
+        ("pep", "Scooty Pep+"), ("scooty", "Scooty Pep+"),
+        ("xl 100", "XL 100"), ("xl100", "XL 100"), ("xl super", "Heavy Duty / Super XL"), ("super xl", "Heavy Duty / Super XL"), ("heavy duty", "Heavy Duty / Super XL"), ("moped", "XL 100"),
+        ("radeon", "Radeon"),
+        ("star city", "Star City+"), ("starcity", "Star City+"), ("city+", "Star City+"),
+        ("sport", "Sport"),
+        ("iqube", "iQube"), ("i-qube", "iQube"),
+        ("orbiter", "Orbiter"),
+        ("victor", "Victor"),
+        ("wego", "Wego"),
+        ("phoenix", "Phoenix"),
+        ("streak", "Streak"),
+        ("max4r", "Max4R"), ("max 4r", "Max4R"),
+        ("jive", "Jive"),
+    ]
+    for tok, canon in rules:
+        if tok in s:
+            return canon
+    if "xl" in s:
+        return "XL 100"
+    for m in MASTER_TVS_MODELS:
+        if m.lower() == s:
+            return m
+    return str(raw_model or "").strip()
+
+
+def compute_vehicle_age_info(sale_date_str, ref_date=None):
+    """Compute Vehicle Age category ('within_1y', '1y', '2y', '3y', '4y', '5y', 'above_5y', 'unknown') from Sale Date."""
+    d_obj = parse_date_obj(sale_date_str)
+    if not d_obj:
+        return {"days": None, "years": None, "bucket": "unknown", "label": "No Sale Date"}
+    today_d = ref_date or datetime.now().date()
+    days = max(0, (today_d - d_obj).days)
+    if days < 365:
+        return {"days": days, "years": 0, "bucket": "within_1y", "label": "Within 1 Year"}
+    yrs = days // 365
+    if yrs == 1:
+        return {"days": days, "years": 1, "bucket": "1y", "label": "1 Year"}
+    if yrs == 2:
+        return {"days": days, "years": 2, "bucket": "2y", "label": "2 Years"}
+    if yrs == 3:
+        return {"days": days, "years": 3, "bucket": "3y", "label": "3 Years"}
+    if yrs == 4:
+        return {"days": days, "years": 4, "bucket": "4y", "label": "4 Years"}
+    if yrs == 5:
+        return {"days": days, "years": 5, "bucket": "5y", "label": "5 Years"}
+    return {"days": days, "years": yrs, "bucket": "above_5y", "label": "Above 5 Years"}
+
+
+ALL_TIME_SLOTS = [
+    "08:00 AM", "08:30 AM", "09:00 AM", "09:30 AM", "10:00 AM", "10:30 AM",
+    "11:00 AM", "11:30 AM", "12:00 PM", "12:30 PM", "01:00 PM",
+    "01:30 PM", "02:00 PM", "02:30 PM", "03:00 PM", "03:30 PM",
+    "04:00 PM", "04:30 PM", "05:00 PM", "05:30 PM", "06:00 PM",
+    "06:30 PM", "07:00 PM", "07:30 PM", "08:00 PM",
+]
+
+
+def round_km_half_up(km_val):
+    """Round KM using half-up rule to nearest integer (or 0 if invalid)."""
+    try:
+        val = float(km_val or 0.0)
+        if val <= 0:
+            return 0
+        return int(math.floor(val + 0.5))
+    except Exception:
+        return 0
+
+
+def round_charge_clean(charge_val):
+    """Round currency charge cleanly to nearest integer."""
+    try:
+        val = float(charge_val or 0.0)
+        if val <= 0:
+            return 0
+        return int(math.floor(val + 0.5))
+    except Exception:
+        return 0
+
+
+def is_valid_location_link(loc_str):
+    """Return True if a location string contains coordinates or a map URL."""
+    s = str(loc_str or "").strip()
+    if not s or s.lower() in {"nan", "none", "null", "n/a", "-"}:
+        return False
+    if extract_lat_lng_from_link(s, allow_network=False) is not None:
+        return True
+    low = s.lower()
+    return ("http://" in low or "https://" in low or "maps" in low or "goo.gl" in low)
+
+
+def _is_google_short_maps_url(url_str):
+    """Only allow https links whose host really is a Google short-maps domain (prevents SSRF)."""
+    try:
+        u = urlparse(str(url_str or "").strip())
+    except Exception:
+        return False
+    host = (u.hostname or "").lower()
+    if u.scheme != "https":
+        return False
+    return host == "maps.app.goo.gl" or (host == "goo.gl" and (u.path or "").startswith("/maps"))
+
+
+def extract_lat_lng_from_link(url_str, allow_network=False):
+    """Extract (lat, lng) from Google Maps links or coordinate strings."""
+    s = str(url_str or "").strip()
+    if not s:
+        return None
+
+    # Direct "lat, lng"
+    m_direct = re.match(r"^\s*(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)\s*$", s)
+    if m_direct:
+        try:
+            lat, lng = float(m_direct.group(1)), float(m_direct.group(2))
+            if -90 <= lat <= 90 and -180 <= lng <= 180:
+                return (lat, lng)
+        except Exception:
+            pass
+
+    # Standard Google Maps URL patterns
+    patterns = [
+        r"@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)",
+        r"!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)",
+        r"[?&](?:q|query|ll|center|destination|origin)=(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)",
+        r"/search/(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)",
+    ]
+    for pat in patterns:
+        m = re.search(pat, s)
+        if m:
+            try:
+                lat, lng = float(m.group(1)), float(m.group(2))
+                if -90 <= lat <= 90 and -180 <= lng <= 180:
+                    return (lat, lng)
+            except Exception:
+                continue
+
+    # Optional short URL redirect resolution only when explicitly allowed
+    if allow_network and _is_google_short_maps_url(s):
+        try:
+            req = Request(s, headers={"User-Agent": "TVS-Followup-Portal/2.0"})
+            with urlopen(req, timeout=3) as resp:
+                final_url = resp.geturl()
+            if final_url and final_url != s:
+                return extract_lat_lng_from_link(final_url, allow_network=False)
+        except Exception:
+            pass
+
+    return None
+
+
+def get_place_display_for_location(loc_str, allow_external=False):
+    """
+    Resolve a location link/coordinates into a readable place name using SQLite place_cache.
+    When allow_external=False (e.g. dashboard listing), NEVER makes external HTTP calls.
+    """
+    s = str(loc_str or "").strip()
+    if not s:
+        return ""
+    coords = extract_lat_lng_from_link(s, allow_network=allow_external)
+    if not coords:
+        return ""
+
+    lat, lng = coords
+    coord_key = f"{round(lat, 4):.4f},{round(lng, 4):.4f}"
+    cached = get_cached_place(coord_key)
+    if cached:
+        return cached
+
+    if not allow_external:
+        return f"{lat:.4f}, {lng:.4f}"
+
+    try:
+        url = (
+            "https://nominatim.openstreetmap.org/reverse"
+            f"?format=jsonv2&lat={lat:.6f}&lon={lng:.6f}&zoom=14&addressdetails=1"
+        )
+        req = Request(url, headers={"User-Agent": "TVS-Followup-Portal/2.0 (internal)"})
+        with urlopen(req, timeout=3) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        addr = data.get("address") or {}
+        parts = []
+        for k in ("suburb", "neighbourhood", "village", "town", "city_district", "city", "county"):
+            v = str(addr.get(k) or "").strip()
+            if v and v not in parts:
+                parts.append(v)
+            if len(parts) >= 2:
+                break
+        label = ", ".join(parts) if parts else str(data.get("display_name") or "").split(",")[0].strip()
+        if label:
+            save_cached_place(coord_key, label)
+            return label
+    except Exception:
+        pass
+
+    return f"{lat:.4f}, {lng:.4f}"
+
+
+def get_pd_charge_config(conn=None):
+    """Return P&D distance charge slab dictionary keyed by vehicle_condition."""
+    cfg = {k: dict(v) for k, v in DEFAULT_PD_CHARGE_CONFIG.items()}
+
+    def _load(c):
+        rows = c.execute(
+            "SELECT vehicle_condition, base_max_km, base_charge, mid_max_km, mid_per_km, high_per_km "
+            "FROM pd_charge_slabs"
+        ).fetchall()
+        for r in rows:
+            cond = str(r["vehicle_condition"] or "").strip()
+            if cond:
+                cfg[cond] = {
+                    "vehicle_condition": cond,
+                    "base_max_km": float(r["base_max_km"] or 0.0),
+                    "base_charge": float(r["base_charge"] or 0.0),
+                    "mid_max_km": float(r["mid_max_km"] or 0.0),
+                    "mid_per_km": float(r["mid_per_km"] or 0.0),
+                    "high_per_km": float(r["high_per_km"] or 0.0),
+                }
+
+    if conn is not None:
+        _load(conn)
+    else:
+        with db_session() as c:
+            _load(c)
+    return cfg
+
+
+def calculate_distance_charge(km, vehicle_condition="Running Condition", config=None):
+    """Calculate single-leg P&D fee based on KM and configured charge slabs."""
+    cfg = config if config is not None else DEFAULT_PD_CHARGE_CONFIG
+    cond_key = str(vehicle_condition or "Running Condition").strip()
+    if cond_key not in cfg:
+        cond_key = (
+            "Not in Running Condition"
+            if "not" in cond_key.lower() and "running" in cond_key.lower()
+            else "Running Condition"
+        )
+    slab = cfg.get(cond_key) or DEFAULT_PD_CHARGE_CONFIG["Running Condition"]
+    try:
+        dist = float(km or 0.0)
+    except Exception:
+        dist = 0.0
+    if dist <= 0:
+        return round_charge_clean(slab.get("base_charge", 0.0)) if dist == 0 and "not" in cond_key.lower() else 0
+
+    base_max = float(slab.get("base_max_km", 5.0))
+    base_chg = float(slab.get("base_charge", 0.0))
+    mid_max = float(slab.get("mid_max_km", 15.0))
+    mid_rate = float(slab.get("mid_per_km", 10.0))
+    high_rate = float(slab.get("high_per_km", 15.0))
+
+    if dist <= base_max:
+        total = base_chg
+    elif dist <= mid_max:
+        total = base_chg + (dist - base_max) * mid_rate
+    else:
+        total = base_chg + max(0.0, mid_max - base_max) * mid_rate + (dist - mid_max) * high_rate
+    return round_charge_clean(total)
+
+
+def parse_dt_flexible(dt_str):
+    """Parse flexible date+time strings into datetime or None."""
+    s = str(dt_str or "").strip()
+    if not s or s.lower() in {"nan", "none", "null", "n/a", "-"}:
+        return None
+    s = re.sub(r"\s+", " ", s.replace("T", " "))
+    formats = (
+        "%Y-%m-%d %I:%M %p",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%d-%m-%Y %I:%M %p",
+        "%d-%m-%Y %H:%M:%S",
+        "%d-%m-%Y %H:%M",
+        "%d/%m/%Y %I:%M %p",
+        "%d/%m/%Y %H:%M",
+        "%d-%b-%Y %I:%M %p",
+        "%d %b %Y %I:%M %p",
+        "%Y-%m-%d",
+        "%d-%m-%Y",
+        "%d/%m/%Y",
+    )
+    for fmt in formats:
+        try:
+            return datetime.strptime(s, fmt)
+        except Exception:
+            continue
+    d = parse_date_obj(s)
+    if d:
+        return datetime(d.year, d.month, d.day, 9, 0)
+    return None
+
+
+def format_time_12h(dt_obj):
+    """Format a datetime object as 'YYYY-MM-DD HH:MM AM/PM'."""
+    if not dt_obj:
+        return ""
+    if isinstance(dt_obj, str):
+        parsed = parse_dt_flexible(dt_obj)
+        if not parsed:
+            return dt_obj
+        dt_obj = parsed
+    return dt_obj.strftime("%Y-%m-%d %I:%M %p")
+
+
+PSF_COMPLAINT_CUTOFF_DATE = "2026-12-01"
+STOCK_CUTOFF_DATE = "2026-04-01"
+
+
+def normalize_date_iso(dt_str):
+    """Return YYYY-MM-DD from any supported date or datetime string."""
+    d = parse_date_obj(dt_str)
+    if d:
+        return d.strftime("%Y-%m-%d")
+    dt = parse_dt_flexible(dt_str)
+    return dt.strftime("%Y-%m-%d") if dt else ""
+
+
+def is_on_or_after_psf_cutoff(psf_date_str="", jc_date_str=""):
+    """Return True only when the effective PSF/JC date is >= 2026-12-01."""
+    eff = normalize_date_iso(psf_date_str) or normalize_date_iso(jc_date_str)
+    return bool(eff and eff >= PSF_COMPLAINT_CUTOFF_DATE)
+
+
+def extract_date_and_slot_12h(dt_str):
+    """Extract ('YYYY-MM-DD', 'HH:MM AM/PM') from a requested datetime string."""
+    dt = parse_dt_flexible(dt_str)
+    if not dt:
+        return ("", "")
+    return (dt.strftime("%Y-%m-%d"), dt.strftime("%I:%M %p"))
+
+
+def format_commitment_window(req_dt_str, minutes=60):
+    """Format a commitment window around requested datetime (e.g. '2026-04-10 10:00 AM - 11:00 AM')."""
+    dt = parse_dt_flexible(req_dt_str)
+    if not dt:
+        return str(req_dt_str or "").strip()
+    end_dt = dt + timedelta(minutes=int(minutes or 60))
+    return f"{dt.strftime('%Y-%m-%d %I:%M %p')} - {end_dt.strftime('%I:%M %p')}"
+
+
+def skip_sunday_date(d_obj):
+    """If date falls on Sunday, advance to Monday."""
+    if not d_obj:
+        return d_obj
+    if isinstance(d_obj, datetime):
+        if d_obj.weekday() == 6:
+            return d_obj + timedelta(days=1)
+        return d_obj
+    if d_obj.weekday() == 6:
+        return d_obj + timedelta(days=1)
+    return d_obj
+
+
+def compute_earliest_drop_dt(pickup_dt_obj, service_type=""):
+    """Compute earliest realistic vehicle drop datetime after pickup."""
+    if not pickup_dt_obj:
+        return None
+    if isinstance(pickup_dt_obj, str):
+        pickup_dt_obj = parse_dt_flexible(pickup_dt_obj)
+    if not pickup_dt_obj:
+        return None
+    hours = 4
+    st_low = str(service_type or "").lower()
+    if "accident" in st_low or "major" in st_low:
+        hours = 24
+    drop_dt = pickup_dt_obj + timedelta(hours=hours)
+    if drop_dt.hour >= 18:
+        next_day = skip_sunday_date((drop_dt + timedelta(days=1)).date())
+        drop_dt = datetime(next_day.year, next_day.month, next_day.day, 10, 0)
+    elif drop_dt.weekday() == 6:
+        drop_dt = skip_sunday_date(drop_dt)
+    return drop_dt
+
+
+def generate_4digit_otp():
+    """Generate a random 4-digit OTP string."""
+    return str(random.randint(1000, 9999))
+
+
+def sanitize_4digit_otp(val):
+    """Extract a 4-digit numeric OTP string if valid, else empty string."""
+    digits = re.sub(r"\D+", "", str(val or "").strip())
+    return digits[:4] if len(digits) >= 4 else ""
+
+
+def parse_previous_history(raw_json):
+    """Safely parse 30D return previous_history_json into Python object."""
+    s = str(raw_json or "").strip()
+    if not s:
+        return None
+    try:
+        return json.loads(s)
+    except Exception:
+        return None
+
+
+def get_cce_mobile_mapping(conn):
+    """Return lowercase CCE name -> Official mobile dict."""
+    rows = conn.execute("SELECT name, COALESCE(NULLIF(official_mobile, ''), mobile) AS eff_mob FROM cces").fetchall()
+    mapping = {}
+    for r in rows:
+        name = str(r["name"] or "").strip()
+        mob = str(r["eff_mob"] or "").strip()
+        if name:
+            mapping[name.lower()] = mob
+            mapping[name] = mob
+    return mapping
+
+
+def get_advisor_mobile_mapping(conn):
+    """Return lowercase Advisor name -> Official mobile dict."""
+    rows = conn.execute("SELECT name, COALESCE(NULLIF(official_mobile, ''), mobile) AS eff_mob FROM advisors").fetchall()
+    mapping = {}
+    for r in rows:
+        name = str(r["name"] or "").strip()
+        mob = str(r["eff_mob"] or "").strip()
+        if name:
+            mapping[name.lower()] = mob
+            mapping[name] = mob
+    return mapping
+
+
+def get_tech_mobile_lookup(conn):
+    """Return lowercase Technician name -> row dict."""
+    rows = conn.execute(
+        "SELECT name, branch, designation, mobile, status FROM technicians"
+    ).fetchall()
+    lookup = {}
+    for r in rows:
+        name = str(r["name"] or "").strip()
+        if name:
+            lookup[name.lower()] = dict(r)
+            lookup[name] = dict(r)
+    return lookup
+
+
+def get_customer_by_ref(conn, ref_id):
+    """Look up a customer by SQLite id first, falling back to sheet_row_index."""
+    if ref_id is None or str(ref_id).strip() == "":
+        return None
+    try:
+        rid = int(ref_id)
+    except Exception:
+        return None
+    row = conn.execute("SELECT * FROM customers WHERE id = ?", (rid,)).fetchone()
+    if row:
+        return row
+    return conn.execute(
+        "SELECT * FROM customers WHERE sheet_row_index = ? ORDER BY id DESC LIMIT 1",
+        (rid,),
+    ).fetchone()
+
+
+CUSTOMER_DB_TO_SHEET_MAP = {
+    "s_no": "S.No",
+    "uploaded_at": "Date",
+    "customer_name": "Customer Name",
+    "address": "Address",
+    "landmark": "Near By Land Mark",
+    "mobile_1": "Mobile 1",
+    "mobile_2": "Mobile 2",
+    "mobile_3": "Mobile 3",
+    "mobile_4": "Mobile 4",
+    "reg_no": "Regn. No",
+    "model": "Model",
+    "frame_no": "Frame Number",
+    "sale_date": "Sale Date",
+    "service_type": "Service Type",
+    "amc_joining_date": "AMC Joining Date",
+    "amc_valid_till": "AMC Valid Till",
+    "amc_availed": "AMC Availed",
+    "amc_pending": "AMC Pending",
+    "service_due_date": "Service Due Date",
+    "last_service_location": "Last Service Location",
+    "last_service_date": "Last Service Date",
+    "last_service_type": "Last Service Type",
+    "last_service_km": "Last Service KM",
+    "source": "Follow-up Source",
+    "cce_name": "CCE Name",
+    "cce_mobile": "CCE Mobile",
+    "branch": "Branch",
+    "f1_date": "1st Follow-up Date",
+    "f1_status": "1st Follow-up Status",
+    "f2_due": "2nd Follow-up Due",
+    "f2_actual": "2nd Follow-up Actual",
+    "f2_status": "2nd Follow-up Status",
+    "f3_due": "3rd Follow-up Due",
+    "f3_actual": "3rd Follow-up Actual",
+    "f3_status": "3rd Follow-up Status",
+    "contacted_status": "Contacted Status",
+    "out_of_station_type": "Out of Station Type",
+    "other_dealer_service_status": "Other Dealer Service Status",
+    "blacklist_status": "Blacklist Status",
+    "dropped_reason": "Dropped Reason",
+    "cb1_date": "1st Call Back Date",
+    "cb1_actual": "1st Call Back Actual",
+    "cb1_status": "1st Call Back Status",
+    "cb2_date": "2nd Call Back Date",
+    "cb2_actual": "2nd Call Back Actual",
+    "cb2_status": "2nd Call Back Status",
+    "cb3_date": "3rd Call Back Date",
+    "cb3_actual": "3rd Call Back Actual",
+    "cb3_status": "3rd Call Back Status",
+    "appointment_date": "Appointment Date",
+    "appointment_through": "Appointment Creation Through",
+    "appointment_status": "Appointment Status",
+    "appointment_not_done_reason": "Appointment Not Done Reason",
+    "appointment_calling_date": "Appointment Calling Date",
+    "resched_1_date": "1st Reschedule Date",
+    "resched_1_status": "1st Reschedule Status",
+    "resched_1_not_done_reason": "1st Reschedule Not Done Reason",
+    "resched_1_calling_date": "1st Reschedule Calling Date",
+    "resched_2_date": "2nd Reschedule Date",
+    "reentry_creation_date": "Re Entry Appointment Creation Date",
+    "reentry_creation_through": "Re Entry Appointment Creation Through",
+    "reentry_due_date": "Re Entry Appointment Date",
+    "reentry_status": "Re Entry Appointment Status",
+    "actual_service_date": "Actual Service Date",
+    "current_status": "Current Status",
+    "remarks": "Remarks",
+    "prev_service_advisor": "Previous Service Advisor",
+    "prev_service_technician": "Previous Service Technician",
+    "complaint_datetime": "Customer Complaint Date & Time",
+    "customer_complaints": "Customer Complaints",
+    "complaint_status": "Customer Complaint Status",
+    "advisor_calling_datetime": "Advisor Calling Date Time",
+    "advisor_calling_status": "Advisor Calling Status",
+    "advisor_retry_1_datetime": "Advisor 1st Retry Date & Time",
+    "advisor_retry_1_status": "Advisor 1st Retry Status",
+    "advisor_retry_2_datetime": "Advisor 2nd Retry Date & Time",
+    "advisor_retry_2_status": "Advisor 2nd Retry Status",
+    "advisor_retry_3_datetime": "Advisor 3rd Retry Date & Time",
+    "advisor_retry_3_status": "Advisor 3rd Retry Status",
+    "advisor_action_taken": "Advisor Action Taken",
+    "dissatisfied_reason": "Dissatisfied Reason",
+    "advisor_remarks": "Advisor Remarks",
+}
+
+
+def customer_row_to_sheet_dict(row, cce_mobile_map=None):
+    """Convert a SQLite customers row into Title-Case sheet-compatible dictionary."""
+    if row is None:
+        return {}
+    rdict = dict(row)
+    out = {}
+    if rdict.get("extra_json"):
+        try:
+            extra = json.loads(rdict["extra_json"])
+            if isinstance(extra, dict):
+                out.update(extra)
+        except Exception:
+            pass
+
+    for db_col, sheet_col in CUSTOMER_DB_TO_SHEET_MAP.items():
+        val = rdict.get(db_col)
+        out[sheet_col] = "" if val is None else str(val)
+
+    # Resolve CCE mobile if missing
+    if not out.get("CCE Mobile") and out.get("CCE Name") and cce_mobile_map:
+        out["CCE Mobile"] = cce_mobile_map.get(out["CCE Name"].strip().lower(), "")
+
+    out["id"] = rdict.get("id")
+    out["row_index"] = rdict.get("id")
+    out["link_sig"] = customer_link_sig(rdict.get("id"))
+    out["sheet_row_index"] = rdict.get("sheet_row_index") or ""
+    out["parent_customer_id"] = rdict.get("parent_customer_id")
+    out["previous_history_json"] = rdict.get("previous_history_json") or ""
+    out["previous_history"] = parse_previous_history(rdict.get("previous_history_json"))
+    out["CCE Follow-up History"] = out.get("Remarks", "")
+    return out
+
+
+def extract_customer_mobiles(cust_dict):
+    """Return deduplicated list of clean mobile numbers for a customer."""
+    seen = set()
+    mobiles = []
+    for k in ("Mobile 1", "Mobile 2", "Mobile 3", "Mobile 4", "mobile_1", "mobile_2", "mobile_3", "mobile_4"):
+        raw = str((cust_dict or {}).get(k) or "").strip()
+        if not raw:
+            continue
+        for token in re.findall(r"\d{10,12}", raw):
+            c = clean_mobile_str(token)
+            if c and c not in seen:
+                seen.add(c)
+                mobiles.append(c)
+        c_full = clean_mobile_str(raw)
+        if c_full and c_full not in seen:
+            seen.add(c_full)
+            mobiles.append(c_full)
+    return mobiles
+
+
+def get_existing_pickup_row(conn, cust_row):
+    """Find the most recent pickup_drop row associated with a customer record."""
+    if cust_row is None:
+        return None
+    cid = cust_row["id"]
+    row = conn.execute(
+        "SELECT * FROM pickup_drop WHERE customer_id = ? ORDER BY id DESC LIMIT 1",
+        (cid,),
+    ).fetchone()
+    if row:
+        return row
+
+    s_idx = cust_row["sheet_row_index"] if "sheet_row_index" in cust_row.keys() else None
+    if s_idx:
+        row = conn.execute(
+            "SELECT * FROM pickup_drop WHERE sheet_row_index = ? ORDER BY id DESC LIMIT 1",
+            (s_idx,),
+        ).fetchone()
+        if row:
+            return row
+
+    reg = clean_vehicle_id(cust_row["reg_no"])
+    frame = clean_vehicle_id(cust_row["frame_no"])
+    if reg:
+        row = conn.execute(
+            "SELECT * FROM pickup_drop WHERE UPPER(REPLACE(reg_no, ' ', '')) = ? ORDER BY id DESC LIMIT 1",
+            (reg,),
+        ).fetchone()
+        if row:
+            return row
+    if frame:
+        row = conn.execute(
+            "SELECT * FROM pickup_drop WHERE UPPER(REPLACE(frame_no, ' ', '')) = ? ORDER BY id DESC LIMIT 1",
+            (frame,),
+        ).fetchone()
+        if row:
+            return row
+    return None
+
+
+def get_booked_slots_for_date(conn, target_date, branch_filter="", exclude_customer_id=None):
+    """
+    Return booked time slot strings ('HH:MM AM/PM') for a target YYYY-MM-DD date & branch
+    across ALL booking sources (pickup_drop pickup/drop/reschedule + active customers appointments/walk-in).
+    """
+    iso = normalize_date_iso(target_date)
+    if not iso:
+        return []
+    br_norm = (branch_filter or "").strip().lower()
+    sql = """
+        SELECT customer_id, branch, pickup_req_time, drop_req_time,
+               resched_1_pickup_date, resched_2_pickup_date, revised_pickup_req_date,
+               pickup_status, drop_status
+        FROM pickup_drop
+        WHERE COALESCE(booking_confirmation_status, '') != 'Cancelled'
+          AND LOWER(COALESCE(pickup_status, '')) NOT IN ('dropped / cancelled', 'cancelled')
+    """
+    params = []
+    if br_norm and br_norm != "all":
+        sql += " AND LOWER(TRIM(branch)) = LOWER(TRIM(?))"
+        params.append(br_norm)
+
+    rows = conn.execute(sql, params).fetchall()
+    booked = []
+    for r in rows:
+        if exclude_customer_id is not None and r["customer_id"] == exclude_customer_id:
+            continue
+        for col in ("pickup_req_time", "drop_req_time", "resched_1_pickup_date", "resched_2_pickup_date", "revised_pickup_req_date"):
+            val = str(r[col] or "").strip()
+            if not val:
+                continue
+            d_str, slot_str = extract_date_and_slot_12h(val)
+            if d_str == iso and slot_str and slot_str not in booked:
+                booked.append(slot_str)
+
+    # Also include active non-P&D Walk-in / Online / Calling / Reschedule appointments on that branch & date
+    c_sql = """
+        SELECT id, branch, appointment_date, resched_1_date, resched_2_date, reentry_due_date, current_status
+        FROM customers
+        WHERE LOWER(COALESCE(current_status, '')) NOT LIKE '%service done%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%blacklisted%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%dropped%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%cancel%'
+    """
+    c_params = []
+    if br_norm and br_norm != "all":
+        c_sql += " AND LOWER(TRIM(COALESCE(branch, ''))) = LOWER(TRIM(?))"
+        c_params.append(br_norm)
+    for cr in conn.execute(c_sql, c_params).fetchall():
+        if exclude_customer_id is not None and cr["id"] == exclude_customer_id:
+            continue
+        for col in ("appointment_date", "resched_1_date", "resched_2_date", "reentry_due_date"):
+            val = str(cr[col] or "").strip()
+            if not val:
+                continue
+            d_str, slot_str = extract_date_and_slot_12h(val)
+            if d_str == iso and slot_str and slot_str not in booked:
+                booked.append(slot_str)
+    return booked
+
+
+def sync_pickup_drop_row(conn, cust_row, updates, pd_charge_config=None, allow_external_geo=True):
+    """
+    Insert or update a customer's pickup_drop row cleanly in SQLite,
+    computing distance KM/charges and resolving cached place names.
+    Returns (pd_id, dict(pd_row)).
+    """
+    existing = get_existing_pickup_row(conn, cust_row)
+    cfg = pd_charge_config if pd_charge_config is not None else get_pd_charge_config(conn)
+
+    branch = str(updates.get("branch") or (existing["branch"] if existing else "") or cust_row["branch"] or "").strip()
+    cond = str(updates.get("vehicle_condition") or (existing["vehicle_condition"] if existing else "Running Condition") or "Running Condition").strip()
+    p_loc = str(updates.get("pickup_location") if "pickup_location" in updates else (existing["pickup_location"] if existing else "") or "").strip()
+    d_loc = str(updates.get("dropping_location") if "dropping_location" in updates else (existing["dropping_location"] if existing else "") or "").strip()
+
+    p_place = str(updates.get("pickup_place_name") or (existing["pickup_place_name"] if existing else "") or "").strip()
+    d_place = str(updates.get("drop_place_name") or (existing["drop_place_name"] if existing else "") or "").strip()
+    if p_loc and not p_place:
+        p_place = get_place_display_for_location(p_loc, allow_external=allow_external_geo)
+    if d_loc and not d_place:
+        d_place = get_place_display_for_location(d_loc, allow_external=allow_external_geo)
+
+    br_info = BRANCH_LOCATIONS.get(branch, BRANCH_LOCATIONS["Rathinam Nagar"])
+    b_lat, b_lng = br_info["lat"], br_info["lng"]
+
+    p_km = updates.get("pickup_km")
+    if p_km is None and p_loc:
+        c = extract_lat_lng_from_link(p_loc, allow_network=allow_external_geo)
+        if c:
+            p_km = round_km_half_up(haversine_km(b_lat, b_lng, c[0], c[1]))
+    if p_km is None:
+        p_km = float(existing["pickup_km"] or 0.0) if existing else 0.0
+
+    d_km = updates.get("drop_km")
+    if d_km is None and d_loc:
+        c = extract_lat_lng_from_link(d_loc, allow_network=allow_external_geo)
+        if c:
+            d_km = round_km_half_up(haversine_km(b_lat, b_lng, c[0], c[1]))
+    if d_km is None:
+        d_km = float(existing["drop_km"] or 0.0) if existing else 0.0
+
+    p_chg = updates.get("pickup_charge")
+    if p_chg is None:
+        p_chg = calculate_distance_charge(p_km, cond, cfg) if p_loc else (float(existing["pickup_charge"] or 0.0) if existing else 0.0)
+    d_chg = updates.get("drop_charge")
+    if d_chg is None:
+        d_chg = calculate_distance_charge(d_km, cond, cfg) if d_loc else (float(existing["drop_charge"] or 0.0) if existing else 0.0)
+
+    total_chg = updates.get("total_pd_charge")
+    if total_chg is None:
+        total_chg = round_charge_clean(float(p_chg or 0) + float(d_chg or 0))
+
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    fields = {
+        "customer_id": cust_row["id"],
+        "sheet_row_index": cust_row["sheet_row_index"],
+        "reg_no": cust_row["reg_no"],
+        "frame_no": cust_row["frame_no"],
+        "model": cust_row["model"],
+        "customer_name": cust_row["customer_name"],
+        "address": cust_row["address"],
+        "landmark": cust_row["landmark"],
+        "mobile_1": cust_row["mobile_1"],
+        "mobile_2": cust_row["mobile_2"],
+        "mobile_3": cust_row["mobile_3"],
+        "source": cust_row["source"],
+        "branch": branch,
+        "vehicle_condition": cond,
+        "type_of_request": updates.get("type_of_request", existing["type_of_request"] if existing else "Pickup & Drop"),
+        "pickup_location": p_loc,
+        "dropping_location": d_loc,
+        "pickup_place_name": p_place,
+        "drop_place_name": d_place,
+        "pickup_km": float(p_km or 0.0),
+        "drop_km": float(d_km or 0.0),
+        "pickup_charge": float(p_chg or 0.0),
+        "drop_charge": float(d_chg or 0.0),
+        "total_pd_charge": float(total_chg or 0.0),
+        "updated_at": now_str,
+    }
+
+    passthrough_cols = (
+        "pickup_req_time", "drop_req_time", "pickup_commitment_time", "drop_commitment_time",
+        "pickup_status", "drop_status", "allocated_technician", "allow_revised",
+        "revised_charge", "booking_confirmation_status", "pickup_otp", "drop_otp",
+        "pickup_otp_status", "drop_otp_status", "pickup_verified_time",
+        "actual_pickup_time", "actual_drop_time", "allocated_advisor",
+        "advisor_assigned_status", "advisor_assigned_time",
+        "resched_1_pickup_date", "resched_1_pickup_commitment", "resched_1_pickup_status",
+        "resched_2_pickup_date", "resched_2_pickup_commitment", "resched_2_pickup_status",
+        "revised_created_through", "revised_request_type", "revised_created_time",
+        "revised_pickup_req_date", "revised_pickup_commitment_date", "revised_pickup_status",
+        "delay_reason",
+    )
+    for col in passthrough_cols:
+        if col in updates:
+            fields[col] = updates[col]
+
+    if existing:
+        set_clause = ", ".join(f"{k} = ?" for k in fields.keys())
+        conn.execute(
+            f"UPDATE pickup_drop SET {set_clause} WHERE id = ?",
+            list(fields.values()) + [existing["id"]],
+        )
+        pd_id = existing["id"]
+    else:
+        fields["created_at"] = updates.get("created_at") or now_str
+        cols = ", ".join(fields.keys())
+        qs = ", ".join("?" for _ in fields)
+        cur = conn.execute(
+            f"INSERT INTO pickup_drop ({cols}) VALUES ({qs})",
+            list(fields.values()),
+        )
+        pd_id = cur.lastrowid
+
+    saved = conn.execute("SELECT * FROM pickup_drop WHERE id = ?", (pd_id,)).fetchone()
+    return pd_id, dict(saved)
+
+
+def get_saved_selection_list(conn, list_type, branch=""):
+    """Load saved advisor/technician selection list from allocation_selections."""
+    b_key = str(branch or "").strip() or "ALL"
+    scope_key = f"{list_type}::{b_key}"
+    row = conn.execute(
+        "SELECT selected_names FROM allocation_selections WHERE scope_key = ?",
+        (scope_key,),
+    ).fetchone()
+    if not row and b_key != "ALL":
+        row = conn.execute(
+            "SELECT selected_names FROM allocation_selections WHERE scope_key = ?",
+            (f"{list_type}::ALL",),
+        ).fetchone()
+    if not row or not row["selected_names"]:
+        return []
+    raw = row["selected_names"].strip()
+    if raw.startswith("["):
+        try:
+            vals = json.loads(raw)
+            return [str(v).strip() for v in vals if str(v).strip()]
+        except Exception:
+            pass
+    return [p.strip() for p in raw.split(",") if p.strip()]
+
+
+def save_selection_list(conn, list_type, branch, names):
+    """Persist advisor/technician selection list into allocation_selections."""
+    b_key = str(branch or "").strip() or "ALL"
+    scope_key = f"{list_type}::{b_key}"
+    clean_names = [str(n).strip() for n in (names or []) if str(n).strip()]
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn.execute(
+        """
+        INSERT INTO allocation_selections (scope_key, list_type, branch, selected_names, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(scope_key) DO UPDATE SET
+            list_type = excluded.list_type,
+            branch = excluded.branch,
+            selected_names = excluded.selected_names,
+            updated_at = excluded.updated_at
+        """,
+        (scope_key, list_type, b_key, json.dumps(clean_names, ensure_ascii=False), now_str),
+    )
+
+
+def auto_pick_technician_pair(conn, branch="", exclude_names=None, busy_counts=None):
+    """Pick 2 technicians balanced by current workload from selected/active list."""
+    excl = {str(x).strip().lower() for x in (exclude_names or []) if str(x).strip()}
+    selected = get_saved_selection_list(conn, "technician", branch)
+    if not selected:
+        selected = get_saved_selection_list(conn, "pickup_tech", branch)
+
+    rows = conn.execute(
+        "SELECT name, branch, status FROM technicians ORDER BY id ASC"
+    ).fetchall()
+    candidates = []
+    for r in rows:
+        name = str(r["name"] or "").strip()
+        if not name or name.lower() in excl:
+            continue
+        if str(r["status"] or "Active").strip().lower() in {"inactive", "absent", "leave", "off"}:
+            continue
+        if selected and name not in selected:
+            continue
+        if branch and branch.strip().upper() != "ALL" and r["branch"]:
+            if r["branch"].strip().lower() != branch.strip().lower() and not selected:
+                continue
+        candidates.append(name)
+
+    if len(candidates) < 2:
+        for r in rows:
+            name = str(r["name"] or "").strip()
+            if name and name not in candidates and name.lower() not in excl:
+                candidates.append(name)
+
+    counts = dict(busy_counts or {})
+    candidates.sort(key=lambda n: (counts.get(n.lower(), 0), n.lower()))
+    return candidates[:2]
+
+
+def pick_next_advisor_round_robin(conn, branch=""):
+    """Pick the next active service advisor in the branch with balanced workload."""
+    selected = get_saved_selection_list(conn, "advisor", branch)
+    rows = conn.execute(
+        "SELECT name, branch, mobile, status FROM advisors ORDER BY id ASC"
+    ).fetchall()
+
+    pool = []
+    for r in rows:
+        name = str(r["name"] or "").strip()
+        if not name:
+            continue
+        if str(r["status"] or "Active").strip().lower() in {"inactive", "absent", "leave", "off"}:
+            continue
+        if selected and name not in selected:
+            continue
+        if branch and branch.strip().upper() != "ALL" and r["branch"]:
+            if r["branch"].strip().lower() != branch.strip().lower() and not selected:
+                continue
+        pool.append({"name": name, "mobile": str(r["mobile"] or "").strip()})
+
+    if not pool:
+        for r in rows:
+            name = str(r["name"] or "").strip()
+            if name:
+                pool.append({"name": name, "mobile": str(r["mobile"] or "").strip()})
+
+    if not pool:
+        return ("", "")
+
+    # Balance by total assignments in pickup_drop
+    assign_rows = conn.execute(
+        "SELECT allocated_advisor, COUNT(*) AS cnt FROM pickup_drop "
+        "WHERE COALESCE(allocated_advisor, '') != '' GROUP BY allocated_advisor"
+    ).fetchall()
+    cnt_map = {str(r["allocated_advisor"]).strip().lower(): r["cnt"] for r in assign_rows}
+    pool.sort(key=lambda a: (cnt_map.get(a["name"].lower(), 0), a["name"].lower()))
+    chosen = pool[0]
+    return (chosen["name"], chosen["mobile"])
+
+
+def compose_pickup_otp_messages(pd_row, cust_row=None, otp_code="", tech_names="", tech_mobile=""):
+    """Build WhatsApp / SMS ready confirmation & OTP messages for P&D."""
+    p_d = dict(pd_row) if pd_row is not None else {}
+    c_d = dict(cust_row) if cust_row is not None else {}
+    cname = str(p_d.get("customer_name") or c_d.get("customer_name") or c_d.get("Customer Name") or "Customer").strip()
+    reg = str(p_d.get("reg_no") or c_d.get("reg_no") or c_d.get("Regn. No.") or "").strip()
+    model = str(p_d.get("model") or c_d.get("model") or c_d.get("Vehicle Model") or "").strip()
+    branch = str(p_d.get("branch") or c_d.get("branch") or c_d.get("Branch") or "Shri Murugesan Motor LLP").strip()
+    p_time = str(p_d.get("pickup_commitment_time") or p_d.get("pickup_req_time") or "").strip()
+    d_time = str(p_d.get("drop_commitment_time") or p_d.get("drop_req_time") or "").strip()
+    d_loc = str(p_d.get("dropping_location") or p_d.get("pickup_location") or "").strip()
+    d_place = str(p_d.get("drop_place_name") or p_d.get("pickup_place_name") or "").strip()
+    total_chg = p_d.get("total_pd_charge") or 0
+    otp = str(otp_code or p_d.get("pickup_otp") or "").strip()
+    drop_otp = str(p_d.get("drop_otp") or "").strip()
+    tech = str(tech_names or p_d.get("allocated_technician") or "Assigned Technician").strip()
+    drop_tech = str(p_d.get("allocated_drop_person") or tech).strip()
+
+    cust_msg = (
+        f"அன்பார்ந்த {cname}, Shri Murugesan Motor LLP ({branch})-இல் தங்களது {model} ({reg}) வாகன சர்வீஸ் பிக்கப் பதிவு செய்யப்பட்டுள்ளது"
+        f"{' (' + p_time + ')' if p_time else ''}. Technician: {tech}"
+        f"{' (' + tech_mobile + ')' if tech_mobile else ''}. "
+        f"Pickup & Drop Charge: Rs.{int(float(total_chg or 0))}. "
+        f"{'Pickup OTP: ' + otp + ' — வாகனம் ஒப்படைக்கும்போது டெக்னீஷியனிடம் தெரிவிக்கவும்.' if otp else ''}"
+    ).strip()
+    tech_msg = (
+        f"Pickup Duty - {cname} ({reg}, {model}) | Branch: {branch} | Time: {p_time or 'Scheduled'}"
+    ).strip()
+    delivery_cust_msg = (
+        f"அன்பார்ந்த {cname} அவர்களே, Shri Murugesan Motor LLP ({branch})-இல் தங்களது வாகனம் {model} ({reg}) சர்வீஸ் முடிந்து டெலிவரிக்குக் (Delivery) கொண்டு வரப்படுகிறது"
+        f"{' (' + d_time + ')' if d_time else ''}. Dropping Staff: {drop_tech}. "
+        f"{'Delivery OTP: ' + drop_otp + ' — வாகனத்தைப் பெறும்போது டெலிவரி நபரிடம் தவறாமல் இந்த OTP-ஐத் தெரிவிக்கவும்.' if drop_otp else 'வாகனத்தைப் பெறும்போது Delivery OTP-ஐத் தெரிவிக்கவும்.'}"
+    ).strip()
+    drop_person_msg = (
+        f"DROPPING DUTY ALERT\n• Staff: {drop_tech}\n• Customer: {cname}\n• Vehicle: {model} ({reg})\n• Drop Time: {d_time or 'Scheduled'}\n• Drop Area: {d_place or 'See Map'}\n• Drop Location: {d_loc or 'See Sheet'}"
+    ).strip()
+    return {
+        "customer_message": cust_msg,
+        "technician_message": tech_msg,
+        "customer_delivery_message": delivery_cust_msg,
+        "dropping_person_message": drop_person_msg,
+    }
+
+
+NOT_CONTACTABLE_TOKENS = (
+    "not contactable",
+    "not picked",
+    "no response",
+    "not reachable",
+    "switch off",
+    "switched off",
+    "busy",
+    "ringing",
+    "call disconnected",
+)
+
+
+def is_not_contactable_token(raw_val):
+    """Return True if a follow-up / call status indicates customer was not contactable."""
+    s = str(raw_val or "").strip().lower()
+    if not s:
+        return False
+    return any(tok in s for tok in NOT_CONTACTABLE_TOKENS)
+
+
+def has_followup_started(cust_dict_or_row):
+    """Return True if a CCE / booking has actually started follow-up on this customer record."""
+    if not cust_dict_or_row:
+        return False
+    r = dict(cust_dict_or_row) if not isinstance(cust_dict_or_row, dict) else cust_dict_or_row
+
+    def _clean(val):
+        s = str(val or "").strip()
+        return "" if s.lower() in {"nan", "nat", "none", "n/a", "null", "0"} else s
+
+    for k in (
+        "f1_date", "f1_status",
+        "f2_actual", "f2_status",
+        "f3_actual", "f3_status",
+        "cb1_actual", "cb1_status",
+        "cb2_actual", "cb2_status",
+        "cb3_actual", "cb3_status",
+        "contacted_status",
+        "appointment_date", "appointment_through",
+        "resched_1_date", "resched_2_date", "reentry_due_date",
+    ):
+        if _clean(r.get(k)) or _clean(r.get(CUSTOMER_DB_TO_SHEET_MAP.get(k, ""))):
+            return True
+
+    st = _clean(r.get("current_status") or r.get("Current Status")).lower()
+    if st and st not in {
+        "pending",
+        "not started",
+        "follow-up not started",
+        "service done without follow-up",
+        "deferred - within 90 days",
+        "hold_90d",
+        "90 days hold",
+    } and not st.startswith("service done") and not st.startswith("deferred"):
+        return True
+    return False
+
+
+def classify_blacklist_reason(cust_dict_or_row):
+    """Classify a blacklisted / dropped customer row into a human-readable reason category."""
+    if not cust_dict_or_row:
+        return "Other Blacklisted"
+    r = dict(cust_dict_or_row) if not isinstance(cust_dict_or_row, dict) else cust_dict_or_row
+    combined = " | ".join([
+        str(r.get("blacklist_status") or r.get("Blacklist Status") or ""),
+        str(r.get("current_status") or r.get("Current Status") or ""),
+        str(r.get("contacted_status") or r.get("Contacted Status") or ""),
+        str(r.get("out_of_station_type") or r.get("Out of Station Type") or ""),
+        str(r.get("dropped_reason") or r.get("Dropped Reason") or ""),
+        str(r.get("f1_status") or r.get("1st Follow-up Status") or ""),
+        str(r.get("f2_status") or r.get("2nd Follow-up Status") or ""),
+        str(r.get("f3_status") or r.get("3rd Follow-up Status") or ""),
+    ]).lower()
+
+    if "vehicle sold" in combined or "விற்பனை" in combined or "sold" in combined:
+        return "Vehicle Sold"
+    if "wrong number" in combined or "wrong no" in combined or "invalid number" in combined or "தவறான" in combined:
+        return "Wrong Number"
+    if "out of station" in combined or "permanently out" in combined or "வெளியூர்" in combined:
+        return "Out of Station"
+    if "theft" in combined or "stolen" in combined or "missing" in combined or "திருட்டு" in combined:
+        return "Vehicle Theft / Missing"
+    if "shift" in combined or "transfer" in combined or "relocat" in combined or "இடமாற்றம்" in combined:
+        return "Customer Shifted / Transfer"
+    if "not available" in combined or "expired" in combined or "no response" in combined:
+        return "Customer Not Available"
+    return "Other Blacklisted"
+
+
+def estimate_pd_trip_minutes(km_one_way):
+    """Estimate round-trip (up & down) travel + handover minutes for a pickup/drop trip."""
+    try:
+        km = max(0.0, float(km_one_way or 0.0))
+    except Exception:
+        km = 0.0
+    if km <= 0.0:
+        return 20
+    return max(20, int(round(2.0 * km * 2.4 + 15.0)))
+
+
+def _parse_any_datetime(dt_str):
+    s = str(dt_str or "").strip()
+    if not s:
+        return None
+    for fmt in (
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%Y-%m-%d %I:%M %p",
+        "%d-%m-%Y %I:%M %p",
+        "%d-%m-%Y %H:%M:%S",
+        "%d-%m-%Y %H:%M",
+        "%d/%m/%Y %I:%M %p",
+        "%d/%m/%Y %H:%M",
+        "%Y-%m-%d",
+        "%d-%m-%Y",
+    ):
+        try:
+            return datetime.strptime(s, fmt)
+        except Exception:
+            pass
+    d_iso, slot = extract_date_and_slot_12h(s)
+    if d_iso:
+        if slot:
+            try:
+                return datetime.strptime(f"{d_iso} {slot}", "%Y-%m-%d %I:%M %p")
+            except Exception:
+                pass
+        try:
+            return datetime.strptime(f"{d_iso} 09:00", "%Y-%m-%d %H:%M")
+        except Exception:
+            pass
+    return None
+
+
+def predict_next_available_slot(start_dt_str, km_one_way):
+    """Return (round_trip_minutes, next_iso_str, next_display_12h) from a scheduled pickup start time."""
+    mins = estimate_pd_trip_minutes(km_one_way)
+    dt = _parse_any_datetime(start_dt_str)
+    if not dt:
+        return mins, "", ""
+    nxt = dt + timedelta(minutes=mins)
+    return mins, nxt.strftime("%Y-%m-%d %H:%M"), nxt.strftime("%d-%m-%Y %I:%M %p")
+
+
+def derive_customer_stage(cust_dict_or_row):
+    """Classify a customer row into a canonical business pipeline stage."""
+    if not cust_dict_or_row:
+        return "Follow-up Not Started"
+    r = dict(cust_dict_or_row) if not isinstance(cust_dict_or_row, dict) else cust_dict_or_row
+    st = str(r.get("current_status") or r.get("Current Status") or "").strip().lower()
+    f1 = str(r.get("f1_status") or r.get("1st Follow-up Status") or "").strip().lower()
+    f2 = str(r.get("f2_status") or r.get("2nd Follow-up Status") or "").strip().lower()
+    f3 = str(r.get("f3_status") or r.get("3rd Follow-up Status") or "").strip().lower()
+    cs = str(r.get("contacted_status") or r.get("Contacted Status") or "").strip().lower()
+    appt = str(r.get("appointment_date") or r.get("Appointment Date") or "").strip()
+    bl = str(r.get("blacklist_status") or r.get("Blacklist Status") or "").strip().lower()
+
+    if bl or any(tok in st for tok in ("blacklisted", "wrong number", "vehicle sold", "permanently out", "not available", "shifting")):
+        return "Blacklisted"
+    if "service done" in st:
+        if "without follow-up" in st or "without followup" in st:
+            return "Service Done Without Follow-up"
+        if "without appointment" in st:
+            return "Service Done Without Appointment" if has_followup_started(r) else "Service Done Without Follow-up"
+        if appt or str(r.get("appointment_through") or r.get("Appointment Creation Through") or "").strip():
+            return "Service Done"
+        return "Service Done Without Appointment" if has_followup_started(r) else "Service Done Without Follow-up"
+    if "service skipped" in st:
+        return "Service Skipped"
+    if "dropped" in st or "cancel" in st:
+        return "Dropped"
+    if "dissatisfied" in st or "complaint" in st:
+        return "Dissatisfied"
+    if "re entry" in st or "re-entry" in st or "reentry" in st:
+        return "Re-entry Appointment"
+    if "p&d" in st or "pickup" in st or "otp verified" in st:
+        return "Pickup & Drop"
+    if "appointment fixed" in st or "reschedule" in st or "appointment" in cs:
+        return "Appointment Fixed"
+    if "call back" in st or "callback" in st or "call back" in cs:
+        return "Call Back"
+    if st and "not started" not in st:
+        return "In Follow-up"
+    if f1 or f2 or f3 or cs:
+        return "In Follow-up"
+    return "Follow-up Not Started"
+
+
+def log_followup_transition(
+    conn,
+    cust_row_before,
+    action_type,
+    actor_name="",
+    actor_role="",
+    updates_applied=None,
+    from_stage_override=None,
+    to_stage_override=None,
+    notes="",
+    details=None,
+):
+    """Record a stage transition and CCE activity event inside followup_activity_logs."""
+    if not cust_row_before:
+        return
+    before_dict = dict(cust_row_before)
+    after_dict = dict(before_dict)
+    if updates_applied:
+        after_dict.update(updates_applied)
+
+    from_stage = from_stage_override or derive_customer_stage(before_dict)
+    to_stage = to_stage_override or derive_customer_stage(after_dict)
+    now_dt = datetime.now()
+    now_ts = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    today_iso = now_dt.strftime("%Y-%m-%d")
+
+    cce_name = str(after_dict.get("cce_name") or before_dict.get("cce_name") or "").strip()
+    assigned_raw = str(after_dict.get("uploaded_at") or after_dict.get("created_at") or "").strip()
+    assigned_date = assigned_raw[:10] if len(assigned_raw) >= 10 else ""
+
+    f_status = str(
+        (updates_applied or {}).get("f1_status")
+        or (updates_applied or {}).get("f2_status")
+        or (updates_applied or {}).get("f3_status")
+        or (updates_applied or {}).get("cb1_status")
+        or (updates_applied or {}).get("cb2_status")
+        or (updates_applied or {}).get("cb3_status")
+        or after_dict.get("f1_status")
+        or ""
+    ).strip()
+    c_status = str((updates_applied or {}).get("contacted_status") or after_dict.get("contacted_status") or "").strip()
+    appt_dt = str((updates_applied or {}).get("appointment_date") or after_dict.get("appointment_date") or "").strip()
+
+    conn.execute(
+        """
+        INSERT INTO followup_activity_logs (
+            customer_id, cce_name, actor_name, actor_role, action_type,
+            from_stage, to_stage, followup_status, contacted_status, appointment_date,
+            event_timestamp, event_date, assigned_date, remarks, details_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            before_dict.get("id"),
+            cce_name,
+            str(actor_name or cce_name or "").strip(),
+            str(actor_role or "").strip(),
+            str(action_type or "").strip(),
+            from_stage,
+            to_stage,
+            f_status,
+            c_status,
+            appt_dt,
+            now_ts,
+            today_iso,
+            assigned_date,
+            str(notes or "").strip(),
+            json.dumps(details or {}, ensure_ascii=False),
+        ),
+    )
+
+
+SERVICE_HOLD_WINDOW_DAYS = 90
+
+
+_SV_MAP_CACHE = {"key": None, "ts": 0.0, "map": None}
+_SV_MAP_LOCK = threading.Lock()
+_SV_MAP_MAX_AGE = 120.0
+
+
+def build_sv_latest_date_map(conn):
+    """Cached wrapper: the full rebuild scans every service row (seconds), and it was done
+    2x on every follow-up list load. Rebuild only when service_vehicles changes (or after 2 min)."""
+    import time as _time
+
+    fp = tuple(conn.execute(
+        "SELECT COUNT(*), COALESCE(MAX(id), 0), "
+        "COALESCE(SUM(LENGTH(COALESCE(job_card_date,'')) + LENGTH(COALESCE(reg_no,'')) + LENGTH(COALESCE(frame_no,'')) "
+        "+ LENGTH(COALESCE(service_type,'')) + LENGTH(COALESCE(jc_status,'')) + COALESCE(is_pdi,0)), 0) "
+        "FROM service_vehicles"
+    ).fetchone())
+    key = (DB_PATH, fp)
+    now = _time.time()
+    with _SV_MAP_LOCK:
+        if _SV_MAP_CACHE["key"] == key and now - _SV_MAP_CACHE["ts"] < _SV_MAP_MAX_AGE:
+            return dict(_SV_MAP_CACHE["map"])
+    fresh = _build_sv_latest_date_map_uncached(conn)
+    with _SV_MAP_LOCK:
+        _SV_MAP_CACHE.update(key=key, ts=now, map=fresh)
+    return dict(fresh)
+
+
+def _build_sv_latest_date_map_uncached(conn):
+    """Map normalized reg_no / frame_no -> latest completed Job Card date from service_vehicles (excluding PDI/Cancelled)."""
+    rows = conn.execute(
+        "SELECT reg_no, frame_no, job_card_date, service_type, jc_status, is_pdi FROM service_vehicles"
+    ).fetchall()
+    latest = {}
+    for rv in rows:
+        if rv["is_pdi"]:
+            continue
+        st_low = re.sub(r"\s+", " ", str(rv["service_type"] or "").strip().lower())
+        if "pdi" in st_low:
+            continue
+        jc_st_low = str(rv["jc_status"] or "").strip().lower()
+        if "cancel" in jc_st_low:
+            continue
+        if any(tok in st_low for tok in NON_IMMEDIATE_SERVICE_TYPES):
+            continue
+        jc_dt = parse_date_obj(rv["job_card_date"])
+        if not jc_dt:
+            continue
+        for key in (clean_vehicle_id(rv["reg_no"]).lower(), clean_vehicle_id(rv["frame_no"]).lower()):
+            if not key:
+                continue
+            prev = latest.get(key)
+            if prev is None or jc_dt > prev:
+                latest[key] = jc_dt
+    return latest
+
+
+def get_effective_last_service_date(cust_row, sv_latest_map=None):
+    """Return the latest valid service date across customers columns (incl. local_service_date) and service_vehicles."""
+    if not cust_row:
+        return None
+    d = dict(cust_row) if not isinstance(cust_row, dict) else cust_row
+    candidates = []
+    for col in (
+        "last_service_date", "Last Service Date",
+        "actual_service_date", "Actual Service Date",
+        "local_service_date", "Local Service Date",
+    ):
+        dt = parse_date_obj(d.get(col))
+        if dt:
+            candidates.append(dt)
+    if sv_latest_map:
+        for col in ("reg_no", "Regn. No.", "frame_no", "Frame No"):
+            key = clean_vehicle_id(d.get(col)).lower()
+            if key and key in sv_latest_map:
+                candidates.append(sv_latest_map[key])
+    return max(candidates) if candidates else None
+
+
+def is_customer_within_90d_hold(cust_row, sv_latest_map=None, today_date=None, has_active_pd=False):
+    """
+    Determine whether an active / not-started customer record must be held (< 90 days since Last Service Date).
+    Preserves terminal records and confirmed live Appointments / Pickup & Drop bookings.
+    Returns (should_hold: bool, eff_last_dt: date|None, hold_until_dt: date|None).
+    """
+    if not cust_row:
+        return (False, None, None)
+    d = dict(cust_row) if not isinstance(cust_row, dict) else cust_row
+    st_low = str(d.get("current_status") or d.get("Current Status") or "").strip().lower()
+    if st_low == "deferred - within 90 days":
+        eff_dt = get_effective_last_service_date(d, sv_latest_map=sv_latest_map)
+        hold_until = (eff_dt + timedelta(days=SERVICE_HOLD_WINDOW_DAYS)) if eff_dt else parse_date_obj(d.get("deferred_until"))
+        return (True, eff_dt, hold_until)
+
+    if has_active_pd:
+        return (False, None, None)
+
+    terminal_or_booked = (
+        "service done",
+        "blacklisted",
+        "vehicle sold",
+        "dropped",
+        "cancel",
+        "skipped",
+        "dissatisfied",
+        "permanently out",
+        "appointment fixed",
+        "re entry",
+        "re-entry",
+        "reschedule",
+    )
+    if any(tok in st_low for tok in terminal_or_booked):
+        return (False, None, None)
+    if str(d.get("appointment_date") or "").strip() and "appointment" in st_low:
+        return (False, None, None)
+
+    today_d = today_date or datetime.now().date()
+    eff_dt = get_effective_last_service_date(d, sv_latest_map=sv_latest_map)
+    if not eff_dt:
+        return (False, None, None)
+    hold_days = SERVICE_HOLD_WINDOW_DAYS
+    try:
+        from service_schedule import get_model_schedule
+        _, m_sched = get_model_schedule(d.get("model") or d.get("Model") or "")
+        hold_days = int(m_sched.get("paid_days") or SERVICE_HOLD_WINDOW_DAYS)
+    except Exception:
+        hold_days = SERVICE_HOLD_WINDOW_DAYS
+    days_since = (today_d - eff_dt).days
+    due_d = parse_date_obj(d.get("service_due_date") or d.get("Service Due Date"))
+    svc_low_h = str(d.get("service_type") or d.get("Service Type") or "").lower()
+    if due_d and due_d > eff_dt:
+        km_trig = (due_d - timedelta(days=7)) if "free" in svc_low_h else due_d
+        if today_d >= km_trig:
+            return (False, eff_dt, None)
+    if 0 <= days_since < hold_days:
+        return (True, eff_dt, eff_dt + timedelta(days=hold_days))
+    return (False, eff_dt, None)
+
+
+def sync_existing_90d_holds(conn=None):
+    """
+    Non-destructively re-evaluate all existing SQLite customers against the 90-day
+    Last Service Date (plus service_vehicles Job Card dates) and place < 90 day records
+    into `Deferred - Within 90 Days` (3-Month Hold) without deleting any row.
+    """
+    def _run(c):
+        today = datetime.now().date()
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        sv_latest = build_sv_latest_date_map(c)
+
+        pd_cid_set = set()
+        pd_reg_set = set()
+        for pr in c.execute("SELECT customer_id, reg_no, frame_no FROM pickup_drop").fetchall():
+            if pr["customer_id"]:
+                pd_cid_set.add(pr["customer_id"])
+            for k in (clean_vehicle_id(pr["reg_no"]).lower(), clean_vehicle_id(pr["frame_no"]).lower()):
+                if k:
+                    pd_reg_set.add(k)
+
+        rows = c.execute("SELECT * FROM customers ORDER BY id ASC").fetchall()
+        held_count = 0
+        for r in rows:
+            st_low = str(r["current_status"] or "").strip().lower()
+            if st_low == "deferred - within 90 days":
+                continue
+            has_pd = (r["id"] in pd_cid_set) or (
+                clean_vehicle_id(r["reg_no"]).lower() in pd_reg_set
+            ) or (
+                clean_vehicle_id(r["frame_no"]).lower() in pd_reg_set
+            )
+            should_hold, eff_dt, hold_until = is_customer_within_90d_hold(
+                r, sv_latest_map=sv_latest, today_date=today, has_active_pd=has_pd
+            )
+            if not should_hold or not eff_dt or not hold_until:
+                continue
+
+            cur_lsd = parse_date_obj(r["last_service_date"])
+            new_lsd_str = r["last_service_date"]
+            if not cur_lsd or eff_dt > cur_lsd:
+                new_lsd_str = format_date_iso(eff_dt)
+
+            def_iso = format_date_iso(hold_until)
+            reason_str = "Within 90 Days (3-Month Hold)"
+            prior_cce = str(r["cce_name"] or "").strip()
+            c.execute(
+                """
+                UPDATE customers
+                SET current_status = 'Deferred - Within 90 Days',
+                    deferred_until = ?,
+                    excluded_90d_reason = ?,
+                    last_service_date = ?,
+                    prior_alert_cce = CASE WHEN COALESCE(TRIM(prior_alert_cce), '') = '' THEN ? ELSE prior_alert_cce END,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (def_iso, reason_str, new_lsd_str, prior_cce, now_str, r["id"]),
+            )
+            log_followup_transition(
+                c, r,
+                action_type="hold_90d_auto_sync",
+                actor_name="Auto 90D Rule",
+                actor_role="system",
+                updates_applied={
+                    "current_status": "Deferred - Within 90 Days",
+                    "deferred_until": def_iso,
+                    "last_service_date": new_lsd_str,
+                },
+                to_stage_override="Deferred - Within 90 Days",
+                notes=f"Placed in 3-Month Hold until {def_iso} (Last Service: {format_date_iso(eff_dt)})",
+            )
+            held_count += 1
+
+        if held_count > 0:
+            log_sync_event(
+                c,
+                action_type="sync_90d_hold",
+                summary=f"Placed {held_count} existing record(s) into 3-Month Hold (<90 days since Last Service Date)",
+                details={"held_count": held_count, "checked_count": len(rows)},
+            )
+        return {"held_count": held_count, "checked_count": len(rows)}
+
+    if conn is not None:
+        return _run(conn)
+    with db_session() as own_c:
+        return _run(own_c)
+
+
+# ==============================================================================
+# Role Access Matrix, Branch History, Official Mobile & Deadline Helpers
+# ==============================================================================
+
+DEFAULT_ROLE_PERMISSIONS_MATRIX = {
+    "cce": {
+        "followup_dashboard": True,
+        "add_new_enquiry": True,
+        "online_booking": True,
+        "callback_update": True,
+        "complaint_create": True,
+        "cce_ticker": True,
+        "pd_command_window": True,
+        "messages_alerts": True,
+        "view_history": True,
+        "view_revenue": False,
+    },
+    "advisor": {
+        "followup_dashboard": True,
+        "psf_cards": True,
+        "complaint_resolve": True,
+        "pd_advisor_assign": True,
+        "technician_whatsapp": True,
+        "view_history": True,
+        "messages_alerts": True,
+    },
+    "admin": {
+        "followup_dashboard": True,
+        "master_dashboard": True,
+        "smart_upload": True,
+        "reports_all": True,
+        "view_revenue": True,
+        "cce_ticker": True,
+        "blacklist_audit": True,
+        "branch_mapping": True,
+        "pd_command_window": True,
+    },
+    "technician": {
+        "pd_dashboard": True,
+        "pickup_otp_verify": True,
+        "drop_otp_verify": True,
+        "breakdown_support": True,
+        "messages_alerts": True,
+    },
+    "assistant_technician": {
+        "pd_dashboard": True,
+        "pickup_otp_verify": True,
+        "drop_otp_verify": True,
+        "messages_alerts": True,
+    },
+    "breakdown": {
+        "pd_dashboard": True,
+        "breakdown_support": True,
+        "pickup_otp_verify": True,
+        "messages_alerts": True,
+    },
+    "pickup_drop": {
+        "pd_dashboard": True,
+        "pickup_otp_verify": True,
+        "drop_otp_verify": True,
+        "messages_alerts": True,
+    },
+    "uploader": {
+        "smart_upload": True,
+        "followup_upload": True,
+        "followup_dashboard": False,
+    },
+}
+
+
+def seed_default_role_permissions_matrix(conn):
+    """Ensure every portal role has a default row in role_permissions_matrix (preserving existing overrides)."""
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    existing = {
+        r["role_name"]: r["permissions_json"]
+        for r in conn.execute("SELECT role_name, permissions_json FROM role_permissions_matrix").fetchall()
+    }
+    for role_name, defaults in DEFAULT_ROLE_PERMISSIONS_MATRIX.items():
+        if role_name not in existing:
+            conn.execute(
+                "INSERT INTO role_permissions_matrix (role_name, permissions_json, updated_at) VALUES (?, ?, ?)",
+                (role_name, json.dumps(defaults), now_str),
+            )
+        else:
+            try:
+                cur_map = json.loads(existing[role_name] or "{}")
+            except Exception:
+                cur_map = {}
+            changed = False
+            for k, v in defaults.items():
+                if k not in cur_map:
+                    cur_map[k] = v
+                    changed = True
+            if changed:
+                conn.execute(
+                    "UPDATE role_permissions_matrix SET permissions_json = ?, updated_at = ? WHERE role_name = ?",
+                    (json.dumps(cur_map), now_str, role_name),
+                )
+
+
+def get_role_permissions_matrix(conn=None):
+    """Return dict mapping role_name -> permission boolean dict."""
+    def _run(c):
+        seed_default_role_permissions_matrix(c)
+        rows = c.execute("SELECT role_name, permissions_json FROM role_permissions_matrix").fetchall()
+        out = {}
+        for r in rows:
+            try:
+                out[r["role_name"]] = json.loads(r["permissions_json"] or "{}")
+            except Exception:
+                out[r["role_name"]] = dict(DEFAULT_ROLE_PERMISSIONS_MATRIX.get(r["role_name"], {}))
+        return out
+
+    if conn is not None:
+        return _run(conn)
+    with db_session() as own_c:
+        return _run(own_c)
+
+
+def save_role_permissions_matrix(role_name, perms_dict, conn=None):
+    """Persist permission toggles for a role into role_permissions_matrix."""
+    rn = str(role_name or "").strip().lower()
+    if rn not in DEFAULT_ROLE_PERMISSIONS_MATRIX:
+        raise ValueError(f"Unsupported role '{role_name}'")
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    clean_perms = {str(k): bool(v) for k, v in (perms_dict or {}).items()}
+
+    def _run(c):
+        c.execute(
+            """
+            INSERT INTO role_permissions_matrix (role_name, permissions_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(role_name) DO UPDATE SET
+                permissions_json = excluded.permissions_json,
+                updated_at = excluded.updated_at
+            """,
+            (rn, json.dumps(clean_perms), now_str),
+        )
+        return clean_perms
+
+    if conn is not None:
+        return _run(conn)
+    with db_session() as own_c:
+        return _run(own_c)
+
+
+def normalize_branch_label(raw_branch):
+    """Canonicalize branch names to Rathinam Nagar / Palanichettipatti when recognizable."""
+    s = str(raw_branch or "").strip()
+    low = s.lower()
+    if not low:
+        return ""
+    if "palani" in low or "pc patti" in low or "pcpatti" in low:
+        return "Palanichettipatti"
+    if "rathinam" in low or "theni" == low or "main" in low or "shri murugesan" in low or "smm" in low:
+        return "Rathinam Nagar"
+    return s
+
+
+def resolve_branch_from_jc_no(jc_no):
+    """Identify branch directly from DMS Job Card Number series (3xxx -> Palanichettipatti, >=10000 -> Rathinam Nagar)."""
+    s = str(jc_no or "").strip().split(".")[0].strip()
+    if s.isdigit():
+        num = int(s)
+        if 1000 <= num <= 9999:
+            return "Palanichettipatti"
+        if num >= 10000:
+            return "Rathinam Nagar"
+    return ""
+
+
+def resolve_branch_by_jc_or_staff(conn, jc_no, staff_role, staff_name, target_date_str="", fallback_branch=""):
+    """Prefer JC number series for branch identification; fall back to staff tenure / branch if JC number is absent."""
+    jc_br = resolve_branch_from_jc_no(jc_no)
+    if jc_br:
+        return jc_br
+    return resolve_staff_branch(conn, staff_role, staff_name, target_date_str, fallback_branch=fallback_branch)
+
+
+def resolve_staff_branch(conn, staff_role, staff_name, target_date_str="", fallback_branch=""):
+    """
+    Resolve an Advisor or Technician's branch on a specific date using staff_branch_history
+    (effective_from / effective_to) first, falling back to their master table branch.
+    """
+    s_role = str(staff_role or "").strip().lower()
+    s_name = str(staff_name or "").strip()
+    if not s_name:
+        return normalize_branch_label(fallback_branch)
+
+    dt_obj = parse_date_obj(target_date_str) or datetime.now().date()
+    dt_iso = dt_obj.strftime("%Y-%m-%d")
+
+    rows = conn.execute(
+        """
+        SELECT branch, effective_from, effective_to
+        FROM staff_branch_history
+        WHERE LOWER(TRIM(staff_role)) = ?
+          AND LOWER(TRIM(staff_name)) = ?
+        ORDER BY effective_from DESC, id DESC
+        """,
+        (s_role, s_name.lower()),
+    ).fetchall()
+
+    for r in rows:
+        ef_from = format_date_iso(parse_date_obj(r["effective_from"])) or str(r["effective_from"] or "").strip()
+        ef_to = format_date_iso(parse_date_obj(r["effective_to"])) or str(r["effective_to"] or "").strip()
+        if ef_from and dt_iso < ef_from:
+            continue
+        if ef_to and dt_iso > ef_to:
+            continue
+        br = normalize_branch_label(r["branch"])
+        if br:
+            return br
+
+    if s_role == "advisor":
+        m = conn.execute("SELECT branch FROM advisors WHERE LOWER(TRIM(name)) = ? LIMIT 1", (s_name.lower(),)).fetchone()
+        if m and m["branch"]:
+            return normalize_branch_label(m["branch"])
+    elif s_role == "technician":
+        m = conn.execute("SELECT branch FROM technicians WHERE LOWER(TRIM(name)) = ? LIMIT 1", (s_name.lower(),)).fetchone()
+        if m and m["branch"]:
+            return normalize_branch_label(m["branch"])
+
+    return normalize_branch_label(fallback_branch)
+
+
+def compute_deadline_2h_str(now_dt=None):
+    """Return Present Time + 2 Hours formatted as 'DD-MM-YYYY HH:MM AM/PM'."""
+    base = now_dt or datetime.now()
+    dl = base + timedelta(hours=2)
+    return dl.strftime("%d-%m-%Y %I:%M %p")
+
+
+def get_staff_official_mobile(row, role_name=""):
+    """
+    Return Official Number for Advisor/CCE/Admin/Uploader/SuperAdmin;
+    Technicians are never split and always use `mobile`.
+    """
+    if not row:
+        return ""
+    r = dict(row) if not isinstance(row, dict) else row
+    rl = str(role_name or "").strip().lower()
+    if "tech" in rl or "breakdown" in rl or "pickup" in rl:
+        return str(r.get("mobile") or "").strip()
+    return str(r.get("official_mobile") or r.get("mobile") or "").strip()
+
+
+def auto_revert_expired_temp_cce(conn, today_iso=""):
+    """Auto-revert temporary CCE leave assignments whose leave end date has passed."""
+    t_iso = str(today_iso or "").strip() or datetime.now().strftime("%Y-%m-%d")
+    cur = conn.execute(
+        """
+        UPDATE customers
+        SET temp_assigned_cce = '',
+            temp_cce_from = '',
+            temp_cce_to = '',
+            temp_leave_reason = ''
+        WHERE TRIM(COALESCE(temp_assigned_cce, '')) != ''
+          AND TRIM(COALESCE(temp_cce_to, '')) != ''
+          AND temp_cce_to < ?
+        """,
+        (t_iso,),
+    )
+    return int(cur.rowcount or 0)
+
+
+def cleanup_duplicate_customers(conn):
+    """
+    Merge and remove duplicate rows in `customers` (grouped by normalized reg_no, then frame_no).
+    Keeps the primary row (follow-up started / activity logs / appointment / earliest id),
+    merges missing fields from duplicates, re-points foreign keys, and deletes duplicate rows.
+    """
+    rows = conn.execute("SELECT * FROM customers ORDER BY id ASC").fetchall()
+    if not rows:
+        return {"groups_cleaned": 0, "rows_deleted": 0}
+
+    log_cids = {
+        int(r["customer_id"])
+        for r in conn.execute("SELECT DISTINCT customer_id FROM followup_activity_logs WHERE customer_id IS NOT NULL").fetchall()
+    }
+    pd_cids = {
+        int(r["customer_id"])
+        for r in conn.execute("SELECT DISTINCT customer_id FROM pickup_drop WHERE customer_id IS NOT NULL").fetchall()
+    }
+
+    groups = {}
+    for r in rows:
+        rk = clean_vehicle_id(r["reg_no"]).lower()
+        fk = clean_vehicle_id(r["frame_no"]).lower()
+        key = f"r:{rk}" if rk else (f"f:{fk}" if fk else "")
+        if key:
+            groups.setdefault(key, []).append(dict(r))
+
+    merge_cols = [
+        "frame_no", "reg_no", "model", "customer_name", "address", "landmark",
+        "mobile_1", "mobile_2", "mobile_3", "mobile_4", "sale_date",
+        "last_service_date", "last_service_type", "last_service_km",
+        "service_due_date", "branch",
+    ]
+    groups_cleaned = 0
+    rows_deleted = 0
+
+    for _, items in groups.items():
+        if len(items) < 2:
+            continue
+
+        def _score(it):
+            cid = int(it["id"])
+            fu = 1 if has_followup_started(it) else 0
+            has_ref = 1 if (cid in log_cids or cid in pd_cids) else 0
+            st = str(it.get("current_status") or "").strip().lower()
+            has_st = 1 if (st and st not in {"pending", "not started", "follow-up not started"}) else 0
+            return (fu, has_ref, has_st, -cid)
+
+        items_sorted = sorted(items, key=_score, reverse=True)
+        primary = items_sorted[0]
+        dups = items_sorted[1:]
+
+        updates = {}
+        for col in merge_cols:
+            if not str(primary.get(col) or "").strip():
+                for d in dups:
+                    dv = str(d.get(col) or "").strip()
+                    if dv:
+                        updates[col] = dv
+                        primary[col] = dv
+                        break
+        # Keep the latest valid last_service_date across primary & dups
+        best_lsd = parse_date_obj(primary.get("last_service_date"))
+        for d in dups:
+            dl = parse_date_obj(d.get("last_service_date"))
+            if dl and (not best_lsd or dl > best_lsd):
+                best_lsd = dl
+                updates["last_service_date"] = dl.strftime("%Y-%m-%d")
+
+        if updates:
+            set_sql = ", ".join(f"{k} = ?" for k in updates)
+            conn.execute(f"UPDATE customers SET {set_sql} WHERE id = ?", list(updates.values()) + [primary["id"]])
+
+        dup_ids = [int(d["id"]) for d in dups]
+        for did in dup_ids:
+            conn.execute("UPDATE followup_activity_logs SET customer_id = ? WHERE customer_id = ?", (primary["id"], did))
+            conn.execute("UPDATE pickup_drop SET customer_id = ? WHERE customer_id = ?", (primary["id"], did))
+            conn.execute("UPDATE psf_cards SET customer_id = ? WHERE customer_id = ?", (primary["id"], did))
+            conn.execute("DELETE FROM customers WHERE id = ?", (did,))
+            rows_deleted += 1
+        groups_cleaned += 1
+
+    return {"groups_cleaned": groups_cleaned, "rows_deleted": rows_deleted}
+
+
+def reapply_branch_tenure_for_staff(conn, staff_role, staff_name):
+    """
+    Re-resolve `resolved_branch` on service_vehicles (S604/S605) and `branch` on active
+    customers for an Advisor/Technician after their branch tenure history is updated.
+    """
+    s_role = str(staff_role or "").strip().lower()
+    s_name = str(staff_name or "").strip()
+    if not s_name or s_role not in {"advisor", "technician"}:
+        return {"sv_updated": 0, "cust_updated": 0}
+    col = "advisor_name" if s_role == "advisor" else "technician_name"
+    sv_rows = conn.execute(
+        f"SELECT id, job_card_date, veh_in_time, branch, resolved_branch FROM service_vehicles WHERE LOWER(TRIM({col})) = ?",
+        (s_name.lower(),),
+    ).fetchall()
+    sv_upd = 0
+    for sr in sv_rows:
+        dt_ref = format_date_iso(parse_date_obj(sr["veh_in_time"])) or format_date_iso(parse_date_obj(sr["job_card_date"]))
+        new_br = resolve_staff_branch(conn, s_role, s_name, dt_ref, fallback_branch=sr["branch"])
+        if new_br and new_br != (sr["resolved_branch"] or ""):
+            conn.execute("UPDATE service_vehicles SET resolved_branch = ? WHERE id = ?", (new_br, sr["id"]))
+            sv_upd += 1
+
+    cust_upd = 0
+    if s_role == "advisor":
+        c_rows = conn.execute(
+            "SELECT id, last_service_date, actual_service_date, branch FROM customers WHERE LOWER(TRIM(prev_service_advisor)) = ? AND LOWER(COALESCE(current_status,'')) NOT LIKE '%service done%'",
+            (s_name.lower(),),
+        ).fetchall()
+        for cr in c_rows:
+            dt_ref = format_date_iso(parse_date_obj(cr["actual_service_date"])) or format_date_iso(parse_date_obj(cr["last_service_date"]))
+            new_br = resolve_staff_branch(conn, "advisor", s_name, dt_ref, fallback_branch=cr["branch"])
+            if new_br and new_br != (cr["branch"] or ""):
+                conn.execute("UPDATE customers SET branch = ? WHERE id = ?", (new_br, cr["id"]))
+                cust_upd += 1
+    return {"sv_updated": sv_upd, "cust_updated": cust_upd}
+
+
+def log_security_tamper(user_name, actual_role, attempted_role, endpoint, ip_address="", details=""):
+    """Log role/data tamper attempt and raise immediate Super Admin alert broadcast."""
+    try:
+        with db_session() as conn:
+            conn.execute(
+                """
+                INSERT INTO security_audit_logs (user_name, actual_role, attempted_role, endpoint, ip_address, details)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(user_name or "Unknown").strip(),
+                    str(actual_role or "").strip(),
+                    str(attempted_role or "").strip(),
+                    str(endpoint or "").strip(),
+                    str(ip_address or "").strip(),
+                    str(details or "").strip(),
+                ),
+            )
+            alert_txt = (
+                f"🚨 SECURITY TAMPER ALERT: User '{user_name or 'Unknown'}' "
+                f"(Actual Role: {actual_role or 'unknown'}) attempted unauthorized '{attempted_role}' "
+                f"access on {endpoint}. IP: {ip_address or '-'}"
+            )
+            conn.execute(
+                "INSERT INTO portal_broadcasts (message, sender_name, is_active, target_roles) VALUES (?, 'Security Tamper Alert', 1, 'super_admin')",
+                (alert_txt,),
+            )
+    except Exception:
+        pass
+
+
+def backup_database(dest_path):
+    """Consistent online backup (safe while the app is writing; plain file copy is not in WAL mode)."""
+    if USE_POSTGRES:
+        return  # Supabase takes care of database backups
+    tmp_path = dest_path + ".tmp"
+    src = sqlite3.connect(DB_PATH, timeout=30.0)
+    try:
+        dst = sqlite3.connect(tmp_path)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+    os.replace(tmp_path, dest_path)
+
+
+def run_storage_cleanup(uploads_days=30, logs_days=90, backup_keep=7):
+    """
+    Auto-erase old temporary uploads (>30d), prune temporary logs (>90d),
+    and rotate daily SQLite backups (keep last 7) for balasanga.in server health.
+    Never deletes customers, service_vehicles, or vehicle_sales data.
+    """
+    import time
+
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    uploads_dir = os.path.join(base_dir, "uploads")
+    backups_dir = os.path.join(base_dir, "sql_data", "backups")
+    os.makedirs(backups_dir, exist_ok=True)
+
+    now_ts = time.time()
+    deleted_uploads = 0
+    if os.path.isdir(uploads_dir):
+        cutoff_u = now_ts - (uploads_days * 86400)
+        for fn in os.listdir(uploads_dir):
+            fp = os.path.join(uploads_dir, fn)
+            if os.path.isfile(fp) and os.path.getmtime(fp) < cutoff_u:
+                try:
+                    os.remove(fp)
+                    deleted_uploads += 1
+                except Exception:
+                    pass
+
+    cutoff_dt = (datetime.now() - timedelta(days=logs_days)).strftime("%Y-%m-%d %H:%M:%S")
+    pruned_logs = 0
+    with db_session() as conn:
+        for tbl, col in (
+            ("login_sessions", "created_at"),
+            ("dismissed_notifications", "dismissed_at"),
+            ("sync_logs", "created_at"),
+            ("upload_rejected_records", "created_at"),
+        ):
+            try:
+                cur = conn.execute(f"DELETE FROM {tbl} WHERE {col} != '' AND {col} < ?", (cutoff_dt,))
+                pruned_logs += int(cur.rowcount or 0)
+            except Exception:
+                pass
+
+    # Create today's backup and rotate old backups keeping last `backup_keep`
+    today_tag = datetime.now().strftime("%Y-%m-%d")
+    backup_file = os.path.join(backups_dir, f"tvs_followup_{today_tag}.db")
+    if os.path.isfile(DB_PATH) and not os.path.isfile(backup_file):
+        try:
+            backup_database(backup_file)
+        except Exception:
+            pass
+
+    deleted_backups = 0
+    bfiles = sorted(
+        [os.path.join(backups_dir, f) for f in os.listdir(backups_dir) if f.endswith(".db")],
+        key=lambda p: os.path.getmtime(p),
+        reverse=True,
+    )
+    for old_b in bfiles[backup_keep:]:
+        try:
+            os.remove(old_b)
+            deleted_backups += 1
+        except Exception:
+            pass
+
+    return {
+        "deleted_uploads": deleted_uploads,
+        "pruned_logs": pruned_logs,
+        "deleted_backups": deleted_backups,
+        "backups_kept": min(len(bfiles), backup_keep),
+    }
+
+
+# ============================================================
+# SECURITY CODE (8AM / 8PM), BOOKING LINKS & CCE OVERTAKE ALERTS
+# ============================================================
+def get_current_schedule_slot(now_dt=None):
+    """Return (slot_key, next_rotation_str) for 08:00 AM and 08:00 PM daily rotation."""
+    dt = now_dt or datetime.now()
+    if dt.hour < 8:
+        slot_date = (dt - timedelta(days=1)).strftime("%Y-%m-%d")
+        slot_key = f"{slot_date}_PM"
+        next_rot = dt.replace(hour=8, minute=0, second=0, microsecond=0)
+    elif dt.hour < 20:
+        slot_key = f"{dt.strftime('%Y-%m-%d')}_AM"
+        next_rot = dt.replace(hour=20, minute=0, second=0, microsecond=0)
+    else:
+        slot_key = f"{dt.strftime('%Y-%m-%d')}_PM"
+        next_rot = (dt + timedelta(days=1)).replace(hour=8, minute=0, second=0, microsecond=0)
+    return slot_key, next_rot.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def get_or_rotate_security_code(conn, force_rotate=False, actor="auto_schedule"):
+    """Fetch active 8AM/8PM security code; auto-rotate on slot change or immediately on force_rotate."""
+    now_dt = datetime.now()
+    now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    slot_key, next_rot_str = get_current_schedule_slot(now_dt)
+
+    row = conn.execute(
+        "SELECT * FROM security_code_state WHERE slot_key = ? LIMIT 1",
+        (slot_key,),
+    ).fetchone()
+
+    if row and not force_rotate:
+        return {
+            "slot_key": row["slot_key"],
+            "code_value": str(row["code_value"]),
+            "code_version": int(row["code_version"] or 1),
+            "rotated_by": str(row["rotated_by"] or "auto_schedule"),
+            "next_rotation_at": str(row["next_rotation_at"] or next_rot_str),
+            "created_at": str(row["created_at"] or now_str),
+        }
+
+    max_v_row = conn.execute("SELECT COALESCE(MAX(code_version), 0) AS mv FROM security_code_state").fetchone()
+    next_version = int((max_v_row["mv"] if max_v_row else 0) or 0) + 1
+    new_code = f"{secrets.randbelow(900000) + 100000}"
+
+    if row:
+        conn.execute(
+            """
+            UPDATE security_code_state
+            SET code_value = ?, code_version = ?, rotated_by = ?, next_rotation_at = ?, created_at = ?
+            WHERE slot_key = ?
+            """,
+            (new_code, next_version, actor or "super_admin", next_rot_str, now_str, slot_key),
+        )
+    else:
+        conn.execute(
+            """
+            INSERT INTO security_code_state (slot_key, code_value, code_version, rotated_by, next_rotation_at, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (slot_key, new_code, next_version, actor or "auto_schedule", next_rot_str, now_str),
+        )
+
+    return {
+        "slot_key": slot_key,
+        "code_value": new_code,
+        "code_version": next_version,
+        "rotated_by": actor or ("super_admin" if force_rotate else "auto_schedule"),
+        "next_rotation_at": next_rot_str,
+        "created_at": now_str,
+    }
+
+
+def get_portal_setting(conn, key, default=""):
+    row = conn.execute("SELECT setting_value FROM portal_settings WHERE setting_key = ?", (key,)).fetchone()
+    return str(row["setting_value"]) if row else str(default)
+
+
+def set_portal_setting(conn, key, value, actor=""):
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn.execute(
+        """
+        INSERT INTO portal_settings (setting_key, setting_value, updated_by, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(setting_key) DO UPDATE SET
+            setting_value = excluded.setting_value,
+            updated_by = excluded.updated_by,
+            updated_at = excluded.updated_at
+        """,
+        (key, str(value), str(actor or ""), now_str),
+    )
+
+
+def get_booking_link_expiry_days(conn):
+    try:
+        d = int(get_portal_setting(conn, "booking_link_expiry_days", "7"))
+        return max(1, min(90, d))
+    except Exception:
+        return 7
+
+
+def issue_customer_booking_link(conn, customer_id, created_by="", base_url=""):
+    """Issue a new tokenized booking link (invalidating all older active links for this customer)."""
+    cid = int(customer_id)
+    now_dt = datetime.now()
+    now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    days = get_booking_link_expiry_days(conn)
+    exp_str = (now_dt + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    token = secrets.token_urlsafe(12)
+
+    conn.execute(
+        """
+        UPDATE booking_links
+        SET is_active = 0, invalidated_reason = 'superseded'
+        WHERE customer_id = ? AND is_active = 1
+        """,
+        (cid,),
+    )
+    conn.execute(
+        """
+        INSERT INTO booking_links (customer_id, token, expiry_at, is_active, created_by, created_at)
+        VALUES (?, ?, ?, 1, ?, ?)
+        """,
+        (cid, token, exp_str, str(created_by or ""), now_str),
+    )
+    rel_path = f"/booking/{cid}?t={token}"
+    full_url = f"{base_url.rstrip('/')}{rel_path}" if base_url else rel_path
+    return {"token": token, "expiry_at": exp_str, "expiry_days": days, "path": rel_path, "url": full_url}
+
+
+def invalidate_customer_booking_links(conn, customer_id, reason="closed_or_service_done"):
+    """Expire/invalidate all active booking links when follow-up/appointment closes or completes service."""
+    if not customer_id:
+        return
+    conn.execute(
+        """
+        UPDATE booking_links
+        SET is_active = 0, invalidated_reason = ?
+        WHERE customer_id = ? AND is_active = 1
+        """,
+        (str(reason or "closed_or_service_done"), int(customer_id)),
+    )
+
+
+def validate_customer_booking_link(conn, cust_row, token=""):
+    """
+    Validate customer online booking link (no OTP required).
+    Returns (True, "") if valid, else (False, "இந்த லிங்க் காலாவதியாகிவிட்டது").
+    """
+    expired_msg = "இந்த லிங்க் காலாவதியாகிவிட்டது"
+    if not cust_row:
+        return False, expired_msg
+    st_low = str(cust_row["current_status"] or "").strip().lower()
+    if any(k in st_low for k in ("service done", "dropped", "blacklisted", "closed")):
+        return False, expired_msg
+
+    cid = int(cust_row["id"])
+    tok = str(token or "").strip()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if tok:
+        link_row = conn.execute(
+            "SELECT * FROM booking_links WHERE token = ? AND customer_id = ? LIMIT 1",
+            (tok, cid),
+        ).fetchone()
+        if not link_row or int(link_row["is_active"] or 0) != 1:
+            return False, expired_msg
+        if str(link_row["expiry_at"] or "") < now_str:
+            conn.execute(
+                "UPDATE booking_links SET is_active = 0, invalidated_reason = 'expired' WHERE id = ?",
+                (link_row["id"],),
+            )
+            return False, expired_msg
+        return True, ""
+
+    # Legacy link without token: reject if closed/invalidated or superseded by a newer token
+    latest = conn.execute(
+        "SELECT is_active, expiry_at, invalidated_reason FROM booking_links WHERE customer_id = ? ORDER BY id DESC LIMIT 1",
+        (cid,),
+    ).fetchone()
+    if latest:
+        if int(latest["is_active"] or 0) != 1 or str(latest["expiry_at"] or "") < now_str:
+            return False, expired_msg
+        # A newer tokenized link exists; old untokenized link is superseded
+        return False, expired_msg
+    return True, ""
+
+
+def create_cce_overtake_alert(conn, cce_name, alert_type, cust_row=None, title="", message="", payload=None):
+    """Queue a mandatory full-screen overtake alert for the assigned CCE."""
+    cn = str(cce_name or "").strip()
+    if not cn or cn.lower() in ("unassigned", "na", "n/a"):
+        return None
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    cid = int(cust_row["id"]) if cust_row and "id" in cust_row.keys() else None
+    reg_no = str((cust_row["reg_no"] or cust_row["frame_no"] or "") if cust_row else "").strip()
+    cust_name = str((cust_row["customer_name"] or "") if cust_row else "").strip()
+    mobile = str((cust_row["mobile_1"] or cust_row["mobile_2"] or "") if cust_row else "").strip()
+    cur = conn.execute(
+        """
+        INSERT INTO cce_overtake_alerts (
+            cce_name, alert_type, customer_id, reg_no, customer_name, mobile,
+            title, message, payload_json, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+        """,
+        (
+            cn,
+            str(alert_type or "info"),
+            cid,
+            reg_no,
+            cust_name,
+            mobile,
+            str(title or "Alert"),
+            str(message or ""),
+            json.dumps(payload or {}, ensure_ascii=False),
+            now_str,
+        ),
+    )
+    return cur.lastrowid
+
+
+if __name__ == "__main__":
+    init_db()
+    print("Initialized database: " + ("Supabase Postgres" if USE_POSTGRES else DB_PATH))

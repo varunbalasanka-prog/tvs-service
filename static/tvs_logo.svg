@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 110" role="img" aria-label="TVS Motor Logo">
+  <rect width="240" height="110" fill="none"/>
+  <!-- Red Leaping Horse Emblem -->
+  <path d="M48 48 C58 34, 77 25, 98 20 C112 17, 123 14, 132 10 C128 17, 125 22, 120 26 C134 22, 148 16, 162 12 C156 20, 145 27, 134 31 C150 28, 167 21, 184 15 C178 23, 166 30, 152 35 L186 24 C174 34, 157 42, 136 45 C142 50, 145 55, 140 60 C134 55, 127 50, 118 48 C108 53, 98 60, 88 66 C94 56, 102 48, 110 43 C97 41, 86 43, 74 49 C64 55, 57 62, 48 68 C52 58, 56 51, 61 46 C54 47, 46 50, 39 54 C42 51, 45 49, 48 48 Z" fill="#E31837"/>
+  <!-- Running Front & Hind Legs Accent -->
+  <path d="M126 39 C143 39, 160 35, 174 28 C164 38, 147 45, 129 45 Z" fill="#C8102E"/>
+  <path d="M74 47 C62 56, 52 66, 40 72 C48 60, 58 50, 68 44 Z" fill="#C8102E"/>
+  <!-- Blue Italic Bold TVS Wordmark -->
+  <text x="120" y="96" text-anchor="middle" font-family="Arial Black, Impact, sans-serif" font-size="40" font-weight="900" font-style="italic" letter-spacing="4" fill="#1E3A8A">TVS</text>
+</svg>

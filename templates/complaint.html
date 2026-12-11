@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Shri Murugesan Motor LLP - Customer Complaint & Resolution</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
+        body { background-color: #f0f4f8; padding: 14px; color: #1e293b; }
+        .container { max-width: 980px; margin: 0 auto; background: white; padding: 22px; border-radius: 10px; box-shadow: 0 4px 16px rgba(0,0,0,0.08); }
+        .top-bar { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #c53030; padding-bottom: 12px; margin-bottom: 18px; flex-wrap: wrap; gap: 10px; }
+        .lh-logo { height: 40px; width: auto; max-width: 80px; object-fit: contain; }
+        .top-bar h1 { color: #9b2c2c; font-size: 19px; }
+        .back-btn { background: #1a365d; color: white; padding: 8px 14px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: bold; }
+        .info-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; background: #fff5f5; border: 1px solid #feb2b2; padding: 14px; border-radius: 8px; margin-bottom: 16px; font-size: 13px; }
+        .info-grid b { color: #1a365d; }
+        .section-box { background: #f7fafc; border: 1px solid #cbd5e0; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+        .section-box h2 { font-size: 15px; color: #1a365d; margin-bottom: 12px; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; }
+        .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+        .adv-split-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 12px; }
+        .form-group { margin-bottom: 10px; }
+        .form-group label { display: block; font-size: 12px; font-weight: bold; color: #2d3748; margin-bottom: 4px; }
+        .form-control { width: 100%; padding: 8px; border: 1px solid #cbd5e0; border-radius: 6px; font-size: 13px; background: white; }
+        .ro-box { background: #ffffff; border: 1px solid #cbd5e0; border-radius: 6px; padding: 12px; font-size: 13px; line-height: 1.6; color: #1e293b; height: 100%; }
+        .ro-box b { color: #1a365d; }
+        .wa-card { background: #e6fffa; border: 1px solid #319795; border-radius: 6px; padding: 12px; margin-bottom: 10px; font-size: 12px; line-height: 1.5; color: #234e52; }
+        .wa-btn { display: inline-block; background: #25d366; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; font-size: 12px; margin-top: 6px; margin-right: 6px; }
+        .sms-btn { display: inline-block; background: #2b6cb0; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; font-size: 12px; margin-top: 6px; }
+        .call-btn { display: inline-block; background: #319795; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; font-size: 12px; margin-right: 6px; }
+        .btn-red { background: #c53030; color: white; border: none; padding: 11px 18px; border-radius: 6px; font-size: 14px; font-weight: bold; cursor: pointer; width: 100%; }
+        .btn-blue { background: #1a365d; color: white; border: none; padding: 11px 18px; border-radius: 6px; font-size: 14px; font-weight: bold; cursor: pointer; width: 100%; }
+        .status-msg { margin-top: 10px; font-weight: bold; font-size: 13px; text-align: center; }
+        @media (max-width: 768px) { .info-grid, .grid-2, .adv-split-grid { grid-template-columns: 1fr; } }
+    </style>
+</head>
+<body>
+    <div id="complaintMeta"
+         data-row-index="{{ row_index }}"
+         data-cust-name="{{ cust.get('Customer Name', 'Customer') }}"
+         data-reg-no="{{ cust.get('Regn. No', '') }}"
+         data-frame-no="{{ cust.get('Frame Number', '') }}"
+         data-model="{{ cust.get('Model', '') }}"
+         data-mobiles='{{ mobiles | tojson }}'
+         data-admins='{{ admins | tojson }}'
+         data-cce-name="{{ cce_name }}"
+         data-cce-mobile="{{ cce_mobile }}"
+         data-now-str="{{ now_str }}"
+         data-deadline-str="{{ deadline_str }}"
+         data-existing-complaint="{{ cust.get('Customer Complaints', '') }}"
+         data-adv-call-dt="{{ cust.get('Advisor Calling Date Time', '') }}"
+         data-adv-call-st="{{ cust.get('Advisor Calling Status', '') }}"
+         data-r1-dt="{{ cust.get('Advisor 1st Retry Date & Time', '') }}"
+         data-r1-st="{{ cust.get('Advisor 1st Retry Status', '') }}"
+         data-r2-dt="{{ cust.get('Advisor 2nd Retry Date & Time', '') }}"
+         data-r2-st="{{ cust.get('Advisor 2nd Retry Status', '') }}"
+         data-r3-dt="{{ cust.get('Advisor 3rd Retry Date & Time', '') }}"
+         data-r3-st="{{ cust.get('Advisor 3rd Retry Status', '') }}"
+         data-adv-action="{{ cust.get('Advisor Action Taken', '') }}"
+         data-comp-status="{{ cust.get('Customer Complaint Status', '') }}"
+         data-dissat-reason="{{ cust.get('Dissatisfied Reason', '') }}"
+         data-adv-remarks="{{ cust.get('Advisor Remarks', '') }}"
+         style="display:none;"></div>
+
+    <div class="container">
+        <div class="top-bar">
+            <div style="display:flex; align-items:center; gap:10px;">
+                <img src="{{ url_for('static', filename='balasanka_logo.png') }}" alt="Balasanga Logo" class="lh-logo">
+                <h1 id="complaintPageTitle">Dissatisfied Customer & Complaint Management</h1>
+            </div>
+            <div style="display:flex; align-items:center; gap:10px;">
+                <a href="javascript:void(0)" onclick="goBackFollowup()" class="back-btn">Back to Follow-up Dashboard</a>
+            </div>
+        </div>
+
+        <div class="info-grid">
+            <div><b>Customer Name:</b> {{ cust.get('Customer Name', 'N/A') }}</div>
+            <div><b>Regn. No:</b> {{ cust.get('Regn. No', 'N/A') }}</div>
+            <div><b>Frame No:</b> {{ cust.get('Frame Number', 'N/A') }}</div>
+            <div><b>Vehicle Model:</b> {{ cust.get('Model', 'N/A') }}</div>
+            <div><b>Mobile(s):</b> {{ mobiles | join(', ') if mobiles else 'N/A' }}</div>
+            <div><b>CCE:</b> {{ cce_name }} ({{ cce_mobile }})</div>
+        </div>
+
+        <!-- 1. CCE COMPLAINT ENTRY SECTION (SHOWN ONLY FOR INITIAL CREATION; HIDDEN AFTER SAVE OR FOR ADVISOR) -->
+        <div class="section-box" id="cceComplaintEntrySection" {% if cust.get('Customer Complaints') %}style="display:none;"{% endif %}>
+            <h2>1. CCE Complaint Entry & Notifications</h2>
+            <div class="grid-2">
+                <div class="form-group">
+                    <label>Previous / Last Service Date:</label>
+                    <input type="text" id="lastServiceDate" class="form-control" value="{{ cust.get('Last Service Date', '') }}" placeholder="YYYY-MM-DD" oninput="refreshAllMessages()">
+                </div>
+                <div class="form-group">
+                    <label>Previous / Last Service KM:</label>
+                    <input type="text" id="lastServiceKm" class="form-control" value="{{ cust.get('Last Service KM', '') }}" placeholder="Enter KM" oninput="refreshAllMessages()">
+                </div>
+                <div class="form-group">
+                    <label>Previous Service Advisor:</label>
+                    <select id="prevAdvisor" class="form-control" onchange="refreshAllMessages()">
+                        <option value="">-- Select Service Advisor --</option>
+                        {% for adv in advisors %}
+                            <option value="{{ adv.name }}" data-mobile="{{ adv.mobile }}" {% if cust.get('Previous Service Advisor') == adv.name %}selected{% endif %}>{{ adv.name }} ({{ adv.mobile }})</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Previous Service Technician:</label>
+                    <select id="prevTechnician" class="form-control" onchange="refreshAllMessages()">
+                        <option value="">-- Select Technician --</option>
+                        {% for tech in technicians %}
+                            <option value="{{ tech.name }}" data-mobile="{{ tech.mobile }}" {% if cust.get('Previous Service Technician') == tech.name %}selected{% endif %}>{{ tech.name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label>Complaint Responsibility (யாருடைய பிரிவு):</label>
+                <select id="complaintResponsibility" class="form-control">
+                    <option value="Technician">🔧 Technician Work (வேலை / பழுது / Noise / Washing)</option>
+                    <option value="Advisor">🧑‍🔧 Service Advisor (Billing / Behaviour / Delay / Commitment)</option>
+                    <option value="Both">⚠️ Both (Advisor &amp; Technician)</option>
+                </select>
+            </div>
+
+            <div class="form-group">
+                <label>Customer Complaints (குறைகள் விவரம்):</label>
+                <textarea id="complaintText" rows="3" class="form-control" placeholder="கஸ்டமர் கூறிய புகார்களை இங்கே பதிவு செய்யவும்..." oninput="refreshAllMessages()">{{ cust.get('Customer Complaints', '') }}</textarea>
+            </div>
+
+            <div id="fourMessagePreviews"></div>
+
+            <button type="button" class="btn-red" onclick="saveCceComplaint()">Save Complaint & Move to Dissatisfied List</button>
+            <div id="cceComplaintMsg" class="status-msg"></div>
+        </div>
+
+        <!-- 2. SERVICE ADVISOR FOLLOW-UP & RESOLUTION SECTION -->
+        {% if cust.get('Customer Complaints') %}
+        <div class="section-box" id="advisorResolutionSection" style="border-color: #2b6cb0; background: #ebf8ff;">
+            <h2>2. Service Advisor Follow-up & Resolution</h2>
+
+            <div class="adv-split-grid">
+                <div class="ro-box">
+                    <b>CCE Follow-up & Customer Complaint Details:</b><br>
+                    • <b>Complaint Date & Time:</b> {{ cust.get('Customer Complaint Date & Time', 'N/A') }}<br>
+                    • <b>Customer Complaint:</b> {{ cust.get('Customer Complaints', 'N/A') }}<br>
+                    • <b>CCE Follow-up History:</b> {{ cust.get('CCE Follow-up History', 'N/A') }}<br>
+                    • <b>Last Service Date:</b> {{ cust.get('Last Service Date', 'N/A') }} | <b>Last Service KM:</b> {{ cust.get('Last Service KM', 'N/A') }}<br>
+                    • <b>Previous Advisor:</b> {{ cust.get('Previous Service Advisor', 'N/A') }} | <b>Previous Technician:</b> {{ cust.get('Previous Service Technician', 'N/A') }}<br>
+                    <div style="margin-top: 8px;">
+                        {% for m in mobiles %}
+                            <a href="tel:{{ m }}" class="call-btn">Call {{ m }}</a>
+                            <a href="https://wa.me/91{{ m }}" target="_blank" class="wa-btn">WhatsApp {{ m }}</a>
+                        {% endfor %}
+                    </div>
+                </div>
+
+                <div class="ro-box" id="advisorFollowupHistoryPanel">
+                    <b>Advisor Follow-up Details & History:</b><br>
+                    <div id="advisorHistoryLines">Loading history...</div>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label id="advCallingStageLabel">Advisor Calling Status:</label>
+                <select id="advCallingStatus" class="form-control" onchange="toggleAdvisorFields()">
+                    <option value="">-- Select Calling Status --</option>
+                    <option value="Contacted">Contacted</option>
+                    <option value="Switch Off">Switch Off</option>
+                    <option value="Not Reachable">Not Reachable</option>
+                    <option value="Ringing Not Response">Ringing Not Response</option>
+                    <option value="Cut the Call">Cut the Call</option>
+                </select>
+            </div>
+
+            <div id="advContactedBlock" style="display: none;">
+                <div class="form-group">
+                    <label>Advisor Action Taken (கஸ்டமரிடம் பேசிய விவரம்):</label>
+                    <textarea id="advActionTaken" rows="2" class="form-control" placeholder="என்ன நடவடிக்கை எடுக்கப்பட்டது என்பதைப் பதிவு செய்யவும்..."></textarea>
+                </div>
+
+                <div class="form-group">
+                    <label>Customer Complaint Status:</label>
+                    <select id="advComplaintStatus" class="form-control" onchange="toggleSatisfiedBlock()">
+                        <option value="">-- Select Status --</option>
+                        <option value="Satisfied">Satisfied</option>
+                        <option value="Dissatisfied">Dissatisfied</option>
+                    </select>
+                </div>
+
+                <div id="satisfiedNextBlock" style="display: none; background: #e6f4ea; padding: 12px; border-radius: 6px; border: 1px solid #34a853; margin-bottom: 10px;">
+                    <div class="grid-2">
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label>Next Follow-up Stage (Appointment Fixed / Call Back):</label>
+                            <select id="nextFollowupAction" class="form-control">
+                                <option value="">-- Select --</option>
+                                <option value="Appointment Fixed">Appointment Fixed</option>
+                                <option value="Call Back">Call Back</option>
+                            </select>
+                        </div>
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label>Date & Time:</label>
+                            <input type="datetime-local" id="nextFollowupDt" class="form-control">
+                        </div>
+                    </div>
+                </div>
+
+                <div id="dissatisfiedAdminBlock" style="display: none; background: #fff5f5; padding: 12px; border-radius: 6px; border: 1px solid #feb2b2; margin-bottom: 10px;">
+                    <div class="form-group">
+                        <label>Dissatisfied Reason (திருப்தி அடையாததற்கான காரணம்):</label>
+                        <input type="text" id="dissatisfiedReason" class="form-control" placeholder="காரணத்தை டைப் செய்யவும்...">
+                    </div>
+                    <div class="form-group">
+                        <label>Advisor Remarks:</label>
+                        <textarea id="advisorRemarks" rows="2" class="form-control" placeholder="அட்வைசர் குறிப்புகளைப் பதிவு செய்யவும்..."></textarea>
+                    </div>
+                </div>
+            </div>
+
+            <button type="button" class="btn-blue" onclick="saveAdvisorResolution()">Save Advisor Follow-up</button>
+            <div id="advSaveMsg" class="status-msg"></div>
+        </div>
+
+        <!-- 3. ADMIN / SUPER ADMIN REVIEW & CLOSURE SECTION -->
+        <div class="section-box" id="adminReviewSection" style="display:none; border-left:4px solid #7c3aed;">
+            <h2>3. Admin Review &amp; Complaint Closure</h2>
+            <div class="grid-2">
+                <div class="form-group">
+                    <label>Admin Decision:</label>
+                    <select id="adminDecisionSelect" class="form-control" onchange="document.getElementById('adminApptDtWrap').style.display=(this.value==='appointment_fixed'?'block':'none')">
+                        <option value="closed">Complaint Resolved &amp; Closed</option>
+                        <option value="appointment_fixed">Resolved -> Appointment Fixed</option>
+                        <option value="dropped_not_visiting">Complaint Dropped - Customer Not Visiting</option>
+                    </select>
+                </div>
+                <div class="form-group" id="adminApptDtWrap" style="display:none;">
+                    <label>Appointment Date &amp; Time:</label>
+                    <input type="datetime-local" id="adminApptDatetime" class="form-control">
+                </div>
+            </div>
+            <div class="form-group">
+                <label>Admin Review Remarks:</label>
+                <textarea id="adminReviewNote" rows="2" class="form-control" placeholder="Admin decision remarks..."></textarea>
+            </div>
+            <button type="button" class="btn-blue" style="background:#5b21b6;" onclick="saveAdminComplaintResolve()">Save Admin Decision</button>
+            <div id="adminResolveMsg" class="status-msg"></div>
+        </div>
+        {% endif %}
+    </div>
+
+    <script>
+        const metaEl = document.getElementById('complaintMeta');
+        const rowIndex = Number(metaEl.getAttribute('data-row-index'));
+        const custName = metaEl.getAttribute('data-cust-name') || 'Customer';
+        const regNo = metaEl.getAttribute('data-reg-no') || '';
+        const frameNo = metaEl.getAttribute('data-frame-no') || '';
+        const model = metaEl.getAttribute('data-model') || '';
+        const existingComplaint = (metaEl.getAttribute('data-existing-complaint') || '').trim();
+
+        let custMobiles = [];
+        try {
+            custMobiles = JSON.parse(metaEl.getAttribute('data-mobiles') || '[]');
+        } catch (e) {
+            custMobiles = [];
+        }
+
+        let adminList = [];
+        try {
+            adminList = JSON.parse(metaEl.getAttribute('data-admins') || '[]');
+        } catch (e) {
+            adminList = [];
+        }
+
+        const primaryCustMob = custMobiles.length > 0 ? custMobiles[0] : '';
+        const cceName = metaEl.getAttribute('data-cce-name') || 'CCE';
+        const cceMobile = metaEl.getAttribute('data-cce-mobile') || '9842610910';
+        const nowStr = metaEl.getAttribute('data-now-str') || '';
+        let deadlineStr = metaEl.getAttribute('data-deadline-str') || '';
+
+        const advCallDt = metaEl.getAttribute('data-adv-call-dt') || '';
+        const advCallSt = metaEl.getAttribute('data-adv-call-st') || '';
+        const r1Dt = metaEl.getAttribute('data-r1-dt') || '';
+        const r1St = metaEl.getAttribute('data-r1-st') || '';
+        const r2Dt = metaEl.getAttribute('data-r2-dt') || '';
+        const r2St = metaEl.getAttribute('data-r2-st') || '';
+        const r3Dt = metaEl.getAttribute('data-r3-dt') || '';
+        const r3St = metaEl.getAttribute('data-r3-st') || '';
+        const advAction = metaEl.getAttribute('data-adv-action') || '';
+        const compStatus = metaEl.getAttribute('data-comp-status') || '';
+        const dissatReason = metaEl.getAttribute('data-dissat-reason') || '';
+        const advRemarks = metaEl.getAttribute('data-adv-remarks') || '';
+
+        function goBackFollowup() {
+            sessionStorage.setItem('followupFocusRow', String(rowIndex));
+            if (window.parent && window.parent !== window && typeof window.parent.closeInlinePageModal === 'function') {
+                window.parent.closeInlinePageModal();
+            } else {
+                window.location.href = '/followup_dashboard';
+            }
+        }
+
+        function renderAdvisorHistoryPanel() {
+            const histEl = document.getElementById('advisorHistoryLines');
+            const stageLabelEl = document.getElementById('advCallingStageLabel');
+            if (!histEl) return;
+
+            let nextStageText = 'Advisor Calling Status:';
+            if (advCallDt && r1Dt && r2Dt) {
+                nextStageText = 'Advisor 3rd Retry Status:';
+            } else if (advCallDt && r1Dt) {
+                nextStageText = 'Advisor 2nd Retry Status:';
+            } else if (advCallDt) {
+                nextStageText = 'Advisor 1st Retry Status:';
+            }
+            if (stageLabelEl) stageLabelEl.innerText = nextStageText;
+
+            const lines = [];
+            if (advCallDt || advCallSt) {
+                lines.push(`• <b>1st Call:</b> ${advCallSt || 'N/A'} (${advCallDt || 'N/A'})`);
+            }
+            if (r1Dt || r1St) {
+                lines.push(`• <b>1st Retry:</b> ${r1St || 'N/A'} (${r1Dt || 'N/A'})`);
+            }
+            if (r2Dt || r2St) {
+                lines.push(`• <b>2nd Retry:</b> ${r2St || 'N/A'} (${r2Dt || 'N/A'})`);
+            }
+            if (r3Dt || r3St) {
+                lines.push(`• <b>3rd Retry:</b> ${r3St || 'N/A'} (${r3Dt || 'N/A'})`);
+            }
+            if (advAction) {
+                lines.push(`• <b>Action Taken:</b> ${advAction}`);
+            }
+            if (compStatus) {
+                lines.push(`• <b>Complaint Status:</b> ${compStatus}`);
+            }
+            if (dissatReason) {
+                lines.push(`• <b>Dissatisfied Reason:</b> ${dissatReason}`);
+            }
+            if (advRemarks) {
+                lines.push(`• <b>Advisor Remarks:</b> ${advRemarks}`);
+            }
+
+            histEl.innerHTML = lines.length > 0 ? lines.join('<br>') : 'No advisor follow-up recorded yet.';
+        }
+
+        window.onload = function() {
+            const role = (localStorage.getItem('userRole') || '').toLowerCase();
+            const cceSection = document.getElementById('cceComplaintEntrySection');
+
+            renderAdvisorHistoryPanel();
+
+            if (role === 'admin' || role === 'super_admin') {
+                const admSec = document.getElementById('adminReviewSection');
+                if (admSec) admSec.style.display = 'block';
+            }
+            if (role === 'advisor' || existingComplaint) {
+                if (cceSection) cceSection.style.display = 'none';
+                document.getElementById('complaintPageTitle').innerText = 'Service Advisor Follow-up & Resolution';
+            } else {
+                if (!deadlineStr || deadlineStr === '-' || deadlineStr.trim() === '') {
+                    const dl = new Date(Date.now() + 2 * 60 * 60 * 1000);
+                    const pad = n => String(n).padStart(2, '0');
+                    let hr = dl.getHours();
+                    const ampm = hr >= 12 ? 'PM' : 'AM';
+                    hr = hr % 12 || 12;
+                    deadlineStr = `${pad(dl.getDate())}-${pad(dl.getMonth() + 1)}-${dl.getFullYear()} ${pad(hr)}:${pad(dl.getMinutes())} ${ampm}`;
+                }
+                refreshAllMessages();
+            }
+        };
+
+        function getSelectedAdminMobile() {
+            const sel = document.getElementById('adminAlertSelect');
+            if (sel && sel.value) {
+                return sel.value;
+            }
+            if (adminList.length > 0 && adminList[0].mobile) {
+                return adminList[0].mobile;
+            }
+            return '';
+        }
+
+        function refreshAllMessages() {
+            if (existingComplaint) {
+                const box = document.getElementById('fourMessagePreviews');
+                if (box) box.innerHTML = '';
+                return;
+            }
+            const advSel = document.getElementById('prevAdvisor');
+            if (!advSel) return;
+
+            const advName = advSel.value || "Service Advisor";
+            const advOpt = advSel.options[advSel.selectedIndex];
+            const advMob = advOpt ? (advOpt.getAttribute('data-mobile') || "") : "";
+
+            const techSel = document.getElementById('prevTechnician');
+            const techName = techSel.value || "Technician";
+            const techOpt = techSel.options[techSel.selectedIndex];
+            const techMob = techOpt ? (techOpt.getAttribute('data-mobile') || "") : "";
+
+            const lastDate = document.getElementById('lastServiceDate').value.trim() || "N/A";
+            const lastKm = document.getElementById('lastServiceKm').value.trim() || "N/A";
+            const complaint = document.getElementById('complaintText').value.trim() || "(புகார் விவரம்)";
+
+            const custVehNo = regNo || frameNo;
+            const vehDisplay = regNo ? `${regNo} (${frameNo})` : frameNo;
+
+            const _orig = window.location.origin || '';
+            const isLocalHost = _orig.includes('127.0.0.1') || _orig.includes('localhost');
+            const directComplaintLink = isLocalHost ? '' : `${_orig}/followup_dashboard?focus_row=${rowIndex}&open_complaint=1`;
+
+            const custMsg = `அன்பார்ந்த வாடிக்கையாளர் ${custName} அவர்களே, தங்களது வாகனம் ${model} ${custVehNo} குறித்து ${nowStr} அன்று தொடர்பு கொண்டபோது, தங்களது முந்தைய சர்வீஸில் திருப்தி இல்லாமல் இருந்ததை அறிந்து கொண்டோம். தங்களுக்கு ஏற்பட்ட சிரமத்திற்கு வருந்துகிறோம். தாங்கள் குறிப்பிட்ட "${complaint}" என்ற புகாரைச் சிறந்த முறையில் சரி செய்து தருவதற்காக எங்களது சர்வீஸ் அட்வைசர் ${advName} தங்களை விரைவில் தொடர்பு கொள்வார்.\n\nநன்றி,\nஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`;
+
+            const advMsg = `DISSATISFIED CUSTOMER ALERT\nஅன்பார்ந்த ${advName},\nகடந்த சர்வீஸில் தாங்கள் அட்டென்ட் செய்த வாடிக்கையாளர் இப்போது சர்வீஸில் அதிருப்தியில் (Dissatisfied) உள்ளார்:\n• வாடிக்கையாளர் பெயர்: ${custName}\n• வண்டி எண் / சேஸ் எண்: ${vehDisplay}\n• மாடல்: ${model}\n• மொபைல்: ${custMobiles.join(', ')}\n• Last Service Date: ${lastDate} | KM: ${lastKm}\n• Previous Technician: ${techName}\n• Previous Advisor: ${advName}\n• புகார் (Complaint): ${complaint}\n\nஇந்தப் புகாரை ${deadlineStr}-க்குள் வாடிக்கையாளரைத் தொடர்பு கொண்டு பிரச்சினையைச் சரி செய்து ஸ்டேட்டஸ் அப்டேட் செய்யவும்.\n🔗 Direct Card Link: ${directComplaintLink}\n\nநன்றி,\nCCE: ${cceName}`;
+
+            const techMsg = `TECHNICIAN COMPLAINT NOTICE\nஅன்பார்ந்த ${techName},\n${lastDate} தேதியில் சர்வீஸ் செய்யப்பட்ட ${vehDisplay} (${model}) வாகனத்தில் வாடிக்கையாளர் இப்போது அதிருப்தியில் (Dissatisfied) உள்ளார்.\n• புகார் (Complaint): ${complaint}\n\nஇனி வரும் காலங்களில் வாடிக்கையாளர் அதிருப்தி அடையாத அளவுக்கு, தாங்கள் பார்க்கும் ஒவ்வொரு வாகனத்தையும் எந்தக் குறையும் இல்லாமல் சிறந்த முறையில் சர்வீஸ் செய்து கொடுக்கவும்.\n\nCCE: ${cceName} (${cceMobile})`;
+
+            const adminMsg = `ADMIN ESCALATION ALERT - DISSATISFIED CUSTOMER\n• CCE: ${cceName}\n• வாடிக்கையாளர்: ${custName} (${custMobiles.join(', ')})\n• வாகனம்: ${vehDisplay} (${model})\n• Last Service Date: ${lastDate} | KM: ${lastKm}\n• Advisor: ${advName} | Technician: ${techName}\n• புகார் (Complaint): ${complaint}\n• Deadline: ${deadlineStr}\n🔗 Direct Card Link: ${directComplaintLink}`;
+
+            let adminOptionsHtml = '<option value="">-- Select Admin --</option>';
+            adminList.forEach((adm, idx) => {
+                const admLabel = adm.name || `Admin ${idx + 1}`;
+                const selectedAttr = idx === 0 ? 'selected' : '';
+                adminOptionsHtml += `<option value="${adm.mobile || ''}" ${selectedAttr}>${admLabel}</option>`;
+            });
+
+            const currentAdminMob = getSelectedAdminMobile();
+
+            document.getElementById('fourMessagePreviews').innerHTML = `
+                <div class="wa-card">
+                    <b>1. Customer Message (${primaryCustMob || 'No Mobile'}):</b><br>${custMsg.replace(/\n/g, '<br>')}<br>
+                    <a class="wa-btn" target="_blank" href="https://wa.me/91${primaryCustMob}?text=${encodeURIComponent(custMsg)}">Send to Customer</a>
+                    <a class="sms-btn" href="sms:${primaryCustMob}?body=${encodeURIComponent(custMsg)}">Send SMS to Customer</a>
+                </div>
+                <div class="wa-card">
+                    <b>2. Service Advisor WhatsApp Message (${advName} - ${advMob || 'No Mobile'}):</b><br>${advMsg.replace(/\n/g, '<br>')}<br>
+                    <a class="wa-btn" target="_blank" href="https://wa.me/91${advMob}?text=${encodeURIComponent(advMsg)}">Send to Advisor (WhatsApp Only)</a>
+                </div>
+                <div class="wa-card">
+                    <b>3. Technician WhatsApp Message (${techName} - ${techMob || 'No Mobile'}):</b><br>${techMsg.replace(/\n/g, '<br>')}<br>
+                    <a class="wa-btn" target="_blank" href="https://wa.me/91${techMob}?text=${encodeURIComponent(techMsg)}">Send to Technician (WhatsApp Only)</a>
+                </div>
+                <div class="wa-card">
+                    <b>4. Admin WhatsApp Message:</b>
+                    <div style="margin: 6px 0;">
+                        <select id="adminAlertSelect" class="form-control" style="max-width: 260px;" onchange="refreshAllMessages()">
+                            ${adminOptionsHtml}
+                        </select>
+                    </div>
+                    ${adminMsg.replace(/\n/g, '<br>')}<br>
+                    <a class="wa-btn" target="_blank" href="https://wa.me/91${currentAdminMob}?text=${encodeURIComponent(adminMsg)}">Send to Admin (WhatsApp Only)</a>
+                </div>
+            `;
+        }
+
+        async function saveCceComplaint() {
+            const msgDiv = document.getElementById('cceComplaintMsg');
+            const res = await fetch('/api/complaint/create', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    row_index: rowIndex,
+                    last_service_date: document.getElementById('lastServiceDate').value.trim(),
+                    last_service_km: document.getElementById('lastServiceKm').value.trim(),
+                    previous_advisor: document.getElementById('prevAdvisor').value,
+                    previous_technician: document.getElementById('prevTechnician').value,
+                    complaint_responsibility: document.getElementById('complaintResponsibility')?.value || 'Technician',
+                    customer_complaints: document.getElementById('complaintText').value.trim()
+                })
+            });
+            const data = await res.json();
+            msgDiv.style.color = res.ok ? 'green' : 'red';
+            msgDiv.innerText = data.message;
+            if (res.ok) {
+                sessionStorage.setItem('followupFocusRow', String(rowIndex));
+                setTimeout(() => { goBackFollowup(); }, 800);
+            }
+        }
+
+        function toggleAdvisorFields() {
+            const st = document.getElementById('advCallingStatus').value;
+            document.getElementById('advContactedBlock').style.display = (st === 'Contacted') ? 'block' : 'none';
+        }
+
+        function toggleSatisfiedBlock() {
+            const st = document.getElementById('advComplaintStatus').value;
+            document.getElementById('satisfiedNextBlock').style.display = (st === 'Satisfied') ? 'block' : 'none';
+            document.getElementById('dissatisfiedAdminBlock').style.display = (st === 'Dissatisfied') ? 'block' : 'none';
+        }
+
+        async function saveAdvisorResolution() {
+            const msgDiv = document.getElementById('advSaveMsg');
+            const payload = {
+                row_index: rowIndex,
+                advisor_calling_status: document.getElementById('advCallingStatus').value
+            };
+
+            if (payload.advisor_calling_status === 'Contacted') {
+                payload.advisor_action_taken = document.getElementById('advActionTaken').value.trim();
+                payload.customer_complaint_status = document.getElementById('advComplaintStatus').value;
+
+                if (payload.customer_complaint_status === 'Satisfied') {
+                    payload.next_followup_action = document.getElementById('nextFollowupAction').value;
+                    payload.next_followup_datetime = document.getElementById('nextFollowupDt').value;
+                } else if (payload.customer_complaint_status === 'Dissatisfied') {
+                    payload.dissatisfied_reason = document.getElementById('dissatisfiedReason').value.trim();
+                    payload.advisor_remarks = document.getElementById('advisorRemarks').value.trim();
+                }
+            }
+
+            const res = await fetch('/api/complaint/advisor_update', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const data = await res.json();
+            msgDiv.style.color = res.ok ? 'green' : 'red';
+            msgDiv.innerText = data.message;
+            if (res.ok) {
+                sessionStorage.setItem('followupFocusRow', String(rowIndex));
+                setTimeout(() => { goBackFollowup(); }, 800);
+            }
+        }
+
+        async function saveAdminComplaintResolve() {
+            const msgDiv = document.getElementById('adminResolveMsg');
+            const res = await fetch('/api/complaint/admin_resolve', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    row_index: rowIndex,
+                    decision: document.getElementById('adminDecisionSelect').value,
+                    next_followup_datetime: (document.getElementById('adminApptDatetime') || {}).value || '',
+                    admin_note: (document.getElementById('adminReviewNote') || {}).value.trim(),
+                    actor_name: localStorage.getItem('userName') || 'Admin'
+                })
+            });
+            const data = await res.json();
+            msgDiv.style.color = res.ok ? 'green' : 'red';
+            msgDiv.innerText = data.message || 'Done';
+            if (res.ok) {
+                sessionStorage.setItem('followupFocusRow', String(rowIndex));
+                setTimeout(() => { goBackFollowup(); }, 800);
+            }
+        }
+    </script>
+<script src="/static/broadcast_popup.js"></script>
+</body>
+</html>

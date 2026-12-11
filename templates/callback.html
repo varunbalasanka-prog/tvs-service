@@ -1,0 +1,1220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Customer Call Back Management</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
+        body { background-color: #f0f4f8; padding: 20px; }
+        .container { width: 100%; max-width: 820px; margin: 0 auto; background: white; padding: 25px; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,0.08); }
+
+        .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #1a365d; padding-bottom: 12px; margin-bottom: 20px; gap: 10px; flex-wrap: wrap; }
+        .lh-logo { height: 40px; width: auto; max-width: 82px; object-fit: contain; }
+        .header h2 { color: #1a365d; font-size: 20px; }
+
+        .back-btn { background-color: #319795; color: white; padding: 8px 16px; border: none; border-radius: 6px; font-size: 13px; font-weight: bold; cursor: pointer; text-decoration: none; }
+        .back-btn:hover { background-color: #2c7a7b; }
+
+        .section-box { background: #f7fafc; border: 1px solid #cbd5e0; border-radius: 8px; padding: 18px; margin-bottom: 20px; }
+        .section-box h3 { color: #1a365d; font-size: 16px; margin-bottom: 12px; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; }
+
+        .req-star { color: #c53030; font-weight: bold; }
+
+        .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 13px; color: #2d3748; }
+        .info-grid p { margin-bottom: 6px; }
+        .info-grid span { font-weight: bold; color: #1a365d; }
+
+        .call-action-box { display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+        .call-btn { background-color: #319795; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-size: 12px; font-weight: bold; }
+        .wa-btn { background-color: #38a169; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-size: 12px; font-weight: bold; }
+
+        .form-group { margin-bottom: 12px; }
+        .form-group label { display: block; font-weight: bold; color: #2d3748; font-size: 13px; margin-bottom: 4px; }
+        .form-control { width: 100%; padding: 8px 10px; border: 1px solid #cbd5e0; border-radius: 6px; font-size: 13px; background: white; }
+
+        .datetime-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        .pickup-box { background: #ffffff; border: 1px solid #cbd5e0; border-radius: 6px; padding: 12px; margin-top: 10px; }
+        .sunday-block-msg { color: #c53030; font-size: 12px; font-weight: bold; margin-top: 5px; display: none; }
+
+        .map-picker-box { background: #f0f9ff; border: 1px solid #93c5fd; border-radius: 6px; padding: 10px; margin-top: 8px; }
+        .map-search-row { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+        .map-canvas { height: 220px; width: 100%; border-radius: 6px; border: 1px solid #cbd5e1; margin-bottom: 8px; }
+        .btn-choose-loc { background: #1a365d; color: #fff; border: none; border-radius: 5px; padding: 7px 12px; font-size: 12px; font-weight: bold; cursor: pointer; }
+        .charge-summary-box { background: #ecfdf5; border: 1px solid #6ee7b7; color: #065f46; border-radius: 6px; padding: 10px 12px; margin-top: 10px; font-size: 12.5px; line-height: 1.55; }
+        .help-info-box { background: #fffbeb; border: 1px solid #f59e0b; color: #78350f; padding: 9px 11px; border-radius: 6px; font-size: 12px; margin-top: 8px; line-height: 1.45; }
+
+        .whatsapp-preview-box { background: #e6fffa; border: 1px solid #319795; padding: 12px; border-radius: 6px; margin-top: 10px; font-size: 13px; color: #234e52; line-height: 1.55; }
+
+        .btn-save { background-color: #1a365d; color: white; padding: 10px 20px; border: none; border-radius: 6px; font-size: 14px; font-weight: bold; cursor: pointer; width: 100%; margin-top: 10px; }
+        .btn-save:hover { background-color: #2b6cb0; }
+        #pipelineMsg { margin-top: 10px; font-weight: bold; font-size: 13px; text-align: center; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <div style="display:flex; align-items:center; gap:10px;">
+                <img src="{{ url_for('static', filename='balasanka_logo.png') }}" alt="Balasanga Logo" class="lh-logo">
+                <h2 id="pageHeaderTitle">📞 1st Call Back Status Management</h2>
+            </div>
+            <div style="display:flex; align-items:center; gap:10px;">
+                <a href="javascript:void(0)" onclick="returnToFollowupDashboard()" class="back-btn">Back to Dashboard</a>
+            </div>
+        </div>
+
+        <div id="loadingMsg" style="text-align: center; font-weight: bold; color: #d69e2e; padding: 20px;">Loading customer details...</div>
+
+        <div id="mainContent" style="display: none;">
+            <div class="section-box">
+                <h3>Customer & Follow-up History</h3>
+                <div class="info-grid" id="customerInfoGrid"></div>
+                <div style="margin-top: 12px;" id="historyBox"></div>
+                <div style="margin-top: 12px;">
+                    <label style="font-weight: bold; font-size: 12px; color: #4a5568; display: block; margin-bottom: 5px;">Quick Call Actions:</label>
+                    <div class="call-action-box" id="callActionsBox"></div>
+                </div>
+            </div>
+
+            <div class="section-box">
+                <h3 id="statusSectionTitle">1st Call Back Status</h3>
+                <div class="form-group">
+                    <label id="statusSelectLabel">1st Call Back Status <span class="req-star">*</span>:</label>
+                    <select id="callbackStatusSelect" class="form-control" required onchange="handleCallbackStatusChange(this.value)">
+                    </select>
+                </div>
+
+                <div id="dynamicFields"></div>
+
+                <div class="form-group" style="margin-top: 12px;">
+                    <label>Remarks:</label>
+                    <input type="text" id="callbackRemarks" class="form-control" placeholder="Enter remarks">
+                </div>
+
+                <button class="btn-save" onclick="saveCallbackStatus()">Save Call Back Status</button>
+                <div id="pipelineMsg"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const rowIndex = Number("{{ row_index }}");
+        const linkSig = "{{ link_sig(row_index) }}";
+        let customerData = {};
+        let currentStage = "1st";
+
+        let branchCoordsMap = {
+            "Rathinam Nagar": { lat: 10.038379, lng: 77.486997 },
+            "Palanichettipatti": { lat: 9.996576, lng: 77.464349 }
+        };
+
+        let cbMap = null;
+        let cbMarker = null;
+        let cbMapTarget = "pickup";
+        let cbPickupGeo = { lat: null, lng: null, label: "" };
+        let cbDropGeo = { lat: null, lng: null, label: "" };
+        let cbChargeState = { pickupKm: 0, dropKm: 0, pickupCharge: 0, dropCharge: 0, totalCharge: 0 };
+        let cbSessionPickupOtp = "";
+        let cbSessionDropOtp = "";
+
+        function roundKmHalfUp(kmVal) {
+            const n = Math.max(0, Number(kmVal || 0));
+            const whole = Math.floor(n);
+            return (n - whole) >= 0.5 ? whole + 1 : whole;
+        }
+
+        function roundChargeClean(chgVal) {
+            return Math.round(Math.max(0, Number(chgVal || 0)));
+        }
+
+        function create4DigitOtp() {
+            return String(Math.floor(1000 + Math.random() * 9000));
+        }
+
+        function ensureCbPreSaveOtps(isPickupOnly) {
+            if (!cbSessionPickupOtp) {
+                cbSessionPickupOtp = create4DigitOtp();
+            }
+            if (!isPickupOnly && !cbSessionDropOtp) {
+                cbSessionDropOtp = create4DigitOtp();
+            }
+        }
+
+        function returnToFollowupDashboard() {
+            sessionStorage.setItem('followupFocusRow', String(rowIndex));
+            if (window.parent && window.parent !== window && typeof window.parent.closeInlinePageModal === 'function') {
+                window.parent.closeInlinePageModal();
+            } else {
+                window.location.href = '/followup_dashboard';
+            }
+        }
+
+        const slotList = [
+            { label: "08:00 AM", minutes: 8 * 60 }, { label: "08:30 AM", minutes: 8 * 60 + 30 },
+            { label: "09:00 AM", minutes: 9 * 60 }, { label: "09:30 AM", minutes: 9 * 60 + 30 },
+            { label: "10:00 AM", minutes: 10 * 60 }, { label: "10:30 AM", minutes: 10 * 60 + 30 },
+            { label: "11:00 AM", minutes: 11 * 60 }, { label: "11:30 AM", minutes: 11 * 60 + 30 },
+            { label: "12:00 PM", minutes: 12 * 60 }, { label: "12:30 PM", minutes: 12 * 60 + 30 },
+            { label: "01:00 PM", minutes: 13 * 60 }, { label: "01:30 PM", minutes: 13 * 60 + 30 },
+            { label: "02:00 PM", minutes: 14 * 60 }, { label: "02:30 PM", minutes: 14 * 60 + 30 },
+            { label: "03:00 PM", minutes: 15 * 60 }, { label: "03:30 PM", minutes: 15 * 60 + 30 },
+            { label: "04:00 PM", minutes: 16 * 60 }, { label: "04:30 PM", minutes: 16 * 60 + 30 },
+            { label: "05:00 PM", minutes: 17 * 60 }, { label: "05:30 PM", minutes: 17 * 60 + 30 },
+            { label: "06:00 PM", minutes: 18 * 60 }, { label: "06:30 PM", minutes: 18 * 60 + 30 },
+            { label: "07:00 PM", minutes: 19 * 60 }, { label: "07:30 PM", minutes: 19 * 60 + 30 },
+            { label: "08:00 PM", minutes: 20 * 60 }
+        ];
+
+        const OPEN_MIN = 8 * 60;
+        const CLOSE_MIN = 20 * 60;
+        const LEAD_MIN = 6 * 60;
+
+        window.onload = function() {
+            loadCustomerDetails();
+        }
+
+        function getCbSelectedBranch() {
+            const bEl = document.getElementById('cbBranchSelect');
+            return bEl ? bEl.value.trim() : '';
+        }
+
+        function openCbMapPicker(targetType) {
+            const br = getCbSelectedBranch();
+            if (!br) {
+                alert("❌ முதலில் கிளையைத் தேர்ந்தெடுக்கவும் (Rathinam Nagar / Palanichettipatti).");
+                return;
+            }
+            cbMapTarget = targetType;
+            const panel = document.getElementById('cbMapPickerPanel');
+            if (!panel) return;
+            panel.style.display = 'block';
+
+            const center = branchCoordsMap[br] || branchCoordsMap["Rathinam Nagar"];
+
+            setTimeout(() => {
+                if (!cbMap) {
+                    cbMap = L.map('cbMapCanvas').setView([center.lat, center.lng], 13);
+                    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                        attribution: '&copy; OpenStreetMap'
+                    }).addTo(cbMap);
+                    cbMarker = L.marker([center.lat, center.lng], { draggable: true }).addTo(cbMap);
+                    cbMap.on('click', function(e) { cbMarker.setLatLng(e.latlng); });
+                    cbMarker.on('dragend', async function() { await previewCbMarkerDist(); });
+                } else {
+                    cbMap.setView([center.lat, center.lng], 13);
+                    cbMarker.setLatLng([center.lat, center.lng]);
+                    cbMap.invalidateSize();
+                }
+            }, 120);
+        }
+
+        async function reverseGeocodeCbLabel(lat, lng) {
+            try {
+                const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&zoom=16&addressdetails=1`);
+                const data = await res.json();
+                if (data && data.address) {
+                    const a = data.address;
+                    const place = a.suburb || a.neighbourhood || a.village || a.town || a.city_district || a.city || '';
+                    const district = a.county || a.state_district || '';
+                    if (place && district && place.toLowerCase() !== district.toLowerCase()) {
+                        return `${place}, ${district}`;
+                    }
+                    if (place) return place;
+                }
+            } catch (e) {}
+            return `${Number(lat).toFixed(4)}, ${Number(lng).toFixed(4)}`;
+        }
+
+        async function previewCbMarkerDist() {
+            if (!cbMarker) return;
+            const pos = cbMarker.getLatLng();
+            const placeName = await reverseGeocodeCbLabel(pos.lat, pos.lng);
+            if (cbMapTarget === 'drop') {
+                cbDropGeo = { lat: pos.lat, lng: pos.lng, label: placeName };
+            } else {
+                cbPickupGeo = { lat: pos.lat, lng: pos.lng, label: placeName };
+            }
+            await recalculateCbCharges();
+            updateWhatsAppPreview();
+        }
+
+        async function searchCbPlaceOnMap() {
+            const q = (document.getElementById('cbMapSearchInput')?.value || '').trim();
+            if (!q) return;
+            try {
+                const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q + ' Theni Tamil Nadu')}&limit=1`);
+                const list = await res.json();
+                if (Array.isArray(list) && list.length > 0 && cbMap && cbMarker) {
+                    const lat = parseFloat(list[0].lat);
+                    const lon = parseFloat(list[0].lon);
+                    cbMap.setView([lat, lon], 15);
+                    cbMarker.setLatLng([lat, lon]);
+                    await previewCbMarkerDist();
+                }
+            } catch (e) {}
+        }
+
+        async function chooseThisCbMapLocation() {
+            if (!cbMarker) return;
+            const pos = cbMarker.getLatLng();
+            const locLink = `https://maps.google.com/?q=${pos.lat.toFixed(6)},${pos.lng.toFixed(6)}`;
+            const placeName = await reverseGeocodeCbLabel(pos.lat, pos.lng);
+
+            if (cbMapTarget === 'drop') {
+                cbDropGeo = { lat: pos.lat, lng: pos.lng, label: placeName };
+                const dEl = document.getElementById('cbDropLocation');
+                if (dEl) dEl.value = locLink;
+            } else {
+                cbPickupGeo = { lat: pos.lat, lng: pos.lng, label: placeName };
+                const pEl = document.getElementById('cbPickupLocation');
+                if (pEl) pEl.value = locLink;
+            }
+
+            document.getElementById('cbMapPickerPanel').style.display = 'none';
+            await recalculateCbCharges();
+            updateWhatsAppPreview();
+        }
+
+        function onCbDropLocModeChange() {
+            const mode = document.getElementById('cbDropLocMode')?.value || '';
+            const box = document.getElementById('cbNewDropLocBox');
+            if (box) box.style.display = (mode === 'new') ? 'block' : 'none';
+            if (mode === 'same') {
+                const pEl = document.getElementById('cbPickupLocation');
+                const dEl = document.getElementById('cbDropLocation');
+                if (pEl && dEl) dEl.value = pEl.value;
+                cbDropGeo = { lat: cbPickupGeo.lat, lng: cbPickupGeo.lng, label: cbPickupGeo.label };
+            }
+            recalculateCbCharges();
+            updateWhatsAppPreview();
+        }
+
+        async function recalculateCbCharges() {
+            const pReq = document.getElementById('cbPickupRequired')?.value || 'No';
+            const sumBox = document.getElementById('cbChargeSummaryBox');
+            if (pReq !== 'Yes' || !sumBox) return;
+
+            const branch = getCbSelectedBranch();
+            if (!branch) {
+                sumBox.innerHTML = `<b>📏 தூரம் & கட்டணக் கணக்கீடு:</b> முதலில் கிளையைத் தேர்ந்தெடுக்கவும்.`;
+                return;
+            }
+
+            const reqType = document.getElementById('cbTypeOfRequest')?.value || 'Pickup & Drop';
+            const isPickupOnly = reqType.toLowerCase() === 'pickup only';
+            const cond = document.getElementById('cbVehicleCondition')?.value || 'Running Condition';
+            const sameAsPickup = ((document.getElementById('cbDropLocMode')?.value || '') === 'same');
+
+            try {
+                const res = await fetch('/api/pickup_drop/calculate_charge', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        branch,
+                        vehicle_condition: cond,
+                        type_of_request: reqType,
+                        same_as_pickup: sameAsPickup,
+                        pickup_lat: cbPickupGeo.lat,
+                        pickup_lng: cbPickupGeo.lng,
+                        drop_lat: sameAsPickup ? cbPickupGeo.lat : cbDropGeo.lat,
+                        drop_lng: sameAsPickup ? cbPickupGeo.lng : cbDropGeo.lng
+                    })
+                });
+                const data = await res.json();
+                if (res.ok) {
+                    const pKm = roundKmHalfUp(data.pickup_km);
+                    const pChg = roundChargeClean(data.pickup_charge);
+                    let dKm = isPickupOnly ? 0 : roundKmHalfUp(data.drop_km);
+                    let dChg = isPickupOnly ? 0 : roundChargeClean(data.drop_charge);
+                    if (!isPickupOnly && dKm === 0 && pKm > 0) {
+                        dKm = pKm;
+                        dChg = pChg;
+                    }
+                    const totChg = pChg + dChg;
+                    cbChargeState = {
+                        pickupKm: pKm,
+                        dropKm: dKm,
+                        pickupCharge: pChg,
+                        dropCharge: dChg,
+                        totalCharge: totChg
+                    };
+                    const pPlaceLine = cbPickupGeo.label ? ` (${cbPickupGeo.label})` : '';
+                    const dPlaceLine = (!sameAsPickup && cbDropGeo.label) ? ` (${cbDropGeo.label})` : (sameAsPickup && cbPickupGeo.label ? ` (${cbPickupGeo.label})` : '');
+                    sumBox.innerHTML = `
+                        <b>📏 தூரம் & கட்டணக் கணக்கீடு (${branch} - ${cond}):</b><br>
+                        • Pickup Distance${pPlaceLine}: <b>${cbChargeState.pickupKm} KM</b> | Pickup Charge: <b>₹${cbChargeState.pickupCharge}</b><br>
+                        ${!isPickupOnly ? `• Drop Distance${dPlaceLine}: <b>${cbChargeState.dropKm} KM</b> | Drop Charge: <b>₹${cbChargeState.dropCharge}</b><br>` : ''}
+                        • <b>Total PD Charge: ₹${cbChargeState.totalCharge}</b>
+                    `;
+                }
+            } catch (e) {}
+        }
+
+        function formatReadableDate(dateStr) {
+            if (!dateStr || dateStr === 'N/A') return '';
+            const s = String(dateStr).trim();
+            if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+                const dt = new Date(s + 'T00:00:00');
+                return !isNaN(dt) ? dt.toLocaleDateString('en-IN', { dateStyle: 'medium' }) : s;
+            }
+            if (/^\d{4}-\d{2}-\d{2}[T\s]00:00(:00)?$/.test(s)) {
+                const dt = new Date(s.slice(0, 10) + 'T00:00:00');
+                return !isNaN(dt) ? dt.toLocaleDateString('en-IN', { dateStyle: 'medium' }) : s.slice(0, 10);
+            }
+            try {
+                const dt = new Date(s);
+                if (!isNaN(dt)) {
+                    return dt.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+                }
+            } catch(e) {}
+            return s;
+        }
+
+        function getPresentDateTimeReadable() {
+            const now = new Date();
+            return now.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+        }
+
+        function getTomorrowISO() {
+            const d = new Date();
+            d.setDate(d.getDate() + 1);
+            const y = d.getFullYear();
+            const m = String(d.getMonth() + 1).padStart(2, '0');
+            const day = String(d.getDate()).padStart(2, '0');
+            return `${y}-${m}-${day}`;
+        }
+
+        function isSundayDate(dateStr) {
+            if (!dateStr) return false;
+            const d = new Date(dateStr + "T00:00:00");
+            return d.getDay() === 0;
+        }
+
+        function formatDateISO(dateObj) {
+            const y = dateObj.getFullYear();
+            const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+            const d = String(dateObj.getDate()).padStart(2, '0');
+            return `${y}-${m}-${d}`;
+        }
+
+        function skipSundayIfNeeded(dateObj) {
+            const copy = new Date(dateObj.getTime());
+            if (copy.getDay() === 0) copy.setDate(copy.getDate() + 1);
+            return copy;
+        }
+
+        function minutesTo12hLabel(totalMins) {
+            let mins = ((totalMins % 1440) + 1440) % 1440;
+            let hrs24 = Math.floor(mins / 60);
+            let m = mins % 60;
+            let period = hrs24 >= 12 ? "PM" : "AM";
+            let hrs12 = hrs24 % 12;
+            if (hrs12 === 0) hrs12 = 12;
+            return `${String(hrs12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${period}`;
+        }
+
+        async function loadCustomerDetails() {
+            try {
+                const res = await fetch(`/api/callback/get_customer_details?row_index=${rowIndex}`);
+                const data = await res.json();
+
+                document.getElementById('loadingMsg').style.display = 'none';
+                if (res.ok && data.data) {
+                    document.getElementById('mainContent').style.display = 'block';
+                    customerData = data.data;
+                    if (customerData.branch_locations) {
+                        branchCoordsMap = customerData.branch_locations;
+                    }
+
+                    const cb1Status = customerData['1st Call Back Status'] || '';
+                    const cb2Status = customerData['2nd Call Back Status'] || '';
+
+                    const selectEl = document.getElementById('callbackStatusSelect');
+                    selectEl.innerHTML = '<option value="">-- Select Status --</option>';
+
+                    if (cb1Status && !cb2Status) {
+                        currentStage = "2nd";
+                        document.getElementById('pageHeaderTitle').innerText = "📞 2nd Call Back Status Management";
+                        document.getElementById('statusSectionTitle').innerText = "2nd Call Back Status";
+                        document.getElementById('statusSelectLabel').innerHTML = '2nd Call Back Status <span class="req-star">*</span>:';
+                    } else if (cb1Status && cb2Status) {
+                        currentStage = "3rd";
+                        document.getElementById('pageHeaderTitle').innerText = "📞 3rd Call Back Status Management";
+                        document.getElementById('statusSectionTitle').innerText = "3rd Call Back Status";
+                        document.getElementById('statusSelectLabel').innerHTML = '3rd Call Back Status <span class="req-star">*</span>:';
+                    } else {
+                        currentStage = "1st";
+                        document.getElementById('pageHeaderTitle').innerText = "📞 1st Call Back Status Management";
+                        document.getElementById('statusSectionTitle').innerText = "1st Call Back Status";
+                        document.getElementById('statusSelectLabel').innerHTML = '1st Call Back Status <span class="req-star">*</span>:';
+                    }
+
+                    if (currentStage === "3rd") {
+                        selectEl.innerHTML += `
+                            <option value="Appointment Fixed">Appointment Fixed</option>
+                            <option value="Dropped / Cancelled">Dropped / Cancelled</option>
+                            <option value="Dissatisfied">Customer Complaint</option>
+                        `;
+                    } else {
+                        selectEl.innerHTML += `
+                            <option value="Appointment Fixed">Appointment Fixed</option>
+                            <option value="Call Back">Call Back (Reschedule)</option>
+                            <option value="Not Contactable">Not Contactable</option>
+                            <option value="Dissatisfied">Dissatisfied / Complaint</option>
+                        `;
+                        if (currentStage !== "1st") {
+                            selectEl.innerHTML += `<option value="Dropped / Cancelled">Dropped / Cancelled</option>`;
+                        }
+                    }
+
+                    const grid = document.getElementById('customerInfoGrid');
+                    grid.innerHTML = `
+                        <p>Customer Name: <span>${customerData['Customer Name'] || 'N/A'}</span></p>
+                        <p>Service Type: <span>${customerData['Service Type'] || 'N/A'}</span></p>
+                        <p>Vehicle Model: <span>${customerData['Model'] || 'N/A'}</span></p>
+                        <p>Regn. No: <span>${customerData['Regn. No'] || 'N/A'}</span></p>
+                        <p>Assigned CCE: <span>${customerData['CCE Name'] || 'N/A'}</span></p>
+                        <p>CCE Mobile: <span style="color: #2b6cb0;">${customerData['CCE Mobile'] || '9842610910'}</span></p>
+                    `;
+
+                    const fStatus = customerData['1st Follow-up Status'] || 'Contacted';
+                    const cStatus = customerData['Contacted Status'] || 'Call Back';
+                    const statusDisplay = fStatus + (cStatus ? ` (${cStatus})` : '');
+
+                    let historyHtml = `<div style="font-size: 12px; color: #4a5568; background: #edf2f7; padding: 8px; border-radius: 4px; line-height: 1.5;"><b>📜 Follow-up History:</b><br>`;
+                    if (customerData['1st Follow-up Date']) historyHtml += `• 1st Follow-up Date: ${formatReadableDate(customerData['1st Follow-up Date'])}<br>`;
+                    historyHtml += `• Follow-up Status: ${statusDisplay}<br>`;
+                    if (customerData['1st Call Back Date']) historyHtml += `• 1st Call Back Date: ${formatReadableDate(customerData['1st Call Back Date'])} (Actual: ${formatReadableDate(customerData['1st Call Back Actual'] || '')})<br>`;
+                    if (customerData['2nd Call Back Date']) historyHtml += `• 2nd Call Back Date: ${formatReadableDate(customerData['2nd Call Back Date'])} (Actual: ${formatReadableDate(customerData['2nd Call Back Actual'] || '')})<br>`;
+                    if (customerData['3rd Call Back Date']) historyHtml += `• 3rd Call Back Date: ${formatReadableDate(customerData['3rd Call Back Date'])} (Actual: ${formatReadableDate(customerData['3rd Call Back Actual'] || '')})<br>`;
+                    if (customerData['Remarks']) historyHtml += `• Last Remarks: ${customerData['Remarks']}<br>`;
+                    historyHtml += `</div>`;
+                    const cbPh = customerData.previous_history;
+                    if (cbPh && typeof cbPh === 'object') {
+                        historyHtml += `<div style="margin-top:8px; font-size: 12px; color: #744210; background: #fffbeb; border: 1px solid #f6ad55; padding: 8px; border-radius: 4px; line-height: 1.5;"><b>🔁 30-Day Return - Previous History (#${cbPh.previous_customer_id || ''}):</b><br>`;
+                        if (cbPh.previous_source || cbPh.previous_cce) historyHtml += `• Previous Cycle: ${cbPh.previous_source || 'N/A'} (CCE: ${cbPh.previous_cce || 'N/A'})<br>`;
+                        if (cbPh.last_followup_date || cbPh.previous_current_status) historyHtml += `• Last Status: ${cbPh.previous_current_status || 'N/A'} (${formatReadableDate(cbPh.last_followup_date) || 'N/A'})<br>`;
+                        if (cbPh.f1_status || cbPh.f1_date) historyHtml += `• Prev 1st Follow-up: ${cbPh.f1_status || 'N/A'} (${formatReadableDate(cbPh.f1_date) || 'N/A'})<br>`;
+                        if (cbPh.cb1_status || cbPh.cb1_date) historyHtml += `• Prev 1st Call Back: ${cbPh.cb1_status || 'Pending'} (${formatReadableDate(cbPh.cb1_date) || 'N/A'})<br>`;
+                        if (cbPh.appointment_date) historyHtml += `• Prev Appointment: ${formatReadableDate(cbPh.appointment_date)}<br>`;
+                        if (cbPh.previous_dropped_reason) historyHtml += `• Dropped Reason: ${cbPh.previous_dropped_reason}<br>`;
+                        if (cbPh.remarks) historyHtml += `• Prev Remarks: ${cbPh.remarks}<br>`;
+                        historyHtml += `</div>`;
+                    }
+                    document.getElementById('historyBox').innerHTML = historyHtml;
+
+                    const callBox = document.getElementById('callActionsBox');
+                    callBox.innerHTML = '';
+                    if (customerData.extracted_mobiles && customerData.extracted_mobiles.length > 0) {
+                        customerData.extracted_mobiles.forEach((mob, i) => {
+                            callBox.innerHTML += `
+                                <div>
+                                    <span style="font-size: 11px; font-weight: bold;">Mob ${i+1}: ${mob}</span><br>
+                                    <a href="tel:${mob}" class="call-btn">📞 Call</a>
+                                    <a href="https://wa.me/91${mob}?text=Hello%20from%20Shri%20Murugesan%20Motor%20LLP" target="_blank" class="wa-btn">💬 WA</a>
+                                </div>
+                            `;
+                        });
+                    }
+                } else {
+                    alert("Error loading customer details: " + data.message);
+                }
+            } catch (e) {
+                document.getElementById('loadingMsg').innerText = "Connection error loading details!";
+            }
+        }
+
+        function buildNonAppointmentMessage(statusVal) {
+            const cName = customerData['Customer Name'] || 'Customer';
+            const model = customerData['Model'] || 'Vehicle';
+            const regNo = customerData['Regn. No'] || customerData['Frame Number'] || '';
+            const cceMobile = customerData['CCE Mobile'] || "9842610910";
+
+            const f1Actual = customerData['1st Follow-up Date'] ? formatReadableDate(customerData['1st Follow-up Date']) : '';
+            const cb1Actual = customerData['1st Call Back Actual'] ? formatReadableDate(customerData['1st Call Back Actual']) : '';
+            const cb2Actual = customerData['2nd Call Back Actual'] ? formatReadableDate(customerData['2nd Call Back Actual']) : '';
+            const cb3Actual = customerData['3rd Call Back Actual'] ? formatReadableDate(customerData['3rd Call Back Actual']) : '';
+            const presentTime = getPresentDateTimeReadable();
+
+            let callPhrases = [];
+            if (f1Actual) callPhrases.push(`முதல் ஃபாலோ-அப் ${f1Actual} அன்றும்`);
+            if (cb1Actual) callPhrases.push(`முதல் கால்பேக் ${cb1Actual} அன்றும்`);
+            if (cb2Actual) callPhrases.push(`இரண்டாவது கால்பேக் ${cb2Actual} அன்றும்`);
+            if (cb3Actual) callPhrases.push(`மூன்றாவது கால்பேக் ${cb3Actual} அன்றும்`);
+            callPhrases.push(`தற்போதைய கால் ${presentTime} அன்றும்`);
+
+            const callSummaryLine = `${callPhrases.join(', ')} ஆகிய தினங்களில் உங்களைத் தொடர்பு கொண்டோம். `;
+
+            const includeBookingLink = (currentStage === "3rd") || (statusVal === "Dropped / Cancelled");
+            let bookingLinkPart = "";
+            if (includeBookingLink) {
+                const bookingUrl = `${window.location.origin}/booking/${rowIndex}?s=${linkSig}`;
+                bookingLinkPart = `\n\nஅல்லது கீழே உள்ள லிங்கை பயன்படுத்தி தாங்கள் விரும்பிய தேதியில் தங்களது வாகனத்திற்கான சர்வீஸ் அப்பாயின்ட்மென்ட்டைப் பதிவு செய்து கொள்ளவும்:\n${bookingUrl}`;
+            }
+
+            return `அன்பார்ந்த ${cName} அவர்களே, தங்களது வாகனம் ${model} ${regNo} சர்வீஸ் தொடர்பாக ${callSummaryLine}தற்போது வரை சர்வீஸுக்கான அப்பாயின்ட்மென்ட் உறுதி செய்யப்படவில்லை. தாங்கள் சர்வீஸ்க்கு கொண்டு வருவதற்கு முன் ${cceMobile} என்ற எண்ணைத் தொடர்பு கொண்டு அப்பாயின்ட்மென்ட்டைப் பதிவு செய்து கொள்ளவும்.${bookingLinkPart}\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`;
+        }
+
+        function renderNonAppointmentPreview(statusVal) {
+            const primaryMob = customerData.extracted_mobiles && customerData.extracted_mobiles.length > 0 ? customerData.extracted_mobiles[0] : '';
+            const msgText = buildNonAppointmentMessage(statusVal);
+
+            return `
+                <div class="form-group" style="margin-top: 10px;">
+                    <label>Message Preview (WhatsApp & SMS):</label>
+                    <div id="msgPreview" class="whatsapp-preview-box">
+                        <b>📤 Message Ready (WhatsApp & SMS):</b><br>${msgText.replace(/\n/g, '<br>')}<br><br>
+                        <div style="display: flex; gap: 10px;">
+                            <a href="https://wa.me/91${primaryMob}?text=${encodeURIComponent(msgText)}" target="_blank" style="background: #25d366; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; display: inline-block;">💬 Send via WhatsApp</a>
+                            <a href="sms:${primaryMob}?body=${encodeURIComponent(msgText)}" style="background: #319795; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; display: inline-block;">💬 Send via SMS</a>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function handleCallbackStatusChange(statusVal) {
+            const dynamicDiv = document.getElementById('dynamicFields');
+            dynamicDiv.innerHTML = "";
+
+            const cb1Status = customerData['1st Call Back Status'] || '';
+            const cb2Status = customerData['2nd Call Back Status'] || '';
+
+            let nextCallText = '2nd Call Back Date & Time <span class="req-star">*</span>:';
+            if (cb1Status && cb2Status) {
+                nextCallText = '3rd Call Back Date & Time <span class="req-star">*</span>:';
+            } else if (cb1Status) {
+                nextCallText = '3rd Call Back Date & Time <span class="req-star">*</span>:';
+            }
+
+            if (statusVal === "Appointment Fixed") {
+                const now = new Date();
+                now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
+                const minDateTime = now.toISOString().slice(0, 16);
+                const minDateOnly = getTomorrowISO();
+                const existingAddr = customerData['Address'] || '';
+                const existingLand = customerData['Near By Land Mark'] || '';
+                const existingBranch = customerData['Branch'] || '';
+
+                dynamicDiv.innerHTML = `
+                    <div class="form-group" id="cbPickupReqGroup">
+                        <label>பிக்கப் & டிராப் வசதி தேவையா? (Pickup & Drop Required?) <span class="req-star">*</span>:</label>
+                        <select id="cbPickupRequired" class="form-control" onchange="toggleCbPickupFields()">
+                            <option value="No">இல்லை (No)</option>
+                            <option value="Yes">ஆம் (Yes - Pickup & Drop)</option>
+                        </select>
+                    </div>
+
+                    <div id="cbBranchGroup" class="form-group">
+                        <label>கிளையைத் தேர்ந்தெடுக்கவும் <span class="req-star">*</span>:</label>
+                        <select id="cbBranchSelect" class="form-control" onchange="onCbBranchChanged()">
+                            <option value="">-- கிளையைத் தேர்ந்தெடுக்கவும் --</option>
+                            <option value="Rathinam Nagar" ${existingBranch === 'Rathinam Nagar' ? 'selected' : ''}>Rathinam Nagar</option>
+                            <option value="Palanichettipatti" ${existingBranch === 'Palanichettipatti' ? 'selected' : ''}>Palanichettipatti</option>
+                        </select>
+                    </div>
+
+                    <div id="cbStandardApptRow" class="form-group">
+                        <label>Appointment Date & Time <span class="req-star">*</span>:</label>
+                        <input type="datetime-local" id="subDateTime" class="form-control" required min="${minDateTime}" onchange="updateWhatsAppPreview()">
+                    </div>
+
+                    <div id="cbPickupDetailsBox" class="pickup-box" style="display: none;">
+                        <div class="form-group">
+                            <label>பிக்கப் வகை (Type Of Request) <span class="req-star">*</span>:</label>
+                            <select id="cbTypeOfRequest" class="form-control" onchange="toggleCbPickupFields()">
+                                <option value="Pickup & Drop">Pickup & Drop</option>
+                                <option value="Pickup Only">Pickup Only</option>
+                            </select>
+                        </div>
+
+                        <div id="cbVehicleConditionGroup" class="form-group">
+                            <label>வாகனம் ரன்னிங் கண்டிஷனில் உள்ளதா? (Vehicle Condition):</label>
+                            <select id="cbVehicleCondition" class="form-control" onchange="recalculateCbCharges(); updateWhatsAppPreview();">
+                                <option value="Running Condition">Running Condition</option>
+                                <option value="Not in Running Condition">Not in Running Condition</option>
+                            </select>
+                        </div>
+
+                        <div id="cbPickupDtRow" class="form-group">
+                            <label>பிக்கப் தேதி & நேரம் (Pickup Date & Time) <span class="req-star">*</span>:</label>
+                            <div class="datetime-grid">
+                                <input type="date" id="cbPickupDate" class="form-control" min="${minDateOnly}" onchange="onCbPickupDateChange()">
+                                <select id="cbPickupTime" class="form-control" onchange="calculateCbDropOptions()"></select>
+                            </div>
+                            <div id="cbPickupSundayMsg" class="sunday-block-msg">❌ ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது.</div>
+                        </div>
+
+                        <div id="cbDropDtRow" class="form-group">
+                            <label>டிராப்பிங் தேதி & நேரம் (Dropping Date & Time) <span class="req-star">*</span>:</label>
+                            <div class="datetime-grid">
+                                <input type="date" id="cbDropDate" class="form-control" min="${minDateOnly}" onchange="onCbDropDateChange()">
+                                <select id="cbDropTime" class="form-control" onchange="updateWhatsAppPreview()"></select>
+                            </div>
+                            <div id="cbDropSundayMsg" class="sunday-block-msg">❌ ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது.</div>
+                        </div>
+
+                        <div class="form-group">
+                            <label>Pickup Location (பிக்கப் இடம்) <span class="req-star">*</span>:</label>
+                            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                                <input type="text" id="cbPickupLocation" class="form-control" style="flex:1; min-width:190px;" readonly placeholder="Choose Location (Map) மூலம் இடத்தைத் தேர்ந்தெடுக்கவும்" oninput="updateWhatsAppPreview()">
+                                <button type="button" class="btn-choose-loc" onclick="openCbMapPicker('pickup')">🗺️ Choose Location (Map)</button>
+                            </div>
+                        </div>
+
+                        <div id="cbDropLocSection" class="form-group">
+                            <label>Dropping Location (டிராப் இடம்):</label>
+                            <select id="cbDropLocMode" class="form-control" onchange="onCbDropLocModeChange()">
+                                <option value="">-- Select --</option>
+                                <option value="same">Same as Pickup Location</option>
+                                <option value="new">Add New Drop Location</option>
+                            </select>
+                            <div id="cbNewDropLocBox" style="display:none; margin-top:8px;">
+                                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                                    <input type="text" id="cbDropLocation" class="form-control" style="flex:1; min-width:190px;" readonly placeholder="Choose Location (Map) மூலம் டிராப் இடத்தைத் தேர்ந்தெடுக்கவும்" oninput="updateWhatsAppPreview()">
+                                    <button type="button" class="btn-choose-loc" onclick="openCbMapPicker('drop')">🗺️ Choose Location (Map)</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div id="cbMapPickerPanel" class="map-picker-box" style="display:none;">
+                            <div class="map-search-row">
+                                <input type="text" id="cbMapSearchInput" class="form-control" placeholder="Search area / street / town...">
+                                <button type="button" class="btn-choose-loc" onclick="searchCbPlaceOnMap()">Search</button>
+                            </div>
+                            <div id="cbMapCanvas" class="map-canvas"></div>
+                            <button type="button" class="btn-choose-loc" style="width:100%;" onclick="chooseThisCbMapLocation()">✅ Choose This Location</button>
+                        </div>
+
+                        <div class="help-info-box">
+                            <b>ℹ️ புக்கிங் விதி:</b> வாடிக்கையாளரிடம் பேசி பகுதி / தெரு / ஊர் கேட்டு Choose Location (Map) மூலம் பிக்கப் இடத்தைக் கட்டாயம் தேர்ந்தெடுக்க வேண்டும். அதன் பிறகே டிராப் இடத்திற்கான ஆப்ஷனைத் தேர்ந்தெடுத்து உறுதி செய்ய வேண்டும்.
+                        </div>
+
+                        <div id="cbChargeSummaryBox" class="charge-summary-box">
+                            <b>📏 தூரம் & கட்டணக் கணக்கீடு:</b> கிளை மற்றும் இடம் தேர்வு செய்தவுடன் தூரம் மற்றும் கட்டணம் கணக்கிடப்படும்.
+                        </div>
+
+                        <div id="cbAddressLandmarkGroup">
+                            <div class="form-group">
+                                <label>முகவரி (Customer Address):</label>
+                                <input type="text" id="cbAddress" class="form-control" value="${existingAddr}" placeholder="Enter Customer Address" oninput="updateWhatsAppPreview()">
+                            </div>
+
+                            <div class="form-group">
+                                <label>அருகிலுள்ள அடையாளம் (Near By Land Mark):</label>
+                                <input type="text" id="cbLandmark" class="form-control" value="${existingLand}" placeholder="Enter Near By Land Mark" oninput="updateWhatsAppPreview()">
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label>Message Preview (WhatsApp & SMS):</label>
+                        <div id="msgPreview" class="whatsapp-preview-box">கிளை மற்றும் அப்பாயின்ட்மென்ட் / பிக்கப் தேதி, நேரத்தைத் தேர்ந்தெடுக்கவும்...</div>
+                    </div>
+                `;
+                toggleCbPickupFields();
+                populateCbSlots('cbPickupDate', 'cbPickupTime');
+                populateCbDropSlots();
+            } else if (statusVal === "Call Back") {
+                const todayIso = new Date().toISOString().slice(0, 10);
+                const slotOpts = ['08:30 AM','09:00 AM','09:30 AM','10:00 AM','10:30 AM','11:00 AM','11:30 AM','12:00 PM','12:30 PM','01:00 PM','01:30 PM','02:00 PM','02:30 PM','03:00 PM','03:30 PM','04:00 PM','04:30 PM','05:00 PM','05:30 PM','06:00 PM','06:30 PM','07:00 PM']
+                    .map(s => `<option value="${s}">${s}</option>`).join('');
+
+                dynamicDiv.innerHTML = `
+                    <div class="form-group">
+                        <label>${nextCallText}</label>
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                            <input type="date" id="cbSlotDate" class="form-control" min="${todayIso}" value="${todayIso}" onchange="document.getElementById('subDateTime').value = (this.value && document.getElementById('cbSlotTime').value) ? (this.value + ' ' + document.getElementById('cbSlotTime').value) : '';">
+                            <select id="cbSlotTime" class="form-control" onchange="document.getElementById('subDateTime').value = (document.getElementById('cbSlotDate').value && this.value) ? (document.getElementById('cbSlotDate').value + ' ' + this.value) : '';">
+                                <option value="">-- Select Time Slot --</option>${slotOpts}
+                            </select>
+                        </div>
+                        <input type="hidden" id="subDateTime" value="">
+                    </div>
+                    <div id="nonApptPreviewWrapper">${renderNonAppointmentPreview(statusVal)}</div>
+                `;
+            } else if (statusVal === "Dissatisfied") {
+                dynamicDiv.innerHTML = `
+                    <div style="background:#fff5f5; border:1px solid #feb2b2; border-radius:6px; padding:12px;">
+                        <b style="color:#9b2c2c;">🚨 Customer Complaint / Dissatisfied</b><br>
+                        <p style="font-size:12px; color:#4a5568; margin:6px 0;">வாடிக்கையாளர் புகார் தெரிவித்தால், அதை Dropped செய்யாமல் நேரடியாக Complaint Window-க்கு அனுப்பவும்.</p>
+                        <button type="button" class="btn-save" style="background:#c53030; margin-top:4px;" onclick="window.location.href='/complaint/' + rowIndex">Open Complaint Window</button>
+                    </div>
+                `;
+            } else if (statusVal === "Not Contactable") {
+                dynamicDiv.innerHTML = `
+                    <div style="font-size: 12px; color: #2d3748; font-weight: bold; background: #e2e8f0; padding: 8px; border-radius: 4px; margin-bottom:8px;">
+                        📌 Note: சேவ் செய்தவுடன் தானாகவே <b>அடுத்த வேலை நாள் (Next Working Day - ஞாயிறு தவிர்த்து) 10:00 AM</b>-க்கு மாற்றப்படும்.
+                    </div>
+                    <div id="nonApptPreviewWrapper">${renderNonAppointmentPreview(statusVal)}</div>
+                `;
+            } else if (statusVal === "Dropped / Cancelled") {
+                dynamicDiv.innerHTML = `
+                    <div class="form-group">
+                        <label>Dropped / Cancelled Reason <span class="req-star">*</span>:</label>
+                        <select id="cbDroppedReasonSelect" class="form-control" required onchange="document.getElementById('cbDroppedPreview').innerHTML = renderNonAppointmentPreview('Dropped / Cancelled')">
+                            <option value="">-- Select Reason --</option>
+                            <option value="Customer Not Interested">Customer Not Interested (சர்வீஸ் விருப்பமில்லை)</option>
+                            <option value="Service Done Elsewhere">Service Done Elsewhere (வெளியில் சர்வீஸ் செய்துவிட்டார்)</option>
+                            <option value="Financial / Time Issue">Financial / Time Issue (நேரம் / பணச் சிக்கல்)</option>
+                            <option value="Vehicle Not in Use">Vehicle Not in Use (வண்டி பயன்பாட்டில் இல்லை)</option>
+                            <option value="Other Reason">Other Reason</option>
+                        </select>
+                    </div>
+                    <div id="cbDroppedPreview">${renderNonAppointmentPreview(statusVal)}</div>
+                `;
+            }
+        }
+
+        function toggleCbPickupFields() {
+            const pReq = document.getElementById('cbPickupRequired').value;
+            const box = document.getElementById('cbPickupDetailsBox');
+            const pReqGroup = document.getElementById('cbPickupReqGroup');
+            const branchGroup = document.getElementById('cbBranchGroup');
+            const pRow = document.getElementById('cbPickupDtRow');
+            const dRow = document.getElementById('cbDropDtRow');
+            const stdRow = document.getElementById('cbStandardApptRow');
+            const dropLocSec = document.getElementById('cbDropLocSection');
+            const subDtInput = document.getElementById('subDateTime');
+            const dynDiv = document.getElementById('dynamicFields');
+
+            if (pReq === "Yes") {
+                if (dynDiv && pReqGroup && branchGroup) {
+                    pReqGroup.insertAdjacentElement('afterend', branchGroup);
+                }
+                box.style.display = "block";
+                stdRow.style.display = "none";
+                if (subDtInput) subDtInput.required = false;
+                const reqType = document.getElementById('cbTypeOfRequest').value;
+                if (reqType === "Pickup Only") {
+                    pRow.style.display = "block";
+                    dRow.style.display = "none";
+                    if (dropLocSec) dropLocSec.style.display = "none";
+                } else {
+                    pRow.style.display = "block";
+                    dRow.style.display = "block";
+                    if (dropLocSec) dropLocSec.style.display = "block";
+                    calculateCbDropOptions();
+                }
+                recalculateCbCharges();
+            } else {
+                box.style.display = "none";
+                stdRow.style.display = "block";
+                if (subDtInput) subDtInput.required = true;
+                if (dynDiv && pReqGroup && branchGroup && stdRow) {
+                    pReqGroup.insertAdjacentElement('afterend', branchGroup);
+                    branchGroup.insertAdjacentElement('afterend', stdRow);
+                }
+            }
+            updateWhatsAppPreview();
+        }
+
+        async function fetchCbBookedSlots(dateStr) {
+            if (!dateStr) return [];
+            const br = (document.getElementById('cbBranchSelect') ? document.getElementById('cbBranchSelect').value : '') || customerData['Branch'] || '';
+            try {
+                const params = new URLSearchParams({ date: dateStr, branch: br, exclude_row_index: String(rowIndex), _t: String(Date.now()) });
+                const res = await fetch(`/api/pickup_drop/booked_slots?${params.toString()}`, { cache: 'no-store' });
+                const data = await res.json();
+                if (res.ok) return data.booked_slots || data.booked_pickup_slots || [];
+            } catch (e) {}
+            return [];
+        }
+
+        async function onCbBranchChanged() {
+            await populateCbSlots('cbPickupDate', 'cbPickupTime');
+            await populateCbDropSlots();
+            await recalculateCbCharges();
+            updateWhatsAppPreview();
+        }
+
+        async function populateCbSlots(dateId, timeId) {
+            const dEl = document.getElementById(dateId);
+            const tEl = document.getElementById(timeId);
+            if (!dEl || !tEl) return;
+
+            const curVal = tEl.value;
+            const isSun = isSundayDate(dEl.value);
+            const blockedSet = dEl.value ? new Set(await fetchCbBookedSlots(dEl.value)) : new Set();
+            const allowed = (isSun ? slotList.filter(s => s.minutes <= 750) : slotList).filter(s => !blockedSet.has(s.label));
+            tEl.innerHTML = '<option value="">-- Select Time --</option>';
+            allowed.forEach(s => {
+                const opt = document.createElement('option');
+                opt.value = s.label;
+                opt.text = s.label;
+                if (s.label === curVal) opt.selected = true;
+                tEl.appendChild(opt);
+            });
+        }
+
+        async function onCbPickupDateChange() {
+            const dEl = document.getElementById('cbPickupDate');
+            const msgEl = document.getElementById('cbPickupSundayMsg');
+            if (dEl && isSundayDate(dEl.value)) {
+                dEl.value = "";
+                if (msgEl) msgEl.style.display = "block";
+                alert("❌ ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது.");
+                return;
+            }
+            if (msgEl) msgEl.style.display = "none";
+            await populateCbSlots('cbPickupDate', 'cbPickupTime');
+            await calculateCbDropOptions();
+            updateWhatsAppPreview();
+        }
+
+        async function onCbDropDateChange() {
+            const dEl = document.getElementById('cbDropDate');
+            const msgEl = document.getElementById('cbDropSundayMsg');
+            if (dEl && isSundayDate(dEl.value)) {
+                dEl.value = "";
+                if (msgEl) msgEl.style.display = "block";
+                alert("❌ ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது.");
+                return;
+            }
+            if (msgEl) msgEl.style.display = "none";
+            await populateCbDropSlots();
+            updateWhatsAppPreview();
+        }
+
+        function computeCbEarliestDrop(pDateStr, pTimeLabel) {
+            const pSlot = slotList.find(s => s.label === pTimeLabel);
+            if (!pDateStr || !pSlot) return { dateStr: pDateStr || "", minMinutes: OPEN_MIN };
+
+            let targetDate = new Date(pDateStr + "T00:00:00");
+            const targetMinutes = pSlot.minutes + LEAD_MIN;
+
+            if (targetMinutes <= CLOSE_MIN) {
+                targetDate = skipSundayIfNeeded(targetDate);
+                return { dateStr: formatDateISO(targetDate), minMinutes: targetMinutes };
+            } else {
+                const overflow = targetMinutes - CLOSE_MIN;
+                targetDate.setDate(targetDate.getDate() + 1);
+                targetDate = skipSundayIfNeeded(targetDate);
+                return { dateStr: formatDateISO(targetDate), minMinutes: Math.max(OPEN_MIN, OPEN_MIN + overflow) };
+            }
+        }
+
+        async function calculateCbDropOptions() {
+            const reqType = document.getElementById('cbTypeOfRequest') ? document.getElementById('cbTypeOfRequest').value : "";
+            if (reqType !== "Pickup & Drop") return;
+
+            const pDateStr = document.getElementById('cbPickupDate').value;
+            const pTimeLabel = document.getElementById('cbPickupTime').value;
+            const dropDateEl = document.getElementById('cbDropDate');
+            if (!pDateStr || !pTimeLabel || !dropDateEl) return;
+
+            const earliest = computeCbEarliestDrop(pDateStr, pTimeLabel);
+            dropDateEl.value = earliest.dateStr;
+            dropDateEl.min = earliest.dateStr;
+            await populateCbDropSlots();
+            updateWhatsAppPreview();
+        }
+
+        async function populateCbDropSlots() {
+            const dEl = document.getElementById('cbDropDate');
+            const tEl = document.getElementById('cbDropTime');
+            if (!dEl || !tEl) return;
+
+            const curVal = tEl.value;
+            const isSun = isSundayDate(dEl.value);
+            let minMin = OPEN_MIN;
+            const reqType = document.getElementById('cbTypeOfRequest') ? document.getElementById('cbTypeOfRequest').value : "";
+            if (reqType === "Pickup & Drop") {
+                const pDateStr = document.getElementById('cbPickupDate').value;
+                const pTimeLabel = document.getElementById('cbPickupTime').value;
+                const earliest = computeCbEarliestDrop(pDateStr, pTimeLabel);
+                if (dEl.value === earliest.dateStr) minMin = earliest.minMinutes;
+            }
+
+            const blockedDropSet = dEl.value ? new Set(await fetchCbBookedSlots(dEl.value)) : new Set();
+            let allowed = slotList.filter(s => s.minutes >= minMin && !blockedDropSet.has(s.label));
+            if (isSun) allowed = allowed.filter(s => s.minutes <= 750);
+
+            tEl.innerHTML = '<option value="">-- Select Drop Time --</option>';
+            allowed.forEach(s => {
+                const opt = document.createElement('option');
+                opt.value = s.label;
+                opt.text = s.label;
+                if (s.label === curVal) opt.selected = true;
+                tEl.appendChild(opt);
+            });
+        }
+
+        function updateWhatsAppPreview() {
+            const previewBox = document.getElementById('msgPreview');
+            if (!previewBox) return;
+
+            const primaryMob = customerData.extracted_mobiles && customerData.extracted_mobiles.length > 0 ? customerData.extracted_mobiles[0] : '';
+            const pReqEl = document.getElementById('cbPickupRequired');
+            const isPickupEnabled = pReqEl && pReqEl.value === "Yes";
+
+            let displayAppt = "";
+            let reqType = "";
+            let isPickupOnly = false;
+            let pDate = "", pTime = "", dDate = "", dTime = "", addr = "", landmark = "", pLoc = "", dLoc = "";
+
+            if (isPickupEnabled) {
+                reqType = document.getElementById('cbTypeOfRequest').value;
+                isPickupOnly = reqType.toLowerCase() === 'pickup only';
+                ensureCbPreSaveOtps(isPickupOnly);
+
+                pDate = document.getElementById('cbPickupDate') ? document.getElementById('cbPickupDate').value : "";
+                pTime = document.getElementById('cbPickupTime') ? document.getElementById('cbPickupTime').value : "";
+                dDate = document.getElementById('cbDropDate') ? document.getElementById('cbDropDate').value : "";
+                dTime = document.getElementById('cbDropTime') ? document.getElementById('cbDropTime').value : "";
+                addr = document.getElementById('cbAddress') ? document.getElementById('cbAddress').value.trim() : "";
+                landmark = document.getElementById('cbLandmark') ? document.getElementById('cbLandmark').value.trim() : "";
+                pLoc = document.getElementById('cbPickupLocation') ? document.getElementById('cbPickupLocation').value.trim() : "";
+                const dropMode = document.getElementById('cbDropLocMode') ? document.getElementById('cbDropLocMode').value : "";
+                dLoc = (dropMode === "same") ? pLoc : (document.getElementById('cbDropLocation') ? document.getElementById('cbDropLocation').value.trim() : "");
+
+                if (pDate && pTime) displayAppt = `${pDate} ${pTime}`;
+            } else {
+                const apptInput = document.getElementById('subDateTime');
+                if (!apptInput || !apptInput.value) return;
+                displayAppt = new Date(apptInput.value).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+            }
+
+            if (!displayAppt) return;
+
+            const cName = customerData['Customer Name'] || 'Customer';
+            const model = customerData['Model'] || 'Vehicle';
+            const regNo = customerData['Regn. No'] || customerData['Frame Number'] || '';
+            const cceMobile = customerData['CCE Mobile'] || "9842610910";
+            const selectedBranch = getCbSelectedBranch();
+
+            let detailsBlock = selectedBranch ? `\n🏢 கிளை: ${selectedBranch}` : "";
+            if (isPickupEnabled) {
+                const dropMode = document.getElementById('cbDropLocMode') ? document.getElementById('cbDropLocMode').value : "";
+                if (pDate && pTime) {
+                    const pSlot = slotList.find(s => s.label === pTime);
+                    if (pSlot) {
+                        const pStart = minutesTo12hLabel(pSlot.minutes - 30);
+                        const pEnd = minutesTo12hLabel(pSlot.minutes + 30);
+                        detailsBlock += `\n🚚 பிக்கப் கமிட்மென்ட் நேரம் (${pDate}): ${pStart} முதல் ${pEnd} வரை வாகனம் பிக்கப் செய்யப்படும்.`;
+                    }
+                }
+                if (!isPickupOnly && dDate && dTime) {
+                    const dSlot = slotList.find(s => s.label === dTime);
+                    if (dSlot) {
+                        const dStart = minutesTo12hLabel(dSlot.minutes - 30);
+                        const dEnd = minutesTo12hLabel(dSlot.minutes + 30);
+                        detailsBlock += `\n🏠 டிராப்பிங் கமிட்மென்ட் நேரம் (${dDate}): ${dStart} முதல் ${dEnd} வரை வாகனம் டிராப் செய்யப்படும்.`;
+                    }
+                }
+                if (cbPickupGeo.label) detailsBlock += `\n📍 பிக்கப் இடம்: ${cbPickupGeo.label}`;
+                if (!isPickupOnly) {
+                    const dPlaceName = (dropMode === 'same') ? cbPickupGeo.label : cbDropGeo.label;
+                    if (dPlaceName) detailsBlock += `\n📌 டிராப்பிங் இடம்: ${dPlaceName}`;
+                }
+
+                const pKmVal = roundKmHalfUp(cbChargeState.pickupKm);
+                const pChgVal = roundChargeClean(cbChargeState.pickupCharge);
+                let dKmVal = isPickupOnly ? 0 : roundKmHalfUp(cbChargeState.dropKm);
+                let dChgVal = isPickupOnly ? 0 : roundChargeClean(cbChargeState.dropCharge);
+                if (!isPickupOnly && dKmVal === 0 && pKmVal > 0) {
+                    dKmVal = pKmVal;
+                    dChgVal = pChgVal;
+                }
+                const totChgVal = pChgVal + dChgVal;
+
+                if (isPickupOnly) {
+                    detailsBlock += `\n📏 தூரம் & கட்டண விவரம்: Pickup ${pKmVal} KM | மொத்த கட்டணம்: ₹${totChgVal}`;
+                } else {
+                    detailsBlock += `\n📏 தூரம் & கட்டண விவரம்: Pickup ${pKmVal} KM (₹${pChgVal}) | Drop ${dKmVal} KM (₹${dChgVal}) | மொத்த கட்டணம்: ₹${totChgVal}`;
+                }
+
+                detailsBlock += `\n🔐 Pickup OTP: ${cbSessionPickupOtp}`;
+                if (!isPickupOnly && cbSessionDropOtp) {
+                    detailsBlock += `\n🔐 Dropping OTP: ${cbSessionDropOtp}`;
+                }
+                if (addr) detailsBlock += `\n🏠 முகவரி: ${addr}`;
+                if (landmark) detailsBlock += `\n🚩 அடையாளம்: ${landmark}`;
+            }
+
+            const actionInstruction = isPickupEnabled
+                ? (isPickupOnly
+                    ? `வாகனத்தை பிக்கப் செய்ய வரும் எங்களது பணியாளரிடம் (Staff) Pickup OTP-யைத் தெரிவிக்கவும்.`
+                    : `வாகனத்தை பிக்கப் செய்ய வரும் எங்களது பணியாளரிடம் (Staff) Pickup OTP-யையும், சர்வீஸ் முடிந்து வாகனத்தை டெலிவரி கொடுக்க வரும்போது Dropping OTP-யையும் தெரிவிக்கவும்.`)
+                : `சர்வீஸிற்காக வரும் பொழுது இந்த மெசேஜை செக்யூரிட்டியிடம் காண்பித்து அப்பாயின்ட்மென்ட் வண்டிக்கான டோக்கனைப் பெற்றுக் கொள்ளவும்.`;
+
+            const msgText = `அன்பார்ந்த ${cName} அவர்களே, தங்களது வாகனம் ${model} ${regNo} சர்வீஸிற்காக ${displayAppt} அன்று சர்வீஸ் புக்கிங் உறுதி செய்யப்பட்டது.${detailsBlock} ${actionInstruction} வேறு ஏதேனும் தகவல் தேவைப்பட்டால் ${cceMobile} இந்த எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`;
+
+            previewBox.innerHTML = `
+                <b>📤 Message Ready (WhatsApp & SMS):</b><br>${msgText.replace(/\n/g, '<br>')}<br><br>
+                <div style="display: flex; gap: 10px;">
+                    <a href="https://wa.me/91${primaryMob}?text=${encodeURIComponent(msgText)}" target="_blank" style="background: #25d366; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; display: inline-block;">💬 Send via WhatsApp</a>
+                    <a href="sms:${primaryMob}?body=${encodeURIComponent(msgText)}" style="background: #319795; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; display: inline-block;">💬 Send via SMS</a>
+                </div>
+            `;
+        }
+
+        async function saveCallbackStatus() {
+            const statusVal = document.getElementById('callbackStatusSelect').value;
+            const msgDiv = document.getElementById('pipelineMsg');
+
+            if (!statusVal) {
+                msgDiv.style.color = "red";
+                msgDiv.innerText = "Please select a Status!";
+                return;
+            }
+
+            const todayIso = new Date(Date.now() + (5.5 * 3600000)).toISOString().split('T')[0];
+            let subDate = "";
+            const subDtEl = document.getElementById('subDateTime');
+            if (subDtEl) subDate = subDtEl.value;
+            if (subDate && subDate.split('T')[0] < todayIso) {
+                msgDiv.style.color = "red";
+                msgDiv.innerText = "பழைய தேதியில் (Backdate) பதிவு செய்ய முடியாது! இன்றோ அல்லது வரும் தேதியையோ தேர்ந்தெடுக்கவும்.";
+                return;
+            }
+
+            let branchVal = customerData['Branch'] || "";
+            let pickupRequired = "No";
+            let typeOfRequest = "";
+            let vehicleCondition = "Running Condition";
+            let pickupDate = "";
+            let pickupTime = "";
+            let dropDate = "";
+            let dropTime = "";
+            let customerAddress = "";
+            let landmark = "";
+            let pickupLocation = "";
+            let droppingLocation = "";
+
+            if (statusVal === "Appointment Fixed") {
+                const bEl = document.getElementById('cbBranchSelect');
+                if (bEl && bEl.value) branchVal = bEl.value.trim();
+
+                const pReqEl = document.getElementById('cbPickupRequired');
+                pickupRequired = pReqEl ? pReqEl.value : "No";
+                if (pickupRequired === "Yes") {
+                    if (!branchVal) {
+                        msgDiv.style.color = "red";
+                        msgDiv.innerText = "கிளையைத் தேர்ந்தெடுக்கவும் (Rathinam Nagar / Palanichettipatti).";
+                        return;
+                    }
+                    typeOfRequest = document.getElementById('cbTypeOfRequest').value;
+                    vehicleCondition = document.getElementById('cbVehicleCondition') ? document.getElementById('cbVehicleCondition').value : "Running Condition";
+                    pickupDate = document.getElementById('cbPickupDate') ? document.getElementById('cbPickupDate').value : "";
+                    pickupTime = document.getElementById('cbPickupTime') ? document.getElementById('cbPickupTime').value : "";
+                    dropDate = document.getElementById('cbDropDate') ? document.getElementById('cbDropDate').value : "";
+                    dropTime = document.getElementById('cbDropTime') ? document.getElementById('cbDropTime').value : "";
+                    customerAddress = document.getElementById('cbAddress') ? document.getElementById('cbAddress').value.trim() : "";
+                    landmark = document.getElementById('cbLandmark') ? document.getElementById('cbLandmark').value.trim() : "";
+                    pickupLocation = document.getElementById('cbPickupLocation') ? document.getElementById('cbPickupLocation').value.trim() : "";
+                    const dropMode = document.getElementById('cbDropLocMode') ? document.getElementById('cbDropLocMode').value : "";
+                    if (typeOfRequest === "Pickup & Drop" && !dropMode) {
+                        msgDiv.style.color = "red";
+                        msgDiv.innerText = "முதலில் Dropping Location ஆப்ஷனைத் தேர்ந்தெடுக்கவும்.";
+                        return;
+                    }
+                    droppingLocation = (dropMode === "same") ? pickupLocation : (document.getElementById('cbDropLocation') ? document.getElementById('cbDropLocation').value.trim() : "");
+
+                    if (!pickupLocation || (!pickupLocation.includes('http') && !pickupLocation.includes('maps.google') && !pickupLocation.includes('goo.gl'))) {
+                        msgDiv.style.color = "red";
+                        msgDiv.innerText = "CCE புக்கிங்கில் Pickup Location கட்டாயம்! Choose Location (Map) மூலம் தேர்வு செய்யவும்.";
+                        return;
+                    }
+                    if (typeOfRequest === "Pickup & Drop" && (!droppingLocation || (!droppingLocation.includes('http') && !droppingLocation.includes('maps.google') && !droppingLocation.includes('goo.gl')))) {
+                        msgDiv.style.color = "red";
+                        msgDiv.innerText = "CCE புக்கிங்கில் Dropping Location கட்டாயம்! Choose Location (Map) மூலம் தேர்வு செய்யவும்.";
+                        return;
+                    }
+                    if (pickupDate < todayIso || (dropDate && dropDate < todayIso)) {
+                        msgDiv.style.color = "red";
+                        msgDiv.innerText = "பழைய தேதியில் (Backdate) பிக்கப் / டிராப் பதிவு செய்ய முடியாது!";
+                        return;
+                    }
+                    if (!pickupDate || !pickupTime) {
+                        msgDiv.style.color = "red";
+                        msgDiv.innerText = "Please select Pickup Date & Time!";
+                        return;
+                    }
+                    if (typeOfRequest === "Pickup & Drop" && (!dropDate || !dropTime)) {
+                        msgDiv.style.color = "red";
+                        msgDiv.innerText = "Please select Dropping Date & Time!";
+                        return;
+                    }
+                    ensureCbPreSaveOtps(typeOfRequest.toLowerCase() === 'pickup only');
+                } else if (!subDate) {
+                    msgDiv.style.color = "red";
+                    msgDiv.innerText = "Please select Appointment Date & Time!";
+                    return;
+                }
+            } else if (statusVal === "Call Back" && !subDate) {
+                msgDiv.style.color = "red";
+                msgDiv.innerText = "Please select Call Back Date & Time!";
+                return;
+            } else if (statusVal === "Dropped / Cancelled") {
+                const drEl = document.getElementById('cbDroppedReasonSelect');
+                if (!drEl || !drEl.value) {
+                    msgDiv.style.color = "red";
+                    msgDiv.innerText = "Please select a Dropped / Cancelled Reason!";
+                    return;
+                }
+            }
+
+            const remarks = document.getElementById('callbackRemarks').value.trim();
+            const droppedReasonVal = (document.getElementById('cbDroppedReasonSelect') || {}).value || "";
+
+            msgDiv.style.color = "#d69e2e";
+            msgDiv.innerText = "Saving call back status...";
+
+            try {
+                const res = await fetch('/api/callback/save_status', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        row_index: rowIndex,
+                        callback_status: statusVal,
+                        dropped_reason: droppedReasonVal,
+                        sub_date: subDate,
+                        remarks: remarks,
+                        branch: branchVal,
+                        pickup_required: pickupRequired,
+                        type_of_request: typeOfRequest,
+                        vehicle_condition: vehicleCondition,
+                        pickup_date: pickupDate,
+                        pickup_time: pickupTime,
+                        drop_date: dropDate,
+                        drop_time: dropTime,
+                        customer_address: customerAddress,
+                        landmark: landmark,
+                        pickup_location: pickupLocation,
+                        dropping_location: droppingLocation,
+                        pickup_charge: roundChargeClean(cbChargeState.pickupCharge),
+                        drop_charge: roundChargeClean(cbChargeState.dropCharge),
+                        total_pd_charge: roundChargeClean(cbChargeState.totalCharge),
+                        pickup_km: roundKmHalfUp(cbChargeState.pickupKm),
+                        drop_km: roundKmHalfUp(cbChargeState.dropKm),
+                        pickup_otp: cbSessionPickupOtp,
+                        drop_otp: cbSessionDropOtp
+                    })
+                });
+
+                const data = await res.json();
+                if (res.ok) {
+                    if (data.pickup_otp) cbSessionPickupOtp = data.pickup_otp;
+                    if (data.drop_otp) cbSessionDropOtp = data.drop_otp;
+                    updateWhatsAppPreview();
+                    msgDiv.style.color = "green";
+                    msgDiv.innerText = data.message;
+                    setTimeout(() => {
+                        returnToFollowupDashboard();
+                    }, 1000);
+                } else {
+                    msgDiv.style.color = "red";
+                    msgDiv.innerText = data.message;
+                }
+            } catch (e) {
+                msgDiv.style.color = "red";
+                msgDiv.innerText = "Connection error while saving!";
+            }
+        }
+    </script>
+<script src="/static/broadcast_popup.js"></script>
+</body>
+</html>

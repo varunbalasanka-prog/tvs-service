@@ -1,0 +1,855 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Shri Murugesan Motor LLP - Pickup & Drop Sheet & Allocation</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
+        body { background-color: #e2e8f0; padding: 16px; color: #0f172a; }
+        .container { max-width: 920px; margin: 0 auto; background: #ffffff; padding: 24px; border-radius: 10px; box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12); border-top: 5px solid #1e3a8a; }
+
+        .top-bar { display: flex; justify-content: space-between; align-items: center; background: #1e3a8a; color: #ffffff; padding: 14px 18px; border-radius: 8px; margin-bottom: 18px; flex-wrap: wrap; gap: 10px; }
+        .lh-logo { height: 38px; width: auto; max-width: 78px; object-fit: contain; background: #ffffff; padding: 3px 6px; border-radius: 6px; }
+        .top-bar h1 { color: #ffffff; font-size: 19px; }
+        .btn-back { background: #334155; color: #ffffff; padding: 8px 14px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: bold; border: 1px solid #94a3b8; }
+        .btn-back:hover { background: #0f172a; }
+
+        .action-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+        .btn-print { background: #1e3a8a; color: #ffffff; padding: 8px 14px; border-radius: 6px; border: none; font-size: 12px; font-weight: bold; cursor: pointer; }
+        .btn-wa { background: #15803d; color: #ffffff; padding: 8px 14px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: bold; }
+        .btn-tech { background: #0f766e; color: #ffffff; padding: 8px 14px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: bold; }
+        .btn-confirm { background: #047857; color: #ffffff; padding: 8px 14px; border-radius: 6px; border: none; font-size: 12px; font-weight: bold; cursor: pointer; }
+        .btn-otp { background: #b45309; color: #ffffff; padding: 7px 12px; border-radius: 6px; border: none; font-size: 12px; font-weight: bold; cursor: pointer; }
+        .btn-verify { background: #0f766e; color: #ffffff; padding: 7px 12px; border-radius: 6px; border: none; font-size: 12px; font-weight: bold; cursor: pointer; }
+        .btn-map-mini { background: #1e3a8a; color: #ffffff; padding: 6px 12px; border-radius: 5px; border: none; font-size: 12px; font-weight: bold; cursor: pointer; }
+        .btn-save { background: #1e3a8a; color: #ffffff; padding: 11px 18px; border-radius: 6px; border: none; font-size: 14px; font-weight: bold; cursor: pointer; width: 100%; margin-top: 12px; }
+        .btn-save:hover { background: #1d4ed8; }
+
+        .sheet-box { background: #f1f5f9; border: 2px solid #94a3b8; border-radius: 8px; padding: 16px; margin-bottom: 18px; }
+        .sheet-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 13px; }
+        .sheet-grid p { margin-bottom: 6px; }
+        .sheet-grid span { font-weight: bold; color: #1e3a8a; }
+
+        .step-box { background: #eff6ff; border: 2px solid #3b82f6; border-radius: 8px; padding: 14px; margin-bottom: 16px; }
+        .step-box h3 { color: #1e3a8a; font-size: 14px; margin-bottom: 10px; }
+
+        .loc-card { background: #ffffff; border: 1px solid #bfdbfe; border-radius: 6px; padding: 8px 10px; }
+        .loc-place-tag { font-size: 12px; font-weight: bold; color: #0f766e; margin-bottom: 5px; }
+
+        .map-box { background: #f0f9ff; border: 1px solid #93c5fd; border-radius: 8px; padding: 12px; margin-bottom: 14px; display: none; }
+        .map-canvas { height: 220px; width: 100%; border-radius: 6px; border: 1px solid #cbd5e1; margin: 8px 0; }
+        .msg-preview-box { background: #ecfdf5; border: 1px solid #6ee7b7; color: #065f46; border-radius: 8px; padding: 12px; margin-top: 12px; font-size: 13px; line-height: 1.55; }
+        .dual-msg-box { background: #eff6ff; border: 1px solid #3b82f6; color: #1e3a8a; border-radius: 8px; padding: 12px; margin-top: 12px; font-size: 12.5px; line-height: 1.55; }
+
+        .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+        .form-group { margin-bottom: 12px; }
+        .form-group label { display: block; font-size: 12px; font-weight: bold; color: #1e293b; margin-bottom: 4px; }
+        .form-control { width: 100%; padding: 8px 10px; border: 1.5px solid #64748b; border-radius: 6px; font-size: 13px; background: #ffffff; color: #0f172a; }
+        #pdPageMsg { margin-top: 10px; font-weight: bold; font-size: 13px; text-align: center; }
+
+        @media (max-width: 720px) { .sheet-grid, .form-grid { grid-template-columns: 1fr; } }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="top-bar">
+            <div style="display:flex; align-items:center; gap:10px;">
+                <img src="{{ url_for('static', filename='balasanka_logo.png') }}" alt="Balasanga Logo" class="lh-logo">
+                <h1>Pickup & Drop Confirmation, OTP & Allocation</h1>
+            </div>
+            <div style="display:flex; align-items:center; gap:10px;">
+                <a href="javascript:void(0)" onclick="goBackDashboard()" class="btn-back">Back to Dashboard</a>
+            </div>
+        </div>
+
+        <div id="pdLoadingMsg" style="text-align:center; font-weight:bold; color:#1e3a8a; padding:18px;">Loading Pickup details...</div>
+
+        <div id="pdMainContent" style="display:none;">
+            <div class="action-row">
+                <button type="button" class="btn-print" onclick="printDutySheet()">Print / Download PDF Sheet</button>
+                <a id="sendToTechWaBtn" href="#" target="_blank" class="btn-tech">Send to Technician (WA)</a>
+                <a id="adminLinkWaBtn" href="#" target="_blank" class="btn-wa">Admin Direct Link (WA)</a>
+            </div>
+
+            <div class="sheet-box">
+                <div class="sheet-grid" id="pdInfoGrid"></div>
+            </div>
+
+            <!-- STEP 1: BRANCH & LOCATION CONFIRMATION + CHARGE + OTP -->
+            <div class="step-box" id="pdStep1ConfirmBox">
+                <h3 id="pdStep1Heading">Step 1: Customer Pickup Location (View / Edit on Map) & Confirm</h3>
+                <div class="form-grid">
+                    <div class="form-group">
+                        <label>கிளையைத் தேர்ந்தெடுக்கவும்:</label>
+                        <select id="pdBranchSelect" class="form-control">
+                            <option value="">-- கிளையைத் தேர்ந்தெடுக்கவும் --</option>
+                            <option value="Rathinam Nagar">Rathinam Nagar</option>
+                            <option value="Palanichettipatti">Palanichettipatti</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label id="pdChargeLabel">Calculated Charge:</label>
+                        <input type="text" id="pdChargeDisplay" class="form-control" readonly>
+                    </div>
+                    <div class="form-group">
+                        <label>Pickup Location (பிக்கப் இடம்):</label>
+                        <div class="loc-card">
+                            <div class="loc-place-tag">📍 Area / Place: <span id="pdPickupAreaDisplay">-</span></div>
+                            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                <input type="text" id="pdPickupLocationInput" class="form-control" style="flex:1; min-width:160px;" readonly placeholder="Location link">
+                                <button type="button" class="btn-map-mini" onclick="openPdMap('pickup')">🗺️ View / Edit Map</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="form-group" id="pdDropLocGroup">
+                        <label>Dropping Location (டிராப் இடம்):</label>
+                        <div class="loc-card">
+                            <div class="loc-place-tag">📌 Area / Place: <span id="pdDropAreaDisplay">-</span></div>
+                            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                <input type="text" id="pdDropLocationInput" class="form-control" style="flex:1; min-width:160px;" readonly placeholder="Drop location link">
+                                <button type="button" class="btn-map-mini" onclick="openPdMap('drop')">🗺️ View / Edit Map</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <button type="button" class="btn-confirm" id="pdConfirmOtpBtn" style="width:100%; padding:10px;" onclick="confirmBookingAndGenerateOtp()">Confirm Location & Generate OTP Message</button>
+                <div id="pdConfirmationMsgBox"></div>
+            </div>
+
+            <div id="pdMapPanel" class="map-box">
+                <div id="pdMapPanelTitle" style="font-size:12.5px; font-weight:bold; color:#1e3a8a; margin-bottom:6px;">Customer Location Map (Pin shows selected location — drag to change)</div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                    <input type="text" id="pdMapSearchInput" class="form-control" style="flex:1; min-width:180px;" placeholder="Search area / street / town...">
+                    <button type="button" class="btn-map-mini" onclick="searchPdMapPlace()">Search</button>
+                </div>
+                <div id="pdMapCanvas" class="map-canvas"></div>
+                <button type="button" class="btn-map-mini" style="width:100%; padding:8px;" onclick="choosePdMapLocation()">✅ Confirm This Location</button>
+            </div>
+
+            <!-- STEP 2: OTP VERIFICATION & ALLOCATION / STATUS -->
+            <div class="form-grid">
+                <div class="form-group">
+                    <label>Pickup OTP Verification:</label>
+                    <div style="display:flex; gap:6px;">
+                        <input type="text" id="enteredPickupOtpInput" class="form-control" placeholder="Enter 4-digit Pickup OTP">
+                        <button type="button" class="btn-otp" onclick="triggerOtpAction('generate_pickup')">Generate</button>
+                        <button type="button" class="btn-verify" onclick="triggerOtpAction('verify_pickup')">Verify</button>
+                    </div>
+                </div>
+                <div class="form-group" id="pdDropOtpGroup">
+                    <label>Dropping OTP Verification:</label>
+                    <div style="display:flex; gap:6px;">
+                        <input type="text" id="enteredDropOtpInput" class="form-control" placeholder="Enter 4-digit Drop OTP">
+                        <button type="button" class="btn-otp" onclick="triggerOtpAction('generate_drop')">Generate</button>
+                        <button type="button" class="btn-verify" onclick="triggerOtpAction('verify_drop')">Verify</button>
+                    </div>
+                </div>
+                <div class="form-group" id="pdPageAllocWrap">
+                    <label>Allocated Mechanic(s):</label>
+                    <select id="pdAllocatedPerson" class="form-control" onchange="updateSendToTechLink()">
+                        <option value="">-- Select Mechanic / P&amp;D Staff --</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Travel Mode (Mechanic / Bus):</label>
+                    <select id="pdTravelModeSelect" class="form-control">
+                        <option value="Standard">Standard / Pair</option>
+                        <option value="Bus">By Bus</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Pickup Status:</label>
+                    <select id="pdPickupStatus" class="form-control" onchange="togglePdRevisedOption()">
+                        <option value="Pending">Pending</option>
+                        <option value="Done">Done</option>
+                        <option value="Picked Up">Picked Up</option>
+                        <option value="Rescheduled">Rescheduled</option>
+                        <option value="Dropped / Cancelled">Dropped / Cancelled</option>
+                    </select>
+                </div>
+                <div class="form-group" id="pdDropStatusGroup">
+                    <label>Dropping Status:</label>
+                    <select id="pdDropStatus" class="form-control" onchange="togglePdRevisedOption()">
+                        <option value="Pending">Pending</option>
+                        <option value="Done">Done</option>
+                        <option value="Dropped / Delivered">Dropped / Delivered</option>
+                        <option value="Rescheduled">Rescheduled</option>
+                        <option value="Dropped / Cancelled">Dropped / Cancelled</option>
+                    </select>
+                </div>
+                <div class="form-group" id="pdRevisedOptionGroup" style="display:none;">
+                    <label id="pdAllowRevisedLabel">Allow Revised:</label>
+                    <select id="pdAllowRevised" class="form-control">
+                        <option value="Yes">Yes</option>
+                        <option value="No">No</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Revised Charge (Admin Override if any):</label>
+                    <input type="text" id="pdRevisedChargeInput" class="form-control" placeholder="Enter Revised Charge">
+                </div>
+                <div class="form-group">
+                    <label>Reschedule Pickup Date:</label>
+                    <input type="date" id="pdRescheduleDt" class="form-control">
+                </div>
+                <div class="form-group">
+                    <label>Reschedule Commitment Time Slot:</label>
+                    <select id="pdRescheduleSlot" class="form-control">
+                        <option value="">-- Select Commitment Slot --</option>
+                        <option value="09:00 AM">09:00 AM (08:30 AM to 09:30 AM)</option>
+                        <option value="10:00 AM">10:00 AM (09:30 AM to 10:30 AM)</option>
+                        <option value="11:00 AM">11:00 AM (10:30 AM to 11:30 AM)</option>
+                        <option value="12:00 PM">12:00 PM (11:30 AM to 12:30 PM)</option>
+                        <option value="02:00 PM">02:00 PM (01:30 PM to 02:30 PM)</option>
+                        <option value="04:00 PM">04:00 PM (03:30 PM to 04:30 PM)</option>
+                        <option value="05:00 PM">05:00 PM (04:30 PM to 05:30 PM)</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label>Delay Reason (if P&amp;D delayed):</label>
+                <input type="text" id="pdDelayReason" class="form-control" placeholder="Traffic / Vehicle Not Ready / Technician Busy / Customer Requested Later...">
+            </div>
+
+            <div class="form-group">
+                <label>Remarks:</label>
+                <input type="text" id="pdRemarks" class="form-control" placeholder="Enter remarks">
+            </div>
+
+            <button type="button" class="btn-save" onclick="savePdDetails()">Save Allocation, OTP & Status</button>
+            <div id="pdPageMsg"></div>
+            <div id="pdDualMessagesContainer"></div>
+        </div>
+    </div>
+
+    <script>
+        const rowIndex = Number("{{ row_index }}");
+        const linkSig = "{{ link_sig(row_index) }}";
+        let pdData = {};
+        let pdMap = null;
+        let pdMarker = null;
+        let pdMapTarget = "pickup";
+        let pdPlaceLabels = { pickup: "", drop: "" };
+
+        function isPickupOnlyRequest() {
+            return String(pdData.type_of_request || "").trim().toLowerCase() === "pickup only";
+        }
+
+        function roundKmHalfUp(kmVal) {
+            const n = Math.max(0, Number(kmVal || 0));
+            const whole = Math.floor(n);
+            const frac = n - whole;
+            return frac >= 0.5 ? whole + 1 : whole;
+        }
+
+        function roundChargeClean(chgVal) {
+            const n = Math.max(0, Number(chgVal || 0));
+            return Math.round(n);
+        }
+
+        function extractLatLng(locStr) {
+            if (!locStr) return null;
+            const m = String(locStr).match(/(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
+            if (m) {
+                return { lat: parseFloat(m[1]), lng: parseFloat(m[2]) };
+            }
+            return null;
+        }
+
+        function buildAdvisorWaUrl(advMob, advMsg) {
+            const cleanMob = String(advMob || "").replace(/\D/g, "");
+            const fullMob = cleanMob.length === 10 ? `91${cleanMob}` : cleanMob;
+            if (fullMob && fullMob.length >= 10) {
+                return `https://wa.me/${fullMob}?text=${encodeURIComponent(advMsg || "")}`;
+            }
+            return `https://wa.me/?text=${encodeURIComponent(advMsg || "")}`;
+        }
+
+        function goBackDashboard() {
+            sessionStorage.setItem('followupFocusRow', String(rowIndex));
+            if (window.parent && window.parent !== window && typeof window.parent.closeInlinePageModal === 'function') {
+                window.parent.closeInlinePageModal();
+            } else {
+                window.location.href = '/followup_dashboard';
+            }
+        }
+
+        window.onload = async function() {
+            await reloadPdDetails();
+        };
+
+        async function reloadPdDetails() {
+            try {
+                const res = await fetch(`/api/pickup_drop/details?row_index=${rowIndex}`);
+                const data = await res.json();
+                document.getElementById('pdLoadingMsg').style.display = 'none';
+                if (res.ok && data.data) {
+                    pdData = data.data;
+                    document.getElementById('pdMainContent').style.display = 'block';
+                    renderPdView();
+                } else {
+                    alert(data.message || 'Unable to load Pickup & Drop record');
+                }
+            } catch (e) {
+                document.getElementById('pdLoadingMsg').innerText = 'Error loading Pickup & Drop details!';
+            }
+        }
+
+        function togglePdRevisedOption() {
+            const pSt = (document.getElementById('pdPickupStatus')?.value || '').toLowerCase();
+            const dSt = isPickupOnlyRequest() ? '' : (document.getElementById('pdDropStatus')?.value || '').toLowerCase();
+            const grp = document.getElementById('pdRevisedOptionGroup');
+            const isDroppedOrCancelled = (pSt.includes('drop') || pSt.includes('cancel') || dSt.includes('drop') || dSt.includes('cancel'));
+            if (grp) grp.style.display = isDroppedOrCancelled ? 'block' : 'none';
+        }
+
+        function openPdMap(targetType) {
+            pdMapTarget = targetType;
+            const br = document.getElementById('pdBranchSelect').value || pdData.branch || 'Rathinam Nagar';
+            const locs = pdData.branch_locations || {
+                "Rathinam Nagar": { lat: 10.038379, lng: 77.486997 },
+                "Palanichettipatti": { lat: 9.996576, lng: 77.464349 }
+            };
+            const brCenter = locs[br] || locs["Rathinam Nagar"];
+
+            const currentLink = targetType === 'drop'
+                ? (document.getElementById('pdDropLocationInput')?.value.trim() || '')
+                : (document.getElementById('pdPickupLocationInput')?.value.trim() || '');
+            const coords = extractLatLng(currentLink);
+            const focusLat = coords ? coords.lat : brCenter.lat;
+            const focusLng = coords ? coords.lng : brCenter.lng;
+
+            const titleEl = document.getElementById('pdMapPanelTitle');
+            if (titleEl) {
+                titleEl.innerText = targetType === 'drop'
+                    ? 'Dropping Location Map (Pin shows selected location — drag to edit)'
+                    : 'Pickup Location Map (Pin shows selected location — drag to edit)';
+            }
+
+            document.getElementById('pdMapPanel').style.display = 'block';
+            setTimeout(() => {
+                if (!pdMap) {
+                    pdMap = L.map('pdMapCanvas').setView([focusLat, focusLng], coords ? 15 : 13);
+                    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap' }).addTo(pdMap);
+                    pdMarker = L.marker([focusLat, focusLng], { draggable: true }).addTo(pdMap);
+                    pdMap.on('click', (e) => pdMarker.setLatLng(e.latlng));
+                } else {
+                    pdMap.setView([focusLat, focusLng], coords ? 15 : 13);
+                    pdMarker.setLatLng([focusLat, focusLng]);
+                    pdMap.invalidateSize();
+                }
+            }, 120);
+        }
+
+        async function reverseGeocodePdPlace(lat, lng) {
+            try {
+                const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&zoom=16&addressdetails=1`);
+                const data = await res.json();
+                if (data && data.address) {
+                    const a = data.address;
+                    const place = a.suburb || a.neighbourhood || a.village || a.town || a.city_district || a.city || '';
+                    const district = a.county || a.state_district || '';
+                    if (place && district && place.toLowerCase() !== district.toLowerCase()) {
+                        return `${place}, ${district}`;
+                    }
+                    if (place) return place;
+                    if (district) return district;
+                }
+            } catch (e) {}
+            return `${Number(lat).toFixed(4)}, ${Number(lng).toFixed(4)}`;
+        }
+
+        async function searchPdMapPlace() {
+            const q = (document.getElementById('pdMapSearchInput').value || '').trim();
+            if (!q) return;
+            try {
+                const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q + ' Theni Tamil Nadu')}&limit=1`);
+                const list = await res.json();
+                if (Array.isArray(list) && list.length > 0 && pdMap && pdMarker) {
+                    const lat = parseFloat(list[0].lat);
+                    const lon = parseFloat(list[0].lon);
+                    pdMap.setView([lat, lon], 15);
+                    pdMarker.setLatLng([lat, lon]);
+                }
+            } catch (e) {}
+        }
+
+        async function choosePdMapLocation() {
+            if (!pdMarker) return;
+            const pos = pdMarker.getLatLng();
+            const linkVal = `https://maps.google.com/?q=${pos.lat.toFixed(6)},${pos.lng.toFixed(6)}`;
+            const placeName = await reverseGeocodePdPlace(pos.lat, pos.lng);
+            if (pdMapTarget === 'drop') {
+                pdPlaceLabels.drop = placeName;
+                document.getElementById('pdDropLocationInput').value = linkVal;
+                document.getElementById('pdDropAreaDisplay').innerText = placeName;
+            } else {
+                pdPlaceLabels.pickup = placeName;
+                document.getElementById('pdPickupLocationInput').value = linkVal;
+                document.getElementById('pdPickupAreaDisplay').innerText = placeName;
+                if (!isPickupOnlyRequest() && !document.getElementById('pdDropLocationInput').value.trim()) {
+                    pdPlaceLabels.drop = placeName;
+                    document.getElementById('pdDropLocationInput').value = linkVal;
+                    document.getElementById('pdDropAreaDisplay').innerText = placeName;
+                }
+            }
+            document.getElementById('pdMapPanel').style.display = 'none';
+        }
+
+        function buildConfirmedCustomerMessage(pComm, dComm, pKm, dKm, pChg, dChg, totChg, pOtp, dOtp) {
+            const cName = pdData.customer_name || 'Customer';
+            const model = pdData.model || 'Vehicle';
+            const regNo = pdData.vehicle_id || '';
+            const cceMobile = pdData.cce_mobile || '9842610910';
+            const isPickupOnly = isPickupOnlyRequest();
+            const br = document.getElementById('pdBranchSelect').value || pdData.branch || '';
+            const pPlaceName = pdPlaceLabels.pickup || '';
+            const dPlaceName = isPickupOnly ? '' : (pdPlaceLabels.drop || pPlaceName);
+
+            const rPickupKm = roundKmHalfUp(pKm);
+            const rDropKm = isPickupOnly ? 0 : roundKmHalfUp(dKm);
+            const rPickupChg = roundChargeClean(pChg);
+            const rDropChg = isPickupOnly ? 0 : roundChargeClean(dChg);
+            const rTotalChg = rPickupChg + rDropChg;
+
+            const lines = [
+                `அன்பார்ந்த ${cName} அவர்களே, தங்களது வாகனம் ${model} ${regNo} சர்வீஸிற்கான ${isPickupOnly ? 'பிக்கப்' : 'பிக்கப் & டிராப்'} புக்கிங் உறுதி செய்யப்பட்டது.`
+            ];
+            if (br) lines.push(`கிளை: ${br}`);
+            if (pComm) lines.push(`பிக்கப் கமிட்மென்ட் நேரம்: ${pComm}`);
+            if (!isPickupOnly && dComm) lines.push(`டிராப்பிங் கமிட்மென்ட் நேரம்: ${dComm}`);
+            if (pPlaceName) lines.push(`பிக்கப் இடம்: ${pPlaceName}`);
+            if (!isPickupOnly && dPlaceName) lines.push(`டிராப்பிங் இடம்: ${dPlaceName}`);
+            if (isPickupOnly) {
+                lines.push(`தூரம் & கட்டண விவரம்: Pickup ${rPickupKm} KM | மொத்த கட்டணம்: ₹${rTotalChg}`);
+            } else {
+                lines.push(`தூரம் & கட்டண விவரம்: Pickup ${rPickupKm} KM (₹${rPickupChg}) | Drop ${rDropKm} KM (₹${rDropChg}) | மொத்த கட்டணம்: ₹${rTotalChg}`);
+            }
+            if (pOtp) lines.push(`Pickup OTP: ${pOtp}`);
+            if (!isPickupOnly && dOtp) lines.push(`Dropping OTP: ${dOtp}`);
+
+            if (isPickupOnly) {
+                lines.push(`வாகனத்தை பிக்கப் செய்ய வரும் எங்களது பணியாளரிடம் (Staff) Pickup OTP-யைத் தெரிவிக்கவும். மேலும் விவரங்களுக்கு ${cceMobile} எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`);
+            } else {
+                lines.push(`வாகனத்தை பிக்கப் செய்ய வரும் எங்களது பணியாளரிடம் (Staff) Pickup OTP-யையும், சர்வீஸ் முடிந்து வாகனத்தை டெலிவரி கொடுக்க வரும்போது Dropping OTP-யையும் தெரிவிக்கவும். மேலும் விவரங்களுக்கு ${cceMobile} எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`);
+            }
+            return lines.join('\n');
+        }
+
+        function renderConfirmedMessageBox(msgText) {
+            const primaryMob = (pdData.mobile || (pdData.mobiles && pdData.mobiles[0]) || '').replace(/\D/g, '');
+            document.getElementById('pdConfirmationMsgBox').innerHTML = `
+                <div class="msg-preview-box">
+                    <b>Confirmed Booking & OTP Message:</b><br>${msgText.replace(/\n/g, '<br>')}<br><br>
+                    <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                        <a href="https://wa.me/91${primaryMob}?text=${encodeURIComponent(msgText)}" target="_blank" style="background:#25d366; color:#fff; padding:6px 12px; border-radius:4px; text-decoration:none; font-weight:bold;">Send via WhatsApp</a>
+                        <a href="sms:${primaryMob}?body=${encodeURIComponent(msgText)}" style="background:#319795; color:#fff; padding:6px 12px; border-radius:4px; text-decoration:none; font-weight:bold;">Send via SMS</a>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderDualMessages(advName, advMob, advMsg, custMsg) {
+            const box = document.getElementById('pdDualMessagesContainer');
+            if (!box || (!advMsg && !custMsg)) return;
+            const cMob = (pdData.mobile || (pdData.mobiles && pdData.mobiles[0]) || '').replace(/\D/g, '');
+            const advWaHref = buildAdvisorWaUrl(advMob, advMsg);
+            const advLabelWithMob = advMob ? `${advName || ''} (${advMob})` : (advName || '');
+            box.innerHTML = `
+                <div class="dual-msg-box">
+                    <b>Advisor: ${advLabelWithMob}</b><br><br>
+                    <b>1. Advisor Message (Job Card):</b><br>${(advMsg || '').replace(/\n/g, '<br>')}<br>
+                    <a href="${advWaHref}" target="_blank" class="btn-wa" style="display:inline-block; margin-top:6px;">Send Advisor WA</a><br><br>
+                    <b>2. Customer Message:</b><br>${(custMsg || '').replace(/\n/g, '<br>')}<br>
+                    <a href="https://wa.me/91${cMob}?text=${encodeURIComponent(custMsg || '')}" target="_blank" class="btn-wa" style="display:inline-block; margin-top:6px;">Send to Customer (WA)</a>
+                    <a href="sms:${cMob}?body=${encodeURIComponent(custMsg || '')}" class="btn-tech" style="display:inline-block; margin-top:6px;">Send to Customer (SMS)</a>
+                </div>
+            `;
+        }
+
+        function updateSendToTechLink() {
+            const btn = document.getElementById('sendToTechWaBtn');
+            if (!btn) return;
+            const otpEntryLink = `${window.location.origin}/tech_otp/${rowIndex}?s=${linkSig}`;
+            const pLoc = document.getElementById('pdPickupLocationInput')?.value.trim() || pdData.pickup_location || '';
+            const pPlace = pdPlaceLabels.pickup || 'Not Selected';
+            const techName = document.getElementById('pdAllocatedPerson')?.value.trim() || pdData.allocated_person || 'Assigned';
+            const msg = `PICKUP DUTY\n• Technician(s): ${techName}\n• Customer: ${pdData.customer_name || ''} (${pdData.mobile || ''})\n• Vehicle: ${pdData.model || ''} (${pdData.vehicle_id || ''})\n• Pickup Location: ${pPlace}${pLoc ? ` | Map: ${pLoc}` : ''}\n• OTP Entry Link: ${otpEntryLink}`;
+            const rawTechMob = (pdData.first_tech_mobile || '').replace(/\D/g, '');
+            btn.href = rawTechMob
+                ? `https://wa.me/91${rawTechMob}?text=${encodeURIComponent(msg)}`
+                : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+        }
+
+        async function confirmBookingAndGenerateOtp() {
+            const msgEl = document.getElementById('pdPageMsg');
+            const pLoc = document.getElementById('pdPickupLocationInput').value.trim();
+            const reqType = pdData.type_of_request || 'Pickup & Drop';
+            const isPickupOnly = isPickupOnlyRequest();
+            let dLoc = isPickupOnly ? "" : document.getElementById('pdDropLocationInput').value.trim();
+            if (!dLoc && !isPickupOnly) {
+                dLoc = pLoc;
+                document.getElementById('pdDropLocationInput').value = dLoc;
+            }
+            const brVal = document.getElementById('pdBranchSelect').value.trim();
+
+            if (!pLoc || (!pLoc.includes('http') && !pLoc.includes('maps.google') && !pLoc.includes('goo.gl'))) {
+                msgEl.style.color = 'red';
+                msgEl.innerText = 'முதலில் View / Edit Map மூலம் Pickup Location தேர்வு செய்யவும்.';
+                return;
+            }
+            if (!isPickupOnly && (!dLoc || (!dLoc.includes('http') && !dLoc.includes('maps.google') && !dLoc.includes('goo.gl')))) {
+                msgEl.style.color = 'red';
+                msgEl.innerText = 'முதலில் View / Edit Map மூலம் Dropping Location தேர்வு செய்யவும்.';
+                return;
+            }
+
+            msgEl.style.color = '#d69e2e';
+            msgEl.innerText = 'Confirming booking, calculating rounded distance/charges & generating OTP...';
+
+            try {
+                const res = await fetch('/api/pickup_drop/update', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        row_index: rowIndex,
+                        branch: brVal,
+                        pickup_location: pLoc,
+                        dropping_location: dLoc,
+                        vehicle_condition: pdData.vehicle_condition || 'Running Condition',
+                        type_of_request: reqType,
+                        confirm_booking: true
+                    })
+                });
+                const data = await res.json();
+                if (res.ok) {
+                    const rPKm = roundKmHalfUp(data.pickup_km);
+                    const rDKm = isPickupOnly ? 0 : roundKmHalfUp(data.drop_km);
+                    const rPChg = roundChargeClean(data.pickup_charge);
+                    const rDChg = isPickupOnly ? 0 : roundChargeClean(data.drop_charge);
+                    const rTot = rPChg + rDChg;
+
+                    pdData.booking_confirmation_status = 'Confirmed';
+                    pdData.pickup_location = pLoc;
+                    pdData.dropping_location = dLoc;
+                    pdData.pickup_otp = data.pickup_otp || pdData.pickup_otp;
+                    pdData.drop_otp = isPickupOnly ? "" : (data.drop_otp || pdData.drop_otp);
+                    pdData.pickup_commitment = data.pickup_commitment || pdData.pickup_commitment;
+                    pdData.drop_commitment = isPickupOnly ? "" : (data.drop_commitment || pdData.drop_commitment);
+                    pdData.pickup_km = rPKm;
+                    pdData.drop_km = rDKm;
+                    pdData.pickup_charge = rPChg;
+                    pdData.drop_charge = rDChg;
+                    pdData.total_pd_charge = rTot;
+
+                    document.getElementById('pdChargeDisplay').value = isPickupOnly
+                        ? `Pickup: ₹${rPChg} | Total: ₹${rTot}`
+                        : `Pickup: ₹${rPChg} | Drop: ₹${rDChg} | Total: ₹${rTot}`;
+                    updateSendToTechLink();
+
+                    const msgText = buildConfirmedCustomerMessage(
+                        data.pickup_commitment, data.drop_commitment,
+                        rPKm, rDKm, rPChg, rDChg, rTot,
+                        data.pickup_otp, data.drop_otp
+                    );
+                    renderConfirmedMessageBox(msgText);
+                    msgEl.style.color = 'green';
+                    msgEl.innerText = 'Booking Confirmed! OTP message ready to send.';
+                } else {
+                    msgEl.style.color = 'red';
+                    msgEl.innerText = data.message || 'Failed to confirm booking!';
+                }
+            } catch (e) {
+                msgEl.style.color = 'red';
+                msgEl.innerText = 'Connection error confirming booking!';
+            }
+        }
+
+        async function renderPdView() {
+            const role = (localStorage.getItem('userRole') || '').toLowerCase();
+            const allocWrap = document.getElementById('pdPageAllocWrap');
+            if (allocWrap) allocWrap.style.display = (role === 'admin' || role === 'super_admin') ? 'block' : 'none';
+
+            const reqType = (pdData.type_of_request || 'Pickup & Drop').trim();
+            const isPickupOnly = isPickupOnlyRequest();
+
+            const step1Heading = document.getElementById('pdStep1Heading');
+            if (step1Heading) {
+                step1Heading.innerText = isPickupOnly
+                    ? 'Step 1: Customer Pickup Location (View / Edit on Map) & Confirm'
+                    : 'Step 1: Customer Pickup & Drop Location (View / Edit on Map) & Confirm';
+            }
+            const chargeLbl = document.getElementById('pdChargeLabel');
+            if (chargeLbl) {
+                chargeLbl.innerText = isPickupOnly ? 'Calculated Pickup Charge:' : 'Calculated Charge (Pickup / Drop / Total):';
+            }
+            const revLbl = document.getElementById('pdAllowRevisedLabel');
+            if (revLbl) {
+                revLbl.innerText = isPickupOnly ? 'Allow Revised Pickup:' : 'Allow Revised Pickup & Drop:';
+            }
+
+            const dropGrp = document.getElementById('pdDropLocGroup');
+            const dropOtpGrp = document.getElementById('pdDropOtpGroup');
+            const dropStGrp = document.getElementById('pdDropStatusGroup');
+            if (dropGrp) dropGrp.style.display = isPickupOnly ? 'none' : 'block';
+            if (dropOtpGrp) dropOtpGrp.style.display = isPickupOnly ? 'none' : 'block';
+            if (dropStGrp) dropStGrp.style.display = isPickupOnly ? 'none' : 'block';
+
+            const pLocVal = (pdData.pickup_location || '').trim();
+            const dLocVal = isPickupOnly ? '' : ((pdData.dropping_location || pLocVal) || '').trim();
+            const pCoords = extractLatLng(pLocVal);
+            const dCoords = extractLatLng(dLocVal);
+
+            let pAreaText = pdData.pickup_place_name || '';
+            if ((!pAreaText || /^-?\d+\.\d+,\s*-?\d+\.\d+$/.test(pAreaText)) && pCoords) {
+                pAreaText = await reverseGeocodePdPlace(pCoords.lat, pCoords.lng);
+            }
+            if (!pAreaText) pAreaText = pLocVal ? 'Map Location Selected' : 'இடம் தேர்வு செய்யப்படவில்லை';
+
+            let dAreaText = '';
+            if (!isPickupOnly) {
+                dAreaText = pdData.drop_place_name || '';
+                if ((!dAreaText || /^-?\d+\.\d+,\s*-?\d+\.\d+$/.test(dAreaText)) && dCoords) {
+                    dAreaText = await reverseGeocodePdPlace(dCoords.lat, dCoords.lng);
+                }
+                if (!dAreaText) dAreaText = dLocVal ? pAreaText : 'இடம் தேர்வு செய்யப்படவில்லை';
+            }
+
+            pdPlaceLabels = { pickup: pAreaText, drop: dAreaText };
+            document.getElementById('pdPickupAreaDisplay').innerText = pAreaText;
+            document.getElementById('pdDropAreaDisplay').innerText = dAreaText;
+            document.getElementById('pdPickupLocationInput').value = pLocVal;
+            document.getElementById('pdDropLocationInput').value = dLocVal;
+
+            const rPChg = roundChargeClean(pdData.pickup_charge);
+            const rDChg = isPickupOnly ? 0 : roundChargeClean(pdData.drop_charge);
+            const rTot = rPChg + rDChg;
+
+            const directCardLink = `${window.location.origin}/followup_dashboard?focus_row=${rowIndex}&open_pd=1`;
+            const adminMsg = isPickupOnly
+                ? `PICKUP LINK\n• Branch: ${pdData.branch || '-'}\n• Customer: ${pdData.customer_name} (${pdData.mobile})\n• Vehicle: ${pdData.model} (${pdData.vehicle_id})\n• Request Type: ${reqType}\n• Pickup Place: ${pAreaText}\n• Technician(s): ${pdData.allocated_person || 'Not Assigned'}\n• Advisor: ${pdData.allocated_advisor || 'Pending'}\n• Direct Link: ${directCardLink}`
+                : `PICKUP & DROP LINK\n• Branch: ${pdData.branch || '-'}\n• Customer: ${pdData.customer_name} (${pdData.mobile})\n• Vehicle: ${pdData.model} (${pdData.vehicle_id})\n• Request Type: ${reqType}\n• Pickup Place: ${pAreaText}\n• Dropping Place: ${dAreaText}\n• Technician(s): ${pdData.allocated_person || 'Not Assigned'}\n• Advisor: ${pdData.allocated_advisor || 'Pending'}\n• Direct Link: ${directCardLink}`;
+            document.getElementById('adminLinkWaBtn').href = `https://wa.me/?text=${encodeURIComponent(adminMsg)}`;
+
+            const advDisplayInfo = pdData.allocated_advisor
+                ? (pdData.advisor_mobile ? `${pdData.allocated_advisor} (${pdData.advisor_mobile})` : pdData.allocated_advisor)
+                : 'Pending';
+
+            document.getElementById('pdInfoGrid').innerHTML = `
+                <p>Customer Name: <span>${pdData.customer_name || 'N/A'}</span></p>
+                <p>Mobile(s): <span>${(pdData.mobiles || []).join(', ') || pdData.mobile || 'N/A'}</span></p>
+                <p>Vehicle Model: <span>${pdData.model || 'N/A'}</span></p>
+                <p>Regn / Frame No: <span>${pdData.vehicle_id || 'N/A'}</span></p>
+                <p>Request Type: <span>${reqType} (${pdData.source || ''})</span></p>
+                <p>Booking Status: <span>${pdData.booking_confirmation_status || 'Pending'}</span></p>
+                <p>Technician(s): <span>${pdData.allocated_person || 'Not Assigned'}</span></p>
+                <p>Advisor: <span>${advDisplayInfo}</span></p>
+                <p>Pickup Place: <span>${pAreaText}</span></p>
+                ${!isPickupOnly ? `<p>Dropping Place: <span>${dAreaText}</span></p>` : ''}
+                <p>Near By Landmark: <span>${pdData.landmark || 'N/A'}</span></p>
+                <p>Pickup Commitment: <span>${pdData.pickup_commitment || pdData.pickup_req || 'Pending'}</span></p>
+                ${!isPickupOnly ? `<p>Dropping Commitment: <span>${pdData.drop_commitment || pdData.drop_req || 'Pending'}</span></p>` : ''}
+                <p style="grid-column: 1 / -1;">Customer Address: <span>${pdData.address || 'N/A'}</span></p>
+            `;
+
+            document.getElementById('pdChargeDisplay').value = isPickupOnly
+                ? `Pickup: ₹${rPChg} | Total: ₹${rTot}`
+                : `Pickup: ₹${rPChg} | Drop: ₹${rDChg} | Total: ₹${rTot}`;
+            document.getElementById('pdRevisedChargeInput').value = pdData.revised_charge || '';
+            const delayInput = document.getElementById('pdDelayReason');
+            if (delayInput) delayInput.value = pdData.delay_reason || '';
+
+            document.getElementById('pdBranchSelect').value = pdData.branch || '';
+            await populatePdTechSelect(pdData.allocated_person || '');
+            document.getElementById('pdPickupStatus').value = pdData.pickup_status || 'Pending';
+            document.getElementById('pdDropStatus').value = pdData.drop_status || 'Pending';
+            document.getElementById('pdAllowRevised').value = (pdData.allow_revised || 'Yes').toLowerCase() === 'no' ? 'No' : 'Yes';
+            togglePdRevisedOption();
+            updateSendToTechLink();
+
+            const alreadyConfirmed = ((pdData.booking_confirmation_status || '').toLowerCase() === 'confirmed') && Boolean(pdData.pickup_otp);
+            const confirmBtn = document.getElementById('pdConfirmOtpBtn');
+            if (confirmBtn) {
+                confirmBtn.style.display = alreadyConfirmed ? 'none' : 'block';
+            }
+            document.getElementById('pdConfirmationMsgBox').innerHTML = '';
+        }
+
+        async function populatePdTechSelect(currentVal = '') {
+            const sel = document.getElementById('pdAllocatedPerson');
+            if (!sel) return;
+            try {
+                const res = await fetch('/api/technician/get');
+                const d = await res.json();
+                const items = (d.data || [])
+                    .map(t => ({
+                        name: t['Technician Name'] || t.name || '',
+                        role: t['Designation'] || t.role || '',
+                        status: t['Status'] || t.status || 'Active'
+                    }))
+                    .filter(t => t.name && String(t.status).toLowerCase() !== 'inactive');
+                sel.innerHTML = '<option value="">-- Select Mechanic / P&amp;D Staff --</option>' +
+                    items.map(t => `<option value="${t.name}">${t.name}${t.role ? ' (' + t.role + ')' : ''}</option>`).join('');
+            } catch (e) {}
+            if (currentVal) {
+                const exists = Array.from(sel.options).some(o => o.value === currentVal);
+                if (!exists) {
+                    const opt = document.createElement('option');
+                    opt.value = currentVal;
+                    opt.textContent = currentVal;
+                    sel.appendChild(opt);
+                }
+                sel.value = currentVal;
+            }
+        }
+
+        async function triggerOtpAction(actionName) {
+            const msgEl = document.getElementById('pdPageMsg');
+            const enteredOtp = actionName.includes('pickup')
+                ? document.getElementById('enteredPickupOtpInput').value.trim()
+                : document.getElementById('enteredDropOtpInput').value.trim();
+
+            const res = await fetch('/api/pickup_drop/update', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    row_index: rowIndex,
+                    otp_action: actionName,
+                    entered_otp: enteredOtp
+                })
+            });
+            const data = await res.json();
+            msgEl.style.color = res.ok ? 'green' : 'red';
+            msgEl.innerText = data.message + (data.allocated_advisor ? ` | Advisor: ${data.allocated_advisor}` : '');
+            if (res.ok) {
+                if (data.advisor_message || data.customer_message) {
+                    renderDualMessages(data.allocated_advisor, data.advisor_mobile, data.advisor_message, data.customer_message);
+                }
+                await reloadPdDetails();
+            }
+        }
+
+        function printDutySheet() {
+            const isPickupOnly = isPickupOnlyRequest();
+            const allocPerson = document.getElementById('pdAllocatedPerson').value.trim() || pdData.allocated_person || 'Pending Allocation';
+            const brName = document.getElementById('pdBranchSelect').value || pdData.branch || 'N/A';
+            const pPlace = pdPlaceLabels.pickup || 'N/A';
+            const dPlace = pdPlaceLabels.drop || pPlace;
+            const pLoc = document.getElementById('pdPickupLocationInput').value.trim() || pdData.pickup_location || '';
+            const dLoc = document.getElementById('pdDropLocationInput').value.trim() || pdData.dropping_location || pLoc;
+            const pMapHtml = pLoc ? `<a href="${pLoc}" target="_blank">Open Map Link</a>` : 'N/A';
+            const dMapHtml = dLoc ? `<a href="${dLoc}" target="_blank">Open Map Link</a>` : 'N/A';
+            const otpEntryUrl = `${window.location.origin}/tech_otp/${rowIndex}?s=${linkSig}`;
+
+            const dropSheetRows = isPickupOnly
+                ? ''
+                : `
+                    <tr><td class="lbl">Dropping Commitment</td><td>${pdData.drop_commitment || pdData.drop_req || 'N/A'}</td></tr>
+                    <tr><td class="lbl">Dropping Place</td><td>${dPlace} — ${dMapHtml}</td></tr>
+                `;
+
+            const w = window.open('', '_blank', 'width=760,height=640');
+            if (!w) return;
+            w.document.write(`
+                <!DOCTYPE html>
+                <html>
+                <head>
+                    <title>Pickup Duty Sheet - ${pdData.customer_name}</title>
+                    <style>
+                        body { font-family: Arial, sans-serif; padding: 24px; color: #1e293b; }
+                        .box { border: 2px solid #1a365d; border-radius: 8px; padding: 20px; }
+                        .hdr { text-align: center; border-bottom: 2px solid #1a365d; padding-bottom: 10px; margin-bottom: 14px; }
+                        table { width: 100%; border-collapse: collapse; font-size: 14px; }
+                        td { padding: 8px 10px; border-bottom: 1px solid #cbd5e1; }
+                        td.lbl { font-weight: bold; width: 34%; background: #f8fafc; color: #1a365d; }
+                        @media print { .no-print { display: none; } }
+                    </style>
+                </head>
+                <body>
+                    <div class="no-print" style="margin-bottom: 12px; text-align: right;">
+                        <button onclick="window.print()" style="padding: 8px 16px; background: #1a365d; color: #fff; border: none; border-radius: 4px; font-weight: bold; cursor: pointer;">Print / Save as PDF</button>
+                    </div>
+                    <div class="box">
+                        <div class="hdr" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                            <img src="/static/balasanka_logo.png" alt="Balasanga Logo" style="height:48px; object-fit:contain;">
+                            <div style="flex:1; text-align:center;">
+                                <h2 style="margin:0; color:#1a365d;">Shri Murugesan Motor LLP</h2>
+                                <div style="font-weight:bold; color:#0f766e; font-size:15px;">${isPickupOnly ? 'Pickup Duty Card' : 'Pickup Duty Card (Pickup & Drop)'}</div>
+                            </div>
+                        </div>
+                        <table>
+                            <tr><td class="lbl">கிளை</td><td><b>${brName}</b></td></tr>
+                            <tr><td class="lbl">Allocated Mechanic(s)</td><td><b>${allocPerson}</b></td></tr>
+                            <tr><td class="lbl">Customer Name</td><td><b>${pdData.customer_name || 'N/A'}</b></td></tr>
+                            <tr><td class="lbl">All Mobile Numbers</td><td><b>${(pdData.mobiles || []).join(', ') || pdData.mobile || 'N/A'}</b></td></tr>
+                            <tr><td class="lbl">Vehicle Model &amp; Regn/Frame</td><td><b>${pdData.model || 'N/A'}</b> | <b>${pdData.vehicle_id || 'N/A'}</b></td></tr>
+                            <tr><td class="lbl">Customer Address / Landmark</td><td>${pdData.address || 'N/A'}${pdData.landmark ? ' (Landmark: ' + pdData.landmark + ')' : ''}</td></tr>
+                            <tr><td class="lbl">Pickup Location</td><td><b>${pPlace}</b> — ${pMapHtml}</td></tr>
+                            <tr><td class="lbl">Pickup Time (Bold)</td><td style="font-size:16px; color:#b91c1c;"><b>${pdData.pickup_commitment || pdData.pickup_req || 'N/A'}</b></td></tr>
+                            ${dropSheetRows}
+                            <tr><td class="lbl">Technician OTP Entry Link</td><td><a href="${otpEntryUrl}" target="_blank">${otpEntryUrl}</a></td></tr>
+                            <tr><td class="lbl">Charges</td><td>${document.getElementById('pdChargeDisplay').value}</td></tr>
+                        </table>
+                    </div>
+                </body>
+                </html>
+            `);
+            w.document.close();
+        }
+
+        async function savePdDetails() {
+            const msgEl = document.getElementById('pdPageMsg');
+            const resDtVal = document.getElementById('pdRescheduleDt').value.trim();
+            const todayIso = new Date(Date.now() + (5.5 * 3600000)).toISOString().split('T')[0];
+            if (resDtVal && resDtVal < todayIso) {
+                msgEl.style.color = 'red';
+                msgEl.innerText = 'பழைய தேதியில் (Backdate) Reschedule செய்ய முடியாது!';
+                return;
+            }
+            msgEl.style.color = '#d69e2e';
+            msgEl.innerText = 'Saving Pickup details...';
+
+            try {
+                const res = await fetch('/api/pickup_drop/update', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        row_index: rowIndex,
+                        branch: document.getElementById('pdBranchSelect').value.trim(),
+                        pickup_location: document.getElementById('pdPickupLocationInput').value.trim(),
+                        dropping_location: isPickupOnlyRequest() ? '' : document.getElementById('pdDropLocationInput').value.trim(),
+                        allocated_person: document.getElementById('pdAllocatedPerson').value.trim(),
+                        travel_mode: document.getElementById('pdTravelModeSelect').value,
+                        pickup_status: document.getElementById('pdPickupStatus').value,
+                        drop_status: isPickupOnlyRequest() ? '' : document.getElementById('pdDropStatus').value,
+                        allow_revised_pickup_drop: document.getElementById('pdAllowRevised').value,
+                        reschedule_dt: document.getElementById('pdRescheduleDt').value.trim(),
+                        reschedule_slot: document.getElementById('pdRescheduleSlot').value.trim(),
+                        revised_charge: document.getElementById('pdRevisedChargeInput').value.trim(),
+                        delay_reason: (document.getElementById('pdDelayReason')?.value || '').trim(),
+                        remarks: document.getElementById('pdRemarks').value.trim()
+                    })
+                });
+                const data = await res.json();
+                msgEl.style.color = res.ok ? 'green' : 'red';
+                msgEl.innerText = data.message + (data.allocated_advisor ? ` | Advisor: ${data.allocated_advisor}` : '');
+                if (res.ok) {
+                    if (data.advisor_message || data.customer_message) {
+                        renderDualMessages(data.allocated_advisor, data.advisor_mobile, data.advisor_message, data.customer_message);
+                    } else {
+                        setTimeout(() => goBackDashboard(), 800);
+                    }
+                }
+            } catch (e) {
+                msgEl.style.color = 'red';
+                msgEl.innerText = 'Error saving Pickup record!';
+            }
+        }
+    </script>
+<script src="/static/broadcast_popup.js"></script>
+</body>
+</html>

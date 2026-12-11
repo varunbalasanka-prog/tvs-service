@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pickup OTP Verification - Shri Murugesan Motor LLP</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: Arial, sans-serif;
+        }
+        body {
+            background-color: #eef2f6;
+            padding: 16px;
+            color: #0f172a;
+        }
+        .otp-card {
+            max-width: 440px;
+            margin: 28px auto;
+            background: #ffffff;
+            border-radius: 10px;
+            padding: 22px;
+            box-shadow: 0 6px 20px rgba(15, 23, 42, 0.1);
+            border-top: 5px solid #1e3a8a;
+        }
+        .hdr {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            border-bottom: 1.5px solid #e2e8f0;
+            padding-bottom: 12px;
+            margin-bottom: 16px;
+        }
+        .lh-logo { height: 38px; width: auto; max-width: 72px; object-fit: contain; }
+        .hdr h2 {
+            color: #1e3a8a;
+            font-size: 18px;
+            margin-bottom: 4px;
+        }
+        .hdr p {
+            color: #475569;
+            font-size: 12px;
+            font-weight: bold;
+        }
+        .detail-row {
+            display: flex;
+            justify-content: space-between;
+            padding: 8px 10px;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 6px;
+            margin-bottom: 8px;
+            font-size: 13.5px;
+        }
+        .detail-row .lbl {
+            color: #475569;
+            font-weight: bold;
+        }
+        .detail-row .val {
+            color: #0f172a;
+            font-weight: bold;
+            text-align: right;
+        }
+        .otp-box {
+            margin-top: 14px;
+        }
+        .otp-box label {
+            display: block;
+            font-size: 13px;
+            font-weight: bold;
+            color: #1e3a8a;
+            margin-bottom: 6px;
+        }
+        .otp-input {
+            width: 100%;
+            padding: 11px 12px;
+            font-size: 16px;
+            font-weight: bold;
+            text-align: center;
+            letter-spacing: 4px;
+            border: 1.5px solid #64748b;
+            border-radius: 6px;
+        }
+        .btn-verify {
+            width: 100%;
+            margin-top: 12px;
+            padding: 11px 16px;
+            background: #047857;
+            color: #ffffff;
+            border: none;
+            border-radius: 6px;
+            font-size: 14px;
+            font-weight: bold;
+            cursor: pointer;
+        }
+        .btn-verify:hover {
+            background: #065f46;
+        }
+        .btn-verify:disabled {
+            background: #94a3b8;
+            cursor: not-allowed;
+        }
+        #otpResultMsg {
+            margin-top: 14px;
+            font-size: 15px;
+            font-weight: bold;
+            text-align: center;
+            color: #047857;
+        }
+    </style>
+</head>
+<body>
+    <div class="otp-card">
+        <div class="hdr">
+            <img src="{{ url_for('static', filename='balasanka_logo.png') }}" alt="Balasanga Logo" class="lh-logo">
+            <div style="text-align:center; flex:1;">
+                <h2>Shri Murugesan Motor LLP</h2>
+                <p>Technician Pickup OTP Entry</p>
+            </div>
+        </div>
+
+        <div class="detail-row">
+            <span class="lbl">Customer Name</span>
+            <span class="val">{{ customer_name }}</span>
+        </div>
+        <div class="detail-row">
+            <span class="lbl">Vehicle No</span>
+            <span class="val">{{ vehicle_no }}</span>
+        </div>
+        <div class="detail-row">
+            <span class="lbl">Model</span>
+            <span class="val">{{ model }}</span>
+        </div>
+        <div class="detail-row">
+            <span class="lbl">Phone No</span>
+            <span class="val">{{ phone_no }}</span>
+        </div>
+
+        <div class="otp-box">
+            <label for="techOtpInput">Enter OTP</label>
+            <input type="text" id="techOtpInput" class="otp-input" maxlength="6" placeholder="Enter 4-digit OTP">
+            <button type="button" id="techVerifyBtn" class="btn-verify" onclick="submitTechOtp()">Verify</button>
+        </div>
+
+        <div id="otpResultMsg"></div>
+    </div>
+
+    <script>
+        const rowIndex = Number("{{ row_index }}");
+        const alreadyVerified = ("{{ 'true' if already_verified else 'false' }}" === "true");
+
+        window.addEventListener('DOMContentLoaded', function () {
+            if (alreadyVerified) {
+                const otpInput = document.getElementById('techOtpInput');
+                const btnEl = document.getElementById('techVerifyBtn');
+                const msgEl = document.getElementById('otpResultMsg');
+                otpInput.value = 'VERIFIED';
+                otpInput.disabled = true;
+                btnEl.disabled = true;
+                btnEl.innerText = 'Verified';
+                msgEl.style.color = '#047857';
+                msgEl.innerText = 'OTP Successful';
+            }
+        });
+
+        async function submitTechOtp() {
+            const otpVal = document.getElementById('techOtpInput').value.trim();
+            const msgEl = document.getElementById('otpResultMsg');
+            const btnEl = document.getElementById('techVerifyBtn');
+
+            if (!otpVal) {
+                msgEl.style.color = '#b91c1c';
+                msgEl.innerText = 'Please enter OTP!';
+                return;
+            }
+
+            msgEl.style.color = '#b45309';
+            msgEl.innerText = 'Verifying OTP...';
+            btnEl.disabled = true;
+
+            try {
+                const res = await fetch('/api/technician_otp/verify', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ row_index: rowIndex, otp: otpVal, link_sig: new URLSearchParams(window.location.search).get('s') || '' })
+                });
+                const data = await res.json();
+                if (res.ok) {
+                    document.getElementById('techOtpInput').disabled = true;
+                    btnEl.innerText = 'Verified';
+                    msgEl.style.color = '#047857';
+                    msgEl.innerText = 'OTP Successful';
+                } else {
+                    btnEl.disabled = false;
+                    msgEl.style.color = '#b91c1c';
+                    msgEl.innerText = data.message || 'Invalid OTP!';
+                }
+            } catch (e) {
+                btnEl.disabled = false;
+                msgEl.style.color = '#b91c1c';
+                msgEl.innerText = 'Network error verifying OTP!';
+            }
+        }
+    </script>
+</body>
+</html>
