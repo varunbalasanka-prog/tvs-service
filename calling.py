@@ -75,22 +75,22 @@ def api_calculate_pd_charge():
     if type_of_request == "Pickup & Drop":
         if same_as_pickup:
             drop_km = pickup_km
-            drop_charge = calculate_distance_charge(drop_km, vehicle_condition, cfg)
+            drop_charge = calculate_distance_charge(drop_km, "Running Condition", cfg)
         elif d_lat not in (None, "") and d_lng not in (None, ""):
             raw_d_km = haversine_km(br_lat, br_lng, float(d_lat), float(d_lng))
             drop_km = round_km_half_up(raw_d_km)
-            drop_charge = calculate_distance_charge(drop_km, vehicle_condition, cfg)
+            drop_charge = calculate_distance_charge(drop_km, "Running Condition", cfg)
         elif pickup_km > 0:
             drop_km = pickup_km
-            drop_charge = calculate_distance_charge(drop_km, vehicle_condition, cfg)
+            drop_charge = calculate_distance_charge(drop_km, "Running Condition", cfg)
     elif type_of_request == "Drop Only":
         if d_lat not in (None, "") and d_lng not in (None, ""):
             raw_d_km = haversine_km(br_lat, br_lng, float(d_lat), float(d_lng))
             drop_km = round_km_half_up(raw_d_km)
-            drop_charge = calculate_distance_charge(drop_km, vehicle_condition, cfg)
+            drop_charge = calculate_distance_charge(drop_km, "Running Condition", cfg)
         elif p_lat not in (None, "") and p_lng not in (None, ""):
             drop_km = pickup_km
-            drop_charge = calculate_distance_charge(drop_km, vehicle_condition, cfg)
+            drop_charge = calculate_distance_charge(drop_km, "Running Condition", cfg)
 
     total_charge = round_charge_clean(pickup_charge + drop_charge)
     return jsonify({
@@ -688,6 +688,12 @@ def save_calling_status():
                 return jsonify({"status": "error", "message": "Please select Permanent or Temporary for Out of Station!"}), 400
             if oos_type == "Temporary" and not sub_date:
                 return jsonify({"status": "error", "message": "1st Call Back Date & Time is required for Temporary Out of Station!"}), 400
+            if oos_type == "Permanent" and not remarks:
+                return jsonify({"status": "error", "message": "Remarks / Reason details are compulsory for Permanent Out of Station (Blacklisted)!"}), 400
+        if norm_c_status == "other dealer service" and str(data.get("next_service_willing") or "Yes").strip().lower() == "no" and not remarks:
+            return jsonify({"status": "error", "message": "Remarks / Reason details are compulsory for Other Dealer Service (Not Returning - Blacklisted)!"}), 400
+        if ("not available" in norm_c_status or "shift" in norm_c_status) and not remarks:
+            return jsonify({"status": "error", "message": f"Remarks / Reason details are compulsory for {contact_status} (Blacklisted)!"}), 400
         if norm_c_status == "call back" and not sub_date:
             return jsonify({"status": "error", "message": "1st Call Back Date & Time is required!"}), 400
         if sub_date:
@@ -767,6 +773,7 @@ def save_calling_status():
 
             if f1_status == "Contacted":
                 updates["contacted_status"] = contact_status
+                updates["blacklist_status"] = ""
 
                 if norm_c_status == "appointment fixed":
                     final_appt_dt = sub_date
@@ -955,6 +962,7 @@ def save_calling_status():
                     updates["current_status"] = f"Contacted: {contact_status}"
             else:
                 updates["contacted_status"] = ""
+                updates["blacklist_status"] = ""
                 # Non-contactable statuses (Not Reachable, Switch Off, RNR, Cut Call) always auto-sit on Next Day
                 due_val = next_day_due_str
                 if active_round == 1:

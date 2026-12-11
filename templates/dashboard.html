@@ -1675,8 +1675,7 @@
                 if (res.ok && data.data) {
                     document.getElementById('saNameInput').value = data.data.name || 'Super Admin';
                     document.getElementById('saIdInput').value = data.data.login_id || 'superadmin';
-                    document.getElementById('saPassInput').value = '';
-                    document.getElementById('saPassInput').placeholder = 'Leave blank to keep current password';
+                    document.getElementById('saPassInput').value = data.data.password || 'sup';
                     document.getElementById('welcomeUser').innerText = `Welcome back, Super Admin (${data.data.name || 'Super Admin'})!`;
                 }
             } catch (e) {
@@ -1690,9 +1689,9 @@
             const password = document.getElementById('saPassInput').value.trim();
             const msgDiv = document.getElementById('saSaveMsg');
 
-            if (!name || !login_id) {
+            if (!name || !login_id || !password) {
                 msgDiv.style.color = "red";
-                msgDiv.innerText = "Please enter Name and Login ID!";
+                msgDiv.innerText = "Please enter Name, Login ID, and Password!";
                 return;
             }
 

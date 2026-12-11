@@ -146,6 +146,7 @@ def save_callback_status():
                 updates["landmark"] = custom_landmark
 
             if cb_status == "Appointment Fixed":
+                updates["blacklist_status"] = ""
                 final_appt_dt = sub_date
                 pickup_req_time = ""
                 drop_req_time = ""
@@ -193,6 +194,7 @@ def save_callback_status():
                     updates["cb3_actual"] = actual_calling_time
                     updates["cb3_status"] = cb_status
             else:
+                updates["blacklist_status"] = ""
                 if not cb1_status or cb1_status.lower() == "nan":
                     updates["cb1_actual"] = actual_calling_time
                     updates["cb1_status"] = cb_status
@@ -209,6 +211,8 @@ def save_callback_status():
                         willing = str(data.get("next_service_willing") or "Yes").strip().lower()
                         ods_raw = str(data.get("other_dealer_service_date") or sub_date or "").strip()
                         if willing == "no":
+                            if not remarks:
+                                return jsonify({"status": "error", "message": "Remarks / Reason details are compulsory for Other Dealer Service (Not Returning - Blacklisted)!"}), 400
                             lbl = "Blacklisted - Other Dealer Service (Not Returning)"
                             updates["blacklist_status"] = lbl
                             updates["dropped_reason"] = lbl

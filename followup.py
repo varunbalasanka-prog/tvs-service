@@ -2,16 +2,14 @@ import csv
 from datetime import datetime, timedelta
 import io
 import json
-import time
-import threading
 import re
+import time
 from urllib.parse import quote
 import openpyxl
 from openpyxl.styles import Alignment, Font, PatternFill
 from flask import Blueprint, Response, jsonify, render_template, request, session
 from service_schedule import build_first_service_message, get_model_schedule
 
-from security import customer_link_sig
 from db import (
     ALL_TIME_SLOTS,
     BRANCH_LOCATIONS,
@@ -216,7 +214,6 @@ def lookup_pickup_drop_otp():
                     mobs_list = [m for m in (clean_mobile_str(r["mobile_1"]), clean_mobile_str(r["mobile_2"]), clean_mobile_str(r["mobile_3"])) if m]
                     items.append({
                         "row_index": r["customer_id"] or r["id"],
-                        "link_sig": customer_link_sig(r["customer_id"] or r["id"]),
                         "reg_no": str(r["reg_no"] or "").strip(),
                         "frame_no": str(r["frame_no"] or "").strip(),
                         "mobile": ", ".join(mobs_list),
@@ -245,7 +242,6 @@ def lookup_pickup_drop_otp():
                         "status": "success",
                         "data": {
                             "row_index": r["customer_id"] or r["id"],
-                            "link_sig": customer_link_sig(r["customer_id"] or r["id"]),
                             "reg_no": str(r["reg_no"] or "").strip(),
                             "frame_no": str(r["frame_no"] or "").strip(),
                             "mobile": ", ".join(mobs_list),
@@ -1116,6 +1112,224 @@ def api_master_vehicle_models():
     return jsonify({"status": "success", "models": MASTER_TVS_MODELS})
 
 
+@followup_bp.route("/guide", methods=["GET"])
+def portal_visual_guide():
+    return render_template("guide.html")
+
+
+@followup_bp.route("/api/admin/self_check/card", methods=["POST"])
+def api_self_check_card():
+    """Diagnose and optionally auto-fix Card View / Schedule / Status mismatches for a Regn No or Frame No."""
+    data = request.get_json() or {}
+    q = clean_vehicle_id(data.get("query") or "")
+    auto_fix = bool(data.get("auto_fix", False))
+    if not q:
+        return jsonify({"status": "error", "message": "Enter Registration No or Frame No!"}), 400
+
+    init_db()
+    today_iso = datetime.now().strftime("%Y-%m-%d")
+    with db_session() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM customers
+            WHERE UPPER(REPLACE(COALESCE(reg_no, ''), ' ', '')) = ?
+               OR UPPER(REPLACE(COALESCE(frame_no, ''), ' ', '')) = ?
+            ORDER BY id DESC
+            """,
+            (q, q),
+        ).fetchall()
+        if not rows:
+            return jsonify({"status": "error", "message": f"No customer card found for '{q}'."}), 404
+
+        from service_schedule import compute_vehicle_service_plan
+        issues = []
+        fixed_actions = []
+
+        # Check duplicate open rows
+        open_rows = [
+            r for r in rows
+            if not any(t in str(r["current_status"] or "").lower() for t in ("service done", "blacklisted", "dropped", "cancel", "skipped", "not interested"))
+        ]
+        if len(open_rows) > 1:
+            issues.append(f"Duplicate open cards found ({len(open_rows)} rows: IDs {[r['id'] for r in open_rows]}).")
+            if auto_fix:
+                keep_id = open_rows[0]["id"]
+                for dup_r in open_rows[1:]:
+                    conn.execute("DELETE FROM customers WHERE id = ?", (dup_r["id"],))
+                fixed_actions.append(f"Removed {len(open_rows) - 1} duplicate open row(s), kept ID {keep_id}.")
+
+        r = dict(rows[0])
+        cid = r["id"]
+        fk = clean_vehicle_id(r.get("frame_no")).upper()
+        rk = clean_vehicle_id(r.get("reg_no")).upper()
+        sd_iso = normalize_date_iso(r.get("sale_date"))
+        lsd_iso = normalize_date_iso(r.get("last_service_date"))
+        sdd_iso = normalize_date_iso(r.get("service_due_date"))
+        cur_st = str(r.get("current_status") or "").strip()
+        cur_st_low = cur_st.lower()
+
+        # 1. Impossible last_service_date (< sale_date or > today)
+        if lsd_iso and ((sd_iso and lsd_iso < sd_iso) or lsd_iso > today_iso):
+            issues.append(f"Invalid Last Service Date ({lsd_iso}) vs Sale Date ({sd_iso or 'N/A'}) / Today ({today_iso}).")
+            if auto_fix:
+                svs = conn.execute(
+                    """
+                    SELECT job_card_date, service_type, km FROM service_vehicles
+                    WHERE COALESCE(is_pdi, 0) = 0
+                      AND ((? != '' AND UPPER(TRIM(frame_no)) = ?) OR (? != '' AND UPPER(TRIM(reg_no)) = ?))
+                      AND (? = '' OR job_card_date >= ?) AND job_card_date <= ?
+                    ORDER BY job_card_date ASC
+                    """,
+                    (fk, fk, rk, rk, sd_iso, sd_iso, today_iso),
+                ).fetchall()
+                hist = []
+                new_lsd, new_lst, new_km = "", "", ""
+                for sv in svs:
+                    jd = parse_date_obj(sv["job_card_date"])
+                    if jd:
+                        hist.append({"jc_date": jd, "service_type": sv["service_type"], "km": str(sv["km"] or "").split(".")[0]})
+                        new_lsd = jd.isoformat()
+                        new_lst = str(sv["service_type"] or "").strip()
+                        new_km = str(sv["km"] or "").split(".")[0]
+                plan = compute_vehicle_service_plan(r.get("model") or "", sd_iso, hist, frame_no=fk)
+                conn.execute(
+                    "UPDATE customers SET last_service_date=?, last_service_type=?, last_service_km=?, service_type=?, service_due_date=? WHERE id=?",
+                    (new_lsd, new_lst, new_km, plan["service_type"], plan["service_due_date"], cid),
+                )
+                fixed_actions.append(f"Corrected Last Service Date -> '{new_lsd or 'Cleared'}', Due Date -> {plan['service_due_date']}.")
+
+        # 2. Schedule / Due Date mismatch for Not Started cards
+        if cur_st_low in ("", "follow-up not started") and sd_iso:
+            plan = compute_vehicle_service_plan(r.get("model") or "", sd_iso, [], frame_no=fk)
+            if not lsd_iso and (sdd_iso != plan["service_due_date"] or str(r.get("service_type") or "").strip() != plan["service_type"]):
+                issues.append(f"Schedule mismatch: DB has {r.get('service_type')} ({sdd_iso}), Expected {plan['service_type']} ({plan['service_due_date']}).")
+                if auto_fix:
+                    conn.execute(
+                        "UPDATE customers SET service_type=?, service_due_date=? WHERE id=?",
+                        (plan["service_type"], plan["service_due_date"], cid),
+                    )
+                    fixed_actions.append(f"Updated Schedule -> {plan['service_type']} ({plan['service_due_date']}).")
+
+        # 3. Blacklist status mismatch
+        bl_st = str(r.get("blacklist_status") or "").strip()
+        if cur_st_low == "blacklisted" and bl_st:
+            issues.append(f"Card shows plain 'Blacklisted' instead of '{bl_st}'.")
+            if auto_fix:
+                conn.execute("UPDATE customers SET current_status=? WHERE id=?", (bl_st, cid))
+                fixed_actions.append(f"Updated status to '{bl_st}'.")
+        elif bl_st and "blacklisted" not in cur_st_low and "pending veda" not in cur_st_low:
+            issues.append(f"Stale Blacklist flag '{bl_st}' on active status '{cur_st}'.")
+            if auto_fix:
+                conn.execute("UPDATE customers SET blacklist_status='' WHERE id=?", (cid,))
+                fixed_actions.append("Cleared stale blacklist_status.")
+
+        # 4. S605 Service Done not synced
+        if "service done" not in cur_st_low:
+            sv_done = conn.execute(
+                """
+                SELECT jc_no, job_card_date, service_type FROM service_vehicles
+                WHERE COALESCE(has_s605, 0) = 1 AND COALESCE(is_pdi, 0) = 0
+                  AND ((? != '' AND UPPER(TRIM(frame_no)) = ?) OR (? != '' AND UPPER(TRIM(reg_no)) = ?))
+                  AND (? = '' OR job_card_date >= ?)
+                ORDER BY job_card_date DESC LIMIT 1
+                """,
+                (fk, fk, rk, rk, sd_iso, sd_iso),
+            ).fetchone()
+            if sv_done and (not lsd_iso or sv_done["job_card_date"] > lsd_iso):
+                issues.append(f"S605 JC #{sv_done['jc_no']} ({sv_done['job_card_date']}) found in Workshop, but card is still '{cur_st or 'Not Started'}'.")
+                if auto_fix:
+                    conn.execute(
+                        "UPDATE customers SET current_status='Service Done Without Appointment', actual_service_date=?, last_service_date=? WHERE id=?",
+                        (sv_done["job_card_date"], sv_done["job_card_date"], cid),
+                    )
+                    fixed_actions.append(f"Synced Service Done from JC #{sv_done['jc_no']} ({sv_done['job_card_date']}).")
+
+        if auto_fix and fixed_actions:
+            conn.commit()
+
+        return jsonify({
+            "status": "success",
+            "customer": {
+                "id": cid, "reg_no": rk, "frame_no": fk, "customer_name": r.get("customer_name"),
+                "cce_name": r.get("cce_name"), "current_status": cur_st or "Follow-up Not Started",
+                "sale_date": sd_iso, "last_service_date": lsd_iso, "service_due_date": sdd_iso,
+            },
+            "issues": issues,
+            "fixed_actions": fixed_actions,
+            "healthy": len(issues) == 0,
+        })
+
+
+@followup_bp.route("/api/admin/self_check/stock", methods=["POST"])
+def api_self_check_stock():
+    """Verify Portal Opening/Closing Stock against DMS numbers and diagnose/reconcile mismatches."""
+    data = request.get_json() or {}
+    branch = str(data.get("branch") or "").strip()
+    dms_open = data.get("dms_opening")
+    dms_close = data.get("dms_closing")
+    auto_fix = bool(data.get("auto_fix", False))
+
+    init_db()
+    with db_session() as conn:
+        fixed_actions = []
+        if auto_fix:
+            # Reconcile S604 Closed rows missing delivery_date (never touching Job Completed without S605)
+            upd = conn.execute(
+                """
+                UPDATE service_vehicles
+                SET delivery_date = SUBSTR(jc_closed_time, 1, 10)
+                WHERE LOWER(TRIM(COALESCE(jc_status, ''))) = 'closed'
+                  AND TRIM(COALESCE(jc_closed_time, '')) != ''
+                  AND TRIM(COALESCE(delivery_date, '')) = ''
+                  AND jc_closed_time LIKE '____-__-__%'
+                """
+            ).rowcount
+            if upd:
+                conn.commit()
+                fixed_actions.append(f"Synced delivery_date on {upd} S604 Closed row(s).")
+
+        ws_rows, _, today_iso = _compute_workshop_stock_data(conn, branch_filter=branch)
+        grand = next((x for x in ws_rows if x.get("is_grand")), {})
+        portal_open = int(grand.get("open_total") or 0)
+        portal_in = int(grand.get("today_in") or 0)
+        portal_del = int(grand.get("del_total") or 0)
+        portal_close = int(grand.get("close_total") or 0)
+
+        br_clause = "AND LOWER(COALESCE(resolved_branch, branch, '')) LIKE ?" if branch else ""
+        br_args = [f"%{branch.lower().split()[0]}%"] if branch else []
+        job_comp_open = conn.execute(
+            f"""
+            SELECT jc_no, reg_no, job_card_date FROM service_vehicles
+            WHERE COALESCE(has_s604,0)=1 AND COALESCE(has_s605,0)=0
+              AND LOWER(COALESCE(jc_status,'')) LIKE '%job completed%'
+              AND job_card_date >= ? {br_clause}
+            ORDER BY job_card_date DESC LIMIT 20
+            """,
+            [STOCK_CUTOFF_DATE] + br_args,
+        ).fetchall()
+
+        open_diff = (portal_open - int(dms_open)) if str(dms_open or "").strip() != "" else None
+        close_diff = (portal_close - int(dms_close)) if str(dms_close or "").strip() != "" else None
+        reasons = []
+        if open_diff:
+            reasons.append(f"Opening Stock difference: Portal {portal_open} vs DMS {dms_open} ({open_diff:+d}). Check if carryover S605 invoices were billed today with yesterday's Veh Out Time.")
+        if close_diff:
+            reasons.append(f"Closing Stock difference: Portal {portal_close} vs DMS {dms_close} ({close_diff:+d}). Check if latest S604/S605 was uploaded.")
+        if job_comp_open:
+            reasons.append(f"{len(job_comp_open)} 'Job Completed' (unbilled) JC(s) are correctly held in Open Stock (never counted as Delivered): {[r['jc_no'] for r in job_comp_open[:6]]}.")
+
+        return jsonify({
+            "status": "success",
+            "branch": branch or "All Branches",
+            "as_on": today_iso,
+            "portal": {"open": portal_open, "in": portal_in, "del": portal_del, "close": portal_close},
+            "open_diff": open_diff,
+            "close_diff": close_diff,
+            "reasons": reasons,
+            "fixed_actions": fixed_actions,
+        })
+
+
 @followup_bp.route("/api/followup/sources", methods=["GET"])
 def get_followup_sources():
     init_db()
@@ -1146,23 +1360,8 @@ def get_cce_list():
 
 
 
-_PROMOTE_90D_STATE = {"last": 0.0}
-_PROMOTE_90D_LOCK = threading.Lock()
-
-
-def _maybe_promote_due_90d(min_interval_sec=300):
-    """The 90-day promotion is a date-based batch write; running it on every list load (as before)
-    cost seconds per request and held the write lock. Run it at most every 5 minutes per process."""
-    now = time.time()
-    with _PROMOTE_90D_LOCK:
-        if now - _PROMOTE_90D_STATE["last"] < min_interval_sec:
-            return
-        _PROMOTE_90D_STATE["last"] = now
-    try:
-        from upload import promote_due_90d_customers
-        promote_due_90d_customers()
-    except Exception:
-        pass
+_LAST_90D_PROMOTE_TS = 0.0
+_SV_KM_HIST_CACHE = {"sig": None, "data": {}}
 
 
 @followup_bp.route("/api/followup/customers", methods=["GET"])
@@ -1185,7 +1384,15 @@ def get_followup_customers():
 
     init_db()
     try:
-        _maybe_promote_due_90d()
+        global _LAST_90D_PROMOTE_TS
+        now_mono = time.monotonic()
+        if str(request.args.get("refresh") or "") == "1" or (now_mono - _LAST_90D_PROMOTE_TS) >= 900:
+            try:
+                from upload import promote_due_90d_customers
+                promote_due_90d_customers()
+                _LAST_90D_PROMOTE_TS = now_mono
+            except Exception:
+                pass
         with db_session() as conn:
             auto_revert_expired_temp_cce(conn)
             cce_mapping = get_cce_mobile_mapping(conn)
@@ -1322,12 +1529,19 @@ def get_followup_customers():
                     "SELECT * FROM customers WHERE LOWER(TRIM(COALESCE(current_status, ''))) != 'deferred - within 90 days' ORDER BY id ASC"
                 ).fetchall()
             sv_latest_map = build_sv_latest_date_map(conn)
-            sv_km_hist = {}
-            for svr in conn.execute("SELECT reg_no, frame_no, job_card_date, km FROM service_vehicles WHERE TRIM(COALESCE(km, '')) != ''").fetchall():
-                pt = {"jc_date": svr["job_card_date"], "km": svr["km"]}
-                for k in (clean_vehicle_id(svr["reg_no"]).lower(), clean_vehicle_id(svr["frame_no"]).lower()):
-                    if k:
-                        sv_km_hist.setdefault(k, []).append(pt)
+            km_sig_r = conn.execute("SELECT COALESCE(MAX(id), 0), COUNT(*) FROM service_vehicles WHERE TRIM(COALESCE(km, '')) != ''").fetchone()
+            km_sig = (int(km_sig_r[0] or 0), int(km_sig_r[1] or 0)) if km_sig_r else (0, 0)
+            if _SV_KM_HIST_CACHE["sig"] == km_sig and _SV_KM_HIST_CACHE["data"]:
+                sv_km_hist = _SV_KM_HIST_CACHE["data"]
+            else:
+                sv_km_hist = {}
+                for svr in conn.execute("SELECT reg_no, frame_no, job_card_date, km FROM service_vehicles WHERE TRIM(COALESCE(km, '')) != ''").fetchall():
+                    pt = {"jc_date": svr["job_card_date"], "km": svr["km"]}
+                    for k in (clean_vehicle_id(svr["reg_no"]).lower(), clean_vehicle_id(svr["frame_no"]).lower()):
+                        if k:
+                            sv_km_hist.setdefault(k, []).append(pt)
+                _SV_KM_HIST_CACHE["sig"] = km_sig
+                _SV_KM_HIST_CACHE["data"] = sv_km_hist
             from service_schedule import estimate_km_velocity
             today_dt = datetime.now().date()
             free_open_cutoff_iso = (today_dt + timedelta(days=7)).isoformat()
@@ -1458,7 +1672,6 @@ def get_followup_customers():
                 filtered_data.append({
                     "id": r["id"],
                     "row_index": r["id"],
-                    "link_sig": customer_link_sig(r["id"]),
                     "parent_customer_id": r["parent_customer_id"],
                     "customer_name": cust_name or "N/A",
                     "service_type": service_type,
@@ -1473,6 +1686,7 @@ def get_followup_customers():
                     "service_gap_bucket": gap_info["bucket"],
                     "service_gap_label": gap_info["label"],
                     "source": src,
+                    "cce_name": cce_name or "N/A",
                     "cce_mobile": cce_mobile,
                     "reg_no": reg_no,
                     "frame_no": frame_no,
@@ -1612,7 +1826,6 @@ def get_followup_customers():
                 p_mob = clean_mobile_str(p_item.get("pd_mobile") or "")
                 filtered_data.append({
                     "row_index": p_item.get("pd_customer_id") or (9000000 + int(p_item["pd_id"])),
-                    "link_sig": customer_link_sig(p_item.get("pd_customer_id") or (9000000 + int(p_item["pd_id"]))),
                     "customer_name": p_item.get("pd_customer_name") or "PSF Customer",
                     "vehicle_id": p_item.get("pd_reg_no") or p_item.get("pd_frame_no") or "N/A",
                     "model": p_item.get("pd_model") or "TVS",
@@ -1694,7 +1907,7 @@ def api_get_first_service_message(cid):
         cce_name = str(r.get("temp_assigned_cce") or r.get("cce_name") or "").strip() or "சர்வீஸ் குழு"
         cce_mob = cce_mob_map.get(cce_name.lower(), "") or clean_mobile_str(r.get("cce_mobile")) or "9842610910"
         host_base = request.host_url.rstrip("/")
-        appt_link = f"{host_base}/revised_booking/{cid}?s={customer_link_sig(cid)}"
+        appt_link = f"{host_base}/revised_booking/{cid}"
         msg = build_first_service_message(
             customer_name=r.get("customer_name") or "வாடிக்கையாளர்",
             model=model_str,
@@ -1937,10 +2150,13 @@ def _query_appointment_activity_rows(conn, target_date, cce_filter=""):
     """
     t_iso = normalize_date_iso(target_date) or datetime.now().strftime("%Y-%m-%d")
     cce_low = str(cce_filter or "").strip().lower()
+    pd_cids = {
+        int(pr[0]) for pr in conn.execute("SELECT DISTINCT customer_id FROM pickup_drop WHERE customer_id IS NOT NULL").fetchall()
+    }
     rows = conn.execute(
         """
         SELECT id, reg_no, frame_no, model, customer_name, mobile_1, mobile_2, mobile_3, mobile_4,
-               cce_name, branch, appointment_date, appointment_calling_date,
+               cce_name, branch, service_type, appointment_date, appointment_calling_date,
                first_appt_created_at, first_appointment_date,
                resched_1_date, resched_1_calling_date, resched_2_date, resched_2_calling_date,
                current_status, contacted_status,
@@ -1967,20 +2183,51 @@ def _query_appointment_activity_rows(conn, target_date, cce_filter=""):
         (t_iso, t_iso, t_iso, t_iso, t_iso, t_iso, t_iso, t_iso, t_iso, t_iso),
     ).fetchall()
 
+    def _fmt_readable_dt(raw_v):
+        s = str(raw_v or "").strip()
+        if not s:
+            return ""
+        d_i, slot_i = extract_date_and_slot_12h(s)
+        if d_i:
+            dt_o = parse_date_obj(d_i)
+            d_disp = dt_o.strftime("%d-%b-%Y") if dt_o else d_i
+            return f"{d_disp} {slot_i}".strip()
+        return s.replace("T", " ")
+
     results = []
     for r in rows:
         cce_nm = str(r["cce_name"] or "").strip()
         if cce_low and cce_nm.lower() != cce_low:
             continue
+        cur_st = str(r["current_status"] or "").strip()
+        cur_st_low = cur_st.lower()
+        # Exclude dropped/cancelled, blacklisted, and auto-bumped "Not Contactable" cards (customer did not reschedule)
+        if any(tok in cur_st_low for tok in ("dropped", "cancel", "blacklisted", "not contactable", "skipped", "not interested")):
+            continue
         rs1_call = normalize_date_iso(r["resched_1_calling_date"])
         rs2_call = normalize_date_iso(r["resched_2_calling_date"])
         is_resched = (rs1_call == t_iso) or (rs2_call == t_iso)
         action_lbl = "Rescheduled" if is_resched else "Created"
-        first_created_at = str(r["first_appt_created_at"] or r["appointment_calling_date"] or r["f1_date"] or "").strip()
+
+        # Accurate created timestamp (prefer explicit appt creation or matching callback/followup on t_iso)
+        matched_call_ts = ""
+        for col_ts in (
+            r["appointment_calling_date"], r["first_appt_created_at"],
+            r["cb3_actual"], r["cb2_actual"], r["cb1_actual"],
+            r["f3_actual"], r["f2_actual"], r["f1_date"],
+        ):
+            ts_s = str(col_ts or "").strip()
+            if ts_s and normalize_date_iso(ts_s) == t_iso:
+                matched_call_ts = ts_s
+                break
+        first_created_at = str(matched_call_ts or r["first_appt_created_at"] or r["appointment_calling_date"] or r["f1_date"] or "").strip()
         first_appt = str(r["first_appointment_date"] or r["appointment_date"] or "").strip()
-        resched_called_at = str(r["resched_2_calling_date"] or r["resched_1_calling_date"] or "").strip()
-        resched_dt = str(r["resched_2_date"] or r["resched_1_date"] or "").strip()
+        resched_called_at = str((r["resched_2_calling_date"] if rs2_call == t_iso else r["resched_1_calling_date"]) or "").strip()
+        resched_dt = str((r["resched_2_date"] if rs2_call == t_iso else r["resched_1_date"]) or r["resched_2_date"] or r["resched_1_date"] or "").strip()
         arrival_dt = (resched_dt or first_appt) if is_resched else first_appt
+        arr_iso, _ = extract_date_and_slot_12h(arrival_dt)
+        is_done = "service done" in cur_st_low
+        is_pd = (r["id"] in pd_cids) or ("p&d" in cur_st_low)
         mobiles = extract_customer_mobiles(dict(r))
         results.append({
             "id": r["id"],
@@ -1989,16 +2236,21 @@ def _query_appointment_activity_rows(conn, target_date, cce_filter=""):
             "model": str(r["model"] or "").strip(),
             "customer_name": str(r["customer_name"] or "").strip(),
             "mobile": ", ".join(mobiles) if mobiles else "",
+            "service_type": str(r["service_type"] or "").strip(),
+            "is_pd": is_pd,
+            "is_service_done": is_done,
             "first_appt_created_at": first_created_at,
-            "first_appointment_date": first_appt,
+            "first_appointment_date": _fmt_readable_dt(first_appt) or first_appt,
             "resched_called_at": resched_called_at if is_resched else "",
-            "rescheduled_date": resched_dt if is_resched else "",
-            "arrival_date": arrival_dt,
+            "rescheduled_date": (_fmt_readable_dt(resched_dt) or resched_dt) if is_resched else "",
+            "arrival_date": _fmt_readable_dt(arrival_dt) or arrival_dt,
+            "arrival_sort_key": f"{0 if not is_resched else 1}|{arr_iso or '9999-99-99'}|{arrival_dt}",
             "action_type": action_lbl,
             "cce_name": cce_nm,
             "branch": str(r["branch"] or "").strip(),
-            "current_status": str(r["current_status"] or "").strip(),
+            "current_status": cur_st,
         })
+    results.sort(key=lambda x: (x["arrival_sort_key"], x["customer_name"].lower()))
     return t_iso, results
 
 
@@ -2006,6 +2258,8 @@ def _query_appointment_activity_rows(conn, target_date, cce_filter=""):
 def api_get_appointment_list():
     target_date = request.args.get("date") or datetime.now().strftime("%Y-%m-%d")
     cce_filter = str(request.args.get("cce") or "").strip()
+    if str(session.get("user_role") or "").strip().lower() == "cce" and session.get("user_name"):
+        cce_filter = str(session.get("user_name") or "").strip()
     try:
         with db_session() as conn:
             t_iso, rows = _query_appointment_activity_rows(conn, target_date, cce_filter)
@@ -2018,6 +2272,8 @@ def api_get_appointment_list():
 def api_export_appointment_list():
     target_date = request.args.get("date") or datetime.now().strftime("%Y-%m-%d")
     cce_filter = str(request.args.get("cce") or "").strip()
+    if str(session.get("user_role") or "").strip().lower() == "cce" and session.get("user_name"):
+        cce_filter = str(session.get("user_name") or "").strip()
     try:
         with db_session() as conn:
             t_iso, rows = _query_appointment_activity_rows(conn, target_date, cce_filter)
@@ -2026,13 +2282,16 @@ def api_export_appointment_list():
         ws = wb.active
         ws.title = "Appointment List"
         headers = [
-            "S.No", "Action", "Registration No", "Frame No", "Model",
+            "S.No", "Action", "Mode", "Service Type", "Registration No", "Frame No", "Model",
             "Customer Name", "Mobile Number(s)", "First Created At", "First Appt Fixed Date",
-            "Reschedule Follow-up At", "New Reschedule Date", "DMS Arrival Date", "CCE Name", "Branch",
+            "Reschedule Follow-up At", "New Reschedule Date", "DMS Arrival Date", "Status", "CCE Name", "Branch",
         ]
         ws.append(headers)
         hdr_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
         hdr_font = Font(bold=True, color="FFFFFF")
+        fill_created = PatternFill(start_color="DCFCE7", end_color="DCFCE7", fill_type="solid")
+        fill_resched = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
+        fill_done = PatternFill(start_color="DBEAFE", end_color="DBEAFE", fill_type="solid")
         for col_idx in range(1, len(headers) + 1):
             cell = ws.cell(row=1, column=col_idx)
             cell.fill = hdr_fill
@@ -2040,9 +2299,13 @@ def api_export_appointment_list():
             cell.alignment = Alignment(horizontal="center", vertical="center")
 
         for idx, r in enumerate(rows, 1):
+            mode_lbl = "Pickup & Drop" if r.get("is_pd") else "Walk-in"
+            st_lbl = "Service Done" if r.get("is_service_done") else "Pending Visit"
             ws.append([
                 idx,
                 r["action_type"],
+                mode_lbl,
+                r.get("service_type") or "",
                 r["reg_no"],
                 r["frame_no"],
                 r["model"],
@@ -2053,9 +2316,13 @@ def api_export_appointment_list():
                 r["resched_called_at"],
                 r["rescheduled_date"],
                 r["arrival_date"],
+                st_lbl,
                 r["cce_name"],
                 r["branch"],
             ])
+            row_fill = fill_done if r.get("is_service_done") else (fill_resched if r["action_type"] == "Rescheduled" else fill_created)
+            ws.cell(row=idx + 1, column=2).fill = row_fill
+            ws.cell(row=idx + 1, column=15).fill = row_fill
 
         for col in ws.columns:
             max_len = max((len(str(c.value or "")) for c in col), default=10)
@@ -2190,10 +2457,7 @@ def api_advisor_stock_details():
                 if advisor_q and adv_key.lower() != advisor_q.lower():
                     continue
 
-                del_iso_s = normalize_date_iso(sr["delivery_date"] or sr["veh_out_time"] or (sr["jc_closed_time"] if sr["has_s605"] else ""))
-                if sr["has_s605"] and not del_iso_s:
-                    del_iso_s = jc_iso_s
-                is_delivered = bool((sr["has_s605"] or str(sr["delivery_date"] or "").strip()) and del_iso_s and del_iso_s >= jc_iso_s)
+                del_iso_s, is_delivered = _resolve_sv_delivery_status(sr)
                 was_open_at_start = (jc_iso_s < ref_start) and ((not is_delivered) or (del_iso_s >= ref_start))
                 is_inflow_in_rng = (ref_start <= jc_iso_s <= ref_end)
                 is_del_in_rng = bool(is_delivered and ref_start <= del_iso_s <= ref_end)
@@ -3346,7 +3610,6 @@ def _search_existing_records(conn, reg_no="", mobile="", frame_no="", q=""):
         cust_matches.append({
             "id": r["id"],
             "row_index": r["id"],
-            "link_sig": customer_link_sig(r["id"]),
             "customer_name": str(r["customer_name"] or "").strip() or "N/A",
             "reg_no": str(r["reg_no"] or "").strip(),
             "frame_no": str(r["frame_no"] or "").strip(),
@@ -3544,7 +3807,6 @@ def api_enquiry_quick_walkin():
         return jsonify({
             "status": "success",
             "row_index": cust_row["id"],
-            "link_sig": customer_link_sig(cust_row["id"]),
             "message": f"Appointment updated on existing record (#{cust_row['id']}, CCE: {cust_row['cce_name'] or 'Unassigned'})!",
         })
     except Exception as e:
@@ -6012,7 +6274,7 @@ def api_s605_analytics_report():
                 """
                 SELECT id, jc_no, reg_no, frame_no, customer_name, model, job_card_date, inflow_date,
                        delivery_date, veh_in_time, veh_out_time, jc_closed_time, has_s605,
-                       service_type, advisor_name, branch, resolved_branch
+                       service_type, advisor_name, branch, resolved_branch, jc_status
                 FROM service_vehicles
                 WHERE (COALESCE(has_s604, 0) = 1 OR COALESCE(has_s904, 0) = 1 OR sheet_type IN ('S604', 'S904'))
                   AND COALESCE(is_pdi, 0) = 0
@@ -6441,19 +6703,28 @@ def api_cce_live_ticker():
                 return ranked
 
             today_toppers = _compute_board(target_date, target_date)
-            as_on_date_toppers = _compute_board(month_start, target_date)
             today_winner = today_toppers[0] if (today_toppers and today_toppers[0]["followups"] > 0 and today_toppers[0]["score"] > 0) else None
-            as_on_winner = as_on_date_toppers[0] if (as_on_date_toppers and as_on_date_toppers[0]["followups"] > 0 and as_on_date_toppers[0]["score"] > 0) else None
+            as_on_date_top2 = _compute_board(month_start, target_date)[:2]
+            t_dt_obj = parse_date_obj(target_date) or datetime.now().date()
+            is_month_end = (t_dt_obj + timedelta(days=1)).month != t_dt_obj.month
+            prev_month_topper = None
+            if is_month_end:
+                pm_end = t_dt_obj.replace(day=1) - timedelta(days=1)
+                pm_start = pm_end.replace(day=1)
+                pm_board = _compute_board(pm_start.isoformat(), pm_end.isoformat())
+                if pm_board and pm_board[0]["followups"] > 0 and pm_board[0]["score"] > 0:
+                    prev_month_topper = pm_board[0]
 
             return jsonify({
                 "status": "success",
                 "date": target_date,
-                "month_start": month_start,
+                "is_month_end": is_month_end,
                 "ticker": today_toppers,
                 "today_toppers": today_toppers,
+                "as_on_date_top2": as_on_date_top2,
                 "today_winner": today_winner,
-                "as_on_date_toppers": as_on_date_toppers,
-                "as_on_date_winner": as_on_winner,
+                "today_topper": today_winner,
+                "prev_month_topper": prev_month_topper,
             })
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
@@ -6522,7 +6793,7 @@ def api_get_psf_cards():
                     "complaint_text": d.get("complaint_text") or "",
                     "appointment_date": d.get("psf_appointment_date") or "",
                     "branch": d.get("branch") or "Rathinam Nagar",
-                    "appointment_link": f"{host_base}/revised_booking/{d.get('customer_id') or d.get('id')}?s={customer_link_sig(d.get('customer_id') or d.get('id'))}",
+                    "appointment_link": f"{host_base}/revised_booking/{d.get('customer_id') or d.get('id')}",
                 }
                 d["technician_wa_complaint_msg"] = render_template_placeholders(tpl_t1, ctx) if tpl_t1 else (
                     f"வணக்கம் {ctx['technician_name']},\nகடந்த {ctx['due_date']} அன்று சர்வீஸ் செய்த {ctx['vehicle_no']} ({ctx['model']}) வாகனத்திற்கு {ctx['customer_name']} PSF புகார் தெரிவித்துள்ளார்.\n• புகார்: {ctx['complaint_text']}\n• Advisor {ctx['advisor_name']} ஃபாலோ-அப் செய்கிறார்."
@@ -7301,6 +7572,26 @@ def _workshop_job_bucket(raw_st, fuel_type="ICE"):
     return "Paid Service"
 
 
+def _resolve_sv_delivery_status(sr):
+    """Resolve canonical (del_iso, is_delivered) for a service_vehicles row; Job Completed without S605 is never Delivered."""
+    keys = sr.keys() if hasattr(sr, "keys") else ()
+    has_605 = bool(sr["has_s605"] or ("sheet_type" in keys and sr["sheet_type"] == "S605"))
+    jc_st_low = str(sr["jc_status"] or "").strip().lower() if "jc_status" in keys else ""
+    if (not has_605) and ("job completed" in jc_st_low):
+        return "", False
+    is_closed_604 = (jc_st_low == "closed") and bool(sr["jc_closed_time"])
+    jc_iso = normalize_date_iso(sr["job_card_date"] or (sr["inflow_date"] if "inflow_date" in keys else ""))
+    del_iso = normalize_date_iso(
+        sr["delivery_date"]
+        or (sr["jc_closed_time"] if (has_605 or is_closed_604) else "")
+        or sr["veh_out_time"]
+    )
+    if has_605 and not del_iso:
+        del_iso = jc_iso
+    is_delivered = bool((has_605 or is_closed_604 or str(sr["delivery_date"] or "").strip()) and del_iso and (not jc_iso or del_iso >= jc_iso))
+    return del_iso, is_delivered
+
+
 def _compute_workshop_stock_data(conn, fuel_filter="All", branch_filter=""):
     today_iso = datetime.now().strftime("%Y-%m-%d")
     today_dt = parse_date_obj(today_iso) or datetime.now().date()
@@ -7333,7 +7624,7 @@ def _compute_workshop_stock_data(conn, fuel_filter="All", branch_filter=""):
         """
         SELECT id, reg_no, frame_no, customer_name, model, jc_no, job_card_date, inflow_date,
                delivery_date, veh_in_time, veh_out_time, jc_closed_time, has_s604, has_s605, sheet_type,
-               service_type, advisor_name, branch, resolved_branch
+               service_type, advisor_name, branch, resolved_branch, jc_status
         FROM service_vehicles
         WHERE (COALESCE(has_s604, 0) = 1 OR COALESCE(has_s605, 0) = 1 OR sheet_type IN ('S604', 'S605'))
           AND COALESCE(is_pdi, 0) = 0
@@ -7347,10 +7638,7 @@ def _compute_workshop_stock_data(conn, fuel_filter="All", branch_filter=""):
         has_604 = bool(sr["has_s604"] or sr["sheet_type"] == "S604")
         has_605 = bool(sr["has_s605"] or sr["sheet_type"] == "S605")
         jc_iso = normalize_date_iso(sr["job_card_date"] or sr["inflow_date"])
-        del_iso = normalize_date_iso(sr["delivery_date"] or sr["veh_out_time"] or (sr["jc_closed_time"] if has_605 else ""))
-        if has_605 and not del_iso:
-            del_iso = jc_iso
-        is_delivered = bool((has_605 or str(sr["delivery_date"] or "").strip()) and del_iso and (not jc_iso or del_iso >= jc_iso))
+        del_iso, is_delivered = _resolve_sv_delivery_status(sr)
         # For S605-only rows (no S604), only count today's deliveries (not historical S605)
         if not has_604 and not (is_delivered and del_iso == today_iso):
             continue
@@ -8263,7 +8551,9 @@ def api_advisor_psf_ranking():
     """
     import math
     target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
-    month_start = max(PSF_COMPLAINT_CUTOFF_DATE, f"{target_date[:7]}-01")
+    month_start = target_date
+    t_dt_obj = parse_date_obj(target_date) or datetime.now().date()
+    is_month_end = (t_dt_obj + timedelta(days=1)).month != t_dt_obj.month
     init_db()
     now_dt = datetime.now()
     with db_session() as conn:
@@ -8343,10 +8633,8 @@ def api_advisor_psf_ranking():
                 ent["paid_jc_count"] += 1
 
             jc_iso = normalize_date_iso(sr["job_card_date"])
-            del_iso = normalize_date_iso(sr["delivery_date"] or sr["veh_out_time"] or (sr["jc_closed_time"] if sr["has_s605"] else ""))
-            if sr["has_s605"] and not del_iso:
-                del_iso = jc_iso
-            if sr["has_s605"] or str(sr["delivery_date"] or "").strip():
+            del_iso, is_del_rank = _resolve_sv_delivery_status(sr)
+            if is_del_rank:
                 ent["total_del"] += 1
                 if del_iso and jc_iso and del_iso == jc_iso:
                     ent["same_day_del"] += 1
@@ -8480,7 +8768,9 @@ def api_technician_ranking():
     Minus: PSF Dissatisfied (-5 each), CCE Follow-up Dissatisfied Technician-tagged (-5 each; Advisor complaints excluded).
     """
     target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
-    month_start = max(PSF_COMPLAINT_CUTOFF_DATE, f"{target_date[:7]}-01")
+    month_start = target_date
+    t_dt_obj = parse_date_obj(target_date) or datetime.now().date()
+    is_month_end = (t_dt_obj + timedelta(days=1)).month != t_dt_obj.month
     init_db()
     with db_session() as conn:
         tech_rows = conn.execute("SELECT name, mobile, branch FROM technicians ORDER BY id ASC").fetchall()

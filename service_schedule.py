@@ -469,10 +469,15 @@ def compute_vehicle_service_plan(raw_model, sale_date_val, sv_history, today_dt=
         km_due = km_jc_dt + timedelta(days=est_days)
         return min(base_due_dt, km_due)
 
-    # EV Schedule (iQube / Orbiter): Paid Service Only from day 1 (no First Free Service)
+    # EV Schedule (iQube / Orbiter): 1st Periodic = 180 days (6 months) from sale_dt; subsequent = paid_days (120 days)
     if is_ev:
-        anchor = last_jc_dt or sale_dt or today_dt
-        base_due = anchor + timedelta(days=paid_days)
+        if last_jc_dt:
+            anchor = last_jc_dt
+            ev_days = paid_days
+        else:
+            anchor = sale_dt or today_dt
+            ev_days = 180
+        base_due = anchor + timedelta(days=ev_days)
         target_km = (latest_km + paid_km) if latest_km > 0 else paid_km
         due_dt = _apply_km_velocity(base_due, target_km)
         return {

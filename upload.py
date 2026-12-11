@@ -3,9 +3,6 @@ import difflib
 import io
 import json
 import os
-import uuid
-
-from paths import writable_dir
 import re
 from datetime import datetime, timedelta
 
@@ -46,16 +43,8 @@ from service_schedule import (
 )
 
 upload_bp = Blueprint("upload_bp", __name__)
-UPLOAD_FOLDER = writable_dir("uploads")
-
-
-def _unique_upload_path(original_name):
-    """Per-request unique temp path, so concurrent uploads never overwrite or delete each other's files.
-    secure_filename() strips non-ASCII (e.g. Tamil) names to '', so keep only the extension in that case."""
-    safe = secure_filename(original_name or "")
-    if not safe:
-        safe = "upload" + os.path.splitext(str(original_name or ""))[1][:10]
-    return os.path.join(UPLOAD_FOLDER, f"{uuid.uuid4().hex}_{safe}")
+UPLOAD_FOLDER = "uploads"
+os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 SERVICE_WINDOW_DAYS = 90
 RETURN_WINDOW_DAYS = 30
@@ -174,10 +163,7 @@ def _apply_dynamic_header(raw_df, max_scan_rows=20):
 
 def _parse_spreadsheetml_xml(file_path, max_scan_rows=20):
     """Parse Excel 2003 XML SpreadsheetML (<Workbook><Worksheet><Table><Row><Cell><Data>)."""
-    try:
-        import defusedxml.ElementTree as ET  # safe against entity-expansion attacks
-    except ImportError:
-        import xml.etree.ElementTree as ET
+    import xml.etree.ElementTree as ET
     tree = ET.parse(file_path)
     root = tree.getroot()
     rows_data = []
@@ -564,15 +550,6 @@ def promote_due_90d_customers(conn=None):
                 """,
                 (cce_nm, cce_mob, now_str, now_str, r["id"]),
             )
-            log_followup_transition(
-                c, r,
-                action_type="promote_90d_deferred",
-                actor_name="Auto 90D Rule",
-                actor_role="system",
-                updates_applied={"current_status": "", "cce_name": cce_nm},
-                to_stage_override="Follow-up Not Started",
-                notes="Promoted automatically after completing 90-day Last Service exclusion window",
-            )
             promoted += 1
         return {"promoted_count": promoted}
 
@@ -743,10 +720,17 @@ def sync_service_vehicles_to_followup(conn=None):
                 candidates.extend(sv_by_reg[c_reg])
             if c_frm and c_frm in sv_by_frame:
                 candidates.extend(sv_by_frame[c_frm])
+            c_sale_dt = parse_date_obj(crow["sale_date"])
             if not candidates and c_mobs and not is_wrong_no_row:
                 for cm in c_mobs:
                     if cm in sv_by_mob:
                         for sv in sv_by_mob[cm]:
+                            if c_frm and sv["frame"] and c_frm != sv["frame"]:
+                                continue
+                            if c_reg and sv["reg"] and c_reg != sv["reg"]:
+                                continue
+                            if c_sale_dt and sv["jc_date"] < c_sale_dt:
+                                continue
                             if not c_nm or not sv["name"] or c_nm == sv["name"] or (c_mobs & sv["mobs"]):
                                 candidates.append(sv)
 
@@ -762,7 +746,11 @@ def sync_service_vehicles_to_followup(conn=None):
             # Refresh customers.last_service_date if S605/S604 has a newer completed date & backfill sale_date
             latest_sv_entry = candidates[0]
             prev_cust_lsd = parse_date_obj(crow["last_service_date"])
-            if latest_sv_entry["affects_last_service"] and (not prev_cust_lsd or latest_sv_entry["jc_date"] > prev_cust_lsd):
+            if (
+                latest_sv_entry["affects_last_service"]
+                and (not c_sale_dt or latest_sv_entry["jc_date"] >= c_sale_dt)
+                and (not prev_cust_lsd or latest_sv_entry["jc_date"] > prev_cust_lsd)
+            ):
                 c.execute(
                     "UPDATE customers SET last_service_date = ?, last_service_type = CASE WHEN TRIM(?) != '' THEN ? ELSE last_service_type END, updated_at = ? WHERE id = ?",
                     (latest_sv_entry["jc_iso"], latest_sv_entry["svc_label"], latest_sv_entry["svc_label"], now_str, crow["id"]),
@@ -973,6 +961,19 @@ def sync_service_vehicles_to_followup(conn=None):
                         crow["id"],
                     ),
                 )
+                if "service done" in target_status.lower():
+                    c.execute(
+                        """
+                        UPDATE pickup_drop
+                        SET pickup_status = 'Completed (Serviced)',
+                            drop_status = 'Completed (Serviced)',
+                            updated_at = ?
+                        WHERE customer_id = ?
+                          AND LOWER(COALESCE(pickup_status, 'pending')) = 'pending'
+                          AND LOWER(COALESCE(drop_status, 'pending')) = 'pending'
+                        """,
+                        (now_str, crow["id"]),
+                    )
                 if existing_st != target_status or is_wrong_no_row or is_blacklisted_row:
                     log_followup_transition(
                         c,
@@ -1041,7 +1042,8 @@ def _process_service_vehicle_files(files):
             fname_raw = f.filename
             if not fname_raw:
                 continue
-            fpath = _unique_upload_path(fname_raw)
+            safe_name = secure_filename(fname_raw)
+            fpath = os.path.join(UPLOAD_FOLDER, safe_name)
             f.save(fpath)
             cur_b = conn.execute(
                 """
@@ -1176,7 +1178,13 @@ def _process_service_vehicle_files(files):
                         os.remove(fpath)
                     except Exception:
                         pass
-        # (each file is removed in its own finally-block; never wipe the shared folder)
+        for rem_f in os.listdir(UPLOAD_FOLDER):
+            rem_p = os.path.join(UPLOAD_FOLDER, rem_f)
+            if os.path.isfile(rem_p):
+                try:
+                    os.remove(rem_p)
+                except Exception:
+                    pass
 
         sync_res = sync_service_vehicles_to_followup(conn=conn)
         log_sync_event(
@@ -1325,7 +1333,8 @@ def _process_uploaded_excel_files(files):
             if not current_filename:
                 continue
 
-            file_path = _unique_upload_path(current_filename)
+            safe_filename = secure_filename(current_filename)
+            file_path = os.path.join(UPLOAD_FOLDER, safe_filename)
             file.save(file_path)
             cur_fb = conn.execute(
                 """
@@ -1503,8 +1512,13 @@ def _process_uploaded_excel_files(files):
 
                     service_due_date = format_date_iso(parse_date_obj(safe_get(service_due_col))) if service_due_col else ""
                     last_loc = safe_get(last_loc_col)
-                    last_date = format_date_iso(parse_date_obj(safe_get(last_date_col))) if last_date_col else ""
-                    last_type_cls = classify_service_vehicle_entry(safe_get(last_type_col))
+                    last_dt_obj = parse_date_obj(safe_get(last_date_col)) if last_date_col else None
+                    sale_dt_obj = parse_date_obj(sale_date) if sale_date else None
+                    today_d_up = datetime.now().date()
+                    if last_dt_obj and (last_dt_obj > today_d_up or (sale_dt_obj and last_dt_obj < sale_dt_obj)):
+                        last_dt_obj = None
+                    last_date = format_date_iso(last_dt_obj) if last_dt_obj else ""
+                    last_type_cls = classify_service_vehicle_entry(safe_get(last_type_col)) if last_date else None
                     last_service_type_val = last_type_cls["label"] if (last_type_cls and last_type_cls["affects_last_service"]) else ""
                     last_km = safe_get(last_km_col).split(".")[0] if last_km_col else ""
                     branch_v = safe_get(branch_col)
@@ -3053,12 +3067,24 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         veh_dt_key = f"{veh_id.lower()}|{jc_iso}"
         existing_row = (by_jcno.get(jc_no) if jc_no else None) or by_veh_dt.get(veh_dt_key)
         if existing_row:
+            jc_closed_604 = _cell_str(row, c_closed)
+            jc_closed_iso_604 = format_date_iso(parse_date_obj(jc_closed_604)) if jc_closed_604 else ""
             if existing_row["has_s604"]:
+                if jstat_raw or jc_closed_604:
+                    del_604_val = "" if ("job completed" in jstat_raw.lower()) else jc_closed_iso_604
+                    conn.execute(
+                        """
+                        UPDATE service_vehicles
+                        SET jc_status = COALESCE(NULLIF(?, ''), jc_status),
+                            jc_closed_time = COALESCE(NULLIF(?, ''), jc_closed_time),
+                            delivery_date = CASE WHEN TRIM(COALESCE(delivery_date, '')) = '' AND ? != '' THEN ? ELSE delivery_date END
+                        WHERE id = ?
+                        """,
+                        (jstat_raw, jc_closed_604, del_604_val, del_604_val, existing_row["id"]),
+                    )
                 dup += 1
                 _log_rejected_record(conn, batch_id, "S604", fname_raw, r_no, f_no, cust_raw_604, jc_no, jc_iso, "Duplicate S604 (Already Exists)")
                 continue
-            jc_closed_604 = _cell_str(row, c_closed)
-            jc_closed_iso_604 = format_date_iso(parse_date_obj(jc_closed_604)) if jc_closed_604 else ""
             conn.execute(
                 """
                 UPDATE service_vehicles
@@ -3164,6 +3190,30 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         if vid and jdt:
             by_veh_dt[f"{vid}|{jdt}"] = er_info
 
+    # Auto-detect single-day S605 Invoice/Delivery Date when Delivery Date column is absent/empty
+    today_up_d = parse_date_obj(now_dt_str) or datetime.now().date()
+    s605_vout_counts = {}
+    s605_max_d = None
+    for _, _r in df.iterrows():
+        _jt = _cell_str(_r, c_jtype)
+        if _is_pdi_job(_jt) or is_cancelled_status(_cell_str(_r, c_jcstat)):
+            continue
+        _vo_d = parse_date_obj(_cell_str(_r, c_vout))
+        _jc_d = parse_date_obj(_cell_str(_r, c_jcdt))
+        for _cand_d in (_vo_d, _jc_d):
+            if _cand_d and _cand_d <= today_up_d:
+                if s605_max_d is None or _cand_d > s605_max_d:
+                    s605_max_d = _cand_d
+        if _vo_d and _vo_d <= today_up_d:
+            s605_vout_counts[_vo_d] = s605_vout_counts.get(_vo_d, 0) + 1
+    total_vout_cnt = sum(s605_vout_counts.values())
+    s605_batch_del_d = None
+    if s605_max_d and total_vout_cnt > 0:
+        max_share = s605_vout_counts.get(s605_max_d, 0) / float(total_vout_cnt)
+        # Single-day DMS S605 export (even with heavy yesterday carryover) has distinct dates <= 7 & modal/max share >= 25%
+        if max_share >= 0.50 or (len(s605_vout_counts) <= 7 and max_share >= 0.25):
+            s605_batch_del_d = s605_max_d
+
     added = updated = excl = 0
     for _, row in df.iterrows():
         jtype_raw = _cell_str(row, c_jtype)
@@ -3206,7 +3256,9 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         )
         veh_in_str = _cell_str(row, c_vin)
         veh_out_str = _cell_str(row, c_vout)
-        del_d = parse_date_obj(_cell_str(row, c_deldt)) or parse_date_obj(now_dt_str) or jc_d
+        explicit_del_d = parse_date_obj(_cell_str(row, c_deldt))
+        vout_d_row = parse_date_obj(veh_out_str)
+        del_d = explicit_del_d or s605_batch_del_d or vout_d_row or parse_date_obj(now_dt_str) or jc_d
         delivery_iso = format_date_iso(del_d) if del_d else jc_iso
         eff_branch_dt = format_date_iso(parse_date_obj(veh_in_str)) or jc_iso
         raw_br = _cell_str(row, c_branch)
@@ -3263,7 +3315,7 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                     customer_mobile_1 = ?, customer_mobile_2 = ?, customer_mobile_3 = ?, customer_mobile_4 = ?,
                     branch = ?, resolved_branch = ?,
                     job_card_date = CASE WHEN TRIM(COALESCE(job_card_date, '')) = '' THEN ? ELSE job_card_date END,
-                    delivery_date = CASE WHEN TRIM(COALESCE(jc_closed_time, '')) != '' THEN delivery_date ELSE ? END,
+                    delivery_date = COALESCE(NULLIF(?, ''), delivery_date),
                     service_type = ?, service_category = ?, km = ?,
                     veh_in_time = CASE WHEN TRIM(COALESCE(veh_in_time, '')) = '' THEN ? ELSE veh_in_time END,
                     veh_out_time = ?, sale_date = ?, advisor_name = ?, technician_name = ?,
@@ -3709,7 +3761,8 @@ def _process_smart_service_files(files):
 
         for f in files:
             fname_raw = f.filename
-            fpath = _unique_upload_path(fname_raw)
+            fname = secure_filename(fname_raw)
+            fpath = os.path.join(UPLOAD_FOLDER, fname)
             f.save(fpath)
             try:
                 df = read_excel_dynamic_header(fpath, max_scan_rows=20)
@@ -3816,7 +3869,13 @@ def _process_smart_service_files(files):
                         os.remove(fpath)
                     except Exception:
                         pass
-        # (each file is removed in its own finally-block; never wipe the shared folder)
+        for rem_f in os.listdir(UPLOAD_FOLDER):
+            rem_p = os.path.join(UPLOAD_FOLDER, rem_f)
+            if os.path.isfile(rem_p):
+                try:
+                    os.remove(rem_p)
+                except Exception:
+                    pass
 
         sync_res = sync_service_vehicles_to_followup(conn=conn)
         sync_psf_rework_jcs(conn)

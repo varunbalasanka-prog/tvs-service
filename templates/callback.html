@@ -101,7 +101,6 @@
 
     <script>
         const rowIndex = Number("{{ row_index }}");
-        const linkSig = "{{ link_sig(row_index) }}";
         let customerData = {};
         let currentStage = "1st";
 
@@ -550,7 +549,7 @@
             const includeBookingLink = (currentStage === "3rd") || (statusVal === "Dropped / Cancelled");
             let bookingLinkPart = "";
             if (includeBookingLink) {
-                const bookingUrl = `${window.location.origin}/booking/${rowIndex}?s=${linkSig}`;
+                const bookingUrl = `${window.location.origin}/booking/${rowIndex}`;
                 bookingLinkPart = `\n\nஅல்லது கீழே உள்ள லிங்கை பயன்படுத்தி தாங்கள் விரும்பிய தேதியில் தங்களது வாகனத்திற்கான சர்வீஸ் அப்பாயின்ட்மென்ட்டைப் பதிவு செய்து கொள்ளவும்:\n${bookingUrl}`;
             }
 
@@ -1159,6 +1158,15 @@
 
             const remarks = document.getElementById('callbackRemarks').value.trim();
             const droppedReasonVal = (document.getElementById('cbDroppedReasonSelect') || {}).value || "";
+            if (statusVal === "Other Dealer Service") {
+                const cbWilling = ((document.getElementById('cbOdsWillingSelect') || {}).value || "Yes").trim().toLowerCase();
+                if (cbWilling === "no" && !remarks) {
+                    msgDiv.style.color = "red";
+                    msgDiv.innerText = "Other Dealer Service (Not Returning - Blacklisted)-க்கு Remarks / காரணம் கட்டாயம்!";
+                    document.getElementById('callbackRemarks')?.focus();
+                    return;
+                }
+            }
 
             msgDiv.style.color = "#d69e2e";
             msgDiv.innerText = "Saving call back status...";

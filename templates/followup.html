@@ -556,15 +556,14 @@
                 <button type="button" class="top-btn" id="topInboundApptBtn" style="background:#0284c7;" onclick="openInboundApptModal()" title="Book Inbound Appointment for any vehicle (even if allotted to another CCE)">
                     <span>📞 Inbound Appt</span>
                 </button>
-                <button type="button" class="top-btn" id="topRankingsBtn" style="background:#b45309;" onclick="openRankingsModal()" title="View Live CCE, Service Advisor & Technician Rankings">
-                    <span>🏆 Rankings (CCE &amp; Advisor)</span>
-                </button>
                 <button type="button" class="top-btn" id="topVedaAuditBtn" style="background:#9f1239; display:none;" onclick="openVedaAuditModal()" title="1st Free Service Dropped / Other Dealer / Sold Audit Queue">
                     <span>🔍 1st Free Audit</span>
                 </button>
                 <button type="button" class="top-btn" id="topTransferReqBtn" style="background:#b45309; display:none;" onclick="openTransferRequestsQueueModal()" title="CCE Transfer Request Approval Queue">
                     <span>🔄 Transfer Requests</span>
                 </button>
+                <a href="/guide" target="_blank" class="top-btn" id="portalGuideBtn" style="background:#0f766e;" title="Open Visual Sample Guide &amp; SOP">📖 Portal Guide / SOP</a>
+                <button type="button" class="top-btn" id="topSelfCheckBtn" style="background:#475569; display:none;" onclick="openSelfCheckModal()" title="Self Error Check (Card View &amp; Stock Difference)">🛠️ Self Check</button>
                 <a href="/dashboard" class="top-btn" id="superAdminDashboardBtn" style="display: none;" title="Open Master & Uploads Dashboard">Master Dashboard</a>
             </div>
 
@@ -650,6 +649,14 @@
 
             <!-- DROPPED BREAKDOWN SUMMARY -->
             <div id="droppedBreakdownBanner" class="dropped-summary-banner"></div>
+
+            <!-- BLACKLISTED REASON FILTER BAR -->
+            <div id="blacklistedFilterBar" style="display:none; background:#f1f5f9; border:1px solid #cbd5e1; border-radius:8px; padding:8px 12px; margin-bottom:12px; gap:10px; flex-wrap:wrap; align-items:center;">
+                <label for="blacklistReasonFilterSelect" style="font-size:12px; font-weight:700; color:#1e293b;">🚫 Blacklist Reason:</label>
+                <select id="blacklistReasonFilterSelect" class="form-control-select" style="width:auto; min-width:260px;" onchange="currentCardPage=1; renderActiveView()">
+                    <option value="">All Reasons (0)</option>
+                </select>
+            </div>
 
             <!-- UNIVERSAL MOBILE NUMBER UPDATE & CHANGE OF ADDRESS PANEL -->
             <div id="wrongNumPanel" class="tool-panel">
@@ -2773,6 +2780,8 @@
             } else if (role === 'super_admin') {
                 document.getElementById('superAdminDashboardBtn').style.display = 'inline-block';
                 document.getElementById('superAdminDashboardBtn').innerText = 'Master Dashboard';
+                const scBtn = document.getElementById('topSelfCheckBtn');
+                if (scBtn) scBtn.style.display = 'inline-block';
                 document.getElementById('adminCceFilterGroup').style.display = 'flex';
                 document.getElementById('sourceFilterGroup').style.display = 'flex';
             } else if (role === 'uploader') {
@@ -2782,6 +2791,8 @@
                 document.getElementById('sourceFilterGroup').style.display = 'flex';
             } else if (role === 'admin') {
                 document.getElementById('superAdminDashboardBtn').style.display = 'none';
+                const scBtnAdm = document.getElementById('topSelfCheckBtn');
+                if (scBtnAdm) scBtnAdm.style.display = 'inline-block';
                 document.getElementById('adminCceFilterGroup').style.display = 'flex';
                 document.getElementById('sourceFilterGroup').style.display = 'flex';
             } else {
@@ -3035,6 +3046,10 @@
             if (secKey !== 'pickup_drop') {
                 pdCategoryTab = 'all';
             }
+            if (secKey !== 'blacklisted') {
+                const blSelReset = document.getElementById('blacklistReasonFilterSelect');
+                if (blSelReset) blSelReset.value = '';
+            }
 
             currentCardPage = 1;
             currentSection = secKey;
@@ -3064,6 +3079,8 @@
             document.getElementById('pdSubToolbar').style.display = (secKey === 'pickup_drop') ? 'flex' : 'none';
             if (secKey === 'pickup_drop') syncPdRoleButtonsVisibility();
             document.getElementById('droppedBreakdownBanner').style.display = (secKey === 'dropped') ? 'block' : 'none';
+            const blBar = document.getElementById('blacklistedFilterBar');
+            if (blBar) blBar.style.display = (secKey === 'blacklisted') ? 'flex' : 'none';
             document.getElementById('wrongNumPanel').style.display = (secKey === 'wrong_number') ? 'block' : 'none';
             document.getElementById('adminOtpListPanel').style.display = (secKey === 'admin_otp_list' && isAdminUser()) ? 'block' : 'none';
             const rptPanel = document.getElementById('businessReportPanel');
@@ -3120,6 +3137,22 @@
             return Boolean(isPickupDropCustomer(cust) && adv && !doneDrop);
         }
 
+        function getBlacklistReasonCategory(cust) {
+            const combined = [
+                cust['Blacklist Status'] || '',
+                cust['Dropped Reason'] || '',
+                cust['current_status'] || '',
+                cust['Contacted Status'] || ''
+            ].join(' | ').toLowerCase();
+            if (combined.includes('other dealer')) return 'Other Dealer Service (Not Returning)';
+            if (combined.includes('vehicle sold') || combined.includes('sold')) return 'Vehicle Sold';
+            if (combined.includes('wrong number') || combined.includes('wrong no')) return 'Wrong Number';
+            if (combined.includes('shift')) return 'Shifting to';
+            if (combined.includes('out of station') || combined.includes('permanently out')) return 'Permanently Out of Station';
+            if (combined.includes('not available')) return 'Customer Not Available';
+            return 'Other / Unspecified';
+        }
+
         function classifyCustomerSection(cust) {
             const rawSt = (cust['current_status'] || '').trim();
             const curSt = rawSt.toLowerCase();
@@ -3141,7 +3174,8 @@
             }
             if (!curSt || curSt === 'follow-up not started') return 'not_started';
             if (curSt.includes('dissatisfied') || cSt.includes('dissatisfied')) return 'dissatisfied';
-            if (curSt.includes('blacklisted') || curSt.includes('vehicle sold')) return 'blacklisted';
+            const blSt = (cust['Blacklist Status'] || '').trim().toLowerCase();
+            if (curSt.includes('blacklisted') || curSt.includes('vehicle sold') || blSt.includes('blacklisted')) return 'blacklisted';
             if (curSt.includes('skipped')) {
                 return 'service_skipped';
             }
@@ -3166,6 +3200,7 @@
             if (role === 'advisor') return;
 
             const extraMap = new Map();
+
             currentCustomersData.forEach(c => {
                 if (!matchesGlobalSearch(c, searchQuery)) return;
                 const secKey = classifyCustomerSection(c);
@@ -3371,8 +3406,8 @@
             return `${datePart} (${fmt12(startDt)} to ${fmt12(endDt)})`;
         }
 
-        function buildRevisedBookingUrl(rowIdx, sig) {
-            return `${window.location.origin}/revised_booking/${rowIdx}?s=${encodeURIComponent(sig || '')}`;
+        function buildRevisedBookingUrl(rowIdx) {
+            return `${window.location.origin}/revised_booking/${rowIdx}`;
         }
 
         function matchesGlobalSearch(cust, query) {
@@ -3585,6 +3620,9 @@
             const ageCounts = { all: 0, within_1y: 0, '1y': 0, '2y': 0, '3y': 0, '4y': 0, '5y': 0, above_5y: 0, unknown: 0 };
             const twCounts = { callback: 0, in_followup: 0, appointment: 0, reschedule: 0, first_msg_due: 0 };
 
+            const blReasonCounts = {};
+            let blTotalCount = 0;
+
             currentCustomersData.forEach(c => {
                 if (!matchesGlobalSearch(c, searchQuery)) return;
                 const sec = classifyCustomerSection(c);
@@ -3618,7 +3656,12 @@
                     return;
                 }
 
-                if (sec === 'blacklisted') counts.closed += 1;
+                if (sec === 'blacklisted') {
+                    counts.closed += 1;
+                    blTotalCount += 1;
+                    const blCat = getBlacklistReasonCategory(c);
+                    blReasonCounts[blCat] = (blReasonCounts[blCat] || 0) + 1;
+                }
                 else if (counts[sec] !== undefined) counts[sec] += 1;
 
                 if (sec === 'appointment') {
@@ -3643,6 +3686,29 @@
                 const el = document.getElementById(`cnt-tw-${tk}`);
                 if (el) el.innerText = twCounts[tk];
             });
+
+            const blSel = document.getElementById('blacklistReasonFilterSelect');
+            if (blSel) {
+                const prevBlVal = blSel.value || '';
+                const order = [
+                    'Other Dealer Service (Not Returning)',
+                    'Vehicle Sold',
+                    'Wrong Number',
+                    'Shifting to',
+                    'Permanently Out of Station',
+                    'Customer Not Available',
+                    'Other / Unspecified'
+                ];
+                let optsHtml = `<option value="">All Reasons (${blTotalCount})</option>`;
+                order.forEach(cat => {
+                    const cnt = blReasonCounts[cat] || 0;
+                    if (cnt > 0 || prevBlVal === cat) {
+                        optsHtml += `<option value="${cat}">${cat} (${cnt})</option>`;
+                    }
+                });
+                blSel.innerHTML = optsHtml;
+                blSel.value = prevBlVal;
+            }
 
             const gapSel = document.getElementById('serviceGapSelect');
             if (gapSel) {
@@ -3901,6 +3967,7 @@
                 appointment: { label: 'Appointment', due: 0, done: 0, pending: 0 },
                 reschedule: { label: 'Appointment Reschedule', due: 0, done: 0, pending: 0 }
             };
+
             currentCustomersData.forEach(c => {
                 const tw = getTodayWorkCategory(c, tIso);
                 if (tw && cats[tw]) {
@@ -4001,6 +4068,10 @@
                     if (apptSubFilter === 'pd' && !isPickupDropCustomer(c)) return false;
                     if (apptBranchFilter && (c.branch || '').toLowerCase() !== apptBranchFilter.toLowerCase()) return false;
                 }
+                if (currentSection === 'blacklisted') {
+                    const blFilterVal = (document.getElementById('blacklistReasonFilterSelect')?.value || '').trim();
+                    if (blFilterVal && getBlacklistReasonCategory(c) !== blFilterVal) return false;
+                }
 
                 return true;
             });
@@ -4061,7 +4132,11 @@
                     statusBadge = `<span style="background: #d69e2e; color: white; padding: 4px 8px; border-radius: 4px; font-size: 11px; font-weight: bold; display: inline-block;">${formattedSt}</span>`;
                 } else if (sec === 'blacklisted' || sec === 'dropped') {
                     cardClass += " reentry-card";
-                    statusBadge = `<span style="background: #475569; color: white; padding: 4px 8px; border-radius: 4px; font-size: 11px; font-weight: bold; display: inline-block;">${currentSt || (sec === 'blacklisted' ? 'Blacklisted' : 'Dropped')}</span>`;
+                    const blFallback = (sec === 'blacklisted')
+                        ? (cust['Blacklist Status'] || cust['Dropped Reason'] || 'Blacklisted')
+                        : 'Dropped';
+                    const displaySt = (currentSt && currentSt.toLowerCase() !== 'blacklisted') ? currentSt : blFallback;
+                    statusBadge = `<span style="background: #475569; color: white; padding: 4px 8px; border-radius: 4px; font-size: 11px; font-weight: bold; display: inline-block;">${displaySt}</span>`;
                 } else if (sec === 'in_followup' || sec.startsWith('dyn_')) {
                     cardClass += " followup-done";
                     statusBadge = `<span style="background: #fef08a; color: #1e293b; padding: 3px 6px; border-radius: 4px; font-size: 11px; font-weight: bold;">${currentSt}</span>`;
@@ -4127,9 +4202,12 @@
                     : '';
                 const isTempCover = !!cust.is_temp_leave_cover;
                 const tempCoverStyle = isTempCover ? ' style="border:2px solid #7c3aed; background:#f5f3ff;"' : '';
+                const latestTransferNote = cust.cce_transfer_note
+                    ? String(cust.cce_transfer_note).split(';').map(s => s.trim()).filter(Boolean).pop() || ''
+                    : '';
                 const tempCoverNoteHtml = isTempCover
                     ? `<div style="background:#ede9fe; border:1px solid #c4b5fd; color:#5b21b6; border-radius:5px; padding:5px 7px; font-size:11px; font-weight:700; margin-bottom:6px;">⚠️ இந்த CCE (${cust.temp_cover_from_cce}) லீவில் இருப்பதால் அவரின் இந்த வேலையைப் பார்த்து அப்டேட் செய்யவும் (${cust.temp_cce_from} – ${cust.temp_cce_to})</div>`
-                    : (cust.cce_transfer_note ? `<div style="background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; border-radius:4px; padding:2px 6px; font-size:10.5px; font-weight:700; margin-bottom:5px;">🔄 ${cust.cce_transfer_note}</div>` : '');
+                    : (latestTransferNote ? `<div style="background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; border-radius:4px; padding:2px 6px; font-size:10.5px; font-weight:700; margin-bottom:5px;">🔄 ${latestTransferNote}</div>` : '');
                 const superAdminOverrideBtn = getCurrentRole() === 'super_admin'
                     ? `<button type="button" style="background:#7f1d1d; color:#fff; border:none; border-radius:4px; padding:2px 7px; font-size:11px; font-weight:700; cursor:pointer; margin-top:6px; margin-left:4px;" onclick="event.stopPropagation(); openSuperAdminStatusModal(${cust.row_index}, '${String(cust.current_status || '').replace(/'/g, '')}')">⚡ Override Status</button>`
                     : '';
@@ -4238,9 +4316,10 @@
                     }
                     renderActiveView();
                 }
-            } catch (e) {
+                } catch (e) {
                 loading.style.display = "none";
-                grid.innerHTML = `<p style="grid-column: 1/-1; text-align: center; color: red; font-weight: bold; margin-top: 30px;">Error loading customer data.</p>`;
+                console.error('loadCustomersForSource error:', e);
+                grid.innerHTML = `<p style="grid-column: 1/-1; text-align: center; color: red; font-weight: bold; margin-top: 30px;">Error loading customer data.${e && e.message ? ' (' + e.message + ')' : ''}</p>`;
             }
         }
 
@@ -4367,7 +4446,7 @@
                 reg_no: getCustomerVehicleText(cust),
                 cce_name: cust.cce_name || 'CCE',
                 cce_mobile: cust.cce_mobile || '9842610910',
-                appointment_link: buildRevisedBookingUrl(cust.row_index, cust.link_sig)
+                appointment_link: `${window.location.origin}/revised_booking/${cust.row_index}`
             }, 'Hello from Shri Murugesan Motor LLP');
             const modalCallBox = document.getElementById('modalCallActions');
             const mobArr = (cust.all_mobiles && cust.all_mobiles.length) ? cust.all_mobiles : (primaryMob ? [primaryMob] : []);
@@ -4586,7 +4665,7 @@
         function refreshTechShareLink(cust) {
             const techLinkEl = document.getElementById('pdTechSendWaBtn');
             if (!techLinkEl || !cust) return;
-            const otpEntryUrl = `${window.location.origin}/tech_otp/${cust.row_index}?s=${encodeURIComponent(cust.link_sig || '')}`;
+            const otpEntryUrl = `${window.location.origin}/tech_otp/${cust.row_index}`;
             const pPlace = pdModalPlaceLabels.pickup || cust.pd_pickup_place_label || 'Not Selected';
             const pMapLink = document.getElementById('pdPickupLocInput')?.value.trim() || cust.pd_pickup_location || '';
             const techName = document.getElementById('pdAllocatedPersonInput')?.value.trim() || cust.pd_allocated_person || 'Assigned';
@@ -5023,12 +5102,13 @@
             if (fuBtn) fuBtn.style.display = isSdCust ? 'none' : 'block';
             document.getElementById('updateMsg').innerText = '';
 
-            const m1 = cust.all_mobiles[0] || '';
-            const m2 = cust.all_mobiles[1] || '';
-            const m3 = cust.all_mobiles[2] || '';
+            const mobs = Array.isArray(cust.all_mobiles) ? cust.all_mobiles : (cust.mobile ? [cust.mobile] : []);
+            const m1 = mobs[0] || '';
+            const m2 = mobs[1] || '';
+            const m3 = mobs[2] || '';
 
             let callButtonsHtml = '';
-            cust.all_mobiles.forEach((mob, i) => {
+            mobs.forEach((mob, i) => {
                 callButtonsHtml += `<div style="margin-top: 2px;">
                     <span style="font-size: 11px; color: #475569;">Mob ${i+1}: ${mob}</span> 
                     <a href="tel:${mob}" class="call-btn">Call</a> 
@@ -5199,7 +5279,7 @@
             const regNo = getCustomerVehicleText(activeCustomerObj);
             const cceMobile = activeCustomerObj['cce_mobile'] || '9842610910';
             const customerMobile = activeCustomerObj.all_mobiles && activeCustomerObj.all_mobiles.length > 0 ? activeCustomerObj.all_mobiles[0] : '';
-            const revisedLink = buildRevisedBookingUrl(activeCustomerObj.row_index, activeCustomerObj.link_sig);
+            const revisedLink = buildRevisedBookingUrl(activeCustomerObj.row_index);
 
             if (statusVal === "Service Done") {
                 const today = new Date().toISOString().split('T')[0];
@@ -5481,7 +5561,7 @@
             const firstResched = formatReadableDate(activeCustomerObj['1st Reschedule Date'] || '');
             const cceMobile = activeCustomerObj['cce_mobile'] || '9842610910';
             const customerMobile = activeCustomerObj.all_mobiles && activeCustomerObj.all_mobiles.length > 0 ? activeCustomerObj.all_mobiles[0] : '';
-            const revisedLink = buildRevisedBookingUrl(activeCustomerObj.row_index, activeCustomerObj.link_sig);
+            const revisedLink = buildRevisedBookingUrl(activeCustomerObj.row_index);
 
             let baseDateText = firstResched ? firstResched : origAppt;
 
@@ -7237,6 +7317,7 @@
             if (!strip) return;
             const counts = new Map();
             let total = 0;
+
             currentCustomersData.forEach(c => {
                 if (!matchesGlobalSearch(c, searchQuery)) return;
                 if (classifyCustomerSection(c) !== 'in_followup') return;
@@ -7258,6 +7339,7 @@
             if (role === 'super_admin') return [];
             const todayIso = getTodayIsoLocal();
             const items = [];
+
             currentCustomersData.forEach(c => {
                 const sec = classifyCustomerSection(c);
                 if (sec === 'dissatisfied') {
@@ -7598,9 +7680,11 @@
                 if (!cceRes.ok && !advRes.ok && !techRes.ok) return;
                 bar.style.display = 'block';
                 const todayList = (data.today_toppers || data.ticker || []).slice(0, 5);
-                const monthList = (data.as_on_date_toppers || []).slice(0, 5);
+                const cceTop2 = (data.as_on_date_top2 || data.today_toppers || data.ticker || []).slice(0, 2);
                 const advList = (advData.ranking || []).slice(0, 5);
                 const techList = (techData.ranking || []).slice(0, 5);
+                const advTop2 = advList.slice(0, 2);
+                const techTop2 = techList.slice(0, 2);
 
                 const renderPills = (arr, isToday) => arr.length
                     ? arr.map((t, idx) => `
@@ -7636,9 +7720,8 @@
                     : '<span style="color:#ffffff; font-size:11px;">No technician service data yet.</span>';
 
                 const t1 = data.today_winner || (todayList[0] && (todayList[0].followups_today > 0 || todayList[0].score > 0) ? todayList[0] : null);
-                const m1 = data.as_on_date_winner || (monthList[0] && (monthList[0].followups > 0 || monthList[0].score > 0) ? monthList[0] : null);
-                const a1 = advList[0] && advList[0].score > 0 ? advList[0] : null;
-                const th1 = techList[0] && techList[0].score > 0 ? techList[0] : null;
+                const a1 = advData.today_winner || (advList[0] && advList[0].score > 0 ? advList[0] : advList[0]) || null;
+                const th1 = techData.today_winner || (techList[0] && techList[0].score > 0 ? techList[0] : techList[0]) || null;
                 const isMgr = ['admin', 'uploader', 'super_admin'].includes(role);
                 const mkTickerWish = (rTitle, nm, mob, stats) => {
                     if (!isMgr || !nm) return '';
@@ -7646,39 +7729,45 @@
                     return ` <a href="${href}" target="_blank" onclick="event.stopPropagation();" title="Send #1 Motivation Wishes on WhatsApp" style="background:#16a34a; color:#fff; padding:1px 6px; border-radius:4px; font-size:10px; text-decoration:none; margin-left:4px;">💬 Wish</a>`;
                 };
                 const tCongrats = t1 ? `<span class="cce-congrats-badge">🎉 ${t1.cce_name}${mkTickerWish('CCE', t1.cce_name, t1.mobile, `Calls: ${t1.followups_today ?? 0} | Appts: ${t1.appointments_today ?? 0} | Score: ${t1.score ?? 0}/100`)}</span>` : '';
-                const mCongrats = m1 ? `<span class="cce-congrats-badge">🎉 ${m1.cce_name}</span>` : '';
                 const aCongrats = a1 ? `<span class="cce-congrats-badge">⭐ ${a1.advisor_name}${mkTickerWish('Service Advisor', a1.advisor_name, a1.mobile, `Free:${a1.free_jc_count||0} Paid:${a1.paid_jc_count||0} Acc:${a1.accident_jc_count||0} | Score: ${a1.score}/100`)}</span>` : '';
                 const thCongrats = th1 ? `<span class="cce-congrats-badge">🔧 ${th1.technician_name}${mkTickerWish('Technician', th1.technician_name, th1.mobile, `Free:${th1.free_jc_count||0} Paid:${th1.paid_jc_count||0} Tot:${th1.total_service_count||0} | Score: ${th1.score}/100`)}</span>` : '';
+
+                const _fmtTop2Row = (label, arr, nameKey) => {
+                    const items = arr.length
+                        ? arr.map((x, i) => `<b>#${i + 1}</b> ${x[nameKey]} (${x.score ?? 0})`).join(' &nbsp;|&nbsp; ')
+                        : '<span style="opacity:0.8;">No data</span>';
+                    return `<div class="cce-rank-pill" style="width:100%; border-color:rgba(148,163,184,0.45);"><span style="color:#93c5fd; font-weight:700;">${label}:</span> ${items}</div>`;
+                };
+                const asOnDateHtml = _fmtTop2Row('CCE', cceTop2, 'cce_name') + _fmtTop2Row('Advisor', advTop2, 'advisor_name') + _fmtTop2Row('Technician', techTop2, 'technician_name');
 
                 track.innerHTML = `
                     <div class="cce-ranking-grid" style="grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); cursor:pointer;" onclick="openRankingsModal()" title="Click to open full CCE, Advisor & Technician Rankings">
                         <div class="cce-ranking-box">
                             <div class="cce-ranking-box-title">
-                                <span>🏆 CCE TODAY (#1–#5)</span>
+                                <span>🏆 CCE Ranking</span>
                                 ${tCongrats}
                             </div>
                             <div class="cce-rank-pills">${renderPills(todayList, true)}</div>
                         </div>
                         <div class="cce-ranking-box">
                             <div class="cce-ranking-box-title">
-                                <span>📅 CCE AS-ON-DATE (#1–#5)</span>
-                                ${mCongrats}
-                            </div>
-                            <div class="cce-rank-pills">${renderPills(monthList, false)}</div>
-                        </div>
-                        <div class="cce-ranking-box">
-                            <div class="cce-ranking-box-title">
-                                <span>🧑‍🔧 ADVISOR RANKING (#1–#5)</span>
+                                <span>🧑‍🔧 Advisor Ranking</span>
                                 ${aCongrats}
                             </div>
                             <div class="cce-rank-pills">${renderAdvPills(advList)}</div>
                         </div>
                         <div class="cce-ranking-box">
                             <div class="cce-ranking-box-title">
-                                <span>🔧 TECHNICIAN RANKING (#1–#5)</span>
+                                <span>🔧 Technician Ranking</span>
                                 ${thCongrats}
                             </div>
                             <div class="cce-rank-pills">${renderTechPills(techList)}</div>
+                        </div>
+                        <div class="cce-ranking-box">
+                            <div class="cce-ranking-box-title">
+                                <span>📅 As-On-Date (Top 2)</span>
+                            </div>
+                            <div class="cce-rank-pills">${asOnDateHtml}</div>
                         </div>
                     </div>
                 `;
@@ -8515,45 +8604,128 @@
         </div>
     </div>
 
+    <div id="selfCheckModal" class="modal" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.55); z-index:9999; align-items:center; justify-content:center;">
+        <div style="background:#fff; border-radius:10px; max-width:760px; width:95%; max-height:88vh; overflow:auto; padding:18px; box-shadow:0 12px 32px rgba(0,0,0,0.25);">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+                <h3 style="margin:0; font-size:16px; color:#1e3a8a;">🛠️ Self Error Check &amp; Auto-Fix (Card View &amp; Stock)</h3>
+                <button type="button" onclick="document.getElementById('selfCheckModal').style.display='none'" style="border:none; background:none; font-size:18px; cursor:pointer;">✖</button>
+            </div>
+            <div style="border:1px solid #cbd5e1; border-radius:8px; padding:12px; margin-bottom:12px;">
+                <div style="font-weight:700; color:#1e3a8a; margin-bottom:6px;">1. Card View Mismatch Check &amp; Fix</div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                    <input type="text" id="scCardQuery" class="form-input" placeholder="Enter Regn No or Frame No" style="flex:1; min-width:200px;">
+                    <button type="button" class="top-btn" style="background:#2563eb;" onclick="runCardSelfCheck(false)">🔍 Check</button>
+                    <button type="button" class="top-btn" style="background:#15803d;" onclick="runCardSelfCheck(true)">🔧 Auto-Fix</button>
+                </div>
+                <div id="scCardResult" style="margin-top:8px; font-size:12px;"></div>
+            </div>
+            <div style="border:1px solid #cbd5e1; border-radius:8px; padding:12px;">
+                <div style="font-weight:700; color:#1e3a8a; margin-bottom:6px;">2. Stock Difference Self-Verification &amp; Clear</div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:end;">
+                    <select id="scStockBranch" class="form-control-select">
+                        <option value="">All Branches</option>
+                        <option value="Rathinam Nagar">Rathinam Nagar</option>
+                        <option value="Palanichettipatti">Palanichettipatti</option>
+                    </select>
+                    <input type="number" id="scDmsOpening" class="form-input" placeholder="DMS Opening" style="width:120px;">
+                    <input type="number" id="scDmsClosing" class="form-input" placeholder="DMS Closing" style="width:120px;">
+                    <button type="button" class="top-btn" style="background:#2563eb;" onclick="runStockSelfCheck(false)">🔍 Verify</button>
+                    <button type="button" class="top-btn" style="background:#15803d;" onclick="runStockSelfCheck(true)">🔧 Reconcile</button>
+                </div>
+                <div id="scStockResult" style="margin-top:8px; font-size:12px;"></div>
+            </div>
+        </div>
+    </div>
+    <script>
+        function openSelfCheckModal() {
+            const m = document.getElementById('selfCheckModal');
+            if (m) m.style.display = 'flex';
+        }
+        async function runCardSelfCheck(autoFix) {
+            const q = (document.getElementById('scCardQuery')?.value || '').trim();
+            const out = document.getElementById('scCardResult');
+            if (!q) { out.innerHTML = '<span style="color:red;">Enter Regn No or Frame No!</span>'; return; }
+            out.innerHTML = 'Checking...';
+            const res = await fetch('/api/admin/self_check/card', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ query: q, auto_fix: !!autoFix })
+            });
+            const d = await res.json().catch(() => ({}));
+            if (!res.ok) { out.innerHTML = `<span style="color:red;">${d.message || 'Check failed'}</span>`; return; }
+            const c = d.customer || {};
+            const iss = (d.issues || []).map(x => `<li style="color:#b91c1c;">${x}</li>`).join('');
+            const fix = (d.fixed_actions || []).map(x => `<li style="color:#15803d;">✅ ${x}</li>`).join('');
+            out.innerHTML = `<div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:8px;">
+                <div><b>${c.reg_no || c.frame_no}</b> (${c.customer_name || '-'}) • CCE: <b>${c.cce_name || '-'}</b></div>
+                <div>Status: <b>${c.current_status}</b> | Sale: ${c.sale_date || '-'} | Last Svc: ${c.last_service_date || '-'} | Due: ${c.service_due_date || '-'}</div>
+                ${iss ? `<ul style="margin:6px 0 0 18px;">${iss}</ul>` : '<div style="color:#15803d; font-weight:700; margin-top:4px;">✅ No Card View mismatch found.</div>'}
+                ${fix ? `<ul style="margin:6px 0 0 18px;">${fix}</ul>` : ''}
+            </div>`;
+            if (autoFix && (d.fixed_actions || []).length) loadCustomersForSource('', document.getElementById('cceSelect')?.value || '', true);
+        }
+        async function runStockSelfCheck(autoFix) {
+            const br = document.getElementById('scStockBranch')?.value || '';
+            const dmsOpen = document.getElementById('scDmsOpening')?.value || '';
+            const dmsClose = document.getElementById('scDmsClosing')?.value || '';
+            const out = document.getElementById('scStockResult');
+            out.innerHTML = 'Verifying...';
+            const res = await fetch('/api/admin/self_check/stock', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ branch: br, dms_opening: dmsOpen, dms_closing: dmsClose, auto_fix: !!autoFix })
+            });
+            const d = await res.json().catch(() => ({}));
+            if (!res.ok) { out.innerHTML = `<span style="color:red;">${d.message || 'Check failed'}</span>`; return; }
+            const p = d.portal || {};
+            const rsn = (d.reasons || []).map(x => `<li>${x}</li>`).join('');
+            const fix = (d.fixed_actions || []).map(x => `<li style="color:#15803d;">✅ ${x}</li>`).join('');
+            out.innerHTML = `<div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:8px;">
+                <div><b>${d.branch} (${d.as_on}):</b> Portal Opening=<b>${p.open}</b> | In=<b>${p.in}</b> | Del=<b>${p.del}</b> | Closing=<b>${p.close}</b></div>
+                ${rsn ? `<ul style="margin:6px 0 0 18px;">${rsn}</ul>` : '<div style="color:#15803d; font-weight:700; margin-top:4px;">✅ Stock numbers verified.</div>'}
+                ${fix ? `<ul style="margin:6px 0 0 18px;">${fix}</ul>` : ''}
+            </div>`;
+        }
+    </script>
+
     <!-- 3. Generate Appointment List Modal (Date-wise & CCE-wise) -->
     <div id="appointmentListModal" class="modal" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.55); z-index:9999; align-items:center; justify-content:center;">
-        <div style="background:#fff; border-radius:10px; max-width:980px; width:96%; max-height:88vh; display:flex; flex-direction:column; padding:20px; box-shadow:0 12px 32px rgba(0,0,0,0.25);">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-                <h3 style="margin:0; font-size:16px; color:#312e81;">📋 Generate Appointment List (Created &amp; Rescheduled)</h3>
+        <div style="background:#fff; border-radius:10px; max-width:1160px; width:97%; max-height:90vh; display:flex; flex-direction:column; padding:18px; box-shadow:0 12px 32px rgba(0,0,0,0.25);">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <h3 style="margin:0; font-size:16px; color:#312e81;">📋 Generate Appointment List (Confirmed Created &amp; Rescheduled)</h3>
                 <button type="button" onclick="document.getElementById('appointmentListModal').style.display='none'" style="border:none; background:none; font-size:18px; cursor:pointer;">✖</button>
             </div>
-            <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:end; margin-bottom:12px;">
+            <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:end; margin-bottom:8px;">
                 <div>
                     <label style="display:block; font-size:11.5px; font-weight:700; color:#475569;">Date:</label>
                     <input type="date" id="apptListDateInput" class="form-control-select" onchange="loadAppointmentListPreview()">
                 </div>
-                <div>
+                <div id="apptListCceFilterWrap">
                     <label style="display:block; font-size:11.5px; font-weight:700; color:#475569;">CCE Filter:</label>
                     <select id="apptListCceSelect" class="form-control-select" onchange="loadAppointmentListPreview()">
                         <option value="">-- All CCEs --</option>
                     </select>
                 </div>
+                <div style="flex:1; min-width:180px;">
+                    <label style="display:block; font-size:11.5px; font-weight:700; color:#475569;">Quick Search:</label>
+                    <input type="text" id="apptListSearchInput" class="form-input" placeholder="Search Regn No / Frame / Name / Mobile..." oninput="renderAppointmentListTable()" style="width:100%;">
+                </div>
                 <button type="button" onclick="loadAppointmentListPreview()" style="padding:7px 14px; background:#4338ca; color:#fff; border:none; border-radius:6px; font-weight:700; cursor:pointer;">🔍 Load</button>
                 <button type="button" onclick="downloadAppointmentListExcel()" style="padding:7px 14px; background:#15803d; color:#fff; border:none; border-radius:6px; font-weight:700; cursor:pointer;">📥 Download Excel (.xlsx)</button>
-                <span id="apptListCountBadge" style="font-size:12px; font-weight:700; color:#1e3a8a; margin-left:auto;"></span>
+            </div>
+            <div id="apptListSummaryChips" style="display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-bottom:10px;">
+                <span id="apptListCountBadge" style="font-size:12px; font-weight:700; color:#1e3a8a;"></span>
             </div>
             <div style="overflow:auto; flex:1; border:1px solid #e2e8f0; border-radius:6px;">
                 <table style="width:100%; border-collapse:collapse; font-size:12px;">
                     <thead style="background:#f1f5f9; position:sticky; top:0;">
                         <tr>
                             <th style="padding:8px; text-align:left; border-bottom:1px solid #cbd5e1;">#</th>
-                            <th style="padding:8px; text-align:left; border-bottom:1px solid #cbd5e1;">Action</th>
-                            <th style="padding:8px; text-align:left; border-bottom:1px solid #cbd5e1;">Reg No</th>
-                            <th style="padding:8px; text-align:left; border-bottom:1px solid #cbd5e1;">Frame No</th>
-                            <th style="padding:8px; text-align:left; border-bottom:1px solid #cbd5e1;">Model</th>
-                            <th style="padding:8px; text-align:left; border-bottom:1px solid #cbd5e1;">Customer</th>
-                            <th style="padding:8px; text-align:left; border-bottom:1px solid #cbd5e1;">Mobile(s)</th>
-                            <th style="padding:8px; text-align:left; border-bottom:1px solid #cbd5e1;">First Created</th>
-                            <th style="padding:8px; text-align:left; border-bottom:1px solid #cbd5e1;">First Appt</th>
-                            <th style="padding:8px; text-align:left; border-bottom:1px solid #cbd5e1;">Resched Called</th>
-                            <th style="padding:8px; text-align:left; border-bottom:1px solid #cbd5e1;">New Resched</th>
-                            <th style="padding:8px; text-align:left; border-bottom:1px solid #cbd5e1;">DMS Arrival</th>
-                            <th style="padding:8px; text-align:left; border-bottom:1px solid #cbd5e1;">CCE</th>
+                            <th style="padding:8px; text-align:left; border-bottom:1px solid #cbd5e1;">Action / Mode</th>
+                            <th style="padding:8px; text-align:left; border-bottom:1px solid #cbd5e1;">Vehicle &amp; Service</th>
+                            <th style="padding:8px; text-align:left; border-bottom:1px solid #cbd5e1;">Customer &amp; Mobile</th>
+                            <th style="padding:8px; text-align:left; border-bottom:1px solid #cbd5e1;">First Appt Fixed</th>
+                            <th style="padding:8px; text-align:left; border-bottom:1px solid #cbd5e1;">Rescheduled Date</th>
+                            <th style="padding:8px; text-align:left; border-bottom:1px solid #cbd5e1;">DMS Arrival &amp; Status</th>
+                            <th style="padding:8px; text-align:left; border-bottom:1px solid #cbd5e1;">CCE &amp; Branch</th>
                         </tr>
                     </thead>
                     <tbody id="apptListTableBody"></tbody>
@@ -8638,50 +8810,117 @@
             }
         }
 
+        let _apptListRowsCache = [];
+        let _apptListChipFilter = 'all';
+
         function openAppointmentListModal() {
             const dateInp = document.getElementById('apptListDateInput');
             if (!dateInp.value) dateInp.value = getTodayIsoLocal();
             const cceSel = document.getElementById('apptListCceSelect');
             cceSel.innerHTML = '<option value="">-- All CCEs --</option>' +
                 (allCceNames || []).map(n => `<option value="${n}">${n}</option>`).join('');
+            const cceWrap = document.getElementById('apptListCceFilterWrap');
             if (getCurrentRole() === 'cce') {
                 const me = localStorage.getItem('userName') || '';
                 if (me) cceSel.value = me;
+                if (cceWrap) cceWrap.style.display = 'none';
+            } else if (cceWrap) {
+                cceWrap.style.display = '';
             }
+            const sInp = document.getElementById('apptListSearchInput');
+            if (sInp) sInp.value = '';
+            _apptListChipFilter = 'all';
             document.getElementById('appointmentListModal').style.display = 'flex';
             loadAppointmentListPreview();
+        }
+
+        function setApptListChipFilter(mode) {
+            _apptListChipFilter = mode || 'all';
+            renderAppointmentListTable();
+        }
+
+        function renderAppointmentListTable() {
+            const rows = _apptListRowsCache || [];
+            const q = (document.getElementById('apptListSearchInput')?.value || '').trim().toLowerCase();
+            const cCreated = rows.filter(r => r.action_type === 'Created').length;
+            const cResched = rows.filter(r => r.action_type === 'Rescheduled').length;
+            const cPd = rows.filter(r => r.is_pd).length;
+            const cDone = rows.filter(r => r.is_service_done).length;
+            const chipsEl = document.getElementById('apptListSummaryChips');
+            if (chipsEl) {
+                const _chip = (k, lbl, bg, col) => `<button type="button" onclick="setApptListChipFilter('${k}')" style="padding:4px 10px; border-radius:16px; border:1px solid ${_apptListChipFilter === k ? '#1e3a8a' : '#cbd5e1'}; background:${_apptListChipFilter === k ? '#1e3a8a' : bg}; color:${_apptListChipFilter === k ? '#fff' : col}; font-size:11.5px; font-weight:700; cursor:pointer;">${lbl}</button>`;
+                chipsEl.innerHTML =
+                    _chip('all', `All (${rows.length})`, '#f1f5f9', '#1e293b') +
+                    _chip('created', `✅ Created (${cCreated})`, '#dcfce7', '#166534') +
+                    _chip('rescheduled', `🔄 Rescheduled (${cResched})`, '#fef3c7', '#92400e') +
+                    _chip('pd', `🛵 Pickup & Drop (${cPd})`, '#f3e8ff', '#6b21a8') +
+                    _chip('done', `🎉 Service Done (${cDone})`, '#dbeafe', '#1d4ed8');
+            }
+            const filtered = rows.filter(r => {
+                if (_apptListChipFilter === 'created' && r.action_type !== 'Created') return false;
+                if (_apptListChipFilter === 'rescheduled' && r.action_type !== 'Rescheduled') return false;
+                if (_apptListChipFilter === 'pd' && !r.is_pd) return false;
+                if (_apptListChipFilter === 'done' && !r.is_service_done) return false;
+                if (q) {
+                    const hay = `${r.reg_no} ${r.frame_no} ${r.customer_name} ${r.mobile} ${r.model} ${r.cce_name} ${r.branch}`.toLowerCase();
+                    if (!hay.includes(q)) return false;
+                }
+                return true;
+            });
+            const tbody = document.getElementById('apptListTableBody');
+            if (!filtered.length) {
+                tbody.innerHTML = '<tr><td colspan="8" style="padding:16px; text-align:center; color:#64748b; font-weight:700;">No matching confirmed appointments or reschedules.</td></tr>';
+                return;
+            }
+            tbody.innerHTML = filtered.map((r, i) => {
+                const isRes = r.action_type === 'Rescheduled';
+                const rowBg = r.is_service_done ? '#f0fdf4' : (isRes ? '#fffbeb' : '#ffffff');
+                const mobHtml = (r.mobile || '').split(',').map(m => m.trim()).filter(Boolean)
+                    .map(m => `<a href="tel:${m}" style="color:#0369a1; font-weight:700; text-decoration:none; margin-right:6px;">📞 ${m}</a>`).join('<br>');
+                return `
+                <tr style="border-bottom:1px solid #e2e8f0; background:${rowBg};">
+                    <td style="padding:7px 8px; font-weight:700; color:#475569;">${i + 1}</td>
+                    <td style="padding:7px 8px;">
+                        <span style="background:${isRes ? '#fef3c7' : '#dcfce7'}; color:${isRes ? '#92400e' : '#166534'}; padding:2px 7px; border-radius:4px; font-weight:700; display:inline-block;">${isRes ? '🔄 Rescheduled' : '✅ Created'}</span>
+                        ${r.is_pd ? '<div style="margin-top:3px;"><span style="background:#f3e8ff; color:#6b21a8; padding:1px 6px; border-radius:4px; font-size:10.5px; font-weight:700;">🛵 P&amp;D</span></div>' : '<div style="font-size:10.5px; color:#64748b; margin-top:2px;">Walk-in</div>'}
+                    </td>
+                    <td style="padding:7px 8px;">
+                        <div style="font-weight:800; color:#0f172a;">${r.reg_no || r.frame_no || '-'}</div>
+                        ${r.reg_no && r.frame_no ? `<div style="font-size:10.5px; color:#64748b;">${r.frame_no}</div>` : ''}
+                        <div style="font-size:11px; color:#334155;">${r.model || '-'} • <b>${r.service_type || ''}</b></div>
+                    </td>
+                    <td style="padding:7px 8px;">
+                        <div style="font-weight:700;">${r.customer_name || '-'}</div>
+                        <div style="font-size:11px; margin-top:2px;">${mobHtml || '-'}</div>
+                    </td>
+                    <td style="padding:7px 8px; font-size:11.5px;">
+                        <div><b>${r.first_appointment_date || '-'}</b></div>
+                        <div style="font-size:10.5px; color:#64748b;">Called: ${r.first_appt_created_at || '-'}</div>
+                    </td>
+                    <td style="padding:7px 8px; font-size:11.5px;">
+                        ${isRes ? `<div><b style="color:#b45309;">${r.rescheduled_date || '-'}</b></div><div style="font-size:10.5px; color:#64748b;">At: ${r.resched_called_at || '-'}</div>` : '<span style="color:#94a3b8;">-</span>'}
+                    </td>
+                    <td style="padding:7px 8px;">
+                        <div style="font-weight:800; color:#1e3a8a;">${r.arrival_date || '-'}</div>
+                        <div style="margin-top:3px;">${r.is_service_done ? '<span style="background:#dcfce7; color:#15803d; padding:1px 6px; border-radius:4px; font-size:10.5px; font-weight:700;">🎉 Service Done</span>' : '<span style="background:#f1f5f9; color:#475569; padding:1px 6px; border-radius:4px; font-size:10.5px; font-weight:700;">⏳ Pending Visit</span>'}</div>
+                    </td>
+                    <td style="padding:7px 8px; font-size:11.5px;">
+                        <div><b>${r.cce_name || '-'}</b></div>
+                        <div style="font-size:10.5px; color:#0f766e; font-weight:700;">${r.branch || '-'}</div>
+                    </td>
+                </tr>`;
+            }).join('');
         }
 
         async function loadAppointmentListPreview() {
             const d = document.getElementById('apptListDateInput').value || getTodayIsoLocal();
             const c = document.getElementById('apptListCceSelect').value || '';
             const tbody = document.getElementById('apptListTableBody');
-            tbody.innerHTML = '<tr><td colspan="9" style="padding:14px; text-align:center;">Loading...</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="8" style="padding:14px; text-align:center;">Loading...</td></tr>';
             const res = await fetch(`/api/followup/appointment_list?date=${encodeURIComponent(d)}&cce=${encodeURIComponent(c)}`);
             const data = await res.json();
-            const rows = data.data || [];
-            document.getElementById('apptListCountBadge').textContent = `Total: ${rows.length} record(s)`;
-            if (!rows.length) {
-                tbody.innerHTML = '<tr><td colspan="9" style="padding:14px; text-align:center; color:#64748b;">No appointments created or rescheduled on this date.</td></tr>';
-                return;
-            }
-            tbody.innerHTML = rows.map((r, i) => `
-                <tr style="border-bottom:1px solid #e2e8f0;">
-                    <td style="padding:6px 8px;">${i + 1}</td>
-                    <td style="padding:6px 8px;"><span style="background:${r.action_type === 'Rescheduled' ? '#fef3c7' : '#dcfce7'}; color:${r.action_type === 'Rescheduled' ? '#92400e' : '#166534'}; padding:2px 6px; border-radius:4px; font-weight:700;">${r.action_type}</span></td>
-                    <td style="padding:6px 8px;">${r.reg_no || '-'}</td>
-                    <td style="padding:6px 8px;">${r.frame_no || '-'}</td>
-                    <td style="padding:6px 8px;">${r.model || '-'}</td>
-                    <td style="padding:6px 8px;">${r.customer_name || '-'}</td>
-                    <td style="padding:6px 8px;">${r.mobile || '-'}</td>
-                    <td style="padding:6px 8px;">${r.first_appt_created_at || '-'}</td>
-                    <td style="padding:6px 8px;">${r.first_appointment_date || '-'}</td>
-                    <td style="padding:6px 8px;">${r.resched_called_at || '-'}</td>
-                    <td style="padding:6px 8px;">${r.rescheduled_date || '-'}</td>
-                    <td style="padding:6px 8px; font-weight:700;">${r.arrival_date || '-'}</td>
-                    <td style="padding:6px 8px;">${r.cce_name || '-'}</td>
-                </tr>
-            `).join('');
+            _apptListRowsCache = data.data || [];
+            renderAppointmentListTable();
         }
 
         function downloadAppointmentListExcel() {
@@ -9282,7 +9521,7 @@
                 if (body) body.innerHTML = '<tr><td colspan="7" class="rk-empty">Loading CCE rankings...</td></tr>';
                 const res = await fetch(`/api/cce/live_ticker?date=${encodeURIComponent(dt)}`);
                 const data = await res.json().catch(() => ({}));
-                const list = data.as_on_date_toppers || data.ticker || [];
+                const list = data.today_toppers || data.ticker || [];
                 const todayMap = {};
                 (data.today_toppers || data.ticker || []).forEach(t => {
                     const k = String(t.cce_name || '').trim().toLowerCase();
@@ -9291,8 +9530,11 @@
                 const topScore = list.length ? Number(list[0].score || 0) : 0;
                 const wCce = document.getElementById('rkCceWishBar');
                 const tw = data.today_winner || (data.today_toppers && data.today_toppers[0]);
+                const pmTopHtml = (data.is_month_end && data.prev_month_topper)
+                    ? `<div style="margin-top:4px; font-size:11.5px; color:#1e3a8a; font-weight:700;">📅 Month-End Summary — Previous Month Topper: <b>${data.prev_month_topper.cce_name}</b> (${data.prev_month_topper.score}/100) | Today Topper: <b>${tw ? tw.cce_name : '-'}</b></div>`
+                    : '';
                 if (wCce) {
-                    wCce.innerHTML = tw ? _renderWinnerWishButton('CCE', tw.cce_name, tw.mobile, `Today Calls: ${tw.followups_today ?? 0} | Appts: ${tw.appointments_today ?? 0} | Score: ${tw.score ?? 0}`) : '';
+                    wCce.innerHTML = (tw ? _renderWinnerWishButton('CCE', tw.cce_name, tw.mobile, `Today Calls: ${tw.followups_today ?? 0} | Appts: ${tw.appointments_today ?? 0} | Score: ${tw.score ?? 0}`) : '') + pmTopHtml;
                 }
                 if (body) {
                     body.innerHTML = list.length ? list.map((r, i) => {
