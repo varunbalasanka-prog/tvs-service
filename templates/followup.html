@@ -2787,6 +2787,8 @@
             } else if (role === 'uploader') {
                 document.getElementById('superAdminDashboardBtn').style.display = 'inline-block';
                 document.getElementById('superAdminDashboardBtn').innerText = '← Master Dashboard';
+                const scBtnUpl = document.getElementById('topSelfCheckBtn');
+                if (scBtnUpl) scBtnUpl.style.display = 'inline-block';
                 document.getElementById('adminCceFilterGroup').style.display = 'flex';
                 document.getElementById('sourceFilterGroup').style.display = 'flex';
             } else if (role === 'admin') {
