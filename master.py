@@ -1412,7 +1412,9 @@ def admin_upload_rollback():
 # PORTAL ERROR REPORT (TEXT + AUDIO -> WHATSAPP SUPER ADMIN) & CLEANUP
 # ==========================================
 
-ERROR_AUDIO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "error_audio")
+from paths import media_dir  # noqa: E402
+
+ERROR_AUDIO_DIR = media_dir("error_audio")
 
 
 @master_bp.route("/api/error_report/submit", methods=["POST"])

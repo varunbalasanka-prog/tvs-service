@@ -4,6 +4,8 @@ import io
 import json
 import os
 import uuid
+
+from paths import writable_dir
 import re
 from datetime import datetime, timedelta
 
@@ -44,8 +46,7 @@ from service_schedule import (
 )
 
 upload_bp = Blueprint("upload_bp", __name__)
-UPLOAD_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads")
-os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+UPLOAD_FOLDER = writable_dir("uploads")
 
 
 def _unique_upload_path(original_name):

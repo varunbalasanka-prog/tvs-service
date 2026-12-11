@@ -9,6 +9,7 @@ from datetime import timedelta
 from flask import Flask, jsonify, redirect, render_template, request, session
 from werkzeug.middleware.proxy_fix import ProxyFix
 
+from paths import writable_dir
 from security import customer_link_sig, role_rank, verify_customer_link_sig
 from upload import upload_bp
 from master import master_bp
@@ -23,13 +24,12 @@ from technician_otp import tech_otp_bp
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-app = Flask(__name__)
+app = Flask(__name__, static_folder=os.path.join(BASE_DIR, 'public', 'static'), static_url_path='/static')
 if os.environ.get("TRUST_PROXY", "").strip() == "1":
     # Behind exactly one reverse proxy / tunnel: trust its X-Forwarded-* headers.
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
-UPLOAD_FOLDER = os.path.join(BASE_DIR, 'uploads')
-os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+UPLOAD_FOLDER = writable_dir('uploads')
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 app.config['MAX_CONTENT_LENGTH'] = int(os.environ.get('MAX_UPLOAD_MB', '64')) * 1024 * 1024
 
@@ -38,6 +38,8 @@ def _load_or_create_secret_key():
     env_k = os.environ.get('SECRET_KEY', '').strip()
     if env_k:
         return env_k
+    if os.environ.get('VERCEL'):
+        raise RuntimeError('SECRET_KEY environment variable must be set on Vercel')
     sql_dir = os.path.join(BASE_DIR, 'sql_data')
     os.makedirs(sql_dir, exist_ok=True)
     key_path = os.path.join(sql_dir, '.secret_key')

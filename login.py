@@ -28,7 +28,9 @@ from db import (
 login_bp = Blueprint("login", __name__)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-PHOTO_UPLOAD_DIR = os.path.join(BASE_DIR, "static", "user_photos")
+from paths import media_dir
+
+PHOTO_UPLOAD_DIR = media_dir("user_photos")
 
 DEFAULT_SA_NAME = "Super Admin"
 DEFAULT_SA_ID = "superadmin"

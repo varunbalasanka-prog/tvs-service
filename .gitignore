@@ -10,8 +10,8 @@ sql_data/
 *.xls
 *.csv
 uploads/
-static/user_photos/
-static/error_audio/
+public/static/user_photos/
+public/static/error_audio/
 testing_Sheet/
 stock_checking/
 allocation_sheet/

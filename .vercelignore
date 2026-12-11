@@ -1,0 +1,13 @@
+.env
+credentials.json
+sql_data/
+uploads/
+*.db
+*.xlsx
+testing_Sheet/
+stock_checking/
+allocation_sheet/
+service_details/
+serve.py
+start_online.ps1
+migrate_from_sheets.py

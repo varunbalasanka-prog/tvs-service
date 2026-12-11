@@ -85,7 +85,9 @@ BLOCKED_STATUS_TOKENS = (
 
 def ensure_sql_data_dir():
     """Ensure the sql_data directory exists."""
-    os.makedirs(SQL_DATA_DIR if USE_POSTGRES else os.path.dirname(DB_PATH), exist_ok=True)
+    if USE_POSTGRES:
+        return
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
 
 
 def get_connection():
@@ -3759,10 +3761,13 @@ def run_storage_cleanup(uploads_days=30, logs_days=90, backup_keep=7):
     """
     import time
 
+    from paths import writable_dir
+
     base_dir = os.path.dirname(os.path.abspath(__file__))
-    uploads_dir = os.path.join(base_dir, "uploads")
+    uploads_dir = writable_dir("uploads")
     backups_dir = os.path.join(base_dir, "sql_data", "backups")
-    os.makedirs(backups_dir, exist_ok=True)
+    if not USE_POSTGRES:
+        os.makedirs(backups_dir, exist_ok=True)
 
     now_ts = time.time()
     deleted_uploads = 0
@@ -3803,7 +3808,7 @@ def run_storage_cleanup(uploads_days=30, logs_days=90, backup_keep=7):
 
     deleted_backups = 0
     bfiles = sorted(
-        [os.path.join(backups_dir, f) for f in os.listdir(backups_dir) if f.endswith(".db")],
+        [os.path.join(backups_dir, f) for f in (os.listdir(backups_dir) if os.path.isdir(backups_dir) else []) if f.endswith(".db")],
         key=lambda p: os.path.getmtime(p),
         reverse=True,
     )
