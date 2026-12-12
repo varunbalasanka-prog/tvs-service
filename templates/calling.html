@@ -110,6 +110,7 @@
 
     <script>
         const rowIndex = Number("{{ row_index }}");
+        const linkSig = "{{ link_sig(row_index) }}";
         let customerData = {};
         let currentFollowupRound = 1;
 
@@ -450,7 +451,7 @@
             const _origCur = window.location.origin || '';
             const bookingLink = (_origCur.includes('127.0.0.1') || _origCur.includes('localhost'))
                 ? ''
-                : (window._issuedBookingLink || `${_origCur}/booking/${rowIndex}`);
+                : (window._issuedBookingLink || `${_origCur}/booking/${rowIndex}?s=${linkSig}`);
 
             const f1Date = customerData['1st Follow-up Date'] ? formatReadableDate(customerData['1st Follow-up Date']) : '';
             const f2Date = customerData['2nd Follow-up Actual'] ? formatReadableDate(customerData['2nd Follow-up Actual']) : '';
@@ -1133,7 +1134,7 @@
             const _origCur = window.location.origin || '';
             const bookingLink = (_origCur.includes('127.0.0.1') || _origCur.includes('localhost'))
                 ? ''
-                : (window._issuedBookingLink || `${_origCur}/booking/${rowIndex}`);
+                : (window._issuedBookingLink || `${_origCur}/booking/${rowIndex}?s=${linkSig}`);
 
             const msgText = `அன்பார்ந்த ${cName} அவர்களே, தங்களது வாகனம் ${model} ${regNo} சர்வீஸிற்காகத் தொடர்பு கொண்ட பொழுது ${formattedCbDate} அன்று நினைவுபடுத்தச் சொல்லியிருந்தீர்கள். அதற்கு முன்கூட்டியே தாங்கள் சர்வீஸிற்குக் கொண்டு வருவதாக இருந்தால், தாங்களே கீழே உள்ள லிங்க்கைக் கிளிக் செய்து வசதியான தேதிக்கு அப்பாயின்ட்மென்ட் (Booking) செய்து கொள்ளலாம் அல்லது ${cceMobile} இந்த எண்ணைத் தொடர்பு கொண்டு புக்கிங் செய்து கொள்ளலாம்.\n\n🔗 Booking Link: ${bookingLink}\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`;
 

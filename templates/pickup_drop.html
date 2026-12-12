@@ -228,6 +228,7 @@
 
     <script>
         const rowIndex = Number("{{ row_index }}");
+        const linkSig = "{{ link_sig(row_index) }}";
         let pdData = {};
         let pdMap = null;
         let pdMarker = null;
@@ -473,7 +474,7 @@
         function updateSendToTechLink() {
             const btn = document.getElementById('sendToTechWaBtn');
             if (!btn) return;
-            const otpEntryLink = `${window.location.origin}/tech_otp/${rowIndex}`;
+            const otpEntryLink = `${window.location.origin}/tech_otp/${rowIndex}?s=${linkSig}`;
             const pLoc = document.getElementById('pdPickupLocationInput')?.value.trim() || pdData.pickup_location || '';
             const pPlace = pdPlaceLabels.pickup || 'Not Selected';
             const techName = document.getElementById('pdAllocatedPerson')?.value.trim() || pdData.allocated_person || 'Assigned';
@@ -742,7 +743,7 @@
             const dLoc = document.getElementById('pdDropLocationInput').value.trim() || pdData.dropping_location || pLoc;
             const pMapHtml = pLoc ? `<a href="${pLoc}" target="_blank">Open Map Link</a>` : 'N/A';
             const dMapHtml = dLoc ? `<a href="${dLoc}" target="_blank">Open Map Link</a>` : 'N/A';
-            const otpEntryUrl = `${window.location.origin}/tech_otp/${rowIndex}`;
+            const otpEntryUrl = `${window.location.origin}/tech_otp/${rowIndex}?s=${linkSig}`;
 
             const dropSheetRows = isPickupOnly
                 ? ''

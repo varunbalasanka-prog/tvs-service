@@ -77,7 +77,7 @@ _PUBLIC_API_PATHS = {
 }
 
 # Pages only staff may open (they show customer data).
-_STAFF_PAGE_PREFIXES = ('/dashboard', '/followup_dashboard', '/calling/', '/callback/', '/complaint/', '/pickup_drop/')
+_STAFF_PAGE_PREFIXES = ('/dashboard', '/guide', '/followup_dashboard', '/calling/', '/callback/', '/complaint/', '/pickup_drop/')
 # Customer / technician facing pages: need a signed link (?s=...) unless a staff member is logged in.
 _SIGNED_PAGE_RE = re.compile(r'^/(revised_booking|tech_otp|booking)/(\d+)/?$')
 
@@ -87,6 +87,7 @@ _ROUTE_MIN_ROLE = [
     ('/api/super_admin_users/', 'super_admin'),
     ('/api/admin_user/save', 'super_admin'),
     ('/api/admin_user/delete', 'super_admin'),
+    ('/api/admin/self_check/', 'uploader'),
     ('/api/admin/', 'admin'),
     ('/api/admin_user/', 'admin'),
     ('/api/user/reset_password', 'admin'),

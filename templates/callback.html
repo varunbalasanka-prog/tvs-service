@@ -101,6 +101,7 @@
 
     <script>
         const rowIndex = Number("{{ row_index }}");
+        const linkSig = "{{ link_sig(row_index) }}";
         let customerData = {};
         let currentStage = "1st";
 
@@ -549,7 +550,7 @@
             const includeBookingLink = (currentStage === "3rd") || (statusVal === "Dropped / Cancelled");
             let bookingLinkPart = "";
             if (includeBookingLink) {
-                const bookingUrl = `${window.location.origin}/booking/${rowIndex}`;
+                const bookingUrl = `${window.location.origin}/booking/${rowIndex}?s=${linkSig}`;
                 bookingLinkPart = `\n\nஅல்லது கீழே உள்ள லிங்கை பயன்படுத்தி தாங்கள் விரும்பிய தேதியில் தங்களது வாகனத்திற்கான சர்வீஸ் அப்பாயின்ட்மென்ட்டைப் பதிவு செய்து கொள்ளவும்:\n${bookingUrl}`;
             }
 

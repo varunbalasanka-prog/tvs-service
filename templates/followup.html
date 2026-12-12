@@ -3408,8 +3408,8 @@
             return `${datePart} (${fmt12(startDt)} to ${fmt12(endDt)})`;
         }
 
-        function buildRevisedBookingUrl(rowIdx) {
-            return `${window.location.origin}/revised_booking/${rowIdx}`;
+        function buildRevisedBookingUrl(rowIdx, sig) {
+            return `${window.location.origin}/revised_booking/${rowIdx}?s=${encodeURIComponent(sig || '')}`;
         }
 
         function matchesGlobalSearch(cust, query) {
@@ -4448,7 +4448,7 @@
                 reg_no: getCustomerVehicleText(cust),
                 cce_name: cust.cce_name || 'CCE',
                 cce_mobile: cust.cce_mobile || '9842610910',
-                appointment_link: `${window.location.origin}/revised_booking/${cust.row_index}`
+                appointment_link: buildRevisedBookingUrl(cust.row_index, cust.link_sig)
             }, 'Hello from Shri Murugesan Motor LLP');
             const modalCallBox = document.getElementById('modalCallActions');
             const mobArr = (cust.all_mobiles && cust.all_mobiles.length) ? cust.all_mobiles : (primaryMob ? [primaryMob] : []);
@@ -4667,7 +4667,7 @@
         function refreshTechShareLink(cust) {
             const techLinkEl = document.getElementById('pdTechSendWaBtn');
             if (!techLinkEl || !cust) return;
-            const otpEntryUrl = `${window.location.origin}/tech_otp/${cust.row_index}`;
+            const otpEntryUrl = `${window.location.origin}/tech_otp/${cust.row_index}?s=${encodeURIComponent(cust.link_sig || '')}`;
             const pPlace = pdModalPlaceLabels.pickup || cust.pd_pickup_place_label || 'Not Selected';
             const pMapLink = document.getElementById('pdPickupLocInput')?.value.trim() || cust.pd_pickup_location || '';
             const techName = document.getElementById('pdAllocatedPersonInput')?.value.trim() || cust.pd_allocated_person || 'Assigned';
@@ -5281,7 +5281,7 @@
             const regNo = getCustomerVehicleText(activeCustomerObj);
             const cceMobile = activeCustomerObj['cce_mobile'] || '9842610910';
             const customerMobile = activeCustomerObj.all_mobiles && activeCustomerObj.all_mobiles.length > 0 ? activeCustomerObj.all_mobiles[0] : '';
-            const revisedLink = buildRevisedBookingUrl(activeCustomerObj.row_index);
+            const revisedLink = buildRevisedBookingUrl(activeCustomerObj.row_index, activeCustomerObj.link_sig);
 
             if (statusVal === "Service Done") {
                 const today = new Date().toISOString().split('T')[0];
@@ -5563,7 +5563,7 @@
             const firstResched = formatReadableDate(activeCustomerObj['1st Reschedule Date'] || '');
             const cceMobile = activeCustomerObj['cce_mobile'] || '9842610910';
             const customerMobile = activeCustomerObj.all_mobiles && activeCustomerObj.all_mobiles.length > 0 ? activeCustomerObj.all_mobiles[0] : '';
-            const revisedLink = buildRevisedBookingUrl(activeCustomerObj.row_index);
+            const revisedLink = buildRevisedBookingUrl(activeCustomerObj.row_index, activeCustomerObj.link_sig);
 
             let baseDateText = firstResched ? firstResched : origAppt;
 

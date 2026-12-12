@@ -1,5 +1,7 @@
 from datetime import datetime
-from flask import Blueprint, jsonify, render_template, request
+from flask import Blueprint, jsonify, render_template, request, session
+
+from security import otp_limiter, verify_customer_link_sig
 
 from db import (
     create_cce_overtake_alert,
@@ -67,6 +69,11 @@ def verify_technician_otp():
 
     if not row_index or not entered_otp:
         return jsonify({"status": "error", "message": "Please enter OTP!"}), 400
+    if not session.get("user_role") and not verify_customer_link_sig(row_index, data.get("link_sig")):
+        return jsonify({"status": "error", "message": "This OTP link is invalid. Please ask for a new link."}), 403
+    rl_key = f"otp:{row_index}"
+    if otp_limiter.is_blocked(rl_key):
+        return jsonify({"status": "error", "message": "Too many wrong OTP attempts. Please wait 15 minutes."}), 429
 
     init_db()
     try:
@@ -79,6 +86,7 @@ def verify_technician_otp():
             pd_row = ctx["pd_row"]
             saved_otp = str(pd_row["pickup_otp"] or "").strip()
             if not saved_otp or entered_otp != saved_otp:
+                otp_limiter.hit(rl_key)
                 return jsonify({"status": "error", "message": "Invalid OTP! Please check with customer."}), 400
 
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")

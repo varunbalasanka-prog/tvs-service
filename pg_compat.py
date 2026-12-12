@@ -20,7 +20,7 @@ import threading
 import psycopg
 from psycopg import ClientCursor
 from psycopg.adapt import Dumper
-from psycopg_pool import ConnectionPool
+from psycopg_pool import ConnectionPool, PoolTimeout
 
 _IST_NOW_TEXT = "to_char(now() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS')"
 
@@ -452,7 +452,31 @@ def _configure(conn):
     conn.commit()
 
 
+def _effective_dsn(dsn):
+    """On serverless hosts, use Supabase's transaction pooler (port 6543) instead of the session pooler
+    (port 5432). Session mode caps the whole project at ~15 clients, which a few warm Vercel instances
+    exhaust; transaction mode multiplexes hundreds of short-lived clients. Override with TVS_PG_POOLER_MODE."""
+    mode = os.environ.get("TVS_PG_POOLER_MODE", "transaction" if os.environ.get("VERCEL") else "").strip().lower()
+    if mode == "transaction" and "pooler.supabase.com:5432" in dsn:
+        return dsn.replace("pooler.supabase.com:5432", "pooler.supabase.com:6543", 1)
+    return dsn
+
+
+class _OverflowPool:
+    """Stand-in 'pool' for a one-off connection opened when the shared pool is busy: putconn closes it."""
+
+    def putconn(self, raw):
+        try:
+            raw.close()
+        except Exception:
+            pass
+
+
+_OVERFLOW = _OverflowPool()
+
+
 def get_pg_connection(dsn, max_size=15):
+    dsn = _effective_dsn(dsn)
     pool = _POOL["pool"]
     if pool is None:
         with _POOL_LOCK:
@@ -460,13 +484,23 @@ def get_pg_connection(dsn, max_size=15):
             if pool is None:
                 pool = ConnectionPool(
                     dsn,
-                    min_size=1,
+                    min_size=0,
                     max_size=max_size,
+                    max_idle=120,
+                    max_lifetime=1800,
                     configure=_configure,
+                    check=ConnectionPool.check_connection,
                     kwargs={"autocommit": False, "prepare_threshold": None, "connect_timeout": 15},
                     timeout=60,
                     open=True,
                 )
                 _POOL["pool"] = pool
-    raw = pool.getconn()
+    try:
+        raw = pool.getconn(timeout=3)
+    except PoolTimeout:
+        # Pool exhausted (e.g. a request that already holds a connection asks for another one).
+        # Waiting here can deadlock every worker, so open a short-lived extra connection instead.
+        raw = psycopg.connect(dsn, autocommit=False, prepare_threshold=None, connect_timeout=15)
+        _configure(raw)
+        return PgConnection(raw, _OVERFLOW)
     return PgConnection(raw, pool)

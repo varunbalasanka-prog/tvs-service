@@ -4,6 +4,8 @@ import os
 import re
 from urllib.parse import quote
 from flask import Blueprint, jsonify, request, session
+
+from security import hash_password
 from werkzeug.utils import secure_filename
 
 from db import (
@@ -52,7 +54,7 @@ def save_cce_master():
     followup_type = str(data.get("followup_type", "")).strip() or "Paid Service"
     mobile = str(data.get("official_mobile") or data.get("mobile") or "").strip()
     login_id = str(data.get("login_id", "")).strip() or name
-    password = str(data.get("password", "")).strip() or (name[:3] if name else "")
+    password = hash_password(str(data.get("password", "")).strip())
 
     if not name or not mobile:
         return jsonify({"status": "error", "message": "CCE Name and Official Mobile Number are required!"}), 400
@@ -71,7 +73,7 @@ def save_cce_master():
                 conn.execute(
                     """
                     UPDATE cces
-                    SET name = ?, branch = ?, followup_type = ?, mobile = ?, official_mobile = ?, login_id = ?, password = ?
+                    SET name = ?, branch = ?, followup_type = ?, mobile = ?, official_mobile = ?, login_id = ?, password = COALESCE(NULLIF(?, ''), password)
                     WHERE id = ?
                     """,
                     (name, branch, followup_type, mobile, mobile, login_id, password, existing["id"]),
@@ -92,7 +94,7 @@ def save_cce_master():
                     INSERT INTO cces (name, branch, followup_type, mobile, official_mobile, login_id, password)
                     VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (name, branch, followup_type, mobile, mobile, login_id, password),
+                    (name, branch, followup_type, mobile, mobile, login_id, password or hash_password(name[:3] if name else "")),
                 )
                 msg = f"CCE '{name}' added successfully!"
         return jsonify({"status": "success", "message": msg})
@@ -116,7 +118,7 @@ def get_cce_master():
                     "Official Number": str(r["official_mobile"] or r["mobile"] or ""),
                     "Personal Number": str(r["personal_mobile"] or ""),
                     "Login ID": str(r["login_id"] or r["name"] or ""),
-                    "Password": str(r["password"] or ""),
+                    "Password": "",
                 }
                 for r in rows
             ]
@@ -273,7 +275,7 @@ def save_advisor_master():
     branch = str(data.get("branch", "")).strip()
     mobile = str(data.get("official_mobile") or data.get("mobile") or "").strip()
     login_id = str(data.get("login_id", "")).strip() or name
-    password = str(data.get("password", "")).strip() or (name[:3] if name else "")
+    password = hash_password(str(data.get("password", "")).strip())
     eff_from = str(data.get("branch_effective_from") or "").strip()
     eff_to = str(data.get("branch_effective_to") or "").strip()
     dms_aliases = str(data.get("dms_aliases") or "").strip()
@@ -294,7 +296,7 @@ def save_advisor_master():
                 conn.execute(
                     """
                     UPDATE advisors
-                    SET name = ?, branch = ?, mobile = ?, official_mobile = ?, login_id = ?, password = ?, dms_aliases = ?
+                    SET name = ?, branch = ?, mobile = ?, official_mobile = ?, login_id = ?, password = COALESCE(NULLIF(?, ''), password), dms_aliases = ?
                     WHERE id = ?
                     """,
                     (name, branch, mobile, mobile, login_id, password, dms_aliases, existing["id"]),
@@ -317,7 +319,7 @@ def save_advisor_master():
                     INSERT INTO advisors (name, branch, mobile, official_mobile, login_id, password, dms_aliases)
                     VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (name, branch, mobile, mobile, login_id, password, dms_aliases),
+                    (name, branch, mobile, mobile, login_id, password or hash_password(name[:3] if name else ""), dms_aliases),
                 )
                 if branch:
                     use_from = eff_from or datetime.now().strftime("%Y-%m-%d")
@@ -350,7 +352,7 @@ def get_advisor_master():
                     "Official Number": str(r["official_mobile"] or r["mobile"] or ""),
                     "Personal Number": str(r["personal_mobile"] or ""),
                     "Login ID": str(r["login_id"] or r["name"] or ""),
-                    "Password": str(r["password"] or ""),
+                    "Password": "",
                     "Status": str(r["status"] or "Active"),
                 }
                 for r in rows
@@ -394,11 +396,11 @@ def save_admin_user():
     name = str(data.get("name", "")).strip()
     mobile = str(data.get("mobile", "")).strip()
     login_id = str(data.get("login_id", "")).strip()
-    password = str(data.get("password", "")).strip()
+    password = hash_password(str(data.get("password", "")).strip())
     perms_list = parse_permissions_list(data.get("permissions", []))
     perms_json = json.dumps(perms_list)
 
-    if not name or not mobile or not login_id or not password:
+    if not name or not mobile or not login_id:
         return jsonify({"status": "error", "message": "Admin Name, Mobile, Login ID, and Password are required!"}), 400
 
     init_db()
@@ -413,13 +415,15 @@ def save_admin_user():
                 conn.execute(
                     """
                     UPDATE admins
-                    SET name = ?, mobile = ?, login_id = ?, password = ?, permissions_json = ?
+                    SET name = ?, mobile = ?, login_id = ?, password = COALESCE(NULLIF(?, ''), password), permissions_json = ?
                     WHERE id = ?
                     """,
                     (name, mobile, login_id, password, perms_json, existing["id"]),
                 )
                 msg = f"Admin '{name}' updated successfully!"
             else:
+                if not password:
+                    return jsonify({"status": "error", "message": "Password is required for a new account!"}), 400
                 conn.execute(
                     """
                     INSERT INTO admins (name, mobile, login_id, password, permissions_json)
@@ -445,7 +449,7 @@ def get_admin_users():
                     "Admin Name": str(r["name"] or ""),
                     "Mobile Number": str(r["mobile"] or ""),
                     "Login ID": str(r["login_id"] or ""),
-                    "Password": str(r["password"] or ""),
+                    "Password": "",
                     "permissions": parse_permissions_list(r["permissions_json"]) if "permissions_json" in r.keys() else [],
                 }
                 for r in rows
@@ -475,7 +479,7 @@ def get_super_admin_users():
                     "name": str(r["name"] or ""),
                     "mobile": str(r["personal_mobile"] or SUPER_ADMIN_WHATSAPP),
                     "login_id": str(r["login_id"] or ""),
-                    "password": str(r["password"] or ""),
+                    "password": "",
                     "category": str(r["category"] or "Owner") if "category" in r.keys() else "Owner",
                 }
                 for r in rows
@@ -496,10 +500,10 @@ def save_super_admin_user():
     name = str(data.get("name") or "").strip()
     mobile = str(data.get("mobile") or data.get("whatsapp_number") or "").strip()
     login_id = str(data.get("login_id") or "").strip()
-    password = str(data.get("password") or "").strip()
+    password = hash_password(str(data.get("password") or "").strip())
     category = str(data.get("category") or "Partner / Management").strip()
 
-    if not name or not mobile or not login_id or not password:
+    if not name or not mobile or not login_id:
         return jsonify({"status": "error", "message": "Name, Mobile/WhatsApp, Login ID, and Password are required!"}), 400
 
     init_db()
@@ -515,13 +519,15 @@ def save_super_admin_user():
                 conn.execute(
                     """
                     UPDATE super_admin
-                    SET name = ?, personal_mobile = ?, login_id = ?, password = ?, category = ?, updated_at = ?
+                    SET name = ?, personal_mobile = ?, login_id = ?, password = COALESCE(NULLIF(?, ''), password), category = ?, updated_at = ?
                     WHERE id = ?
                     """,
                     (name, mobile, login_id, password, category, now_str, existing["id"]),
                 )
                 msg = f"Super Admin '{name}' updated successfully!"
             else:
+                if not password:
+                    return jsonify({"status": "error", "message": "Password is required for a new account!"}), 400
                 conn.execute(
                     """
                     INSERT INTO super_admin (name, personal_mobile, login_id, password, category, permissions_json, updated_at)
@@ -595,7 +601,7 @@ def save_uploader_user():
     name = str(data.get("name", "")).strip()
     mobile = str(data.get("official_mobile") or data.get("mobile") or "").strip()
     login_id = str(data.get("login_id", "")).strip() or name
-    password = str(data.get("password", "")).strip() or (name[:3] if name else "")
+    password = hash_password(str(data.get("password", "")).strip())
     allow_followup_dashboard = 1 if data.get("allow_followup_dashboard") else 0
     cce_scope_raw = data.get("cce_scope") or []
     if isinstance(cce_scope_raw, str):
@@ -620,7 +626,7 @@ def save_uploader_user():
                 conn.execute(
                     """
                     UPDATE uploaders
-                    SET name = ?, mobile = ?, official_mobile = ?, login_id = ?, password = ?,
+                    SET name = ?, mobile = ?, official_mobile = ?, login_id = ?, password = COALESCE(NULLIF(?, ''), password),
                         allow_followup_dashboard = ?, cce_scope_json = ?
                     WHERE id = ?
                     """,
@@ -636,7 +642,7 @@ def save_uploader_user():
                     INSERT INTO uploaders (name, mobile, official_mobile, login_id, password, allow_followup_dashboard, cce_scope_json)
                     VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (name, mobile, mobile, login_id, password, allow_followup_dashboard, json.dumps(cce_scope_list)),
+                    (name, mobile, mobile, login_id, password or hash_password(name[:3] if name else ""), allow_followup_dashboard, json.dumps(cce_scope_list)),
                 )
                 msg = f"Uploader '{name}' added successfully!"
         return jsonify({"status": "success", "message": msg})
@@ -663,7 +669,7 @@ def get_uploader_users():
                     "Official Number": str(r["official_mobile"] or r["mobile"] or ""),
                     "Personal Number": str(r["personal_mobile"] or ""),
                     "Login ID": str(r["login_id"] or r["name"] or ""),
-                    "Password": str(r["password"] or ""),
+                    "Password": "",
                     "allow_followup_dashboard": bool(r["allow_followup_dashboard"]),
                     "cce_scope": scope_arr,
                 })
@@ -708,7 +714,7 @@ def save_technician_master():
     designation = str(data.get("designation", "")).strip() or "Technician"
     mobile = str(data.get("mobile", "")).strip()
     login_id = str(data.get("login_id", "")).strip() or name
-    password = str(data.get("password", "")).strip() or (name[:3] if name else "")
+    password = hash_password(str(data.get("password", "")).strip())
     eff_from = str(data.get("branch_effective_from") or "").strip()
     eff_to = str(data.get("branch_effective_to") or "").strip()
     dms_aliases = str(data.get("dms_aliases") or "").strip()
@@ -732,7 +738,7 @@ def save_technician_master():
                 conn.execute(
                     """
                     UPDATE technicians
-                    SET name = ?, branch = ?, designation = ?, mobile = ?, login_id = ?, password = ?, status = ?, dms_aliases = ?
+                    SET name = ?, branch = ?, designation = ?, mobile = ?, login_id = ?, password = COALESCE(NULLIF(?, ''), password), status = ?, dms_aliases = ?
                     WHERE id = ?
                     """,
                     (name, branch, designation, mobile, login_id, password, status, dms_aliases, existing["id"]),
@@ -754,7 +760,7 @@ def save_technician_master():
                     INSERT INTO technicians (name, branch, designation, mobile, login_id, password, status, dms_aliases)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (name, branch, designation, mobile, login_id, password, status, dms_aliases),
+                    (name, branch, designation, mobile, login_id, password or hash_password(name[:3] if name else ""), status, dms_aliases),
                 )
                 if branch:
                     use_from = eff_from or datetime.now().strftime("%Y-%m-%d")
@@ -786,7 +792,7 @@ def get_technicians_master():
                     "Designation": str(r["designation"] or "Technician"),
                     "Mobile Number": str(r["mobile"] or ""),
                     "Login ID": str(r["login_id"] or r["name"] or ""),
-                    "Password": str(r["password"] or ""),
+                    "Password": "",
                     "Status": str(r["status"] or "Active"),
                 }
                 for r in rows
@@ -936,7 +942,7 @@ def reset_any_user_password():
 
             conn.execute(
                 f"UPDATE {table_name} SET password = ? WHERE id = ?",
-                (new_password, row["id"]),
+                (hash_password(new_password), row["id"]),
             )
             display_name = row["name"] or row["login_id"] or target_user
         return jsonify({
@@ -1406,7 +1412,9 @@ def admin_upload_rollback():
 # PORTAL ERROR REPORT (TEXT + AUDIO -> WHATSAPP SUPER ADMIN) & CLEANUP
 # ==========================================
 
-ERROR_AUDIO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "error_audio")
+from paths import media_dir  # noqa: E402
+
+ERROR_AUDIO_DIR = media_dir("error_audio")
 
 
 @master_bp.route("/api/error_report/submit", methods=["POST"])
@@ -1658,7 +1666,7 @@ def list_super_admins():
                     "id": r["id"],
                     "name": str(r["name"] or ""),
                     "login_id": str(r["login_id"] or ""),
-                    "password": str(r["password"] or ""),
+                    "password": "",
                     "official_mobile": str(r["official_mobile"] or r["personal_mobile"] or ""),
                     "personal_mobile": str(r["personal_mobile"] or ""),
                     "category": str(r["category"] or "Owner"),
@@ -1680,10 +1688,10 @@ def create_super_admin():
     data = request.get_json() or {}
     name = str(data.get("name") or "").strip()
     login_id = str(data.get("login_id") or "").strip()
-    password = str(data.get("password") or "").strip()
+    password = hash_password(str(data.get("password") or "").strip())
     official_mobile = str(data.get("official_mobile") or data.get("mobile") or "").strip()
     category = str(data.get("category") or "Owner").strip()
-    if not name or not login_id or not password:
+    if not name or not login_id:
         return jsonify({"status": "error", "message": "Name, Login ID, and Password are required!"}), 400
 
     init_db()
@@ -1698,13 +1706,15 @@ def create_super_admin():
                 conn.execute(
                     """
                     UPDATE super_admin
-                    SET name = ?, password = ?, official_mobile = ?, category = ?, updated_at = ?
+                    SET name = ?, password = COALESCE(NULLIF(?, ''), password), official_mobile = ?, category = ?, updated_at = ?
                     WHERE id = ?
                     """,
                     (name, password, official_mobile, category, now_str, dup["id"]),
                 )
                 msg = f"Super Admin '{name}' updated!"
             else:
+                if not password:
+                    return jsonify({"status": "error", "message": "Password is required for a new account!"}), 400
                 conn.execute(
                     """
                     INSERT INTO super_admin (name, login_id, password, official_mobile, category, permissions_json, updated_at)

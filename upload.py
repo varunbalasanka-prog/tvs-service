@@ -3,6 +3,9 @@ import difflib
 import io
 import json
 import os
+import uuid
+
+from paths import writable_dir
 import re
 from datetime import datetime, timedelta
 
@@ -43,12 +46,16 @@ from service_schedule import (
 )
 
 upload_bp = Blueprint("upload_bp", __name__)
-UPLOAD_FOLDER = os.path.join("/tmp", "uploads") if os.environ.get("VERCEL") else "uploads"
-try:
-    os.makedirs(UPLOAD_FOLDER, exist_ok=True)
-except OSError:
-    UPLOAD_FOLDER = os.path.join("/tmp", "uploads")
-    os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+UPLOAD_FOLDER = writable_dir("uploads")
+
+
+def _unique_upload_path(original_name):
+    """Per-request unique temp path, so concurrent uploads never overwrite or delete each other's files.
+    secure_filename() strips non-ASCII (e.g. Tamil) names to '', so keep only the extension in that case."""
+    safe = secure_filename(original_name or "")
+    if not safe:
+        safe = "upload" + os.path.splitext(str(original_name or ""))[1][:10]
+    return os.path.join(UPLOAD_FOLDER, f"{uuid.uuid4().hex}_{safe}")
 
 SERVICE_WINDOW_DAYS = 90
 RETURN_WINDOW_DAYS = 30
@@ -167,7 +174,10 @@ def _apply_dynamic_header(raw_df, max_scan_rows=20):
 
 def _parse_spreadsheetml_xml(file_path, max_scan_rows=20):
     """Parse Excel 2003 XML SpreadsheetML (<Workbook><Worksheet><Table><Row><Cell><Data>)."""
-    import xml.etree.ElementTree as ET
+    try:
+        import defusedxml.ElementTree as ET  # safe against entity-expansion attacks
+    except ImportError:
+        import xml.etree.ElementTree as ET
     tree = ET.parse(file_path)
     root = tree.getroot()
     rows_data = []
@@ -1046,8 +1056,7 @@ def _process_service_vehicle_files(files):
             fname_raw = f.filename
             if not fname_raw:
                 continue
-            safe_name = secure_filename(fname_raw)
-            fpath = os.path.join(UPLOAD_FOLDER, safe_name)
+            fpath = _unique_upload_path(fname_raw)
             f.save(fpath)
             cur_b = conn.execute(
                 """
@@ -1182,13 +1191,7 @@ def _process_service_vehicle_files(files):
                         os.remove(fpath)
                     except Exception:
                         pass
-        for rem_f in os.listdir(UPLOAD_FOLDER):
-            rem_p = os.path.join(UPLOAD_FOLDER, rem_f)
-            if os.path.isfile(rem_p):
-                try:
-                    os.remove(rem_p)
-                except Exception:
-                    pass
+        # (each file is removed in its own finally-block; never wipe the shared folder)
 
         sync_res = sync_service_vehicles_to_followup(conn=conn)
         log_sync_event(
@@ -1337,8 +1340,7 @@ def _process_uploaded_excel_files(files):
             if not current_filename:
                 continue
 
-            safe_filename = secure_filename(current_filename)
-            file_path = os.path.join(UPLOAD_FOLDER, safe_filename)
+            file_path = _unique_upload_path(current_filename)
             file.save(file_path)
             cur_fb = conn.execute(
                 """
@@ -3765,8 +3767,7 @@ def _process_smart_service_files(files):
 
         for f in files:
             fname_raw = f.filename
-            fname = secure_filename(fname_raw)
-            fpath = os.path.join(UPLOAD_FOLDER, fname)
+            fpath = _unique_upload_path(fname_raw)
             f.save(fpath)
             try:
                 df = read_excel_dynamic_header(fpath, max_scan_rows=20)
@@ -3873,13 +3874,7 @@ def _process_smart_service_files(files):
                         os.remove(fpath)
                     except Exception:
                         pass
-        for rem_f in os.listdir(UPLOAD_FOLDER):
-            rem_p = os.path.join(UPLOAD_FOLDER, rem_f)
-            if os.path.isfile(rem_p):
-                try:
-                    os.remove(rem_p)
-                except Exception:
-                    pass
+        # (each file is removed in its own finally-block; never wipe the shared folder)
 
         sync_res = sync_service_vehicles_to_followup(conn=conn)
         sync_psf_rework_jcs(conn)

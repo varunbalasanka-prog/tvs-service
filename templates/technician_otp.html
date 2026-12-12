@@ -185,7 +185,7 @@
                 const res = await fetch('/api/technician_otp/verify', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ row_index: rowIndex, otp: otpVal })
+                    body: JSON.stringify({ row_index: rowIndex, otp: otpVal, link_sig: new URLSearchParams(window.location.search).get('s') || '' })
                 });
                 const data = await res.json();
                 if (res.ok) {

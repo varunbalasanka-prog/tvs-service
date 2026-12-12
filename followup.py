@@ -2,6 +2,8 @@ import csv
 from datetime import datetime, timedelta
 import io
 import json
+import time
+import threading
 import re
 import time
 from urllib.parse import quote
@@ -10,6 +12,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from flask import Blueprint, Response, jsonify, render_template, request, session
 from service_schedule import build_first_service_message, get_model_schedule
 
+from security import customer_link_sig
 from db import (
     ALL_TIME_SLOTS,
     BRANCH_LOCATIONS,
@@ -214,6 +217,7 @@ def lookup_pickup_drop_otp():
                     mobs_list = [m for m in (clean_mobile_str(r["mobile_1"]), clean_mobile_str(r["mobile_2"]), clean_mobile_str(r["mobile_3"])) if m]
                     items.append({
                         "row_index": r["customer_id"] or r["id"],
+                        "link_sig": customer_link_sig(r["customer_id"] or r["id"]),
                         "reg_no": str(r["reg_no"] or "").strip(),
                         "frame_no": str(r["frame_no"] or "").strip(),
                         "mobile": ", ".join(mobs_list),
@@ -242,6 +246,7 @@ def lookup_pickup_drop_otp():
                         "status": "success",
                         "data": {
                             "row_index": r["customer_id"] or r["id"],
+                            "link_sig": customer_link_sig(r["customer_id"] or r["id"]),
                             "reg_no": str(r["reg_no"] or "").strip(),
                             "frame_no": str(r["frame_no"] or "").strip(),
                             "mobile": ", ".join(mobs_list),
@@ -1360,8 +1365,26 @@ def get_cce_list():
 
 
 
-_LAST_90D_PROMOTE_TS = 0.0
+_PROMOTE_90D_STATE = {"last": 0.0}
+_PROMOTE_90D_LOCK = threading.Lock()
+
+
 _SV_KM_HIST_CACHE = {"sig": None, "data": {}}
+
+
+def _maybe_promote_due_90d(min_interval_sec=300):
+    """The 90-day promotion is a date-based batch write; running it on every list load (as before)
+    cost seconds per request and held the write lock. Run it at most every 5 minutes per process."""
+    now = time.time()
+    with _PROMOTE_90D_LOCK:
+        if now - _PROMOTE_90D_STATE["last"] < min_interval_sec:
+            return
+        _PROMOTE_90D_STATE["last"] = now
+    try:
+        from upload import promote_due_90d_customers
+        promote_due_90d_customers()
+    except Exception:
+        pass
 
 
 @followup_bp.route("/api/followup/customers", methods=["GET"])
@@ -1384,15 +1407,7 @@ def get_followup_customers():
 
     init_db()
     try:
-        global _LAST_90D_PROMOTE_TS
-        now_mono = time.monotonic()
-        if str(request.args.get("refresh") or "") == "1" or (now_mono - _LAST_90D_PROMOTE_TS) >= 900:
-            try:
-                from upload import promote_due_90d_customers
-                promote_due_90d_customers()
-                _LAST_90D_PROMOTE_TS = now_mono
-            except Exception:
-                pass
+        _maybe_promote_due_90d(0 if str(request.args.get("refresh") or "") == "1" else 300)
         with db_session() as conn:
             auto_revert_expired_temp_cce(conn)
             cce_mapping = get_cce_mobile_mapping(conn)
@@ -1671,6 +1686,7 @@ def get_followup_customers():
                 filtered_data.append({
                     "id": r["id"],
                     "row_index": r["id"],
+                    "link_sig": customer_link_sig(r["id"]),
                     "parent_customer_id": r["parent_customer_id"],
                     "customer_name": cust_name or "N/A",
                     "service_type": service_type,
@@ -1685,7 +1701,6 @@ def get_followup_customers():
                     "service_gap_bucket": gap_info["bucket"],
                     "service_gap_label": gap_info["label"],
                     "source": src,
-                    "cce_name": cce_name or "N/A",
                     "cce_mobile": cce_mobile,
                     "reg_no": reg_no,
                     "frame_no": frame_no,
@@ -1825,6 +1840,7 @@ def get_followup_customers():
                 p_mob = clean_mobile_str(p_item.get("pd_mobile") or "")
                 filtered_data.append({
                     "row_index": p_item.get("pd_customer_id") or (9000000 + int(p_item["pd_id"])),
+                    "link_sig": customer_link_sig(p_item.get("pd_customer_id") or (9000000 + int(p_item["pd_id"]))),
                     "customer_name": p_item.get("pd_customer_name") or "PSF Customer",
                     "vehicle_id": p_item.get("pd_reg_no") or p_item.get("pd_frame_no") or "N/A",
                     "model": p_item.get("pd_model") or "TVS",
@@ -1906,7 +1922,7 @@ def api_get_first_service_message(cid):
         cce_name = str(r.get("temp_assigned_cce") or r.get("cce_name") or "").strip() or "சர்வீஸ் குழு"
         cce_mob = cce_mob_map.get(cce_name.lower(), "") or clean_mobile_str(r.get("cce_mobile")) or "9842610910"
         host_base = request.host_url.rstrip("/")
-        appt_link = f"{host_base}/revised_booking/{cid}"
+        appt_link = f"{host_base}/revised_booking/{cid}?s={customer_link_sig(cid)}"
         msg = build_first_service_message(
             customer_name=r.get("customer_name") or "வாடிக்கையாளர்",
             model=model_str,
@@ -3609,6 +3625,7 @@ def _search_existing_records(conn, reg_no="", mobile="", frame_no="", q=""):
         cust_matches.append({
             "id": r["id"],
             "row_index": r["id"],
+            "link_sig": customer_link_sig(r["id"]),
             "customer_name": str(r["customer_name"] or "").strip() or "N/A",
             "reg_no": str(r["reg_no"] or "").strip(),
             "frame_no": str(r["frame_no"] or "").strip(),
@@ -3806,6 +3823,7 @@ def api_enquiry_quick_walkin():
         return jsonify({
             "status": "success",
             "row_index": cust_row["id"],
+            "link_sig": customer_link_sig(cust_row["id"]),
             "message": f"Appointment updated on existing record (#{cust_row['id']}, CCE: {cust_row['cce_name'] or 'Unassigned'})!",
         })
     except Exception as e:
@@ -6792,7 +6810,7 @@ def api_get_psf_cards():
                     "complaint_text": d.get("complaint_text") or "",
                     "appointment_date": d.get("psf_appointment_date") or "",
                     "branch": d.get("branch") or "Rathinam Nagar",
-                    "appointment_link": f"{host_base}/revised_booking/{d.get('customer_id') or d.get('id')}",
+                    "appointment_link": f"{host_base}/revised_booking/{d.get('customer_id') or d.get('id')}?s={customer_link_sig(d.get('customer_id') or d.get('id'))}",
                 }
                 d["technician_wa_complaint_msg"] = render_template_placeholders(tpl_t1, ctx) if tpl_t1 else (
                     f"வணக்கம் {ctx['technician_name']},\nகடந்த {ctx['due_date']} அன்று சர்வீஸ் செய்த {ctx['vehicle_no']} ({ctx['model']}) வாகனத்திற்கு {ctx['customer_name']} PSF புகார் தெரிவித்துள்ளார்.\n• புகார்: {ctx['complaint_text']}\n• Advisor {ctx['advisor_name']} ஃபாலோ-அப் செய்கிறார்."

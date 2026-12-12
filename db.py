@@ -95,7 +95,7 @@ def get_connection():
     if USE_POSTGRES:
         from pg_compat import get_pg_connection
 
-        return get_pg_connection(DATABASE_URL, max_size=int(os.environ.get("DB_POOL_SIZE", "15")))
+        return get_pg_connection(DATABASE_URL, max_size=int(os.environ.get("DB_POOL_SIZE", "8" if os.environ.get("VERCEL") else "15")))
     ensure_sql_data_dir()
     conn = sqlite3.connect(DB_PATH, timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
