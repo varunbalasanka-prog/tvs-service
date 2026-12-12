@@ -1631,7 +1631,6 @@ def get_followup_customers():
                     pd_by_cid.get(r["id"])
                     or pd_by_reg.get(clean_vehicle_id(reg_no).lower())
                     or pd_by_reg.get(clean_vehicle_id(frame_no).lower())
-                    or pd_by_name.get(cust_name.lower())
                     or {}
                 )
                 has_pickup_drop = bool(pd_match)
