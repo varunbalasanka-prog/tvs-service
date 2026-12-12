@@ -58,7 +58,7 @@ def main():
     stmts = sqlite_schema(src)
     tables = [n for t, n, _ in stmts if t == "table"]
 
-    with psycopg.connect(dsn, autocommit=False, connect_timeout=20) as pg:
+    with psycopg.connect(dsn, autocommit=False, connect_timeout=20, prepare_threshold=None) as pg:
         cur = pg.cursor()
         cur.execute("SET TIME ZONE 'Asia/Kolkata'")
         schema = os.environ.get("TVS_DB_SCHEMA", "").strip()

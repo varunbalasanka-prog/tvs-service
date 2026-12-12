@@ -1251,6 +1251,10 @@ def _init_db_impl():
     """Create SQLite tables, indexes, and seed default PD charge slabs if empty."""
     ensure_sql_data_dir()
     with db_session() as conn:
+        if USE_POSTGRES:
+            # Several serverless instances can cold-start at once; serialise the schema/backfill work
+            # (held until this transaction commits) so they don't deadlock on the same tables.
+            conn.execute("SELECT pg_advisory_xact_lock(?)", (7219041,))
         conn.executescript(SCHEMA_SQL)
 
         pd_cols = {r["name"] for r in conn.execute("PRAGMA table_info(pickup_drop)").fetchall()}
