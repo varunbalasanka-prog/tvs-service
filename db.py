@@ -3193,8 +3193,8 @@ def is_customer_within_90d_hold(cust_row, sv_latest_map=None, today_date=None, h
     days_since = (today_d - eff_dt).days
     due_d = parse_date_obj(d.get("service_due_date") or d.get("Service Due Date"))
     svc_low_h = str(d.get("service_type") or d.get("Service Type") or "").lower()
-    if due_d and due_d > eff_dt:
-        km_trig = (due_d - timedelta(days=7)) if "free" in svc_low_h else due_d
+    if "free" in svc_low_h and due_d and due_d > eff_dt:
+        km_trig = due_d - timedelta(days=7)
         if today_d >= km_trig:
             return (False, eff_dt, None)
     if 0 <= days_since < hold_days:
