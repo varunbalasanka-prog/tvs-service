@@ -8,7 +8,7 @@ from datetime import timedelta
 
 # The portal works in India time (8 AM / 8 PM security codes, "today" lists, timestamps).
 # Cloud servers run on UTC, so pin the process clock to IST before anything reads it.
-os.environ.setdefault("TZ", "IST-5:30")  # POSIX form: needs no zoneinfo files; India has no DST
+os.environ["TZ"] = os.environ.get("TVS_TZ", "IST-5:30")  # POSIX form: needs no zoneinfo files; India has no DST
 if hasattr(time, "tzset"):
     time.tzset()
 

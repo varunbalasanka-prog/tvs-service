@@ -144,10 +144,10 @@ def get_user_profile_record(role, identifier, login_id=""):
     if role_low == "super_admin":
         init_db()
         with db_session() as conn:
-            # A super admin only ever sees/edits their own record (several super admins can exist).
-            row = super_admin_row_by_login(conn, session.get("login_id")) if session.get("login_id") else None
-            if not row:
-                row = _find_user_row(conn, "super_admin", identifier, login_id)
+            # Look up the account that was asked for; otherwise the logged-in super admin's own record.
+            row = _find_user_row(conn, "super_admin", identifier, login_id)
+            if not row and session.get("login_id"):
+                row = super_admin_row_by_login(conn, session.get("login_id"))
             if not row:
                 row = conn.execute("SELECT * FROM super_admin ORDER BY id ASC LIMIT 1").fetchone()
             if row:
@@ -982,6 +982,13 @@ def change_own_password():
 def get_super_admin():
     try:
         sa = get_super_admin_profile()
+        # Several super admins can exist: answer with the logged-in one, not simply the first row.
+        if session.get("login_id"):
+            with db_session() as conn:
+                me = super_admin_row_by_login(conn, session.get("login_id"))
+            if me:
+                sa = {"name": str(me["name"] or "").strip(), "login_id": str(me["login_id"] or "").strip(),
+                      "personal_mobile": str(me["personal_mobile"] or "").strip()}
         return jsonify({
             "status": "success",
             "data": {

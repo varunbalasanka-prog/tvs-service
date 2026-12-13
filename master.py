@@ -2217,14 +2217,27 @@ def api_broadcast_pending():
     user_key = str(request.args.get("user_key") or "").strip().lower()
     if not user_key:
         return jsonify({"status": "success", "broadcast": None})
-    u_role = user_key.split(":", 1)[0].strip().lower()
+    u_role, _, u_ident = user_key.partition(":")
+    u_role, u_ident = u_role.strip().lower(), u_ident.strip().lower()
     init_db()
     with db_session() as conn:
+        # Announcements sent before a person's first ever login are history, not news: skip them,
+        # so a newly created account doesn't have to click through the whole backlog.
+        first_login = conn.execute(
+            """
+            SELECT MIN(login_time) FROM login_sessions
+            WHERE LOWER(TRIM(user_role)) = ?
+              AND (LOWER(TRIM(login_id)) = ? OR LOWER(TRIM(user_name)) = ?)
+            """,
+            (u_role, u_ident, u_ident),
+        ).fetchone()[0]
+        first_login = str(first_login or "").strip()
         rows = conn.execute(
             """
             SELECT b.id, b.message, b.sender_name, b.created_at, COALESCE(NULLIF(TRIM(b.target_roles), ''), 'all') AS target_roles
             FROM portal_broadcasts b
             WHERE b.is_active = 1
+              AND (? = '' OR COALESCE(b.created_at, '') >= ?)
               AND NOT EXISTS (
                   SELECT 1 FROM portal_broadcast_acks a
                   WHERE a.broadcast_id = b.id AND a.user_key = ?
@@ -2232,7 +2245,7 @@ def api_broadcast_pending():
             ORDER BY b.id DESC
             LIMIT 10
             """,
-            (user_key,),
+            (first_login, first_login, user_key),
         ).fetchall()
     matched = None
     for row in rows:
