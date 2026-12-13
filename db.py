@@ -1215,6 +1215,22 @@ def parse_permissions_list(raw_val):
     return [x.strip() for x in s.split(",") if x.strip()]
 
 
+def super_admin_row_by_login(conn, login_id):
+    """The super_admin row for a login ID (case-insensitive), or None."""
+    key = str(login_id or "").strip().lower()
+    if not key:
+        return None
+    return conn.execute("SELECT * FROM super_admin WHERE LOWER(TRIM(login_id)) = ? LIMIT 1", (key,)).fetchone()
+
+
+def is_owner_row(row):
+    """True when a super_admin row is marked as the portal owner."""
+    try:
+        return bool(row) and "is_owner" in row.keys() and int(row["is_owner"] or 0) == 1
+    except (TypeError, ValueError):
+        return False
+
+
 _INIT_DB_LOCK = threading.Lock()
 _INIT_DB_DONE = {"path": None}
 
@@ -1328,6 +1344,9 @@ def _init_db_impl():
             conn.execute("ALTER TABLE super_admin ADD COLUMN permissions_json TEXT DEFAULT '[\"all\"]'")
         if "official_mobile" not in sa_cols:
             conn.execute("ALTER TABLE super_admin ADD COLUMN official_mobile TEXT DEFAULT ''")
+        if "is_owner" not in sa_cols:
+            # Owner accounts can only be edited by themselves and can never be removed through the portal.
+            conn.execute("ALTER TABLE super_admin ADD COLUMN is_owner INTEGER DEFAULT 0")
 
         adm_cols = {r["name"] for r in conn.execute("PRAGMA table_info(admins)").fetchall()}
         if "permissions_json" not in adm_cols:

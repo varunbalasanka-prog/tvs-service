@@ -15,6 +15,7 @@ from security import (
 )
 
 from db import (
+    super_admin_row_by_login,
     SUPER_ADMIN_WHATSAPP,
     db_session,
     get_booking_link_expiry_days,
@@ -92,9 +93,16 @@ def overwrite_super_admin_profile(name, login_id, password):
         raise ValueError("Password is required")
 
     with db_session() as conn:
-        row = conn.execute(
+        # Edit the logged-in super admin's own record; fall back to the first one only outside a request.
+        try:
+            sess_login = session.get("login_id")
+        except RuntimeError:
+            sess_login = None
+        row = super_admin_row_by_login(conn, sess_login) if sess_login else conn.execute(
             "SELECT id FROM super_admin ORDER BY id ASC LIMIT 1"
         ).fetchone()
+        if row is None and sess_login:
+            raise ValueError("Your Super Admin account was not found. Please log in again.")
         if row:
             conn.execute(
                 """
@@ -136,7 +144,10 @@ def get_user_profile_record(role, identifier, login_id=""):
     if role_low == "super_admin":
         init_db()
         with db_session() as conn:
-            row = _find_user_row(conn, "super_admin", identifier, login_id)
+            # A super admin only ever sees/edits their own record (several super admins can exist).
+            row = super_admin_row_by_login(conn, session.get("login_id")) if session.get("login_id") else None
+            if not row:
+                row = _find_user_row(conn, "super_admin", identifier, login_id)
             if not row:
                 row = conn.execute("SELECT * FROM super_admin ORDER BY id ASC LIMIT 1").fetchone()
             if row:
@@ -229,7 +240,9 @@ def upsert_user_profile_record(
 
     with db_session() as conn:
         if table_name == "super_admin":
-            row = conn.execute("SELECT * FROM super_admin ORDER BY id ASC LIMIT 1").fetchone()
+            row = super_admin_row_by_login(conn, session.get("login_id")) if session.get("login_id") else None
+            if row is None:
+                row = conn.execute("SELECT * FROM super_admin ORDER BY id ASC LIMIT 1").fetchone()
             if not row:
                 conn.execute(
                     """
@@ -998,12 +1011,13 @@ def update_super_admin():
         else:
             init_db()
             with db_session() as conn:
-                row = conn.execute("SELECT id FROM super_admin ORDER BY id ASC LIMIT 1").fetchone()
+                row = super_admin_row_by_login(conn, session.get("login_id"))
                 if row:
                     conn.execute(
                         "UPDATE super_admin SET name = ?, login_id = ?, updated_at = ? WHERE id = ?",
                         (name, login_id, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), row["id"]),
                     )
+        session["login_id"] = login_id
         return jsonify({
             "status": "success",
             "message": "Super Admin profile & password updated successfully!",

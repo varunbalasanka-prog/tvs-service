@@ -9,6 +9,8 @@ from security import hash_password
 from werkzeug.utils import secure_filename
 
 from db import (
+    is_owner_row,
+    super_admin_row_by_login,
     DEFAULT_PD_SLABS,
     DEFAULT_ROLE_PERMISSIONS_MATRIX,
     PSF_COMPLAINT_CUTOFF_DATE,
@@ -464,6 +466,22 @@ def get_admin_users():
 # DYNAMIC SUPER ADMIN CREATION & MANAGEMENT (SUPER ADMIN ONLY)
 # ==========================================
 
+def _owner_edit_denied(conn, target_row):
+    """Only the owner may change the owner account. Returns an error response or None."""
+    if not is_owner_row(target_row):
+        return None
+    me = super_admin_row_by_login(conn, session.get("login_id"))
+    if me and me["id"] == target_row["id"]:
+        return None
+    return jsonify({"status": "error", "message": "Only the owner can change the owner account."}), 403
+
+
+def _owner_delete_denied(target_row):
+    if is_owner_row(target_row):
+        return jsonify({"status": "error", "message": "The owner account cannot be removed."}), 403
+    return None
+
+
 @master_bp.route("/api/super_admin_users/get", methods=["GET"])
 def get_super_admin_users():
     ok, err_resp = _check_super_admin_role()
@@ -481,6 +499,7 @@ def get_super_admin_users():
                     "login_id": str(r["login_id"] or ""),
                     "password": "",
                     "category": str(r["category"] or "Owner") if "category" in r.keys() else "Owner",
+                    "is_owner": is_owner_row(r),
                 }
                 for r in rows
             ]
@@ -516,6 +535,9 @@ def save_super_admin_user():
                 (lookup_key, name.lower()),
             ).fetchone()
             if existing:
+                denied = _owner_edit_denied(conn, conn.execute("SELECT * FROM super_admin WHERE id = ?", (existing["id"],)).fetchone())
+                if denied:
+                    return denied
                 conn.execute(
                     """
                     UPDATE super_admin
@@ -557,6 +579,9 @@ def delete_super_admin_user():
             cnt = conn.execute("SELECT COUNT(*) FROM super_admin").fetchone()[0]
             if cnt <= 1:
                 return jsonify({"status": "error", "message": "Cannot delete the last remaining Super Admin!"}), 400
+            denied = _owner_delete_denied(super_admin_row_by_login(conn, login_id))
+            if denied:
+                return denied
             cur = conn.execute("DELETE FROM super_admin WHERE LOWER(TRIM(login_id)) = LOWER(?)", (login_id,))
             if cur.rowcount > 0:
                 return jsonify({"status": "success", "message": f"Super Admin '{login_id}' deleted!"})
@@ -1670,6 +1695,7 @@ def list_super_admins():
                     "official_mobile": str(r["official_mobile"] or r["personal_mobile"] or ""),
                     "personal_mobile": str(r["personal_mobile"] or ""),
                     "category": str(r["category"] or "Owner"),
+                    "is_owner": is_owner_row(r),
                     "updated_at": str(r["updated_at"] or ""),
                 }
                 for r in rows
@@ -1699,10 +1725,13 @@ def create_super_admin():
     try:
         with db_session() as conn:
             dup = conn.execute(
-                "SELECT id FROM super_admin WHERE LOWER(TRIM(login_id)) = ? LIMIT 1",
+                "SELECT * FROM super_admin WHERE LOWER(TRIM(login_id)) = ? LIMIT 1",
                 (login_id.lower(),),
             ).fetchone()
             if dup:
+                denied = _owner_edit_denied(conn, dup)
+                if denied:
+                    return denied
                 conn.execute(
                     """
                     UPDATE super_admin
@@ -1744,6 +1773,9 @@ def delete_super_admin():
             cnt = conn.execute("SELECT COUNT(*) AS cnt FROM super_admin").fetchone()["cnt"]
             if cnt <= 1:
                 return jsonify({"status": "error", "message": "Cannot delete the last remaining Super Admin!"}), 400
+            denied = _owner_delete_denied(conn.execute("SELECT * FROM super_admin WHERE id = ?", (sa_id,)).fetchone())
+            if denied:
+                return denied
             conn.execute("DELETE FROM super_admin WHERE id = ?", (sa_id,))
         return jsonify({"status": "success", "message": "Super Admin removed!"})
     except Exception as e:

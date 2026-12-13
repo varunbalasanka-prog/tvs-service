@@ -3028,14 +3028,14 @@
             if (!res.ok) return;
             tbody.innerHTML = (data.data || []).map(s => `
                 <tr>
-                    <td><b>${s.name}</b></td>
+                    <td><b>${s.name}</b>${s.is_owner ? ' <span style="background:#fef3c7; color:#92400e; padding:1px 6px; border-radius:4px; font-size:11px; font-weight:700;">OWNER</span>' : ''}</td>
                     <td>${s.category || 'Owner'}</td>
                     <td>${s.mobile}</td>
                     <td>${s.login_id}</td>
                     <td><code style="background:#f1f5f9; padding:2px 6px; border-radius:4px; font-weight:700; color:#1e3a8a;">${s.password || '-'}</code></td>
                     <td>
                         <button class="action-btn" onclick="editSaMulti('${s.name}','${s.mobile}','${s.category || 'Owner'}','${s.login_id}','${s.password}')">Edit</button>
-                        <button class="action-btn delete-btn" onclick="deleteSuperAdminUser('${s.login_id}')">Delete</button>
+                        ${s.is_owner ? '' : `<button class="action-btn delete-btn" onclick="deleteSuperAdminUser('${s.login_id}')">Delete</button>`}
                     </td>
                 </tr>
             `).join('');
