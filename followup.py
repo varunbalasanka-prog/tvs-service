@@ -1012,16 +1012,29 @@ def revised_booking_page(row_index):
                 reentry_appt_str = f"{a_date} {a_time}"
 
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            updates = {
-                "branch": selected_branch,
-                "reentry_creation_date": now_str,
-                "reentry_creation_through": "Online (Revised)",
-                "reentry_due_date": reentry_appt_str,
-                "reentry_status": "Pending",
-                "appointment_date": reentry_appt_str,
-                "current_status": f"Re Entry Appointment Fixed ({reentry_appt_str}) - Online",
-                "updated_at": now_str,
-            }
+            has_prior_appt = bool(
+                str(cust_row["appointment_date"] or "").strip()
+                or str(cust_row["reentry_due_date"] or "").strip()
+            )
+            if has_prior_appt:
+                updates = {
+                    "branch": selected_branch,
+                    "reentry_creation_date": now_str,
+                    "reentry_creation_through": "Online (Revised)",
+                    "reentry_due_date": reentry_appt_str,
+                    "reentry_status": "Pending",
+                    "appointment_date": reentry_appt_str,
+                    "current_status": f"Re Entry Appointment Fixed ({reentry_appt_str}) - Online",
+                    "updated_at": now_str,
+                }
+            else:
+                updates = {
+                    "branch": selected_branch,
+                    "contacted_status": "Appointment Fixed",
+                    "appointment_date": reentry_appt_str,
+                    "current_status": f"Appointment Fixed ({reentry_appt_str}) - Online",
+                    "updated_at": now_str,
+                }
             if cust_address:
                 updates["address"] = cust_address
             if landmark:
