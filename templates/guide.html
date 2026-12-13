@@ -132,7 +132,8 @@
             <a href="#s5">5. CCE: Contacted 10 ஆப்ஷன்கள் (முழு விளக்கம்)</a>
             <a href="#s6">6. Appointment, 2 Reschedule, Walk-in &amp; Transfer</a>
             <a href="#s7">7. Online Booking Link, Alerts &amp; Service Done</a>
-            <a href="#s8">8. Pickup &amp; Drop முழு நடைமுறை (Map, Slab, OTP)</a>
+            <a href="#s8">8. Pickup &amp; Drop: CCE, Customer, Advisor &amp; Tech Messages</a>
+            <a href="#s8b">8B. Admin: P&amp;D Allocation, Single/Pair, Leave &amp; Reshuffle</a>
             <a href="#s9">9. Technician OTP &amp; Work Flow</a>
             <a href="#s10">10. Advisor: Dissatisfied &amp; PSF Complaint (72h SLA)</a>
             <a href="#s11">11. Ranking விதிகள் (CCE, Advisor, Tech &amp; Wish)</a>
@@ -202,6 +203,13 @@
                         <li><span class="badge-num">2</span> <b>கார்டில் மேலோட்டமாகப் பார்க்க வேண்டியவை:</b> ஒவ்வொரு கார்டிலும் வண்டி எண், மாடல், கஸ்டமர் பெயர், Branch, <b>கடைசியாக சர்வீஸ் பார்த்து எத்தனை மாதம் ஆகிறது</b> (உதா: <i>3 Months / 6 Months</i>), Service Type (Free / Paid / EV) மற்றும் Last Service Date, KM, Advisor, Technician பெயர்கள் இருக்கும்.</li>
                         <li><span class="badge-num">3</span> <b>📜 Vehicle History பார்க்க:</b> கார்டில் உள்ள <b>Vehicle History</b> பட்டனை கிளிக் செய்தால், இந்த வண்டி இதற்கு முன் எப்போது, எத்தனை KM-ல், எந்த Advisor/Technician மூலம் என்ன சர்வீஸ் பார்த்தது மற்றும் முந்தைய CCE Remarks அனைத்தும் திறக்கும் — <b>பேசுவதற்கு முன் இதை ஒருமுறை பாருங்கள்!</b></li>
                         <li><span class="badge-num">4</span> <b>கார்டைத் திறந்து Missing Details நிரப்புதல்:</b> கார்டின் மேல் கிளிக் செய்தால் முழுப் பக்கம் திறக்கும். அங்கே கஸ்டமரின் <b>முகவரி (Address), Landmark, மாற்று மொபைல் எண் (Mobile 2/3), Email</b> ஏதேனும் விடுபட்டிருந்தால் முதலில் நிரப்பி <b>Update</b> கொடுத்துவிட்டுப் பிறகு Follow-up உள்ளே செல்லுங்கள்.</li>
+                        <li><span class="badge-num">5</span> <b>கார்டில் உள்ள சிறப்புப் பட்டன்கள் &amp; Badges:</b>
+                            <ul>
+                                <li><b>📩 1st Free SMS/WA:</b> EV அல்லாத 1st Free Service (அடுத்த 7 நாளில் Due) கார்டில் இந்தப் பட்டன் வரும் — கிளிக் செய்து முதல் மெசேஜ் அனுப்பினால் <i>✅ Msg Sent</i> என மாறும்.</li>
+                                <li><b>🔄 Transfer Follow-up / 📩 Request Transfer:</b> Appointment போட்ட பின் வேறு CCE-க்கு மாற்ற அல்லது Follow-up தொடங்கிய வண்டிக்கு CCE Change Request அனுப்ப.</li>
+                                <li><b>⚠️ Temp Leave Cover / 🔁 30D Return / ⚡ High KM:</b> லீவில் உள்ள CCE வண்டிகள் (ஊதா நிறம்), 30 நாள் Return வண்டிகள், மற்றும் அதிக KM ஓடும் வண்டிகள் தனி badge உடன் தெரியும்.</li>
+                            </ul>
+                        </li>
                     </ol>
                     <div class="mockup">
                         <div class="mockup-title"><span>UI மாதிரி: Customer Card</span><span>CCE View</span></div>
@@ -321,18 +329,71 @@
                 </div>
             </section>
 
-            <!-- 8. PICKUP & DROP -->
+            <!-- 8. PICKUP & DROP CCE FLOW + MESSAGES -->
             <section class="sec-card" id="s8" data-roles="all cce advisor tech admin">
                 <div class="sec-head">
-                    <h2>8. Pickup &amp; Drop முழு நடைமுறை (Map Location, KM Slab &amp; 2-Vehicle Rule)</h2>
-                    <span class="role-tag">CCE, Tech &amp; Admin</span>
+                    <h2>8. CCE Pickup &amp; Drop: Map, OTP மற்றும் Customer / Advisor / Tech / Admin Messages</h2>
+                    <span class="role-tag">CCE &amp; P&amp;D Card</span>
                 </div>
-                <ol class="steps">
-                    <li><b>Location &amp; KM கணக்கீடு:</b> P&amp;D பக்கத்தில் (`/pickup_drop/<id>`) <b>Choose on Map</b> கிளிக் செய்து Pickup இடம் மற்றும் Drop இடத்தைத் தேர்வு செய்தால், Selected Branch-லிருந்து தூரம் (KM) மற்றும் கட்டணம் தானாகக் கணக்கிடப்படும்.</li>
-                    <li><b>Pickup vs Drop Condition விதி:</b> <i>Not in Running Condition</i> ஆப்ஷன் மற்றும் அதன் கட்டணம் <b>Pickup பிரிவில் மட்டுமே</b> உண்டு; சர்வீஸ் முடிந்த பிறகு வண்டி ஓடும் நிலையில் உள்ளதால் <b>Drop பிரிவில்</b> சாதாரண Running கட்டணம் மட்டுமே வசூலிக்கப்படும்.</li>
-                    <li><b>ஒரே கஸ்டமருக்கு 2 வண்டி விதி:</b> ஒரு கஸ்டமர் பெயரில் 2 வண்டிகள் இருந்தால், எந்த வண்டிக்கு Pickup &amp; Drop போட்டீர்களோ அந்த வண்டிக்கு (`Reg No / Frame No`) மட்டுமே ஒதுக்கப்படும் — மற்றொரு வண்டியில் குழப்பம் வராது.</li>
-                    <li><b>Allocation, Print &amp; WhatsApp:</b> P&amp;D Command Center-ல் Technician &amp; Advisor ஒதுக்கலாம், Reshuffle செய்யலாம், <b>Print Duty Sheet</b> எடுக்கலாம் மற்றும் Technician-க்கு <b>Send to Tech WA</b> அனுப்பலாம்.</li>
-                </ol>
+                <div class="grid-2">
+                    <ol class="steps">
+                        <li><span class="badge-num">1</span> <b>Location &amp; KM கணக்கீடு:</b> Calling பக்கத்திலோ அல்லது P&amp;D பக்கத்திலோ (`/pickup_drop/<id>`) <b>Choose on Map</b> கிளிக் செய்து Pickup இடம் &amp; Drop இடத்தைத் தேர்வு செய்தால், Selected Branch-லிருந்து தூரம் (KM) மற்றும் Slab கட்டணம் தானாகக் கணக்கிடப்படும்.</li>
+                        <li><span class="badge-num">2</span> <b>Pickup vs Drop Condition விதி:</b> <i>Not in Running Condition</i> ஆப்ஷன் &amp; கட்டணம் <b>Pickup பிரிவில் மட்டுமே</b> உண்டு; சர்வீஸ் முடிந்த பிறகு வண்டி ஓடும் நிலையில் உள்ளதால் <b>Drop பிரிவில்</b> சாதாரண Running கட்டணம் மட்டுமே வசூலிக்கப்படும்.</li>
+                        <li><span class="badge-num">3</span> <b>📲 Send to Admin on WhatsApp (Allocation Request):</b> P&amp;D Appointment சேமித்தவுடன் திரையில் தோன்றும் <b>Send to Admin on WhatsApp</b> (அல்லது <i>Admin Link WA</i>) பட்டனை அழுத்தினால், Direct Card Link உடன் Admin-க்கு Allocation Request மெசேஜ் போகும்.</li>
+                        <li><span class="badge-num">4</span> <b>Confirmed Booking &amp; OTP Message (Customer WA / SMS):</b> Confirm &amp; Generate OTP அழுத்தியதும் <b>Send via WhatsApp</b> / <b>Send via SMS</b> மூலம் கஸ்டமருக்கு OTP &amp; P&amp;D உறுதியான மெசேஜ் அனுப்பவும்.</li>
+                        <li><span class="badge-num">5</span> <b>🛠️ Send to Tech WA &amp; Print Duty Sheet:</b> Admin Technician-ஐ Allocate செய்த பிறகு <b>Send to Tech WA</b> அழுத்தினால் Pickup Duty, Map Location &amp; OTP Link Technician WhatsApp-க்குச் செல்லும்; <b>Print Duty Sheet</b>-ம் எடுக்கலாம்.</li>
+                        <li><span class="badge-num">6</span> <b>🧑‍🔧 Dual Messages (Advisor WA &amp; Customer Pickup/Drop WA/SMS):</b> Technician OTP போட்டவுடன் P&amp;D கார்டு &amp; Overtake Alert-ல் <b>1. Send Advisor WA (Job Card Opening Message)</b> மற்றும் <b>2. Send to Customer WA / SMS (Pickup/Delivery &amp; Drop OTP)</b> ஆகிய இரண்டும் வரும் — உடனுக்குடன் இரண்டையும் கிளிக் செய்து அனுப்பவும்!</li>
+                        <li><span class="badge-num">7</span> <b>ஒரே கஸ்டமருக்கு 2 வண்டி &amp; Branch மாற்றம்:</b> ஒரு கஸ்டமருக்கு 2 வண்டி இருந்தாலும் அந்தந்த வண்டிக்கு (`Reg No / Frame No`) மட்டுமே P&amp;D ஒதுக்கப்படும். கார்டில் கிளையை மாற்றும்போது Slot conflict வந்தால் <i>Choose Another Time</i> விண்டோவில் புதிய 30-நிமிட நேரம் தேர்வு செய்யலாம்.</li>
+                    </ol>
+                    <div class="mockup">
+                        <div class="mockup-title"><span>UI மாதிரி: P&amp;D Card Message Buttons</span><span>CCE P&amp;D</span></div>
+                        <div class="ui-card">
+                            <div style="font-weight:800; color:#1e3a8a; margin-bottom:6px;">🚚 P&amp;D Messages &amp; Duty Actions</div>
+                            <div class="ui-btn-row" style="margin-bottom:8px;">
+                                <span class="ui-btn bg-slate">🖨️ Print Duty Sheet</span>
+                                <span class="ui-btn bg-purple"><span class="badge-num">5</span> Send to Tech WA</span>
+                                <span class="ui-btn bg-blue"><span class="badge-num">3</span> Admin Link WA</span>
+                            </div>
+                            <div style="background:#f0fdf4; border:1px solid #86efac; border-radius:6px; padding:8px; font-size:11px;">
+                                <b><span class="badge-num">6</span> Dual Messages (After Pickup OTP):</b><br>
+                                • 1. Advisor Message (Job Card): <span class="ui-btn bg-green" style="padding:2px 6px;">Send Advisor WA</span><br><br>
+                                • 2. Customer Message: <span class="ui-btn bg-green" style="padding:2px 6px;">Send Customer WA</span> <span class="ui-btn bg-slate" style="padding:2px 6px;">SMS</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 8B. ADMIN PICKUP & DROP ALLOCATION -->
+            <section class="sec-card" id="s8b" data-roles="all admin">
+                <div class="sec-head">
+                    <h2>8B. Admin: Pickup &amp; Drop Allocation (Command Window, Single/Pair, Leave &amp; Reshuffle)</h2>
+                    <span class="role-tag">Admin P&amp;D Control</span>
+                </div>
+                <div class="grid-2">
+                    <ol class="steps">
+                        <li><span class="badge-num">1</span> <b>🚚 P&amp;D Command Window திறப்பு:</b> இடது பக்கம் <b>Pickup &amp; Drop</b> டேப்பை கிளிக் செய்து, மேலே உள்ள <b>🚚 P&amp;D Command Window</b> பட்டனை அழுத்தவும். Branch &amp; Date (Today / Next Day) தேர்வு செய்யவும்.</li>
+                        <li><span class="badge-num">2</span> <b>👥 Day P&amp;D Manpower Save &amp; Allocate:</b> <i>1. Pickup &amp; Drop Staff</i> மற்றும் <i>2. Assistant Technicians</i> (தேவையெனில் <i>+ Add Backup Technician</i>) பெயர்களை Tick செய்து, <b>Remove Today</b> மூலம் விடுப்பில் உள்ளவர்களை நீக்கிவிட்டு <b>💾 Save &amp; Allocate</b> அழுத்தவும் (அடுத்த நாள் Remove செய்தவர்கள் தானாக திரும்பி வருவர்).</li>
+                        <li><span class="badge-num">3</span> <b>⚡ Auto-Allocate (2-Person Pair Trip):</b> <b>Allocate</b> விண்டோவில் Date &amp; Branch தேர்வு செய்து, Alerted Manpower-ஐத் தேர்ந்தெடுத்து <b>Allocate Selected Staff in Pairs</b> அழுத்தினால் 2 பேர் ஜோடியாக ஒவ்வொரு Trip-க்கும் ஒதுக்கப்படுவார்கள்.</li>
+                        <li><span class="badge-num">4</span> <b>🚌 Nearby Clusters — Pair vs Single (Bus) Mode:</b> 10 KM-க்கு மேல் ஒரே பகுதியில் (4 KM சுற்றளவு) 2+ வண்டிகள் இருந்தால் Map-ல் Cluster காட்டும் — அங்கே <b>Set Single (Bus)</b> கிளிக் செய்தால் 1 நபர் பஸ் மூலம் செல்லும்படி மாற்றலாம்; Schedule அட்டவணையில் <b>Drop Person</b>-ஐத் தனியாகவும் மாற்றலாம்.</li>
+                        <li><span class="badge-num">5</span> <b>🧑‍🔧 Advisor Status (Active / Busy / Leave) &amp; Pending JC:</b> Command Window கீழே ஒவ்வொரு Advisor-க்கும் உள்ள Pending Job Cards எண்ணிக்கையைப் பார்த்து <b>Active / Busy / Leave</b> என மாற்றலாம்.</li>
+                        <li><span class="badge-num">6</span> <b>🔀 Reshuffle &amp; Leave Replacement:</b> யாராவது திடீர் லீவு போட்டால் <b>🔀 Reshuffle</b> பட்டனை அழுத்தி → <i>Allocated Technicians / Advisors</i> தேர்வு செய்து → லீவு நபரை Tick செய்து → <b>+ Add Replacement Person</b> சேர்த்து → <b>Reshuffle Now</b> அழுத்தவும்.</li>
+                    </ol>
+                    <div class="mockup">
+                        <div class="mockup-title"><span>UI மாதிரி: Admin P&amp;D Command Window</span><span>Admin Only</span></div>
+                        <div class="ui-card">
+                            <div style="font-weight:800; color:#0f766e; margin-bottom:6px;">🚚 Pickup &amp; Drop Live Command Window</div>
+                            <div style="background:#f0fdfa; border:1px solid #5eead4; padding:7px; border-radius:6px; margin-bottom:6px; font-size:11px;">
+                                <b><span class="badge-num">2</span> Day Manpower:</b> ☑ Ravi ☑ Mani ☑ Kumar [Remove Today]<br>
+                                <span class="ui-btn bg-green" style="margin-top:5px;">💾 Save &amp; Allocate (Today)</span>
+                            </div>
+                            <div style="background:#eff6ff; border:1px solid #93c5fd; padding:7px; border-radius:6px; font-size:11px;">
+                                <b><span class="badge-num">4</span> Live Trips:</b> TN60XY9876 (12 km) | Pickup: Ravi | Mode: <b>pair</b> → <span class="ui-btn bg-blue" style="padding:2px 5px;">Set Single (Bus)</span><br>
+                                <b><span class="badge-num">6</span> Leaves:</b> <span class="ui-btn bg-amber" style="padding:2px 6px;">🔀 Reshuffle &amp; Replace</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
             </section>
 
             <!-- 9. TECHNICIAN WORKFLOW -->
