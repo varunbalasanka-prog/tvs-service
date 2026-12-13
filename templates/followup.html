@@ -9892,6 +9892,51 @@
             alert(d.message || 'Saved');
         }
     </script>
+    <div id="portalLiveAlertsBar" style="position:fixed; bottom:12px; right:12px; z-index:9999; max-width:420px; display:flex; flex-direction:column; gap:8px;"></div>
+    <script>
+        let advisorWarningAccepted = false;
+        async function pollPortalWarningsAndAlerts() {
+            try {
+                const role = (typeof getCurrentRole === 'function' ? getCurrentRole() : (localStorage.getItem('userRole') || '')).toLowerCase();
+                const uname = localStorage.getItem('userName') || '';
+                if (!role) return;
+                const res = await fetch(`/api/portal/alerts_and_warnings?role=${encodeURIComponent(role)}&user_name=${encodeURIComponent(uname)}`);
+                const d = await res.json();
+                if (d.status !== 'success') return;
+                const bar = document.getElementById('portalLiveAlertsBar');
+                if (!bar) return;
+                let html = '';
+                if (d.cce_followup_warning) {
+                    html += `<div style="background:#fef2f2; border:2px solid #dc2626; color:#991b1b; padding:10px 14px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 12px rgba(0,0,0,0.15);">⚠️ ${d.cce_followup_warning}</div>`;
+                }
+                if (d.s604_hourly_alert) {
+                    html += `<div style="background:#fffbeb; border:2px solid #d97706; color:#92400e; padding:10px 14px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 12px rgba(0,0,0,0.15);">⏰ ${d.s604_hourly_alert}</div>`;
+                }
+                if (d.uploader_upload_feedback) {
+                    const isGood = d.uploader_upload_feedback.includes('சிறப்பு');
+                    html += `<div style="background:${isGood ? '#f0fdf4' : '#fffbeb'}; border:2px solid ${isGood ? '#16a34a' : '#d97706'}; color:${isGood ? '#166534' : '#92400e'}; padding:10px 14px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 12px rgba(0,0,0,0.15);">${isGood ? '🎉' : '⏰'} ${d.uploader_upload_feedback}</div>`;
+                }
+                if (d.advisor_psf_warning && !advisorWarningAccepted) {
+                    html += `<div style="background:#fef2f2; border:2px solid #dc2626; color:#991b1b; padding:12px 14px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 16px rgba(0,0,0,0.2);">🚨 ${d.advisor_psf_warning}<div style="margin-top:8px; text-align:right;"><button type="button" onclick="advisorWarningAccepted=true; pollPortalWarningsAndAlerts();" style="background:#dc2626; color:#fff; border:none; padding:5px 12px; border-radius:5px; font-weight:700; cursor:pointer;">Accept / சரி</button></div></div>`;
+                }
+                if (Array.isArray(d.priority_ack_items) && d.priority_ack_items.length > 0) {
+                    d.priority_ack_items.slice(0, 3).forEach(it => {
+                        html += `<div style="background:#eff6ff; border:2px solid #2563eb; color:#1e3a8a; padding:10px 14px; border-radius:8px; font-size:12px; font-weight:700; box-shadow:0 4px 12px rgba(0,0,0,0.15);">🔔 First Priority: ${it.reg_no || ''} (${it.cce_name || ''}) — ${it.current_status || ''}<div style="margin-top:6px; text-align:right;"><button type="button" onclick="ackPriorityAlert(${it.id})" style="background:#2563eb; color:#fff; border:none; padding:4px 10px; border-radius:4px; font-size:11px; font-weight:700; cursor:pointer;">Acknowledge</button></div></div>`;
+                    });
+                }
+                bar.innerHTML = html;
+            } catch (e) {}
+        }
+        async function ackPriorityAlert(cid) {
+            await fetch('/api/portal/ack_priority_alert', {
+                method: 'POST', headers: {'Content-Type':'application/json'},
+                body: JSON.stringify({ customer_id: cid })
+            });
+            pollPortalWarningsAndAlerts();
+        }
+        setTimeout(pollPortalWarningsAndAlerts, 3000);
+        setInterval(pollPortalWarningsAndAlerts, 60000);
+    </script>
 <script src="/static/broadcast_popup.js"></script>
 </body>
 </html>

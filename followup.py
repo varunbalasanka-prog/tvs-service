@@ -8814,6 +8814,7 @@ def api_technician_ranking():
                     "branch": str(tr["branch"] or ""),
                     "free_jc_count": 0,
                     "paid_jc_count": 0,
+                    "accident_jc_count": 0,
                     "total_service_count": 0,
                     "labour_amt": 0.0,
                     "parts_amt": 0.0,
@@ -8856,6 +8857,8 @@ def api_technician_ranking():
             svc_low = str(sr["service_type"] or "").lower()
             if "free" in svc_low:
                 ent["free_jc_count"] += 1
+            elif "accident" in svc_low or "acc" in svc_low:
+                ent["accident_jc_count"] += 1
             elif "paid" in svc_low:
                 ent["paid_jc_count"] += 1
             ent["total_service_count"] += 1
@@ -8988,3 +8991,168 @@ def api_ack_cce_overtake_alert():
             (now_str, ack_by, int(alert_id)),
         )
     return jsonify({"status": "success"})
+
+
+
+@followup_bp.route("/api/portal/alerts_and_warnings", methods=["GET"])
+def api_portal_alerts_and_warnings():
+    """Return role-specific live warnings, 10AM hourly S604 alerts, uploader praise/late, and P1 acks."""
+    role = str(request.args.get("role") or "").strip().lower()
+    user_name = str(request.args.get("user_name") or "").strip()
+    now_dt = datetime.now()
+    today_iso = now_dt.strftime("%Y-%m-%d")
+    res = {
+        "status": "success",
+        "cce_followup_warning": "",
+        "advisor_psf_warning": "",
+        "s604_hourly_alert": "",
+        "uploader_upload_feedback": "",
+        "priority_ack_items": [],
+    }
+    init_db()
+    with db_session() as conn:
+        # 1. 10:00 AM+ hourly S604 check
+        if now_dt.hour >= 10:
+            last_s604 = conn.execute(
+                "SELECT uploaded_at FROM upload_logs WHERE LOWER(COALESCE(file_type, '')) LIKE '%s604%' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            s604_recent = False
+            if last_s604 and last_s604["uploaded_at"]:
+                try:
+                    up_dt = datetime.strptime(str(last_s604["uploaded_at"])[:19], "%Y-%m-%d %H:%M:%S")
+                    if (now_dt - up_dt).total_seconds() <= 3600:
+                        s604_recent = True
+                except Exception:
+                    pass
+            if role == "cce" and not s604_recent:
+                res["s604_hourly_alert"] = "காலை 10 மணிக்கு மேல் 1 மணி நேரத்திற்குள் S604 அப்லோடு ஆகவில்லை — வேதாவிடம் S604 அப்லோடு செய்யச் சொல்லவும்."
+            if role == "uploader":
+                next_hr = (now_dt + timedelta(hours=1)).strftime("%I:00 %p")
+                if s604_recent:
+                    res["uploader_upload_feedback"] = "சிறப்பு! குறித்த நேரத்திற்குள் (1 மணி நேரத்திற்குள்) அப்லோடு செய்துவிட்டீர்கள்."
+                else:
+                    res["uploader_upload_feedback"] = f"தாமதமாக அப்லோடு செய்யப்பட்டுள்ளது — அடுத்த அப்லோடு நேரத்திற்குள் ({next_hr}) சரியாக அப்லோடு செய்யவும்."
+
+        # 2. CCE pending follow-up timing warning
+        if role == "cce" and user_name:
+            due_cnt = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt FROM customers
+                WHERE LOWER(TRIM(COALESCE(cce_name, ''))) = LOWER(?)
+                  AND TRIM(COALESCE(callback_date, '')) != ''
+                  AND substr(TRIM(callback_date), 1, 10) <= ?
+                  AND LOWER(COALESCE(current_status, '')) NOT LIKE '%service done%'
+                  AND LOWER(COALESCE(current_status, '')) NOT LIKE '%appointment%'
+                """,
+                (user_name, today_iso),
+            ).fetchone()["cnt"]
+            if due_cnt > 0:
+                res["cce_followup_warning"] = "ஃபாலோ-அப் நேரம் முடியப் போகிறது! குறித்த நேரத்திற்குள் ஃபாலோ-அப் செய்யவில்லை என்றால் உங்கள் மதிப்பெண் குறையும்."
+
+        # 3. Advisor PSF / Dissatisfied pending warning
+        if role == "advisor" and user_name:
+            psf_cnt = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt FROM psf_cards
+                WHERE LOWER(TRIM(COALESCE(advisor_name, ''))) = LOWER(?)
+                  AND LOWER(COALESCE(status, 'pending')) NOT IN ('closed', 'resolved')
+                """,
+                (user_name,),
+            ).fetchone()["cnt"]
+            if psf_cnt > 0:
+                res["advisor_psf_warning"] = "வாடிக்கையாளரிடம் விரைவாகப் பேசி வாகனத்தை ஒர்க்ஷாப்பிற்கு வரவழைத்து புகாரைச் சரிசெய்து கொடுக்கவும். தவறும் பட்சத்தில் உங்கள் இன்சென்டிவ் குறையும்."
+
+        # 4. Priority Acknowledge items for Uploader & Admin (CCE Change Request / 1st Free Service Drop)
+        if role in ("uploader", "admin", "super_admin"):
+            p_rows = conn.execute(
+                """
+                SELECT id, reg_no, customer_name, cce_name, current_status, updated_at
+                FROM customers
+                WHERE (LOWER(COALESCE(current_status, '')) LIKE '%cce change%'
+                       OR LOWER(COALESCE(current_status, '')) LIKE '%1st free service drop%'
+                       OR LOWER(COALESCE(current_status, '')) LIKE '%first free service drop%')
+                  AND COALESCE(priority_ack_done, 0) = 0
+                ORDER BY updated_at DESC LIMIT 20
+                """
+            ).fetchall()
+            res["priority_ack_items"] = [dict(r) for r in p_rows]
+
+    return jsonify(res)
+
+
+@followup_bp.route("/api/portal/ack_priority_alert", methods=["POST"])
+def api_ack_priority_alert():
+    """Acknowledge a First-Priority CCE Change Request or 1st Free Service Drop alert."""
+    data = request.get_json(silent=True) or {}
+    cid = data.get("customer_id")
+    if not cid:
+        return jsonify({"status": "error", "message": "customer_id required"}), 400
+    init_db()
+    with db_session() as conn:
+        try:
+            conn.execute("ALTER TABLE customers ADD COLUMN priority_ack_done INTEGER DEFAULT 0")
+        except Exception:
+            pass
+        conn.execute("UPDATE customers SET priority_ack_done = 1 WHERE id = ?", (int(cid),))
+    return jsonify({"status": "success"})
+
+
+@followup_bp.route("/api/admin/fix_service_details_and_saranya", methods=["POST"])
+def api_fix_service_details_and_saranya():
+    """Backfill missing last_service_date/km/advisor/technician from service_vehicles & clear Saranya false follow-ups."""
+    init_db()
+    updated_sv = 0
+    cleared_saranya = 0
+    with db_session() as conn:
+        sv_rows = conn.execute(
+            """
+            SELECT reg_no, frame_no, job_card_date, km, service_advisor, technician_name
+            FROM service_vehicles
+            WHERE TRIM(COALESCE(job_card_date, '')) != ''
+            ORDER BY job_card_date DESC, id DESC
+            """
+        ).fetchall()
+        seen_keys = set()
+        for sr in sv_rows:
+            rk = clean_vehicle_id(sr["reg_no"]).lower()
+            fk = clean_vehicle_id(sr["frame_no"]).lower()
+            key = rk or fk
+            if not key or key in seen_keys:
+                continue
+            seen_keys.add(key)
+            cur = conn.execute(
+                """
+                UPDATE customers
+                SET last_service_date = COALESCE(NULLIF(TRIM(last_service_date), ''), ?),
+                    last_service_km = COALESCE(NULLIF(TRIM(CAST(last_service_km AS TEXT)), ''), ?),
+                    service_advisor = COALESCE(NULLIF(TRIM(service_advisor), ''), ?),
+                    technician_name = COALESCE(NULLIF(TRIM(technician_name), ''), ?)
+                WHERE (UPPER(REPLACE(COALESCE(reg_no, ''), ' ', '')) = ? OR UPPER(REPLACE(COALESCE(frame_no, ''), ' ', '')) = ?)
+                  AND (TRIM(COALESCE(last_service_date, '')) = '' OR TRIM(COALESCE(service_advisor, '')) = '' OR TRIM(COALESCE(technician_name, '')) = '')
+                """,
+                (
+                    str(sr["job_card_date"] or ""),
+                    str(sr["km"] or ""),
+                    str(sr["service_advisor"] or ""),
+                    str(sr["technician_name"] or ""),
+                    rk.upper(),
+                    fk.upper(),
+                ),
+            )
+            updated_sv += cur.rowcount or 0
+
+        cur_s = conn.execute(
+            """
+            UPDATE customers
+            SET current_status = 'Follow-up Not Started',
+                contacted_status = '',
+                callback_date = '',
+                last_contact_date = ''
+            WHERE LOWER(TRIM(COALESCE(cce_name, ''))) LIKE '%saranya%'
+              AND TRIM(COALESCE(contacted_status, '')) = ''
+              AND LOWER(COALESCE(current_status, '')) != 'follow-up not started'
+              AND id NOT IN (SELECT DISTINCT customer_id FROM activity_logs WHERE customer_id IS NOT NULL)
+            """
+        )
+        cleared_saranya = cur_s.rowcount or 0
+    return jsonify({"status": "success", "updated_service_details": updated_sv, "cleared_saranya_cards": cleared_saranya})
