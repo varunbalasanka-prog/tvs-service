@@ -537,7 +537,10 @@
                         <p>Frame Number: <span>${customerData['Frame Number'] || 'N/A'}</span></p>
                         ${(customerData['AMC Joining Date'] || customerData['AMC Valid Till'] || customerData['AMC Pending'] || customerData['AMC Availed']) ? `<p>AMC: <span>Joined ${customerData['AMC Joining Date'] || '-'} | Valid ${customerData['AMC Valid Till'] || '-'} | Done: ${customerData['AMC Availed'] || '0'} | Due: ${customerData['AMC Pending'] || '0'}</span></p>` : ''}
                         <p>Last Service Date: <span>${customerData['Last Service Date'] || 'N/A'}</span></p>
+                        <p>Last Service Type: <span>${customerData['Last Service Type'] || 'N/A'}</span></p>
                         <p>Previous Service KM: <span style="color:#1e3a8a; font-weight:700;">${customerData['Last Service KM'] ? customerData['Last Service KM'] + ' km' : 'N/A'}</span></p>
+                        <p>Last Service Advisor: <span>${customerData['Previous Service Advisor'] || 'N/A'}</span></p>
+                        <p>Last Technician: <span>${customerData['Previous Service Technician'] || 'N/A'}</span></p>
                         <p>Source: <span>${customerData['Follow-up Source'] || 'N/A'}</span></p>
                         <p>Assigned CCE: <span>${customerData['CCE Name'] || 'N/A'}</span></p>
                         <p>CCE Mobile: <span style="color: #2b6cb0;">${customerData['CCE Mobile'] || '9842610910'}</span></p>

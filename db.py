@@ -4069,6 +4069,101 @@ def create_cce_overtake_alert(conn, cce_name, alert_type, cust_row=None, title="
     return cur.lastrowid
 
 
+def build_sv_latest_details_map(conn):
+    """Build reg/frame maps of latest service_vehicles details (date, type, km, advisor, technician)."""
+    by_reg = {}
+    by_frame = {}
+    rows = conn.execute(
+        """
+        SELECT reg_no, frame_no, job_card_date, service_type, km, advisor_name, technician_name
+        FROM service_vehicles
+        WHERE LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+          AND COALESCE(is_pdi, 0) = 0
+          AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
+        ORDER BY job_card_date DESC, id DESC
+        """
+    ).fetchall()
+    for sr in rows:
+        reg_k = clean_vehicle_id(sr["reg_no"]).lower()
+        frm_k = clean_vehicle_id(sr["frame_no"]).lower()
+        if not reg_k and not frm_k:
+            continue
+        dt_val = normalize_date_iso(sr["job_card_date"]) or str(sr["job_card_date"] or "").strip()
+        tp_val = str(sr["service_type"] or "").strip()
+        km_val = str(sr["km"] or "").split(".")[0].strip()
+        adv_val = str(sr["advisor_name"] or "").strip()
+        tech_val = str(sr["technician_name"] or "").strip()
+        for target_map, k in ((by_reg, reg_k), (by_frame, frm_k)):
+            if not k:
+                continue
+            cur = target_map.get(k)
+            if not cur:
+                target_map[k] = {
+                    "last_service_date": dt_val,
+                    "last_service_type": tp_val,
+                    "last_service_km": km_val,
+                    "prev_service_advisor": adv_val,
+                    "prev_service_technician": tech_val,
+                }
+            else:
+                if not cur["last_service_date"] and dt_val:
+                    cur["last_service_date"] = dt_val
+                if not cur["last_service_type"] and tp_val:
+                    cur["last_service_type"] = tp_val
+                if not cur["last_service_km"] and km_val:
+                    cur["last_service_km"] = km_val
+                if not cur["prev_service_advisor"] and adv_val:
+                    cur["prev_service_advisor"] = adv_val
+                if not cur["prev_service_technician"] and tech_val:
+                    cur["prev_service_technician"] = tech_val
+    return by_reg, by_frame
+
+
+def backfill_missing_customer_service_details(conn):
+    """Fill missing customers.last_service_date/type/km & prev_service_advisor/technician from service_vehicles."""
+    by_reg, by_frame = build_sv_latest_details_map(conn)
+    if not by_reg and not by_frame:
+        return 0
+    rows = conn.execute(
+        """
+        SELECT id, reg_no, frame_no, last_service_date, last_service_type, last_service_km,
+               prev_service_advisor, prev_service_technician
+        FROM customers
+        """
+    ).fetchall()
+    updated = 0
+    for r in rows:
+        rk = clean_vehicle_id(r["reg_no"]).lower()
+        fk = clean_vehicle_id(r["frame_no"]).lower()
+        sv = (by_reg.get(rk) if rk else None) or (by_frame.get(fk) if fk else None)
+        if not sv:
+            continue
+        cur_dt = str(r["last_service_date"] or "").strip()
+        cur_tp = str(r["last_service_type"] or "").strip()
+        cur_km = str(r["last_service_km"] or "").strip()
+        cur_adv = str(r["prev_service_advisor"] or "").strip()
+        cur_tech = str(r["prev_service_technician"] or "").strip()
+
+        new_dt = sv["last_service_date"] if (not cur_dt or cur_dt.upper() == "N/A") and sv["last_service_date"] else cur_dt
+        new_tp = sv["last_service_type"] if (not cur_tp or cur_tp.upper() == "N/A") and sv["last_service_type"] else cur_tp
+        new_km = sv["last_service_km"] if (not cur_km or cur_km.upper() == "N/A") and sv["last_service_km"] else cur_km
+        new_adv = sv["prev_service_advisor"] if (not cur_adv or cur_adv.upper() == "N/A") and sv["prev_service_advisor"] else cur_adv
+        new_tech = sv["prev_service_technician"] if (not cur_tech or cur_tech.upper() == "N/A") and sv["prev_service_technician"] else cur_tech
+
+        if (new_dt, new_tp, new_km, new_adv, new_tech) != (cur_dt, cur_tp, cur_km, cur_adv, cur_tech):
+            conn.execute(
+                """
+                UPDATE customers
+                SET last_service_date = ?, last_service_type = ?, last_service_km = ?,
+                    prev_service_advisor = ?, prev_service_technician = ?
+                WHERE id = ?
+                """,
+                (new_dt, new_tp, new_km, new_adv, new_tech, r["id"]),
+            )
+            updated += 1
+    return updated
+
+
 if __name__ == "__main__":
     init_db()
     print("Initialized database: " + ("Supabase Postgres" if USE_POSTGRES else DB_PATH))

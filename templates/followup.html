@@ -5130,6 +5130,7 @@
                     <tr><td class="label-col">Mobile 1:</td><td class="input-col">${renderFieldReadOnlyIfPresent(m1, 'editMob1', 'Enter Mobile 1')}</td></tr>
                     <tr><td class="label-col">Mobile 2:</td><td class="input-col">${renderFieldReadOnlyIfPresent(m2, 'editMob2', 'Enter Mobile 2')}</td></tr>
                     <tr><td class="label-col">Mobile 3:</td><td class="input-col">${renderFieldReadOnlyIfPresent(m3, 'editMob3', 'Enter Mobile 3')}</td></tr>
+                    <tr><td class="label-col">Last Service Type:</td><td class="input-col"><input type="text" class="form-input" value="${cust.prev_service_type || 'N/A'}" disabled style="background:#f1f5f9; color:#334155;"></td></tr>
                     <tr><td class="label-col">Previous Service Date:</td><td class="input-col">${renderFieldReadOnlyIfPresent(cust.prev_service_date, 'editPrevDate', 'Enter Previous Service Date')}</td></tr>
                     <tr><td class="label-col">Previous KM:</td><td class="input-col">${renderFieldReadOnlyIfPresent(cust.prev_service_km, 'editPrevKm', 'Enter Previous KM')}</td></tr>
                     <tr><td class="label-col">Last Service Advisor:</td><td class="input-col"><input type="text" class="form-input" value="${cust.prev_advisor || 'N/A'}" disabled style="background:#f1f5f9; color:#334155;"></td></tr>
@@ -8636,9 +8637,29 @@
                 </div>
                 <div id="scStockResult" style="margin-top:8px; font-size:12px;"></div>
             </div>
+            <div style="border:1px solid #cbd5e1; border-radius:8px; padding:12px; margin-top:12px;">
+                <div style="font-weight:700; color:#1e3a8a; margin-bottom:6px;">3. Service History Details Sync &amp; Saranya False Follow-up Cleanup</div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                    <button type="button" class="top-btn" style="background:#0f766e;" onclick="runServiceDetailsAndSaranyaFix()">🛠️ Sync All Missing Adv/Tech/Type/KM &amp; Clear Saranya Cards</button>
+                </div>
+                <div id="scSvcSyncResult" style="margin-top:8px; font-size:12px;"></div>
+            </div>
         </div>
     </div>
     <script>
+        async function runServiceDetailsAndSaranyaFix() {
+            const box = document.getElementById('scSvcSyncResult');
+            if (box) box.innerHTML = 'Syncing from service_vehicles & clearing untouched Saranya cards...';
+            try {
+                const res = await fetch('/api/admin/fix_service_details_and_saranya', { method: 'POST' });
+                const d = await res.json();
+                if (box) box.innerHTML = d.status === 'success'
+                    ? `<span style="color:#15803d; font-weight:700;">✅ Updated Service Details: ${d.updated_service_details} | Cleared Saranya Cards: ${d.cleared_saranya_cards}</span>`
+                    : `<span style="color:#dc2626;">${d.message || 'Error'}</span>`;
+            } catch (e) {
+                if (box) box.innerHTML = `<span style="color:#dc2626;">Error: ${e}</span>`;
+            }
+        }
         function openSelfCheckModal() {
             const m = document.getElementById('selfCheckModal');
             if (m) m.style.display = 'flex';

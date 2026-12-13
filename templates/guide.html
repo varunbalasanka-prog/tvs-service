@@ -137,6 +137,7 @@
             <a href="#s9">9. Technician OTP &amp; Work Flow</a>
             <a href="#s10">10. Advisor: Dissatisfied &amp; PSF Complaint (72h SLA)</a>
             <a href="#s11">11. Ranking விதிகள் (CCE, Advisor, Tech &amp; Wish)</a>
+            <a href="#s11b">11B. Auto-Calculation: KM ஓட்டக் கணக்கு &amp; Schedule</a>
             <a href="#s12">12. Reports Center (9 பிரிவு அறிக்கைகள்)</a>
             <a href="#s13">13. Uploader &amp; Admin: Daily Uploads, Stock, Self Check &amp; P1</a>
         </nav>
@@ -202,7 +203,7 @@
                         <li><span class="badge-num">1</span> <b>முதலில் Call Back முடியுங்கள்:</b> இடது பக்கத்தில் <b>Call Back / Due</b> பட்டியலில் வண்டி இருந்தால், அதைப் பேசி முடிக்காமல் <b>Follow-up Not Started</b> கார்டைச் சிஸ்டம் திறக்க விடாது (Hard Block).</li>
                         <li><span class="badge-num">2</span> <b>கார்டில் மேலோட்டமாகப் பார்க்க வேண்டியவை:</b> ஒவ்வொரு கார்டிலும் வண்டி எண், மாடல், கஸ்டமர் பெயர், Branch, <b>கடைசியாக சர்வீஸ் பார்த்து எத்தனை மாதம் ஆகிறது</b> (உதா: <i>3 Months / 6 Months</i>), Service Type (Free / Paid / EV) மற்றும் Last Service Date, KM, Advisor, Technician பெயர்கள் இருக்கும்.</li>
                         <li><span class="badge-num">3</span> <b>📜 Vehicle History பார்க்க:</b> கார்டில் உள்ள <b>Vehicle History</b> பட்டனை கிளிக் செய்தால், இந்த வண்டி இதற்கு முன் எப்போது, எத்தனை KM-ல், எந்த Advisor/Technician மூலம் என்ன சர்வீஸ் பார்த்தது மற்றும் முந்தைய CCE Remarks அனைத்தும் திறக்கும் — <b>பேசுவதற்கு முன் இதை ஒருமுறை பாருங்கள்!</b></li>
-                        <li><span class="badge-num">4</span> <b>கார்டைத் திறந்து Missing Details நிரப்புதல்:</b> கார்டின் மேல் கிளிக் செய்தால் முழுப் பக்கம் திறக்கும். அங்கே கஸ்டமரின் <b>முகவரி (Address), Landmark, மாற்று மொபைல் எண் (Mobile 2/3), Email</b> ஏதேனும் விடுபட்டிருந்தால் முதலில் நிரப்பி <b>Update</b> கொடுத்துவிட்டுப் பிறகு Follow-up உள்ளே செல்லுங்கள்.</li>
+                        <li><span class="badge-num">4</span> <b>கார்டைத் திறந்து Missing Details நிரப்புதல்:</b> கார்டின் மேல் கிளிக் செய்தால் (<i>Customer Details Update &amp; Follow-up</i>) முழுப் பக்கம் திறக்கும். அதில் வண்டியின் <b>Last Service Type</b>, Previous Service Date, Previous KM, Last Service Advisor மற்றும் Technician Name ஆகியவை சர்வீஸ் வரலாற்றிலிருந்து தானாக வரும். அங்கே கஸ்டமரின் <b>முகவரி (Address), Landmark, மாற்று மொபைல் எண் (Mobile 2/3), Email</b> ஏதேனும் விடுபட்டிருந்தால் முதலில் நிரப்பி <b>Update</b> கொடுத்துவிட்டுப் பிறகு Follow-up உள்ளே செல்லுங்கள்.</li>
                         <li><span class="badge-num">5</span> <b>கார்டில் உள்ள சிறப்புப் பட்டன்கள் &amp; Badges:</b>
                             <ul>
                                 <li><b>📩 1st Free SMS/WA:</b> EV அல்லாத 1st Free Service (அடுத்த 7 நாளில் Due) கார்டில் இந்தப் பட்டன் வரும் — கிளிக் செய்து முதல் மெசேஜ் அனுப்பினால் <i>✅ Msg Sent</i> என மாறும்.</li>
@@ -464,6 +465,41 @@
                     <tr><td><b>3. Technician Ranking (Today)</b></td><td>• தினசரி முடித்த <b>Paid, Free &amp; Accident</b> வண்டிகளின் எண்ணிக்கை (வகை வாரியாகப் புள்ளி)<br>• <b>Labour &amp; Spares</b> மதிப்பு + <b>PSF Satisfied</b> (+)<br>• <b>Tech Complaint</b> (Technician வேலை தொடர்பான புகார் மட்டும்) (-)</td></tr>
                     <tr><td><b>4. As-On-Date &amp; 🏆 Wish</b></td><td>• 4-வது கார்டான <b>As-On-Date</b>-ல் மூன்று பிரிவிலும் முதல் 2 பேர் (#1 &amp; #2) காட்டப்படுவர்.<br>• மாத இறுதியில் (Month-End) Previous Month Topper &amp; Today Topper காட்டப்படும்.<br>• தினசரி <b>#1 Topper</b>-களுக்கு Admin / Super Admin மூலம் <b>Wish</b> (பாராட்டு WhatsApp) அனுப்பப்படும்.</td></tr>
                 </table>
+            </section>
+
+            <!-- 11B. AUTO CALCULATION & KM VELOCITY -->
+            <section class="sec-card" id="s11b" data-roles="all cce advisor admin">
+                <div class="sec-head">
+                    <h2>11B. Auto-Calculation Method: தினசரி KM ஓட்டக் கணக்கு, High KM &amp; Service Schedule</h2>
+                    <span class="role-tag">Smart Follow-up Logic</span>
+                </div>
+                <div class="grid-2">
+                    <ol class="steps">
+                        <li><span class="badge-num">1</span> <b>தினசரி KM ஓட்டக் கணக்கீடு (Daily KM Velocity):</b> வண்டியின் முந்தைய இரண்டு சர்வீஸ் தேதிகள் மற்றும் KM-ஐ வைத்து ஒரு நாளைக்கு சராசரியாக எத்தனை கிலோமீட்டர் ஓடுகிறது (`km_per_day`) எனச் சிஸ்டம் தானாகக் கணக்கிடுகிறது:
+                            <br><i>உதாரணம்:</i> 60 நாட்களுக்கு முன் 2,000 KM, இப்போது 5,000 KM என்றால் = (5,000 − 2,000) ÷ 60 நாட்கள் = <b>50 km/day</b>. (ஒரே சர்வீஸ் இருந்தால் Sale Date-லிருந்து கணக்கிடும்; அதிகபட்சம் 300 km/day வரை).
+                        </li>
+                        <li><span class="badge-num">2</span> <b>⚡ High KM முன் கூட்டியே Follow-up வரும் முறை:</b> Date படி சர்வீஸ் நேரம் வர இன்னும் நாட்கள் இருந்தாலும், வண்டியின் தினசரி KM வேகப்படி அடுத்த Service Cutoff KM-ஐ (உதா: 3,000 KM அல்லது 6,000 KM) எப்போது தொடும் எனக் கணித்து, <b>Date அல்லது KM — எது முதலில் வருகிறதோ</b> அப்போது தானாகவே <b>⚡ High KM</b> badge உடன் Follow-up பட்டியலுக்கு வரும்!</li>
+                        <li><span class="badge-num">3</span> <b>Model வாரியான Paid &amp; Free Schedule:</b>
+                            <ul>
+                                <li><b>Moped (TVS XL100):</b> Paid Service இடைவெளி = <b>90 நாட்கள்</b> அல்லது <b>3,000 KM</b> (30D-க்குள் / 90D-க்குள் சர்வீஸ் பார்த்தால் 90 நாட்கள் வரை Hold-ல் இருக்கும்).</li>
+                                <li><b>Scooter / Motorcycle (மற்ற மாடல்கள்):</b> Paid Service இடைவெளி = <b>120 நாட்கள்</b> அல்லது <b>6,000 KM</b>.</li>
+                                <li><b>Free Service Schedule:</b> ஒவ்வொரு மாடலுக்கும் உரிய 1st / 2nd / 3rd / 4th / 5th Free Service (மற்றும் S408 Override) நாட்கள் &amp; KM-க்கு <b>7 நாட்களுக்கு முன்பே</b> Follow-up திறக்கும்.</li>
+                                <li><b>Electric Vehicles (iQube / Orbiter):</b> EV வண்டிகளுக்கு Free Service கிடையாது (<b>EV Paid Service Only</b> — 1st = 6 மாதம் / 4,000 KM, அடுத்தடுத்து = 120 நாட்கள் / 4,000 KM).</li>
+                            </ul>
+                        </li>
+                        <li><span class="badge-num">4</span> <b>🔁 30D Return / 90D Auto Return:</b> Follow-up Dropped ஆன அல்லது Other Dealer / Local Service-ல் <i>"வருவாங்க"</i> எனக் குறித்த வண்டிகள் 30 நாட்கள் / 90 நாட்கள் கழித்துத் தானாகவே Follow-up-க்குத் திரும்ப வரும்.</li>
+                    </ol>
+                    <div class="mockup">
+                        <div class="mockup-title"><span>UI மாதிரி: Smart KM Velocity Badge</span><span>Auto-Predicted</span></div>
+                        <div class="ui-card">
+                            <div style="font-weight:800; color:#9a3412; margin-bottom:6px;">⚡ High KM (~52 km/day | 4,850 km)</div>
+                            <div style="font-size:11.5px; color:#334155; line-height:1.5;">
+                                • <b>முந்தைய சர்வீஸ்:</b> 45 நாட்கள் முன் (2,510 km)<br>
+                                • <b>கணக்கு:</b> தினமும் 52 km ஓடுவதால் 6,000 km இலக்கை 90 நாட்களுக்கு முன்பே எட்டிவிடும் → <b>முன்னதாகவே Follow-up கார்டு திறக்கப்பட்டுள்ளது!</b>
+                            </div>
+                        </div>
+                    </div>
+                </div>
             </section>
 
             <!-- 12. REPORTS CENTER -->

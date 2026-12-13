@@ -22,7 +22,9 @@ from db import (
     SUPER_ADMIN_WHATSAPP,
     auto_pick_technician_pair,
     auto_revert_expired_temp_cce,
+    backfill_missing_customer_service_details,
     build_sv_latest_date_map,
+    build_sv_latest_details_map,
     clean_mobile_str,
     clean_vehicle_id,
     compose_pickup_otp_messages,
@@ -1557,6 +1559,7 @@ def get_followup_customers():
                     "SELECT * FROM customers WHERE LOWER(TRIM(COALESCE(current_status, ''))) != 'deferred - within 90 days' ORDER BY id ASC"
                 ).fetchall()
             sv_latest_map = build_sv_latest_date_map(conn)
+            sv_det_by_reg, sv_det_by_frame = build_sv_latest_details_map(conn)
             km_sig_r = conn.execute("SELECT COALESCE(MAX(id), 0), COUNT(*) FROM service_vehicles WHERE TRIM(COALESCE(km, '')) != ''").fetchone()
             km_sig = (int(km_sig_r[0] or 0), int(km_sig_r[1] or 0)) if km_sig_r else (0, 0)
             if _SV_KM_HIST_CACHE["sig"] == km_sig and _SV_KM_HIST_CACHE["data"]:
@@ -1594,7 +1597,14 @@ def get_followup_customers():
                     if due_iso_chk and due_iso_chk > free_open_cutoff_iso:
                         hold_90d_count += 1
                         continue
-                prev_adv = str(r["prev_service_advisor"] or "").strip()
+                rk_det = clean_vehicle_id(r["reg_no"]).lower()
+                fk_det = clean_vehicle_id(r["frame_no"]).lower()
+                sv_det = (sv_det_by_reg.get(rk_det) if rk_det else None) or (sv_det_by_frame.get(fk_det) if fk_det else None) or {}
+                prev_adv = str(r["prev_service_advisor"] or "").strip() or str(sv_det.get("prev_service_advisor") or "").strip()
+                prev_tech = str(r["prev_service_technician"] or "").strip() or str(sv_det.get("prev_service_technician") or "").strip()
+                prev_svc_type = str(r["last_service_type"] or "").strip() or str(sv_det.get("last_service_type") or "").strip()
+                prev_svc_date = str(r["last_service_date"] or "").strip() or str(sv_det.get("last_service_date") or "").strip()
+                prev_svc_km = str(r["last_service_km"] or "").strip() or str(sv_det.get("last_service_km") or "").strip()
                 orig_cce_name = str(r["cce_name"] or "").strip()
                 temp_cce_name = str(r["temp_assigned_cce"] or "").strip() if "temp_assigned_cce" in r.keys() else ""
                 is_temp_leave_cover = bool(temp_cce_name)
@@ -1778,11 +1788,11 @@ def get_followup_customers():
                     "2nd Call Back Status": str(r["cb2_status"] or "").strip(),
                     "3rd Call Back Date": str(r["cb3_date"] or "").strip(),
                     "3rd Call Back Status": str(r["cb3_status"] or "").strip(),
-                    "prev_service_type": str(r["last_service_type"] or "").strip() or "N/A",
-                    "prev_service_date": str(r["last_service_date"] or "").strip() or "N/A",
-                    "prev_service_km": str(r["last_service_km"] or "").strip() or "N/A",
+                    "prev_service_type": prev_svc_type or "N/A",
+                    "prev_service_date": prev_svc_date or "N/A",
+                    "prev_service_km": prev_svc_km or "N/A",
                     "prev_advisor": prev_adv,
-                    "prev_technician": str(r["prev_service_technician"] or "").strip(),
+                    "prev_technician": prev_tech,
                     "Customer Complaint Date & Time": str(r["complaint_datetime"] or "").strip(),
                     "Customer Complaints": str(r["customer_complaints"] or "").strip(),
                     "Customer Complaint Status": str(r["complaint_status"] or "").strip(),
@@ -9014,7 +9024,7 @@ def api_portal_alerts_and_warnings():
         # 1. 10:00 AM+ hourly S604 check
         if now_dt.hour >= 10:
             last_s604 = conn.execute(
-                "SELECT uploaded_at FROM upload_logs WHERE LOWER(COALESCE(file_type, '')) LIKE '%s604%' ORDER BY id DESC LIMIT 1"
+                "SELECT uploaded_at FROM upload_batches WHERE LOWER(COALESCE(batch_type, '')) LIKE '%s604%' OR LOWER(COALESCE(filename, '')) LIKE '%s604%' ORDER BY id DESC LIMIT 1"
             ).fetchone()
             s604_recent = False
             if last_s604 and last_s604["uploaded_at"]:
@@ -9039,12 +9049,16 @@ def api_portal_alerts_and_warnings():
                 """
                 SELECT COUNT(*) AS cnt FROM customers
                 WHERE LOWER(TRIM(COALESCE(cce_name, ''))) = LOWER(?)
-                  AND TRIM(COALESCE(callback_date, '')) != ''
-                  AND substr(TRIM(callback_date), 1, 10) <= ?
+                  AND (
+                      (TRIM(COALESCE(cb1_date, '')) != '' AND substr(TRIM(cb1_date), 1, 10) <= ? AND TRIM(COALESCE(cb1_actual, '')) = '')
+                      OR (TRIM(COALESCE(cb2_date, '')) != '' AND substr(TRIM(cb2_date), 1, 10) <= ? AND TRIM(COALESCE(cb2_actual, '')) = '')
+                      OR (TRIM(COALESCE(cb3_date, '')) != '' AND substr(TRIM(cb3_date), 1, 10) <= ? AND TRIM(COALESCE(cb3_actual, '')) = '')
+                  )
                   AND LOWER(COALESCE(current_status, '')) NOT LIKE '%service done%'
                   AND LOWER(COALESCE(current_status, '')) NOT LIKE '%appointment%'
+                  AND LOWER(COALESCE(current_status, '')) NOT LIKE '%blacklisted%'
                 """,
-                (user_name, today_iso),
+                (user_name, today_iso, today_iso, today_iso),
             ).fetchone()["cnt"]
             if due_cnt > 0:
                 res["cce_followup_warning"] = "ஃபாலோ-அப் நேரம் முடியப் போகிறது! குறித்த நேரத்திற்குள் ஃபாலோ-அப் செய்யவில்லை என்றால் உங்கள் மதிப்பெண் குறையும்."
@@ -9070,7 +9084,8 @@ def api_portal_alerts_and_warnings():
                 FROM customers
                 WHERE (LOWER(COALESCE(current_status, '')) LIKE '%cce change%'
                        OR LOWER(COALESCE(current_status, '')) LIKE '%1st free service drop%'
-                       OR LOWER(COALESCE(current_status, '')) LIKE '%first free service drop%')
+                       OR LOWER(COALESCE(current_status, '')) LIKE '%first free service drop%'
+                       OR id IN (SELECT customer_id FROM transfer_requests WHERE LOWER(COALESCE(status, 'pending')) = 'pending'))
                   AND COALESCE(priority_ack_done, 0) = 0
                 ORDER BY updated_at DESC LIMIT 20
                 """
@@ -9099,59 +9114,29 @@ def api_ack_priority_alert():
 
 @followup_bp.route("/api/admin/fix_service_details_and_saranya", methods=["POST"])
 def api_fix_service_details_and_saranya():
-    """Backfill missing last_service_date/km/advisor/technician from service_vehicles & clear Saranya false follow-ups."""
+    """Backfill missing last_service_date/type/km/advisor/technician from service_vehicles & clear Saranya false follow-ups."""
     init_db()
     updated_sv = 0
     cleared_saranya = 0
     with db_session() as conn:
-        sv_rows = conn.execute(
-            """
-            SELECT reg_no, frame_no, job_card_date, km, service_advisor, technician_name
-            FROM service_vehicles
-            WHERE TRIM(COALESCE(job_card_date, '')) != ''
-            ORDER BY job_card_date DESC, id DESC
-            """
-        ).fetchall()
-        seen_keys = set()
-        for sr in sv_rows:
-            rk = clean_vehicle_id(sr["reg_no"]).lower()
-            fk = clean_vehicle_id(sr["frame_no"]).lower()
-            key = rk or fk
-            if not key or key in seen_keys:
-                continue
-            seen_keys.add(key)
-            cur = conn.execute(
-                """
-                UPDATE customers
-                SET last_service_date = COALESCE(NULLIF(TRIM(last_service_date), ''), ?),
-                    last_service_km = COALESCE(NULLIF(TRIM(CAST(last_service_km AS TEXT)), ''), ?),
-                    service_advisor = COALESCE(NULLIF(TRIM(service_advisor), ''), ?),
-                    technician_name = COALESCE(NULLIF(TRIM(technician_name), ''), ?)
-                WHERE (UPPER(REPLACE(COALESCE(reg_no, ''), ' ', '')) = ? OR UPPER(REPLACE(COALESCE(frame_no, ''), ' ', '')) = ?)
-                  AND (TRIM(COALESCE(last_service_date, '')) = '' OR TRIM(COALESCE(service_advisor, '')) = '' OR TRIM(COALESCE(technician_name, '')) = '')
-                """,
-                (
-                    str(sr["job_card_date"] or ""),
-                    str(sr["km"] or ""),
-                    str(sr["service_advisor"] or ""),
-                    str(sr["technician_name"] or ""),
-                    rk.upper(),
-                    fk.upper(),
-                ),
-            )
-            updated_sv += cur.rowcount or 0
-
+        updated_sv = backfill_missing_customer_service_details(conn)
         cur_s = conn.execute(
             """
             UPDATE customers
             SET current_status = 'Follow-up Not Started',
+                f1_date = '', f1_status = '',
+                f2_due = '', f2_actual = '', f2_status = '',
+                f3_due = '', f3_actual = '', f3_status = '',
+                cb1_date = '', cb1_actual = '', cb1_status = '',
+                cb2_date = '', cb2_actual = '', cb2_status = '',
+                cb3_date = '', cb3_actual = '', cb3_status = '',
                 contacted_status = '',
-                callback_date = '',
-                last_contact_date = ''
+                appointment_date = '', appointment_through = ''
             WHERE LOWER(TRIM(COALESCE(cce_name, ''))) LIKE '%saranya%'
-              AND TRIM(COALESCE(contacted_status, '')) = ''
-              AND LOWER(COALESCE(current_status, '')) != 'follow-up not started'
-              AND id NOT IN (SELECT DISTINCT customer_id FROM activity_logs WHERE customer_id IS NOT NULL)
+              AND LOWER(TRIM(COALESCE(current_status, ''))) IN ('', 'follow-up not started')
+              AND (TRIM(COALESCE(f1_date, '')) != '' OR TRIM(COALESCE(f1_status, '')) != ''
+                   OR TRIM(COALESCE(f2_due, '')) != '' OR TRIM(COALESCE(cb1_date, '')) != ''
+                   OR TRIM(COALESCE(appointment_date, '')) != '' OR TRIM(COALESCE(contacted_status, '')) != '')
             """
         )
         cleared_saranya = cur_s.rowcount or 0

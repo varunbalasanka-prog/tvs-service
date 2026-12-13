@@ -8,6 +8,7 @@ from db import (
     auto_pick_technician_pair,
     calculate_distance_charge,
     clean_mobile_str,
+    clean_vehicle_id,
     compute_earliest_drop_dt,
     compute_next_working_day_10am,
     create_cce_overtake_alert,
@@ -447,6 +448,35 @@ def get_customer_details():
 
             cce_mob_map = get_cce_mobile_mapping(conn)
             cust_data = customer_row_to_sheet_dict(cust_row, cce_mobile_map=cce_mob_map)
+            rk_sv = clean_vehicle_id(cust_row["reg_no"])
+            fk_sv = clean_vehicle_id(cust_row["frame_no"])
+            if rk_sv or fk_sv:
+                sv_latest = conn.execute(
+                    """
+                    SELECT job_card_date, service_type, km, advisor_name, technician_name
+                    FROM service_vehicles
+                    WHERE LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+                      AND COALESCE(is_pdi, 0) = 0
+                      AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
+                      AND (
+                          (? != '' AND UPPER(REPLACE(COALESCE(reg_no, ''), ' ', '')) = ?)
+                          OR (? != '' AND UPPER(REPLACE(COALESCE(frame_no, ''), ' ', '')) = ?)
+                      )
+                    ORDER BY job_card_date DESC, id DESC LIMIT 1
+                    """,
+                    (rk_sv, rk_sv, fk_sv, fk_sv),
+                ).fetchone()
+                if sv_latest:
+                    if not str(cust_data.get("Last Service Date") or "").strip():
+                        cust_data["Last Service Date"] = normalize_date_iso(sv_latest["job_card_date"]) or str(sv_latest["job_card_date"] or "").strip()
+                    if not str(cust_data.get("Last Service Type") or "").strip():
+                        cust_data["Last Service Type"] = str(sv_latest["service_type"] or "").strip()
+                    if not str(cust_data.get("Last Service KM") or "").strip():
+                        cust_data["Last Service KM"] = str(sv_latest["km"] or "").split(".")[0].strip()
+                    if not str(cust_data.get("Previous Service Advisor") or "").strip():
+                        cust_data["Previous Service Advisor"] = str(sv_latest["advisor_name"] or "").strip()
+                    if not str(cust_data.get("Previous Service Technician") or "").strip():
+                        cust_data["Previous Service Technician"] = str(sv_latest["technician_name"] or "").strip()
             cce_name = str(cust_data.get("CCE Name") or "").strip()
             cce_mob = str(cust_data.get("CCE Mobile") or cce_mob_map.get(cce_name.lower(), "") or "9842610910").strip()
             cust_data["CCE Mobile"] = cce_mob
