@@ -3,14 +3,14 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Shri Murugesan Motor LLP — A-to-Z Staff Working Guide</title>
+    <title>Shri Murugesan Motor LLP — முழுமையான போர்ட்டல் பயிற்சி வழிகாட்டி (A-to-Z SOP)</title>
     <style>
         * { box-sizing: border-box; }
         body { margin: 0; font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; background: #f1f5f9; color: #0f172a; }
         .topbar {
             background: linear-gradient(135deg, #1e3a8a, #0f172a); color: #fff;
             padding: 12px 20px; display: flex; align-items: center; justify-content: space-between;
-            position: sticky; top: 0; z-index: 50; box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+            position: sticky; top: 0; z-index: 60; box-shadow: 0 2px 10px rgba(0,0,0,0.25);
         }
         .topbar h1 { margin: 0; font-size: 16px; font-weight: 800; }
         .topbar a {
@@ -18,9 +18,9 @@
             border-radius: 6px; font-size: 12.5px; font-weight: 700;
         }
         .role-bar {
-            background: #fff; border-bottom: 1px solid #cbd5e1; padding: 10px 20px;
+            background: #fff; border-bottom: 1px solid #cbd5e1; padding: 10px 16px;
             display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center;
-            position: sticky; top: 48px; z-index: 40;
+            position: sticky; top: 48px; z-index: 50; box-shadow: 0 2px 6px rgba(15,23,42,0.06);
         }
         .role-btn {
             border: 1px solid #cbd5e1; background: #f8fafc; color: #334155;
@@ -28,22 +28,22 @@
             cursor: pointer; transition: all 0.15s;
         }
         .role-btn.active { background: #1e3a8a; color: #fff; border-color: #1e3a8a; }
-        .layout { display: flex; max-width: 1340px; margin: 16px auto; gap: 16px; padding: 0 12px 40px; }
+        .layout { display: flex; max-width: 1380px; margin: 18px auto; gap: 18px; padding: 0 14px 50px; }
         .toc {
-            width: 260px; flex-shrink: 0; background: #fff; border-radius: 10px; padding: 12px;
+            width: 285px; flex-shrink: 0; background: #fff; border-radius: 12px; padding: 14px;
             border: 1px solid #cbd5e1; position: sticky; top: 106px; height: fit-content;
-            max-height: calc(100vh - 120px); overflow-y: auto;
+            max-height: calc(100vh - 122px); overflow-y: auto;
         }
         .toc-title { font-size: 11px; font-weight: 800; color: #64748b; text-transform: uppercase; margin-bottom: 8px; padding-left: 6px; }
         .toc a {
-            display: block; padding: 7px 10px; margin-bottom: 3px; border-radius: 6px;
-            text-decoration: none; color: #334155; font-size: 12.5px; font-weight: 600;
+            display: block; padding: 6px 9px; margin-bottom: 3px; border-radius: 6px;
+            text-decoration: none; color: #334155; font-size: 12px; font-weight: 600; line-height: 1.35;
         }
         .toc a:hover { background: #eff6ff; color: #1e3a8a; }
-        .content { flex: 1; display: flex; flex-direction: column; gap: 18px; }
+        .content { flex: 1; display: flex; flex-direction: column; gap: 18px; min-width: 0; }
         .sec-card {
             background: #fff; border-radius: 12px; border: 1px solid #cbd5e1;
-            padding: 20px; box-shadow: 0 2px 8px rgba(15,23,42,0.05);
+            padding: 20px; box-shadow: 0 2px 8px rgba(15,23,42,0.05); scroll-margin-top: 110px;
         }
         .sec-head {
             display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
@@ -54,15 +54,14 @@
             font-size: 11px; font-weight: 800; padding: 3px 10px; border-radius: 12px;
             background: #e0e7ff; color: #1e3a8a;
         }
-        .grid-2 { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 16px; align-items: start; }
+        .grid-2 { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 16px; align-items: start; }
         .steps { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.75; color: #1e293b; }
-        .steps li { margin-bottom: 6px; }
+        .steps li { margin-bottom: 7px; }
         .badge-num {
             display: inline-block; background: #dc2626; color: #fff; border-radius: 50%;
             width: 19px; height: 19px; text-align: center; line-height: 19px;
             font-size: 11px; font-weight: 800; margin: 0 3px;
         }
-        /* Visual Mockup UI Box */
         .mockup {
             background: #f8fafc; border: 2px dashed #94a3b8; border-radius: 10px;
             padding: 12px; font-size: 12px;
@@ -82,23 +81,26 @@
         }
         .ui-tab.active { background: #1e3a8a; color: #fff; }
         .ui-tab.warn { background: #fee2e2; color: #991b1b; }
+        .ui-tab.green { background: #dcfce7; color: #166534; }
         .ui-btn-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
         .ui-btn {
-            padding: 5px 9px; border-radius: 5px; font-size: 11px; font-weight: 700; color: #fff;
+            padding: 5px 9px; border-radius: 5px; font-size: 11px; font-weight: 700; color: #fff; display: inline-block;
         }
         .bg-green { background: #16a34a; }
         .bg-amber { background: #d97706; }
         .bg-blue { background: #2563eb; }
         .bg-red { background: #dc2626; }
         .bg-slate { background: #475569; }
+        .bg-purple { background: #7c3aed; }
         .tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 10px; }
         .tbl th, .tbl td { border: 1px solid #cbd5e1; padding: 7px 9px; text-align: left; vertical-align: top; }
         .tbl th { background: #f8fafc; color: #1e3a8a; font-weight: 700; }
         .do-dont { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
-        .box-do { background: #f0fdf4; border: 1px solid #86efac; border-radius: 8px; padding: 10px 12px; font-size: 12.5px; color: #166534; }
-        .box-dont { background: #fef2f2; border: 1px solid #fca5a5; border-radius: 8px; padding: 10px 12px; font-size: 12.5px; color: #991b1b; }
-        .box-tip { background: #eff6ff; border: 1px solid #93c5fd; border-radius: 8px; padding: 10px 12px; margin-top: 10px; font-size: 12.5px; color: #1e3a8a; }
-        @media (max-width: 900px) {
+        .box-do { background: #f0fdf4; border: 1px solid #86efac; border-radius: 8px; padding: 10px 12px; font-size: 12.5px; color: #166534; line-height: 1.6; }
+        .box-dont { background: #fef2f2; border: 1px solid #fca5a5; border-radius: 8px; padding: 10px 12px; font-size: 12.5px; color: #991b1b; line-height: 1.6; }
+        .box-tip { background: #eff6ff; border: 1px solid #93c5fd; border-radius: 8px; padding: 10px 12px; margin-top: 10px; font-size: 12.5px; color: #1e3a8a; line-height: 1.6; }
+        .box-warn { background: #fffbeb; border: 1px solid #fcd34d; border-radius: 8px; padding: 10px 12px; margin-top: 10px; font-size: 12.5px; color: #92400e; line-height: 1.6; }
+        @media (max-width: 920px) {
             .layout { flex-direction: column; }
             .toc { width: 100%; position: static; max-height: none; }
             .grid-2, .do-dont { grid-template-columns: 1fr; }
@@ -107,12 +109,12 @@
 </head>
 <body>
     <div class="topbar">
-        <h1>📖 Shri Murugesan Motor LLP — A-to-Z Staff Working Guide</h1>
-        <a href="/followup">← Back to Portal</a>
+        <h1>📖 Shri Murugesan Motor LLP — முழுமையான A-to-Z பயிற்சி வழிகாட்டி</h1>
+        <a href="/followup">← போர்ட்டலுக்குத் திரும்பு</a>
     </div>
 
     <div class="role-bar">
-        <span style="font-size:12px; font-weight:800; color:#475569;">Filter by Role:</span>
+        <span style="font-size:12px; font-weight:800; color:#475569;">உங்கள் பிரிவைத் தேர்ந்தெடுக்கவும்:</span>
         <button class="role-btn active" onclick="filterRole('all', this)">All (முழு வழிகாட்டி)</button>
         <button class="role-btn" onclick="filterRole('cce', this)">📞 CCE</button>
         <button class="role-btn" onclick="filterRole('advisor', this)">🧑‍🔧 Service Advisor</button>
@@ -122,216 +124,329 @@
 
     <div class="layout">
         <nav class="toc">
-            <div class="toc-title">A-to-Z Sections</div>
-            <a href="#s1">1. Login &amp; Security Code</a>
-            <a href="#s2">2. Screen Layout &amp; Pipeline Tabs</a>
-            <a href="#s3">3. CCE Daily Working Steps</a>
-            <a href="#s4">4. Calling Options (A-to-Z)</a>
-            <a href="#s5">5. Walk-in &amp; CCE Transfer</a>
-            <a href="#s6">6. CCE, Advisor &amp; Tech Ranking</a>
-            <a href="#s7">7. DMS Entry &amp; Appt Download</a>
-            <a href="#s8">8. Service Advisor &amp; PSF Flow</a>
-            <a href="#s9">9. Pickup &amp; Drop / Online Alerts</a>
-            <a href="#s10">10. Stock, Reports, Uploads &amp; Self Check</a>
+            <div class="toc-title">A-to-Z பயிற்சிப் பிரிவுகள்</div>
+            <a href="#s1">1. Login, Security Code &amp; Session</a>
+            <a href="#s2">2. முழுத் திரை அமைப்பு (Sidebar &amp; Top Bar)</a>
+            <a href="#s3">3. CCE: கார்டு திறப்பு, History &amp; Missing Details</a>
+            <a href="#s4">4. CCE: கால் செய்தல் &amp; 6 Call Statuses</a>
+            <a href="#s5">5. CCE: Contacted 10 ஆப்ஷன்கள் (முழு விளக்கம்)</a>
+            <a href="#s6">6. Appointment, 2 Reschedule, Walk-in &amp; Transfer</a>
+            <a href="#s7">7. Online Booking Link, Alerts &amp; Service Done</a>
+            <a href="#s8">8. Pickup &amp; Drop முழு நடைமுறை (Map, Slab, OTP)</a>
+            <a href="#s9">9. Technician OTP &amp; Work Flow</a>
+            <a href="#s10">10. Advisor: Dissatisfied &amp; PSF Complaint (72h SLA)</a>
+            <a href="#s11">11. Ranking விதிகள் (CCE, Advisor, Tech &amp; Wish)</a>
+            <a href="#s12">12. Reports Center (9 பிரிவு அறிக்கைகள்)</a>
+            <a href="#s13">13. Uploader &amp; Admin: Daily Uploads, Stock, Self Check &amp; P1</a>
         </nav>
 
         <main class="content">
             <!-- 1. LOGIN & SECURITY CODE -->
             <section class="sec-card" id="s1" data-roles="all cce advisor tech admin">
                 <div class="sec-head">
-                    <h2>1. Login &amp; Security Code (உள்நுழைவு முறை)</h2>
+                    <h2>1. Login, Security Code &amp; Session விதிகள்</h2>
                     <span class="role-tag">All Staff</span>
                 </div>
                 <div class="grid-2">
                     <ol class="steps">
-                        <li><span class="badge-num">1</span> உங்கள் <b>Staff ID &amp; Password</b>-ஐ உள்ளிடவும்.</li>
-                        <li><span class="badge-num">2</span> Admin / Super Admin வழங்கும் இன்றைய <b>Security Code</b>-ஐ உள்ளிட்டு Login செய்யவும்.</li>
-                        <li><span class="badge-num">3</span> ஒரே நேரத்தில் <b>1 Desktop + 1 Mobile</b>-ல் மட்டுமே Login செய்ய முடியும்.</li>
-                        <li><span class="badge-num">4</span> Security Code மாறும் நேரத்தில் (8:00 AM / 8:00 PM) தானாக Logout ஆகும் — அப்போது உடனே புதிய Code போட்டு உள்ளே வரவும்.</li>
+                        <li><span class="badge-num">1</span> போர்ட்டல் முகவரியைத் திறந்து உங்கள் <b>User ID / Login ID</b> மற்றும் <b>Password</b>-ஐ உள்ளிடவும்.</li>
+                        <li><span class="badge-num">2</span> Admin / Super Admin தரும் இன்றைய <b>Security Code</b>-ஐ உள்ளிட்டு <b>Login</b> பட்டனை அழுத்தவும்.</li>
+                        <li><span class="badge-num">3</span> <b>1 Desktop + 1 Mobile விதி:</b> ஒரு ஐடி மூலம் ஒரே நேரத்தில் <b>1 கம்ப்யூட்டர் + 1 மொபைலில்</b> மட்டுமே Login செய்யலாம் (2-வது கம்ப்யூட்டரில் Login செய்தால் முதல் கம்ப்யூட்டர் தானாக Logout ஆகும்).</li>
+                        <li><span class="badge-num">4</span> <b>Auto-Logout:</b> தினமும் காலை <b>8:00 AM</b> மற்றும் இரவு <b>8:00 PM</b>-க்கு Security Code தானாக மாறும் (அல்லது Super Admin மாற்றும்போது) — அப்போது தானாக Logout ஆகும்; உடனே புதிய Code போட்டு Login செய்யவும்.</li>
+                        <li><span class="badge-num">5</span> <b>Forgot Password / Profile Photo:</b> Login ஆன பின் இடது மேல் மூலையில் உள்ள உங்கள் பெயரை கிளிக் செய்தால் Profile, Mobile, Photo மற்றும் Password மாற்றும் வசதி உள்ளது.</li>
                     </ol>
                     <div class="mockup">
-                        <div class="mockup-title"><span>UI Preview: Login Screen</span><span>Sample</span></div>
+                        <div class="mockup-title"><span>UI மாதிரி: Login திரை</span><span>Screen #1</span></div>
                         <div class="ui-card">
-                            <div style="font-weight:800; color:#1e3a8a; margin-bottom:6px;">🔐 Staff Login</div>
-                            <div style="background:#f1f5f9; padding:5px 8px; border-radius:4px; margin-bottom:5px;">User ID: <span class="badge-num">1</span> cce_saranya</div>
+                            <div style="font-weight:800; color:#1e3a8a; margin-bottom:6px;">🔐 Shri Murugesan Motor LLP — Login</div>
+                            <div style="background:#f1f5f9; padding:5px 8px; border-radius:4px; margin-bottom:5px;"><span class="badge-num">1</span> Login ID: cce_saranya</div>
                             <div style="background:#f1f5f9; padding:5px 8px; border-radius:4px; margin-bottom:5px;">Password: ••••••••</div>
-                            <div style="background:#fef3c7; padding:5px 8px; border-radius:4px; margin-bottom:8px;">Security Code: <span class="badge-num">2</span> ****</div>
-                            <div class="ui-btn bg-blue" style="text-align:center;">Login to Portal</div>
+                            <div style="background:#fef3c7; padding:5px 8px; border-radius:4px; margin-bottom:8px;"><span class="badge-num">2</span> Security Code: 4829</div>
+                            <div class="ui-btn bg-blue" style="width:100%; text-align:center;">Login to Portal</div>
                         </div>
                     </div>
                 </div>
             </section>
 
-            <!-- 2. SCREEN LAYOUT & PIPELINE TABS -->
+            <!-- 2. FULL SCREEN LAYOUT -->
             <section class="sec-card" id="s2" data-roles="all cce advisor admin">
                 <div class="sec-head">
-                    <h2>2. Screen Layout &amp; Pipeline Tabs (திரையின் அமைப்பு)</h2>
-                    <span class="role-tag">CCE &amp; Advisor</span>
-                </div>
-                <div class="grid-2">
-                    <ol class="steps">
-                        <li><span class="badge-num">1</span> <b>Due / Pending Call Back:</b> இன்று அல்லது முந்தைய தேதியில் பேச வேண்டிய நிலுவை கஸ்டமர்கள். <b>இதை முதலில் முடிக்க வேண்டும்.</b></li>
-                        <li><span class="badge-num">2</span> <b>Not Started:</b> இன்னும் ஒரு முறை கூட கால் செய்யாத புதிய வண்டிகள்.</li>
-                        <li><span class="badge-num">3</span> <b>In Follow-up:</b> பேசி Call Back / Reminder தேதி போட்ட வண்டிகள்.</li>
-                        <li><span class="badge-num">4</span> <b>Appointment Created:</b> சர்வீஸ்க்கு வர ஒப்புக்கொண்டு Appointment போட்ட வண்டிகள்.</li>
-                        <li><span class="badge-num">5</span> <b>Block List:</b> Shifting / Other Dealer / Out of Station / Not Available காரணங்களுடன் நிறுத்தப்பட்டவை.</li>
-                    </ol>
-                    <div class="mockup">
-                        <div class="mockup-title"><span>UI Preview: Pipeline Tabs</span><span>Top Bar</span></div>
-                        <div class="ui-card">
-                            <div class="ui-tabs">
-                                <span class="ui-tab warn"><span class="badge-num">1</span> Due Call Back (4)</span>
-                                <span class="ui-tab active"><span class="badge-num">2</span> Not Started (42)</span>
-                                <span class="ui-tab"><span class="badge-num">3</span> In Follow-up (18)</span>
-                                <span class="ui-tab"><span class="badge-num">4</span> Appointment (9)</span>
-                                <span class="ui-tab"><span class="badge-num">5</span> Block List</span>
-                            </div>
-                            <div style="font-size:11.5px; color:#475569;">💡 Due Call Back-ல் 0 ஆகும் வரை புதிய Not Started கார்டு திறக்காது.</div>
-                        </div>
-                    </div>
-                </div>
-            </section>
-
-            <!-- 3. CCE DAILY WORKING STEPS -->
-            <section class="sec-card" id="s3" data-roles="all cce">
-                <div class="sec-head">
-                    <h2>3. CCE Daily Working Steps (தினசரி வேலை வரிசை)</h2>
-                    <span class="role-tag">CCE</span>
-                </div>
-                <ol class="steps">
-                    <li><b>காலை வந்தவுடன்:</b> முதலில் <b>Due / Overdue Call Back</b> டேப்பில் உள்ள கஸ்டமர்களைத் திறந்து பேசி முடிக்கவும்.</li>
-                    <li><b>கார்டு திறத்தல் &amp; Missing Details:</b> <b>Not Started</b> டேப்பில் உள்ள கார்டை கிளிக் செய்து திறக்கவும். அதில் வண்டி கடைசியாக சர்வீஸ் பார்த்து எத்தனை மாதம் ஆகிறது என்ற விவரம் மற்றும் <b>📜 Vehicle History</b> இருக்கும். கஸ்டமரின் முகவரி, மொபைல் எண் போன்ற <b>Missing Details</b> இருந்தால் முதலில் நிரப்பி <b>Update</b> கொடுக்கவும்.</li>
-                    <li><b>Calling Link &amp; Follow-up:</b> கார்டுக்குள் உள்ள <b>Calling Link</b> மூலம் கால் செய்யவும். கஸ்டமர் போன் எடுத்தால் <b>Contacted</b> எனப் போடவும்; எடுக்கவில்லை என்றால் <b>Not Contacted</b> எனப் போடவும் (தானாக அடுத்த நாள் பட்டியலுக்குச் செல்லும்).</li>
-                    <li><b>Call Back &amp; Reschedule வரம்பு:</b> கஸ்டமர் பிறகு பேசச் சொன்னால் <b>Call Back</b> (அதிகபட்சம் 3 முறை வரை) போடவும். Appointment போட்ட பிறகு கஸ்டமர் தேதி மாற்றக் கேட்டால் <b>Reschedule</b> (அதிகபட்சம் 2 முறை வரை) செய்யலாம்.</li>
-                    <li><b>Follow-up Dissatisfied:</b> கால் பேசும்போது கஸ்டமர் சர்வீஸ் குறித்து அதிருப்தி (Dissatisfied) தெரிவித்தால், <b>Advisor Complaint</b>-ஆ அல்லது <b>Technician Complaint</b>-ஆ எனப் பிரித்துப் பதிவிடவும்.</li>
-                    <li><b>Service Done Notification:</b> நீங்கள் Follow-up தொடங்கிய வண்டி (In Follow-up / Appointment) சர்வீஸ்க்கு வந்து <b>Service Done</b> ஆனால், திரையில் Notification வரும் — அதைச் சரிபார்த்து <b>OK</b> அழுத்தவும்.</li>
-                </ol>
-                <div class="do-dont">
-                    <div class="box-do"><b>✅ செய்ய வேண்டியவை (DO):</b><br>• Reminder / Call Back நேரத்திற்குச் சரியாகக் கால் செய்யவும்.<br>• கஸ்டமர் சொன்ன சரியான Remark-ஐப் பதிவிடவும்.</div>
-                    <div class="box-dont"><b>❌ செய்யக் கூடாதவை (DON'T):</b><br>• Pending Call Back-ஐ விட்டுவிட்டுப் புதிய கார்டைத் திறக்க முயற்சிக்காதீர்கள்.<br>• காரணம் இல்லாமல் Block List-ல் போடாதீர்கள்.</div>
-                </div>
-            </section>
-
-            <!-- 4. CALLING OPTIONS A-TO-Z -->
-            <section class="sec-card" id="s4" data-roles="all cce">
-                <div class="sec-head">
-                    <h2>4. Calling Options A-to-Z (கால் செய்த பின் என்ன தேர்வு செய்வது?)</h2>
-                    <span class="role-tag">CCE</span>
-                </div>
-                <div class="grid-2">
-                    <table class="tbl" style="margin-top:0;">
-                        <tr><th>Option</th><th>எப்போது தேர்வு செய்வது?</th></tr>
-                        <tr><td><b>Contacted → Call Back</b></td><td>கஸ்டமர் பேசி, வேறு ஒரு நாளில்/நேரத்தில் கால் செய்யச் சொன்னால் (தேதி &amp; நேரம் கட்டாயம்).</td></tr>
-                        <tr><td><b>Contacted → Appointment</b></td><td>சர்வீஸ்க்கு வரச் சம்மதித்தால் — Date, Slot, Pickup &amp; Drop தேவை சேர்த்துப் போடவும்.</td></tr>
-                        <tr><td><b>Not Contacted</b></td><td>Ringing / Switch Off / Busy என்றால் — அடுத்த நாள் பட்டியலில் தானாக வரும்.</td></tr>
-                        <tr><td><b>Block List</b></td><td><b>Shifting to / Other Dealer / Out of Station / Not Available</b> — Reason Dropdown கட்டாயம்.</td></tr>
-                    </table>
-                    <div class="mockup">
-                        <div class="mockup-title"><span>UI Preview: Customer Card Actions</span><span>Inside Card</span></div>
-                        <div class="ui-card">
-                            <div style="font-weight:800;">🏍️ TN60AB1234 — Rajesh (98765XXXXX)</div>
-                            <div style="font-size:11px; color:#64748b; margin:3px 0;">Last Service: 12-09-2026 | Due: Periodic</div>
-                            <div class="ui-btn-row">
-                                <span class="ui-btn bg-green">✅ Appointment</span>
-                                <span class="ui-btn bg-blue">📞 Call Back</span>
-                                <span class="ui-btn bg-amber">📵 Not Contacted</span>
-                                <span class="ui-btn bg-red">🚫 Block List</span>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </section>
-
-            <!-- 5. WALK-IN & CCE TRANSFER -->
-            <section class="sec-card" id="s5" data-roles="all cce admin">
-                <div class="sec-head">
-                    <h2>5. Walk-in Appointment &amp; CCE Change Request</h2>
-                    <span class="role-tag">CCE &amp; Admin</span>
-                </div>
-                <ol class="steps">
-                    <li><b>Walk-in Appointment:</b> நேரில் வரும் கஸ்டமருக்கு <b>Walk-in</b> மூலம் Appointment உருவாக்கலாம். <i>(குறிப்பு: ஏற்கனவே Follow-up தொடங்கிய கஸ்டமருக்கு நேரடியாக Walk-in போட முடியாது; Follow-up தொடங்காத கஸ்டமருக்கே போட முடியும்.)</i></li>
-                    <li><b>CCE Change Request:</b> ஒரு கஸ்டமரை வேறு CCE-க்கு மாற்ற வேண்டுமானால் <b>CCE Change Request</b> அனுப்பவும். Admin அதை Approve செய்தவுடன் மாற்றப்படும்.</li>
-                </ol>
-            </section>
-
-            <!-- 6. RANKING -->
-            <section class="sec-card" id="s6" data-roles="all cce advisor tech admin">
-                <div class="sec-head">
-                    <h2>6. CCE, Advisor &amp; Technician Ranking (முதலிடம் பெறுவது எப்படி?)</h2>
-                    <span class="role-tag">All Staff</span>
+                    <h2>2. முழுத் திரை அமைப்பு — Left Sidebar &amp; Top Bar பட்டன்கள்</h2>
+                    <span class="role-tag">CCE, Advisor &amp; Admin</span>
                 </div>
                 <table class="tbl">
-                    <tr><th>Role</th><th>Rank உயர முக்கியக் காரணிகள்</th></tr>
-                    <tr><td><b>📞 CCE Ranking</b></td><td>• Contacted கஸ்டமர் எண்ணிக்கை<br>• உருவாக்கிய Appointments<br>• Timely Call Back (நேரத்திற்குச் சரியாகப் பேசியது)<br>• Appointment Conversion &amp; Labour + Spares மதிப்பு (Labour-க்கு அதிக புள்ளி)</td></tr>
-                    <tr><td><b>🧑‍🔧 Advisor Ranking</b></td><td>• Paid / Free / Accident JC எண்ணிக்கை<br>• <b>Same-Day Delivery</b> %<br>• Labour &amp; Spares மதிப்பு<br>• PSF 1-Day/2-Day/3-Day வேகமான Closure (+) &amp; Dissatisfied (-)</td></tr>
-                    <tr><td><b>🛠️ Technician Ranking</b></td><td>• Free, Paid &amp; Total Service எண்ணிக்கை<br>• Labour &amp; Spares மதிப்பு<br>• PSF Satisfied (+) &amp; Technician-தொடர்பான புகார் (-)</td></tr>
+                    <tr><th>இடம்</th><th>பட்டன் / டேப் பெயர்</th><th>உள்ளே என்ன இருக்கும்?</th></tr>
+                    <tr><td rowspan="7"><b>Left Sidebar (இடது பக்கம்)</b></td><td><b>🌅 Morning Queue / Call Back</b></td><td>இன்று மற்றும் முந்தைய நாட்களில் பேச வேண்டிய நிலுவை Call Back கஸ்டமர்கள் (முதலில் முடிக்க வேண்டியவை).</td></tr>
+                    <tr><td><b>🟡 Follow-up Not Started</b></td><td>இதுவரை 1 முறை கூட கால் செய்யாத புதிய வண்டிகள் (1st/2nd/3rd Follow-up).</td></tr>
+                    <tr><td><b>🔵 In Follow-up</b></td><td>கால் செய்து Not Contacted / பேசிக்கொண்டிருக்கும் வண்டிகள்.</td></tr>
+                    <tr><td><b>🟢 Appointment Fixed / 🚚 P&amp;D</b></td><td>சர்வீஸ்க்கு வர உறுதியான வண்டிகள் மற்றும் Pickup &amp; Drop புக் ஆன வண்டிகள்.</td></tr>
+                    <tr><td><b>🔁 Re-Entry / 😡 Dissatisfied</b></td><td>மறுபடி சர்வீஸ் அப்பாயின்ட்மென்ட் எடுத்தவை மற்றும் கஸ்டமர் அதிருப்தி (Dissatisfied) கார்டுகள்.</td></tr>
+                    <tr><td><b>🚫 Blacklisted / ⛔ Dropped / ⏭️ Skipped</b></td><td>நிறுத்தப்பட்ட வண்டிகள், வர மறுத்தவை, சர்வீஸ் தவறவிட்டவை.</td></tr>
+                    <tr><td><b>✅ Service Done (3 பிரிவுகள்) / ❌ Wrong No / 🚨 PSF</b></td><td>Appointment-உடன் முடிந்தது, Appointment இல்லாமல் முடிந்தது, Follow-up இல்லாமல் முடிந்தது, தவறான எண், மற்றும் Advisor-க்கான PSF கார்டுகள்.</td></tr>
+                    <tr><td rowspan="4"><b>Top Bar (மேல் பட்டை)</b></td><td><b>🔔 Alerts | 💬 Messages | 🐞 Error Report</b></td><td>Service Done அறிவிப்புகள், அலுவலக Internal Message, மற்றும் Text + Voice Audio மூலம் தவறு புகார் அனுப்புதல்.</td></tr>
+                    <tr><td><b>📜 Vehicle History</b></td><td>எந்த வண்டி எண் / சேஸ் எண் போட்டாலும் அதன் முழு சர்வீஸ் &amp; Follow-up வரலாற்றைப் பார்க்கலாம்.</td></tr>
+                    <tr><td><b>📅 Appt List | 📞 Inbound / ➕ Walk-in</b></td><td>இன்றைய Appointment பட்டியலைப் பார்த்து Excel/CSV Download செய்யவும், நேரில்/போனில் வருபவர்களுக்கு புதிய Appointment போடவும்.</td></tr>
+                    <tr><td><b>🛡️ Transfer Req | 🛠️ Self Check | 📊 Reports</b></td><td>CCE மாற்றக் கோரிக்கை, Card/Stock Self-Check (Uploader/Admin), மற்றும் 9 பிரிவு Business Reports.</td></tr>
                 </table>
-                <div class="box-tip">🏆 <b>Daily #1 Topper:</b> தினமும் முதலிடம் வருபவர்களுக்கு Admin / Super Admin மூலம் <b>Wish</b> (பாராட்டு WhatsApp மெசேஜ்) அனுப்பப்படும்.</div>
             </section>
 
-            <!-- 7. DMS ENTRY & APPT DOWNLOAD -->
-            <section class="sec-card" id="s7" data-roles="all cce admin">
+            <!-- 3. CCE CARD OPEN, HISTORY & MISSING DETAILS -->
+            <section class="sec-card" id="s3" data-roles="all cce">
                 <div class="sec-head">
-                    <h2>7. DMS Entry &amp; Appointment Download</h2>
-                    <span class="role-tag">CCE &amp; Admin</span>
-                </div>
-                <ol class="steps">
-                    <li><b>Appointment</b> உருவாக்கிய பிறகு, <b>Appointment List</b>-ல் சென்று Excel / CSV-ஆக <b>Download</b> செய்யவும்.</li>
-                    <li>அதே விவரத்தை <b>TVS DMS</b>-ல் உடனுக்குடன் என்ட்ரி போட்டு Confirm செய்யவும்.</li>
-                    <li>கஸ்டமர் தேதி மாற்றக் கேட்டால், பழைய Appointment-ஐ <b>Reschedule</b> செய்யவும்.</li>
-                </ol>
-            </section>
-
-            <!-- 8. SERVICE ADVISOR & PSF -->
-            <section class="sec-card" id="s8" data-roles="all cce advisor admin">
-                <div class="sec-head">
-                    <h2>8. Dissatisfied Follow-up &amp; PSF Complaint Flow</h2>
-                    <span class="role-tag">CCE &amp; Service Advisor</span>
-                </div>
-                <ol class="steps">
-                    <li><b>Same-Day Delivery:</b> அன்று வந்த வண்டிகளை அன்றே சர்வீஸ் முடித்து டெலிவரி கொடுப்பதே Advisor-ன் முக்கிய இலக்கு.</li>
-                    <li><b>CCE Dissatisfied Follow-up:</b> CCE-க்கு Dissatisfied கஸ்டமர் வந்தால், அது <b>Advisor Complaint</b>-ஆ அல்லது <b>Technician Complaint</b>-ஆ எனப் பிரித்துப் பதிவிட வேண்டும். கஸ்டமருக்கு WhatsApp தகவல் அனுப்பி Appointment உருவாக்க வேண்டும்.</li>
-                    <li><b>PSF Complaint (Delivery + 7 Days):</b> S702-ல் Dissatisfied வந்தால் (Rating எவ்வளவு இருந்தாலும்) Delivery தேதியிலிருந்து 7-வது நாளில் Advisor-க்கு PSF கார்டு வரும். இதை <b>72 மணி நேரத்திற்குள் (3 நாட்கள்)</b> முடிக்க வேண்டும் (1-Day, 2-Day, 3-Day, 4-Day+ Ageing &amp; 3h/15h Not Started Alert கண்காணிக்கப்படும்).</li>
-                    <li><b>No Manual Close without JC:</b> புதிய <b>Job Card (JC)</b> போட்டுப் புகார் நிவர்த்தி செய்யாமல் Advisor-ஆல் PSF கார்டை Close செய்ய முடியாது.</li>
-                    <li><b>Rare Exception (Admin Approval):</b> கஸ்டமர் வெளியூர் / வரமாட்டேன் எனக் கூறினால், <b>Admin Approval</b> மூலம் மட்டுமே (<i>Customer Not Available</i>) Close செய்ய முடியும்.</li>
-                    <li><b>PSF Free P&amp;D &amp; Mechanic WhatsApp:</b> PSF புகார் வண்டிகளுக்கு Pickup &amp; Drop முற்றிலும் இலவசம் (<b>₹0</b>). Mechanic-க்குப் புகார் வந்தவுடனும், Appointment உறுதியானவுடனும் 2 தனித்தனி WhatsApp செய்திகள் செல்லும் (இதில் கஸ்டமர் போன் நம்பர் இருக்காது).</li>
-                </ol>
-            </section>
-
-            <!-- 9. PICKUP & DROP / ONLINE ALERTS -->
-            <section class="sec-card" id="s9" data-roles="all cce advisor tech">
-                <div class="sec-head">
-                    <h2>9. Pickup &amp; Drop / Online Booking Overtake Alerts</h2>
-                    <span class="role-tag">CCE &amp; Technician</span>
+                    <h2>3. CCE: கார்டு திறப்பு, Vehicle History &amp; Missing Details</h2>
+                    <span class="role-tag">CCE Step-by-Step</span>
                 </div>
                 <div class="grid-2">
                     <ol class="steps">
-                        <li><b>Online Booking Alert:</b> கஸ்டமர் Online Link வழியாக Pickup &amp; Drop அல்லது Appointment புக் செய்தால், சம்பந்தப்பட்ட CCE திரையில் <b>Full-Screen Overtake Alert</b> வரும்.</li>
-                        <li><b>Technician Pickup OTP Alert:</b> Technician OTP போட்டு வண்டியை Pickup எடுத்தவுடன், CCE திரையில் Alert வரும் — உடனே கஸ்டமருக்கும் Advisor-க்கும் தகவல் அனுப்பி <b>Confirm</b> அழுத்தவும்.</li>
-                        <li><b>PSF Free P&amp;D:</b> PSF Complaint வண்டிகளுக்கு Pickup &amp; Drop முற்றிலும் இலவசம் (<b>₹0</b>).</li>
+                        <li><span class="badge-num">1</span> <b>முதலில் Call Back முடியுங்கள்:</b> இடது பக்கத்தில் <b>Call Back / Due</b> பட்டியலில் வண்டி இருந்தால், அதைப் பேசி முடிக்காமல் <b>Follow-up Not Started</b> கார்டைச் சிஸ்டம் திறக்க விடாது (Hard Block).</li>
+                        <li><span class="badge-num">2</span> <b>கார்டில் மேலோட்டமாகப் பார்க்க வேண்டியவை:</b> ஒவ்வொரு கார்டிலும் வண்டி எண், மாடல், கஸ்டமர் பெயர், Branch, <b>கடைசியாக சர்வீஸ் பார்த்து எத்தனை மாதம் ஆகிறது</b> (உதா: <i>3 Months / 6 Months</i>), Service Type (Free / Paid / EV) மற்றும் Last Service Date, KM, Advisor, Technician பெயர்கள் இருக்கும்.</li>
+                        <li><span class="badge-num">3</span> <b>📜 Vehicle History பார்க்க:</b> கார்டில் உள்ள <b>Vehicle History</b> பட்டனை கிளிக் செய்தால், இந்த வண்டி இதற்கு முன் எப்போது, எத்தனை KM-ல், எந்த Advisor/Technician மூலம் என்ன சர்வீஸ் பார்த்தது மற்றும் முந்தைய CCE Remarks அனைத்தும் திறக்கும் — <b>பேசுவதற்கு முன் இதை ஒருமுறை பாருங்கள்!</b></li>
+                        <li><span class="badge-num">4</span> <b>கார்டைத் திறந்து Missing Details நிரப்புதல்:</b> கார்டின் மேல் கிளிக் செய்தால் முழுப் பக்கம் திறக்கும். அங்கே கஸ்டமரின் <b>முகவரி (Address), Landmark, மாற்று மொபைல் எண் (Mobile 2/3), Email</b> ஏதேனும் விடுபட்டிருந்தால் முதலில் நிரப்பி <b>Update</b> கொடுத்துவிட்டுப் பிறகு Follow-up உள்ளே செல்லுங்கள்.</li>
                     </ol>
                     <div class="mockup">
-                        <div class="mockup-title"><span>UI Preview: Full-Screen Alert</span><span>Urgent</span></div>
-                        <div class="ui-card" style="border:2px solid #dc2626; background:#fef2f2;">
-                            <div style="font-weight:800; color:#991b1b;">🚨 NEW ONLINE BOOKING / PICKUP OTP</div>
-                            <div style="font-size:11.5px; margin:5px 0;">Vehicle: TN60XY9876 | Slot: 10:00 AM</div>
-                            <div class="ui-btn bg-green" style="text-align:center;">✅ Confirm &amp; Update</div>
+                        <div class="mockup-title"><span>UI மாதிரி: Customer Card</span><span>CCE View</span></div>
+                        <div class="ui-card">
+                            <div style="display:flex; justify-content:space-between; font-size:11px; margin-bottom:4px;">
+                                <span style="background:#dbeafe; color:#1e40af; padding:2px 6px; border-radius:4px; font-weight:700;">Paid Service • 4 Months Gap</span>
+                                <span style="background:#f1f5f9; padding:2px 6px; border-radius:4px;">Rathinam Nagar</span>
+                            </div>
+                            <div style="font-weight:800; font-size:13px;">🏍️ TN60AB1234 — MURUGAN P</div>
+                            <div style="font-size:11px; color:#475569; margin:4px 0;">
+                                Last Svc: 10-Aug-2026 | 14,520 KM | Adv: Karthik | Tech: Mani
+                            </div>
+                            <div class="ui-btn-row">
+                                <span class="ui-btn bg-slate"><span class="badge-num">3</span> 📜 Vehicle History</span>
+                                <span class="ui-btn bg-blue"><span class="badge-num">4</span> 📞 கார்டு திறக்க கிளிக் செய்யவும்</span>
+                            </div>
                         </div>
                     </div>
                 </div>
             </section>
 
-            <!-- 10. STOCK, REPORTS, UPLOADS & SELF CHECK -->
-            <section class="sec-card" id="s10" data-roles="all admin advisor">
+            <!-- 4. CCE CALLING & 6 CALL STATUSES -->
+            <section class="sec-card" id="s4" data-roles="all cce">
                 <div class="sec-head">
-                    <h2>10. Workshop Stock, Reports, Daily Uploads &amp; Self Check</h2>
-                    <span class="role-tag">Admin / Uploader</span>
+                    <h2>4. CCE: Calling Link மூலம் கால் செய்தல் &amp; 6 Call Statuses</h2>
+                    <span class="role-tag">CCE Calling</span>
+                </div>
+                <div class="grid-2">
+                    <ol class="steps">
+                        <li><span class="badge-num">1</span> கார்டுக்குள் சென்றதும் <b>📞 Call / Calling Link</b> பட்டனை அழுத்தினால் மொபைல்/டயலரில் கால் போகும் (Mobile 1 வேலை செய்யவில்லை என்றால் Mobile 2/3-க்கு முயற்சிக்கவும்).</li>
+                        <li><span class="badge-num">2</span> <b>Follow-up Status</b> dropdown-ல் கால் நிலையைத் தேர்ந்தெடுக்கவும்:
+                            <ul>
+                                <li><b>Contacted:</b> கஸ்டமர் போன் எடுத்துப் பேசினார் → உடனே கீழே <b>Contact Status (10 ஆப்ஷன்கள்)</b> திறக்கும்.</li>
+                                <li><b>Switch Off / Not Reachable / Ringing Not Response / Cut the Call / Incoming Call Cut:</b> இவற்றில் எதைத் தேர்வு செய்தாலும், Remarks எழுதி <b>Save Follow-up</b> அழுத்தவும்.</li>
+                            </ul>
+                        </li>
+                        <li><span class="badge-num">3</span> <b>Not Contacted ஆனால் என்ன நடக்கும்?</b> கார்/வண்டி தானாகவே <i>In Follow-up</i>-க்குச் சென்று <b>அடுத்த நாள்</b> மீண்டும் உங்கள் பட்டியலில் வரும் (1st Follow-up → 2nd Follow-up → 3rd Follow-up). 3 முறை முடிந்த பின் <i>Follow-up Dropped / Skipped</i> பிரிவுக்குச் செல்லும்.</li>
+                    </ol>
+                    <div class="mockup">
+                        <div class="mockup-title"><span>UI மாதிரி: Follow-up Call Pipeline</span><span>Inside Card</span></div>
+                        <div class="ui-card">
+                            <div style="font-weight:700; margin-bottom:6px;"><span class="badge-num">1</span> 📞 Calling Link: <span style="color:#2563eb; text-decoration:underline;">9876543210 (Call Now)</span></div>
+                            <div style="font-size:11px; font-weight:700; color:#475569;">1st Follow-up Status *</div>
+                            <div style="background:#f1f5f9; border:1px solid #cbd5e1; padding:6px; border-radius:4px; margin:4px 0 8px;">
+                                Contacted / Switch Off / Not Reachable / Ringing Not Response / Cut the Call / Incoming Call Cut
+                            </div>
+                            <div class="ui-btn bg-blue" style="width:100%; text-align:center;">💾 Save Follow-up</div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 5. 10 CONTACTED OPTIONS -->
+            <section class="sec-card" id="s5" data-roles="all cce">
+                <div class="sec-head">
+                    <h2>5. CCE: "Contacted" தேர்ந்தெடுத்த பின் வரும் 10 ஆப்ஷன்கள் (முழு விளக்கம்)</h2>
+                    <span class="role-tag">CCE Crucial Rules</span>
+                </div>
+                <table class="tbl">
+                    <tr><th>#</th><th>Contact Status ஆப்ஷன்</th><th>உள்ளே என்ன செய்ய வேண்டும் &amp; எங்கே போகும்?</th></tr>
+                    <tr><td><b>1</b></td><td><b>Appointment Fixed</b></td><td>சர்வீஸ் தேதி, <b>30-நிமிட நேரம் (09:00 AM, 09:30 AM...)</b>, Branch (Rathinam Nagar / Palanichettipatti), Pickup &amp; Drop தேவையா (`ஆம்/இல்லை`), மற்றும் Remarks பதிவிடவும். கஸ்டமருக்கு SMS/WhatsApp Confirmation அனுப்பவும்.</td></tr>
+                    <tr><td><b>2</b></td><td><b>Call Back</b></td><td>கஸ்டமர் <i>"இப்போ பிஸியா இருக்கேன், அப்புறம்/நாளைக்கு கூப்பிடுங்க"</i> என்றால் <b>Call Back தேதி &amp; 30-நிமிட நேரம்</b> போட்டு சேமிக்கவும். <b>அதிகபட்சம் 3 முறை Call Back போடலாம்.</b> குறித்த நேரத்திற்குள் கால் செய்யவில்லை என்றால் திரையில் Warning வரும் &amp; CCE மதிப்பெண் குறையும்!</td></tr>
+                    <tr><td><b>3</b></td><td><b>Dissatisfied</b></td><td>முந்தைய சர்வீஸ் குறித்து கஸ்டமர் அதிருப்தி தெரிவித்தால் தேர்வு செய்யவும். <b>Advisor Complaint-ஆ அல்லது Technician Complaint-ஆ</b> எனத் தேர்ந்தெடுத்து, புகாரைத் தெளிவாக Remarks-ல் எழுதி <b>Save</b> செய்யவும் → இது உடனே Advisor/Admin &amp; Dissatisfied பிரிவுக்குச் செல்லும்.</td></tr>
+                    <tr><td><b>4</b></td><td><b>Other Dealer Service</b></td><td>வேறு டீலரில் சர்வீஸ் பார்த்திருந்தால்: <b>Yes (நம்ம கம்பெனிக்கு வருவாங்க)</b> என்றால் அந்த Last Service Date-ஐப் போடவும் (90 நாள் கழித்து Auto Return ஆகும்). <b>No (வரமாட்டாங்க)</b> என்றால் Auto Blacklist ஆகும் (Reason கட்டாயம்).</td></tr>
+                    <tr><td><b>5</b></td><td><b>Local Service</b></td><td>வெளியில் லோக்கலில் சர்வீஸ் பார்த்திருந்தால்: <b>Yes</b> என்றால் Local Service Date போடவும் (நமது Dealer Last Service Date மாறாது; 90 நாள் கழித்து Auto Return ஆகும்). <b>No</b> என்றால் வரமாட்டாங்க எனப் பதிவாகும்.</td></tr>
+                    <tr><td><b>6</b></td><td><b>Out of Station</b></td><td><b>Temporary</b> (தற்காலிகமாக வெளியூர் — திரும்பி வரும் தேதி போடவும்) அல்லது <b>Permanent</b> (நிரந்தரமாக வெளியூர் — Blacklist Reason கட்டாயம்).</td></tr>
+                    <tr><td><b>7</b></td><td><b>Vehicle Sold</b></td><td>கஸ்டமர் வண்டியை விற்றுவிட்டார் எனில் புது உரிமையாளர் பெயர்/நம்பர் தெரிந்தால் பதிவிடவும்; இல்லையெனில் Reason கொடுத்து முடிக்கவும்.</td></tr>
+                    <tr><td><b>8</b></td><td><b>Shifting to</b></td><td>கஸ்டமர் வேறு ஊருக்குக் குடிபெயர்ந்தால் எந்த ஊர் என்ற Reason கொடுத்து Blacklist-ல் சேர்க்கவும்.</td></tr>
+                    <tr><td><b>9</b></td><td><b>Wrong Number</b></td><td>தவறான நம்பர் என்றால் தேர்வு செய்யவும் (இரண்டாவது நம்பர் இருந்தால் முயற்சிக்கவும்).</td></tr>
+                    <tr><td><b>10</b></td><td><b>Customer Not Available</b></td><td>கஸ்டமர் இல்லையென்றால் கட்டாய காரணம் (Mandatory Reason) எழுதிப் பதிவிடவும் (Reason இல்லாமல் Blacklist செய்ய முடியாது).</td></tr>
+                </table>
+            </section>
+
+            <!-- 6. APPOINTMENT, 2 RESCHEDULE, WALK-IN & TRANSFER -->
+            <section class="sec-card" id="s6" data-roles="all cce admin">
+                <div class="sec-head">
+                    <h2>6. Appointment List, 2 Reschedule, Walk-in &amp; CCE Transfer</h2>
+                    <span class="role-tag">CCE &amp; Admin</span>
                 </div>
                 <ol class="steps">
-                    <li><b>Daily Uploads:</b> தினமும் <b>S604 (Inflow), S605 (Delivery/Billing), S702 (PSF), Service Follow-up</b> கோப்புகளைச் சரியான நேரத்தில் அப்லோடு செய்யவும்.</li>
-                    <li><b>Workshop Stock:</b> Opening Stock, Inflow, Delivery மற்றும் Closing Stock விவரங்களை DMS-உடன் சரிபார்க்கவும்.</li>
-                    <li><b>Self Error Check:</b> Card View Mismatch அல்லது Stock Difference வந்தால், <b>Self Check</b> பகுதியில் Opening &amp; Closing எண்ணிக்கையைக் கொடுத்துத் தானாகச் சரிபார்க்கலாம்.</li>
+                    <li><b>📅 Appointment List &amp; DMS Entry:</b> Top Bar-ல் உள்ள <b>Appt List</b> பட்டனை அழுத்தி இன்றைய Appointment-களைப் பார்க்கலாம், CSV/Excel-ஆக <b>Download</b> செய்து உடனுக்குடன் <b>TVS DMS</b>-ல் Appointment நம்பர் என்ட்ரி போட வேண்டும்.</li>
+                    <li><b>🔄 Reschedule (அதிகபட்சம் 2 முறை):</b> Appointment போட்ட கஸ்டமர் அன்று வர முடியாமல் வேறு தேதி கேட்டால்:
+                        <ul>
+                            <li>முதல் முறை மாற்றும்போது <b>1st Reschedule</b> தேதி &amp; 30-நிமிட நேரம் போடவும்.</li>
+                            <li>மறுபடியும் மாற்றினால் <b>2nd Reschedule</b> போடலாம் (மொத்தம் 2 முறை Reschedule வரை அனுமதி).</li>
+                        </ul>
+                    </li>
+                    <li><b>➕ Add New Enquiry (Walk-in / Inbound):</b> Top Bar-ல் <b>+ Add New Enquiry</b> மூலம் நேரிலோ அல்லது போன் மூலமாகவோ வரும் கஸ்டமருக்கு Appointment போடலாம். <i>(விதி: ஏற்கனவே வேறு CCE Follow-up தொடங்கிய வண்டிக்கு நேரடியாக Walk-in போட முடியாது — Cross-CCE Transfer அல்லது அந்த CCE மூலமே போட வேண்டும்).</i></li>
+                    <li><b>🔁 CCE Change Request &amp; 1st Free Service Drop:</b> கஸ்டமரை வேறு CCE-க்கு மாற்ற <b>Transfer Request</b> அனுப்பலாம். இந்த Request மற்றும் <b>1st Free Service Drop</b> இரண்டும் Uploader &amp; Admin திரையில் <b>First Priority</b>-ஆகத் தோன்றும் — அவர்கள் Acknowledge &amp; Approve செய்தவுடன் மாற்றப்படும்.</li>
                 </ol>
+            </section>
+
+            <!-- 7. ONLINE BOOKING LINK, OVERTAKE ALERTS & SERVICE DONE -->
+            <section class="sec-card" id="s7" data-roles="all cce">
+                <div class="sec-head">
+                    <h2>7. Online Booking Link, Overtake Alerts &amp; Service Done அறிவிப்புகள்</h2>
+                    <span class="role-tag">CCE Live Alerts</span>
+                </div>
+                <div class="grid-2">
+                    <ol class="steps">
+                        <li><span class="badge-num">1</span> <b>Customer Online Booking Link:</b> கஸ்டமருக்கு WhatsApp/SMS-ல் அனுப்பும் லிங்க் (`/revised_booking/...`) எந்த OTP/Security Code-ம் இல்லாமல் நேரடியாகத் திறக்கும் (குறிப்பிட்ட நாட்கள் கழித்தோ அல்லது Service Done ஆனவுடனோ பழைய லிங்க் தானாக Expire ஆகும்). முதல் முறை புக் செய்தால் <i>Appointment Fixed - Online</i> என்றும், மாற்றினால் <i>Re Entry Appointment Fixed - Online</i> என்றும் பதிவாகும்.</li>
+                        <li><span class="badge-num">2</span> <b>🚨 Full-Screen Overtake Alert (Online Booking &amp; Pickup OTP):</b> கஸ்டமர் Online-ல் புக் செய்தவுடனும், Technician வண்டியை OTP போட்டு Pickup எடுத்தவுடனும் உங்கள் திரையில் Full-Screen Alert தோன்றும்! கஸ்டமருக்கும் Advisor-க்கும் தகவல் அனுப்பி <b>Confirm &amp; Update</b> அழுத்தினால் மட்டுமே அது மூடும்.</li>
+                        <li><span class="badge-num">3</span> <b>✅ Service Done Notification:</b> நீங்கள் Follow-up தொடங்கிய வண்டி (<i>In Follow-up</i> அல்லது <i>Appointment Fixed</i>) சர்வீஸ்க்கு வந்து Service Done ஆனால் உங்கள் Notification-ல் வரும் — சரிபார்த்து <b>OK</b> அழுத்தவும். *(Follow-up தொடங்காத வண்டிகளுக்கு இது வராது).*</li>
+                        <li><span class="badge-num">4</span> <b>⏰ Hourly 10:00 AM+ S604 Alert &amp; Pending Warning:</b> காலை 10 மணிக்கு மேல் 1 மணி நேரத்திற்குள் S604 அப்லோடு ஆகவில்லை என்றால் <i>"வேதாவிடம் S604 அப்லோடு செய்யச் சொல்லவும்"</i> என்ற மெசேஜ் திரையில் வரும். Call Back நேரம் தவறினால் மதிப்பெண் குறையும் என்ற எச்சரிக்கையும் வரும்.</li>
+                    </ol>
+                    <div class="mockup">
+                        <div class="mockup-title"><span>UI மாதிரி: Full-Screen Alert</span><span>Urgent Action</span></div>
+                        <div class="ui-card" style="border:2px solid #dc2626; background:#fef2f2;">
+                            <div style="font-weight:800; color:#991b1b;">🚨 NEW ONLINE BOOKING / PICKUP OTP TAKEN</div>
+                            <div style="font-size:11.5px; margin:6px 0;">Vehicle: TN60XY9876 | Customer: Kumar | Slot: 10:30 AM</div>
+                            <div class="ui-btn-row">
+                                <span class="ui-btn bg-blue">💬 Send WA SMS</span>
+                                <span class="ui-btn bg-green">✅ Confirm &amp; Update</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 8. PICKUP & DROP -->
+            <section class="sec-card" id="s8" data-roles="all cce advisor tech admin">
+                <div class="sec-head">
+                    <h2>8. Pickup &amp; Drop முழு நடைமுறை (Map Location, KM Slab &amp; 2-Vehicle Rule)</h2>
+                    <span class="role-tag">CCE, Tech &amp; Admin</span>
+                </div>
+                <ol class="steps">
+                    <li><b>Location &amp; KM கணக்கீடு:</b> P&amp;D பக்கத்தில் (`/pickup_drop/<id>`) <b>Choose on Map</b> கிளிக் செய்து Pickup இடம் மற்றும் Drop இடத்தைத் தேர்வு செய்தால், Selected Branch-லிருந்து தூரம் (KM) மற்றும் கட்டணம் தானாகக் கணக்கிடப்படும்.</li>
+                    <li><b>Pickup vs Drop Condition விதி:</b> <i>Not in Running Condition</i> ஆப்ஷன் மற்றும் அதன் கட்டணம் <b>Pickup பிரிவில் மட்டுமே</b> உண்டு; சர்வீஸ் முடிந்த பிறகு வண்டி ஓடும் நிலையில் உள்ளதால் <b>Drop பிரிவில்</b> சாதாரண Running கட்டணம் மட்டுமே வசூலிக்கப்படும்.</li>
+                    <li><b>ஒரே கஸ்டமருக்கு 2 வண்டி விதி:</b> ஒரு கஸ்டமர் பெயரில் 2 வண்டிகள் இருந்தால், எந்த வண்டிக்கு Pickup &amp; Drop போட்டீர்களோ அந்த வண்டிக்கு (`Reg No / Frame No`) மட்டுமே ஒதுக்கப்படும் — மற்றொரு வண்டியில் குழப்பம் வராது.</li>
+                    <li><b>Allocation, Print &amp; WhatsApp:</b> P&amp;D Command Center-ல் Technician &amp; Advisor ஒதுக்கலாம், Reshuffle செய்யலாம், <b>Print Duty Sheet</b> எடுக்கலாம் மற்றும் Technician-க்கு <b>Send to Tech WA</b> அனுப்பலாம்.</li>
+                </ol>
+            </section>
+
+            <!-- 9. TECHNICIAN WORKFLOW -->
+            <section class="sec-card" id="s9" data-roles="all tech admin">
+                <div class="sec-head">
+                    <h2>9. Technician: Pickup/Drop OTP &amp; தினசரி வேலை முறை</h2>
+                    <span class="role-tag">Technician</span>
+                </div>
+                <ol class="steps">
+                    <li><b>Pickup OTP Verify:</b> கஸ்டமர் வீட்டிலிருந்து வண்டியை எடுக்கும்போது, கஸ்டமரிடம் உள்ள 4-இலக்க <b>Pickup OTP</b>-ஐ `/technician_otp` பக்கத்தில் உள்ளிட்டு Verify செய்யவும் — உடனே CCE திரையில் Alert போகும்.</li>
+                    <li><b>Drop OTP Verify:</b> சர்வீஸ் முடிந்து வண்டியைத் திரும்பக் கொடுக்கும்போது <b>Drop OTP</b> போட்டு Verify செய்து முடிக்கவும்.</li>
+                    <li><b>தினசரி சர்வீஸ் பதிவு:</b> நீங்கள் ஒரு நாளைக்கு முடிக்கும் <b>Free Service, Paid Service, Accident Work</b> வண்டிகளின் எண்ணிக்கை மற்றும் Labour/Spares அடிப்படையில் Technician Ranking கணக்கிடப்படுகிறது.</li>
+                </ol>
+            </section>
+
+            <!-- 10. ADVISOR: DISSATISFIED & PSF COMPLAINT -->
+            <section class="sec-card" id="s10" data-roles="all advisor cce admin">
+                <div class="sec-head">
+                    <h2>10. Service Advisor: Same-Day Delivery, Dissatisfied &amp; PSF Complaint (72h SLA)</h2>
+                    <span class="role-tag">Service Advisor SOP</span>
+                </div>
+                <div class="grid-2">
+                    <ol class="steps">
+                        <li><span class="badge-num">1</span> <b>Same-Day Delivery:</b> அன்று Job Card போடப்பட்ட வண்டிகளை அன்றே சர்வீஸ் முடித்து டெலிவரி (S605) கொடுப்பது Advisor-ன் முதல் இலக்கு — இது உங்கள் Ranking-ல் மிக முக்கியம்.</li>
+                        <li><span class="badge-num">2</span> <b>Advisor Pending Warning (Accept கட்டாயம்):</b> உங்களுக்கு PSF அல்லது Dissatisfied கார்டு Pending-ல் இருந்தால் திரையில் <i>"வாடிக்கையாளரிடம் விரைவாகப் பேசி வாகனத்தை ஒர்க்ஷாப்பிற்கு வரவழைத்து புகாரைச் சரிசெய்து கொடுக்கவும். தவறும் பட்சத்தில் உங்கள் இன்சென்டிவ் குறையும்"</i> என்ற எச்சரிக்கை வரும் — அதைப் படித்து <b>Accept / சரி</b> அழுத்தி உடனே வேலை தொடங்கவும்.</li>
+                        <li><span class="badge-num">3</span> <b>CCE Follow-up Dissatisfied:</b> கஸ்டமரிடம் பேசி மீண்டும் சர்வீஸ்க்கு வரவழைத்துச் சரிசெய்தால் <b>+ புள்ளி</b>; தாமதித்தால் <b>- புள்ளி</b>.</li>
+                        <li><span class="badge-num">4</span> <b>PSF Complaint (Delivery + 7 Days &amp; 72h SLA):</b> S702-ல் <i>Dissatisfied</i> என வந்தால் (Rating எவ்வளவு இருந்தாலும்) Delivery தேதியிலிருந்து 7-வது நாளில் உங்கள் <b>PSF Cards</b> டேப்பில் கார்டு வரும்:
+                            <ul>
+                                <li><b>72 மணி நேரத்திற்குள் (3 நாட்கள்)</b> முடிக்க வேண்டும் (1-Day, 2-Day, 3-Day Closure-க்குத் தனித்தனி + புள்ளி; 3 நாட்களுக்கு மேல் 4-Day+ ஆனால் - புள்ளி).</li>
+                                <li><b>3h / 15h Not Started Alert:</b> கார்டு வந்து 3/15 மணி நேரத்தில் தொடங்கவில்லை என்றால் Not Started ரிப்போர்ட்டில் பெயர் வரும்.</li>
+                                <li><b>Contacted / Not Contacted</b> மட்டும் உண்டு (Wrong Number / 3-attempt Auto Close கிடையாது).</li>
+                                <li><b>PSF Free P&amp;D (₹0):</b> PSF புகார் வண்டிகளுக்கு Pickup &amp; Drop முற்றிலும் இலவசம்!</li>
+                                <li><b>Mechanic 2 WhatsApp:</b> (1) புகார் வந்தவுடன், (2) PSF Appointment உறுதியானவுடன் Mechanic-க்கு மெசேஜ் போகும் (இதில் கஸ்டமர் போன் நம்பர் இருக்காது).</li>
+                                <li><b>🚫 No Manual Close:</b> புதிய <b>Job Card (JC)</b> போடாமல் Advisor-ஆல் PSF கார்டை Close செய்ய முடியாது! கஸ்டமர் வெளியூர் / வரமாட்டேன் (<i>Customer Not Available</i>) என்றால் <b>Admin Approval</b> மூலம் மட்டுமே Close ஆகும்.</li>
+                            </ul>
+                        </li>
+                    </ol>
+                    <div class="mockup">
+                        <div class="mockup-title"><span>UI மாதிரி: Advisor Warning &amp; PSF Card</span><span>Advisor View</span></div>
+                        <div class="ui-card" style="border:2px solid #dc2626; margin-bottom:8px; background:#fef2f2;">
+                            <div style="font-weight:800; color:#991b1b; font-size:11.5px;">🚨 PSF / Dissatisfied Pending Warning</div>
+                            <div style="font-size:11px; margin:4px 0;">வாடிக்கையாளரிடம் விரைவாகப் பேசி வாகனத்தை ஒர்க்ஷாப்பிற்கு வரவழைத்து புகாரைச் சரிசெய்து கொடுக்கவும். தவறும் பட்சத்தில் இன்சென்டிவ் குறையும்.</div>
+                            <div class="ui-btn bg-red">Accept / சரி</div>
+                        </div>
+                        <div class="ui-card">
+                            <div style="font-weight:800; color:#9a3412;">🚨 PSF 72h SLA • 1-Day Ageing</div>
+                            <div style="font-size:11px; margin:3px 0;">TN60BU4525 | Complaint: Brake Noise | Free P&amp;D (₹0)</div>
+                            <div class="ui-btn-row">
+                                <span class="ui-btn bg-blue">📞 Contacted</span>
+                                <span class="ui-btn bg-amber">📵 Not Contacted</span>
+                                <span class="ui-btn bg-green">📅 PSF Appt</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 11. RANKING RULES -->
+            <section class="sec-card" id="s11" data-roles="all cce advisor tech admin">
+                <div class="sec-head">
+                    <h2>11. Ranking விதிகள் (CCE, Advisor, Technician, As-On-Date &amp; Wish)</h2>
+                    <span class="role-tag">100-Point Live Rankings</span>
+                </div>
+                <table class="tbl">
+                    <tr><th>Ranking கார்டு</th><th>எப்படிப் புள்ளிகள் கணக்கிடப்படுகின்றன?</th></tr>
+                    <tr><td><b>1. CCE Ranking (Today)</b></td><td>• <b>Contacted எண்ணிக்கை</b> + <b>Appointments Created</b><br>• <b>Timely Follow-up / Call Back:</b> குறித்த நேரத்திற்குள் பேசினால் <b>+ புள்ளி</b>; தாமதித்தால்/தவறினால் <b>- புள்ளி</b><br>• <b>Appointment Conversion</b> + <b>Labour &amp; Spares</b> (Labour-க்கு அதிக வெயிட்டேஜ்!)</td></tr>
+                    <tr><td><b>2. Advisor Ranking (Today)</b></td><td>• <b>Paid, Free &amp; Accident JC</b> எண்ணிக்கை + <b>Same-Day Delivery %</b><br>• <b>Labour &amp; Spares</b> (Labour &gt; Spares)<br>• <b>Follow-up Dissatisfied:</b> நேரத்திற்குப் பேசி வரவழைத்தால் (+), Pending வைத்தால் (-)<br>• <b>PSF Closure:</b> 1-Day / 2-Day / 3-Day Closing (+); 3 நாட்களுக்கு மேல் &amp; Dissatisfied (-)</td></tr>
+                    <tr><td><b>3. Technician Ranking (Today)</b></td><td>• தினசரி முடித்த <b>Paid, Free &amp; Accident</b> வண்டிகளின் எண்ணிக்கை (வகை வாரியாகப் புள்ளி)<br>• <b>Labour &amp; Spares</b> மதிப்பு + <b>PSF Satisfied</b> (+)<br>• <b>Tech Complaint</b> (Technician வேலை தொடர்பான புகார் மட்டும்) (-)</td></tr>
+                    <tr><td><b>4. As-On-Date &amp; 🏆 Wish</b></td><td>• 4-வது கார்டான <b>As-On-Date</b>-ல் மூன்று பிரிவிலும் முதல் 2 பேர் (#1 &amp; #2) காட்டப்படுவர்.<br>• மாத இறுதியில் (Month-End) Previous Month Topper &amp; Today Topper காட்டப்படும்.<br>• தினசரி <b>#1 Topper</b>-களுக்கு Admin / Super Admin மூலம் <b>Wish</b> (பாராட்டு WhatsApp) அனுப்பப்படும்.</td></tr>
+                </table>
+            </section>
+
+            <!-- 12. REPORTS CENTER -->
+            <section class="sec-card" id="s12" data-roles="all cce advisor admin">
+                <div class="sec-head">
+                    <h2>12. Reports Center — 9 பிரிவு அறிக்கைகள் (📊 Business Reports)</h2>
+                    <span class="role-tag">All Analytics</span>
+                </div>
+                <table class="tbl">
+                    <tr><th>வகை</th><th>உள்ளே பார்க்கக்கூடிய முக்கிய அறிக்கைகள்</th></tr>
+                    <tr><td><b>📈 Business Overview</b></td><td>ஒட்டுமொத்த Follow-up நிலை, Appointment Conversion, Free vs Paid விவரம்.</td></tr>
+                    <tr><td><b>🏭 Workshop (8 Core)</b></td><td>Opening Stock, Inflow, Delivery, Closing Stock, <b>Zero Billing (Click list)</b>, <b>&lt;=30 Min Delivery</b>.</td></tr>
+                    <tr><td><b>📞 CCE | 🧑‍💼 Advisor | 🔧 Tech</b></td><td>ஒவ்வொரு Staff-ன் கால் எண்ணிக்கை, Conversion, Pending, Skip Audit, Same-Day Delivery, Revenue &amp; Marks.</td></tr>
+                    <tr><td><b>🚚 Pickup &amp; Drop</b></td><td>Pickup, Drop, Slab Charges, Online vs CCE Bookings, Technician-wise Duty list.</td></tr>
+                    <tr><td><b>🛠️ Service Complaint</b></td><td>CCE உருவாக்கிய Dissatisfied புகார்கள் &amp; Advisor Follow-up Closure நிலை.</td></tr>
+                    <tr><td><b>🚨 PSF Complaint</b></td><td><b>Not Started (3h / 15h Alerts)</b>, <b>Ageing (1-Day, 2-Day, 3-Day, 4-Day+)</b>, 72h SLA Compliance &amp; Repeat Complaints.</td></tr>
+                    <tr><td><b>💰 Discount &amp; Workshop</b></td><td>Discount விவரங்கள் மற்றும் அனைத்து ரிப்போர்ட்டுகளையும் <b>⬇ Export CSV</b> மூலம் Excel-ல் எடுக்கும் வசதி.</td></tr>
+                </table>
+            </section>
+
+            <!-- 13. UPLOADER & ADMIN -->
+            <section class="sec-card" id="s13" data-roles="all admin">
+                <div class="sec-head">
+                    <h2>13. Admin &amp; Uploader: Daily Upload வரிசை, P1 Acknowledge, Stock &amp; Self Check</h2>
+                    <span class="role-tag">Admin &amp; Uploader</span>
+                </div>
+                <ol class="steps">
+                    <li><b>📂 சரியான Daily Upload வரிசை (Master Dashboard → Smart Upload):</b>
+                        <br><span class="badge-num">1</span> <b>S604 (Inflow / Job Card Open)</b> → <span class="badge-num">2</span> <b>S605 (Billing / Delivery)</b> → <span class="badge-num">3</span> <b>S702 (PSF Feedback)</b> → <span class="badge-num">4</span> <b>S902 / Service Follow-up</b>.
+                        <br><i>(S604 காலை 10 மணிக்கு மேல் ஒவ்வொரு 1 மணி நேரத்திற்கும் அப்லோடு செய்ய வேண்டும்; 1 மணி நேரத்திற்குள் போட்டால் வாழ்த்து செய்தி வரும், தாமதமானால் அடுத்த அப்லோடு நேரம் காட்டும்).</i>
+                    </li>
+                    <li><b>🔔 First Priority Acknowledge:</b> CCE அனுப்பும் <b>CCE Change Request</b> மற்றும் <b>1st Free Service Drop</b> இரண்டும் Uploader &amp; Admin திரையில் முதன்மை (First Priority) அறிவிப்பாக வரும் — அதைப் பார்த்து <b>Acknowledge</b> அழுத்தவும்.</li>
+                    <li><b>🔍 Daily DMS Stock Verification &amp; 🛠️ Self Error Check:</b>
+                        <ul>
+                            <li><b>Stock Difference:</b> இன்றைய <b>Opening Stock</b> மற்றும் <b>Closing Stock</b> எண்ணிக்கையை மட்டும் உள்ளிட்டு Verify செய்தால், எதனால் mismatch வந்தது எனக் கண்டறிந்து Self-Reconcile செய்யும்.</li>
+                            <li><b>Card View Self-Check:</b> எந்தக் கார்டாவது view/layout குழப்பமாக இருந்தால் Self Check பட்டன் மூலம் தானாகச் சரிசெய்யலாம்.</li>
+                        </ul>
+                    </li>
+                    <li><b>⚙️ Master Settings (Admin / Super Admin):</b> CCE Master (Reshuffle/Allocation), Advisor Master, Admin/Uploader/Tech Master (Similar Tech Name Merge), P&amp;D Charge Slabs, Branch Mapping, Service Schedule Master (Free &amp; Paid intervals), WhatsApp Template Manager, Security Code (8 AM / 8 PM + Force Rotate), Role Matrix &amp; Blacklist Re-Entry Audit.</li>
+                </ol>
+                <div class="do-dont">
+                    <div class="box-do"><b>✅ செய்ய வேண்டியவை (DO):</b><br>• S604 → S605 → S702 என்ற வரிசையில் தினமும் சரியான நேரத்திற்கு Upload செய்யவும்.<br>• CCE Change Request &amp; 1st Free Service Drop வந்தால் உடனே Acknowledge செய்யவும்.<br>• ஏதேனும் பிழை தெரிந்தால் Top Bar-ல் 🐞 Error Report (Voice/Text) அனுப்பவும்.</div>
+                    <div class="box-dont"><b>❌ செய்யக் கூடாதவை (DON'T):</b><br>• S604 போடாமல் S605-ஐ முன்கூட்டியே அப்லோடு செய்யாதீர்கள்.<br>• Reason இல்லாமல் Blacklist அல்லது PSF Admin Approval கொடுக்காதீர்கள்.<br>• Security Code-ஐ மற்றவருடன் பகிராதீர்கள்.</div>
+                </div>
             </section>
         </main>
     </div>
