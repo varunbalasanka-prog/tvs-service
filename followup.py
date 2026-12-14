@@ -6817,10 +6817,22 @@ def api_get_psf_cards():
             tpl_t1 = get_active_message_template("psf_tech_complaint", "Technician")
             tpl_t2 = get_active_message_template("psf_tech_appt", "Technician")
             host_base = request.host_url.rstrip("/")
+            cust_mobs_map = {}
+            for cmr in conn.execute("SELECT reg_no, frame_no, mobile_1, mobile_2, mobile_3, mobile_4 FROM customers").fetchall():
+                m_list = [clean_mobile_str(cmr[mc]) for mc in ("mobile_1", "mobile_2", "mobile_3", "mobile_4") if clean_mobile_str(cmr[mc])]
+                if m_list:
+                    for vk in (clean_vehicle_id(cmr["reg_no"]).lower(), clean_vehicle_id(cmr["frame_no"]).lower()):
+                        if vk:
+                            cust_mobs_map.setdefault(vk, []).extend(m_list)
 
             cards = []
             for r in conn.execute(sql, params).fetchall():
                 d = dict(r)
+                vk_psf = clean_vehicle_id(d.get("reg_no")).lower() or clean_vehicle_id(d.get("frame_no")).lower()
+                raw_mobs = [clean_mobile_str(d.get("mobile"))] + (cust_mobs_map.get(vk_psf, []) if vk_psf else [])
+                d["all_mobiles"] = list(dict.fromkeys([m for m in raw_mobs if m]))
+                if not d.get("mobile") and d["all_mobiles"]:
+                    d["mobile"] = d["all_mobiles"][0]
                 t_key = str(d.get("technician_name") or "").strip().lower()
                 t_info = tech_map.get(t_key, {})
                 d["technician_mobile"] = str(t_info.get("mobile") or "")
@@ -9534,6 +9546,13 @@ def api_advisor_psf_refollowup_cards():
                     psf_by_key[k] = dict(pr)
 
         logs_by_sv = {int(r["sv_id"]): dict(r) for r in conn.execute("SELECT * FROM psf_refollowup_logs WHERE batch_key = ?", (batch_key,)).fetchall()}
+        cust_mobs_re = {}
+        for cmr in conn.execute("SELECT reg_no, frame_no, mobile_1, mobile_2, mobile_3, mobile_4 FROM customers").fetchall():
+            ml = [clean_mobile_str(cmr[mc]) for mc in ("mobile_1", "mobile_2", "mobile_3", "mobile_4") if clean_mobile_str(cmr[mc])]
+            if ml:
+                for vk in (clean_vehicle_id(cmr["reg_no"]).lower(), clean_vehicle_id(cmr["frame_no"]).lower()):
+                    if vk:
+                        cust_mobs_re.setdefault(vk, []).extend(ml)
 
         sv_rows = conn.execute(
             """
@@ -9582,12 +9601,15 @@ def api_advisor_psf_refollowup_cards():
                 comp_resolved = False
 
             log_r = logs_by_sv.get(int(sv["id"])) or {}
+            sv_mobs = [clean_mobile_str(sv["mobile_1"]), clean_mobile_str(sv["mobile"]), clean_mobile_str(sv["mobile_2"])] + (cust_mobs_re.get(rk, []) if rk else []) + (cust_mobs_re.get(fk, []) if fk else [])
+            all_mobs_re = list(dict.fromkeys([m for m in sv_mobs if m]))
             cards.append({
                 "sv_id": sv["id"],
                 "reg_no": str(sv["reg_no"] or "").strip(),
                 "frame_no": str(sv["frame_no"] or "").strip(),
                 "customer_name": str(sv["customer_name"] or "").strip(),
-                "mobile": clean_mobile_str(sv["mobile_1"]) or clean_mobile_str(sv["mobile"]) or clean_mobile_str(sv["mobile_2"]),
+                "mobile": all_mobs_re[0] if all_mobs_re else "",
+                "all_mobiles": all_mobs_re,
                 "model": str(sv["model"] or "").strip(),
                 "branch": str(sv["resolved_branch"] or sv["branch"] or "").strip(),
                 "advisor_name": adv_nm,

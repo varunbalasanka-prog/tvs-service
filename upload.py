@@ -3725,18 +3725,25 @@ def sync_psf_rework_jcs(conn):
             continue
         jc_no = str(sv["jc_no"] or "").strip()
         jc_dt = str(sv["job_card_date"] or "").strip()
+        svc_lbl = str(sv["service_type"] or "PSF / Rework / RR").strip()
         closed_at = str(sv["jc_closed_time"] or sv["delivery_date"] or "").strip()
         is_closed_jc = bool(sv["has_s605"] or closed_at)
-        new_st = "Pending Final Confirmation" if is_closed_jc else "Rework JC Opened"
-        if str(card["rework_jc_no"] or "") != jc_no or (is_closed_jc and str(card["status"] or "") != "Pending Final Confirmation"):
+        new_st = f"Closed (PSF Done - JC #{jc_no})" if is_closed_jc else "Rework JC Opened"
+        if str(card["rework_jc_no"] or "") != jc_no or (is_closed_jc and not str(card["status"] or "").lower().startswith("closed")):
             conn.execute(
                 """
                 UPDATE psf_cards
                 SET rework_jc_no = ?, rework_jc_date = ?, rework_jc_closed_at = ?,
-                    status = ?, updated_at = ?
+                    status = ?, closure_reason = CASE WHEN ? != '' THEN ? ELSE closure_reason END,
+                    updated_at = ?
                 WHERE id = ?
                 """,
-                (jc_no, jc_dt, closed_at if is_closed_jc else "", new_st, now_str, card["id"]),
+                (
+                    jc_no, jc_dt, closed_at if is_closed_jc else "", new_st,
+                    (f"Auto-Closed: {svc_lbl} JC #{jc_no} Delivered" if is_closed_jc else ""),
+                    (f"Auto-Closed: {svc_lbl} JC #{jc_no} Delivered" if is_closed_jc else ""),
+                    now_str, card["id"],
+                ),
             )
             updated += 1
     return updated

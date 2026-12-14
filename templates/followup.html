@@ -1102,6 +1102,11 @@
                             <option value="10th">10th Batch (Prev 16 - End)</option>
                             <option value="25th">25th Batch (1 - 15)</option>
                         </select>
+                        <select id="psfRefollowupViewFilter" class="form-control-select" onchange="renderPsfRefollowupGrid()">
+                            <option value="pending">Pending Only (Auto List-Out)</option>
+                            <option value="completed">Completed / Resolved</option>
+                            <option value="all">All</option>
+                        </select>
                         <div id="psfRefollowupAgeLimitWrap" style="display:none; align-items:center; gap:4px; background:#fffbeb; border:1px solid #fcd34d; padding:3px 7px; border-radius:6px;">
                             <span style="font-size:11px; font-weight:700; color:#92400e;">Max Age (Yrs):</span>
                             <input type="number" id="psfRefollowupAgeInput" min="1" max="15" value="5" style="width:48px; padding:2px 4px; font-size:12px;">
@@ -7850,7 +7855,8 @@
                         mkPill('age_3d', '3-Day', '#fef9c3', '#a16207'),
                         mkPill('age_4d_plus', '4-Day+', '#ffe4e6', '#be123c'),
                         mkPill('sla_breached', '🔥 72h SLA Breached', '#fef2f2', '#dc2626'),
-                        mkPill('pending_admin', '🛡️ Pending Admin Close', '#f3e8ff', '#6b21a8')
+                        mkPill('pending_admin', '🛡️ Pending Admin Close', '#f3e8ff', '#6b21a8'),
+                        mkPill('closed', '✅ Closed (List-Out)', '#dcfce7', '#166534')
                     ].join('');
                 }
                 renderPsfCardsList();
@@ -7865,7 +7871,9 @@
             const role = getCurrentRole();
             const isAdminRole = ['admin', 'super_admin'].includes(role);
             const filtered = _psfCardsCache.filter(c => {
-                if (_psfFilterKey === 'all') return true;
+                const isCl = String(c.status || '').toLowerCase().startsWith('closed');
+                if (_psfFilterKey === 'all') return !isCl;
+                if (_psfFilterKey === 'closed') return isCl;
                 if (_psfFilterKey === 'not_started_3h') return !!c.not_started_3h;
                 if (_psfFilterKey === 'not_started_15h') return !!c.not_started_15h;
                 if (_psfFilterKey === 'age_1d') return c.age_days === 1 && !String(c.status || '').toLowerCase().startsWith('closed');
@@ -7903,7 +7911,8 @@
                             <span style="background:#fff; border:1px solid #f43f5e; color:#9f1239; padding:2px 7px; border-radius:999px; font-weight:700; font-size:11px;">${c.status}</span>
                         </div>
                         <div style="display:flex; gap:5px; flex-wrap:wrap; margin-bottom:6px;">${slaBadge}${repeatBadge}</div>
-                        <div><b>Model:</b> ${c.model || '-'} | <b>Mobile:</b> <a href="tel:${c.mobile || ''}">${c.mobile || '-'}</a></div>
+                        <div><b>Model:</b> ${c.model || '-'}</div>
+                        ${buildPsfMultiContactActions(c.all_mobiles && c.all_mobiles.length ? c.all_mobiles : (c.mobile ? [c.mobile] : []), c.customer_name)}
                         <div><b>Delivery Date:</b> ${c.delivery_date || c.jc_date || '-'} | <b>PSF Date:</b> ${c.psf_date || '-'} | <b>Rating:</b> ${c.rating || '-'}</div>
                         <div><b>Advisor:</b> ${c.advisor_name || '-'} | <b>Tech:</b> ${c.technician_name || '-'} (${c.branch || '-'})</div>
                         ${jcBadge}
@@ -10191,6 +10200,24 @@
         </div>
     </div>
     <script>
+        function buildPsfFullMarkThanksText(custName) {
+            return `அன்பார்ந்த ${custName || 'வாடிக்கையாளர்'} அவர்களே, எங்களது சர்வீஸை முழுமையாகப் பயன்படுத்தி எங்களுக்கு முழு மதிப்பும் (10/10) வழங்கியதற்கு மிக்க நன்றி! எங்களது தலைமை அலுவலகத்திலிருந்து (Head Office) கால் செய்து கேட்கும்போதும் இதேபோல் முழு மதிப்பினை வழங்கி எங்களுக்கு ஆதரவு தருமாறு அன்புடன் கேட்டுக்கொள்கிறோம். நன்றி, ஸ்ரீ முருகேசன் மோட்டார் LLP, தேனி.`;
+        }
+        function buildPsfMultiContactActions(mobiles, custName) {
+            const list = Array.isArray(mobiles) ? mobiles.filter(Boolean) : [];
+            if (!list.length) return '<div style="font-size:11px; color:#64748b; margin:4px 0;">Mobile: N/A</div>';
+            const thanksTxt = encodeURIComponent(buildPsfFullMarkThanksText(custName));
+            const rows = list.map((m, idx) => {
+                const digits = String(m).replace(/\D/g, '');
+                return `<div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin:3px 0;" onclick="event.stopPropagation()">
+                    <span style="font-size:11px; font-weight:700; color:#334155;">Mob ${idx + 1}: ${m}</span>
+                    <a href="tel:${digits}" class="call-btn" style="padding:2px 7px; font-size:10.5px;">📞 Call</a>
+                    <a href="https://wa.me/91${digits}?text=${thanksTxt}" target="_blank" class="wa-btn" style="padding:2px 7px; font-size:10.5px;">💬 WA (Thanks)</a>
+                    <a href="sms:${digits}?body=${thanksTxt}" style="background:#0284c7; color:#fff; padding:2px 7px; border-radius:4px; text-decoration:none; font-size:10.5px; font-weight:700;">✉️ SMS</a>
+                </div>`;
+            }).join('');
+            return `<div style="margin:4px 0; background:#f8fafc; padding:5px 7px; border-radius:5px; border:1px solid #cbd5e1;">${rows}</div>`;
+        }
         let _psfReCardsCache = [];
         async function loadAdvisorPsfRefollowup() {
             const role = getCurrentRole();
@@ -10213,12 +10240,24 @@
             const comp = _psfReCardsCache.filter(c => c.refollowup_status.includes('Completed') || c.refollowup_status.includes('Resolved')).length;
             const pend = tot - comp;
             const sumBar = document.getElementById('psfRefollowupSummaryBar');
-            if (sumBar) sumBar.innerHTML = `<span class="badge" style="background:#dbeafe; color:#1e40af;">Total: ${tot}</span> <span class="badge" style="background:#dcfce7; color:#166534;">Completed: ${comp}</span> <span class="badge" style="background:#fee2e2; color:#991b1b;">Pending: ${pend}</span>`;
+            if (sumBar) sumBar.innerHTML = `<span class="badge" style="background:#dbeafe; color:#1e40af;">Total: ${tot}</span> <span class="badge" style="background:#dcfce7; color:#166534;">Completed (Listed Out): ${comp}</span> <span class="badge" style="background:#fee2e2; color:#991b1b;">Pending: ${pend}</span>`;
+            renderPsfRefollowupGrid();
+        }
+        function renderPsfRefollowupGrid() {
+            const grid = document.getElementById('psfRefollowupGrid');
             if (!grid) return;
-            grid.innerHTML = _psfReCardsCache.length ? _psfReCardsCache.map(c => {
+            const viewMode = document.getElementById('psfRefollowupViewFilter')?.value || 'pending';
+            const list = _psfReCardsCache.filter(c => {
                 const isDone = c.refollowup_status.includes('Completed') || c.refollowup_status.includes('Resolved');
-                const psfTag = c.psf_done ? `PSF: <b>${c.psf_status}</b> (Mark: <b>${c.psf_rating}</b> | ${c.psf_date})` : 'PSF: <b>Not Done Yet</b>';
+                if (viewMode === 'pending') return !isDone;
+                if (viewMode === 'completed') return isDone;
+                return true;
+            });
+            grid.innerHTML = list.length ? list.map(c => {
+                const isDone = c.refollowup_status.includes('Completed') || c.refollowup_status.includes('Resolved');
+                const psfTag = c.psf_done ? `PSF Done: <b>Yes</b> (${c.psf_status} | Score/Mark: <b>${c.psf_rating}</b> | ${c.psf_date})` : 'PSF Done: <b>No (Not Done Yet)</b>';
                 const resTag = c.psf_status.toLowerCase().includes('dissat') ? `<br><span style="color:${c.complaint_resolved ? '#15803d' : '#dc2626'}; font-weight:700;">Complaint Resolved: ${c.complaint_resolved ? 'Yes ✅' : 'No ⚠️'}</span>` : '';
+                const mobs = (c.all_mobiles && c.all_mobiles.length) ? c.all_mobiles : (c.mobile ? [c.mobile] : []);
                 return `<div class="customer-card" style="border-left:4px solid ${isDone ? '#16a34a' : '#f59e0b'}; cursor:pointer;" onclick="openPsfRefollowupModal(${c.sv_id})">
                     <div class="card-header"><span class="service-badge">${c.service_type || 'Service'}</span><span class="cce-badge">Adv: ${c.advisor_name || '-'}</span></div>
                     <div style="font-size:11px; font-weight:700; margin-bottom:4px; color:${isDone ? '#15803d' : '#b45309'};">${c.refollowup_status}</div>
@@ -10226,18 +10265,20 @@
                         <p>Customer: <span>${c.customer_name || '-'}</span></p>
                         <p>Regn / Model: <span>${c.reg_no || c.frame_no} (${c.model || '-'})</span></p>
                         <p>Delivery: <span>${c.delivery_date}</span> | Mechanic: <span>${c.technician_name || '-'}</span></p>
-                        <p>Mobile: <span>${c.mobile || '-'}</span></p>
+                        ${buildPsfMultiContactActions(mobs, c.customer_name)}
                         <p style="background:#fffbeb; padding:4px 6px; border-radius:4px;">${psfTag}${resTag}</p>
+                        <div style="margin-top:6px; text-align:right;"><button type="button" class="top-btn" style="background:#b45309; padding:4px 10px; font-size:11px;" onclick="event.stopPropagation(); openPsfRefollowupModal(${c.sv_id})">📝 Update Status</button></div>
                     </div>
                 </div>`;
-            }).join('') : '<div style="color:#475569; padding:12px;">No delivered vehicles found in this batch.</div>';
+            }).join('') : '<div style="color:#475569; padding:12px;">No pending vehicles in this batch (all completed cards are listed out).</div>';
         }
         function openPsfRefollowupModal(svId) {
             const c = _psfReCardsCache.find(x => x.sv_id === svId);
             if (!c) return;
             document.getElementById('psfReSvId').value = c.sv_id;
             document.getElementById('psfReBatchKey').value = c.batch_key;
-            document.getElementById('psfReModalInfo').innerHTML = `<b>${c.customer_name}</b> | <b>${c.reg_no || c.frame_no}</b> (${c.model})<br>Delivery: ${c.delivery_date} | Mechanic: ${c.technician_name || '-'} | Mobile: <a href="tel:${c.mobile}">${c.mobile}</a><br>PSF: ${c.psf_status} (Mark: ${c.psf_rating})`;
+            const mobs = (c.all_mobiles && c.all_mobiles.length) ? c.all_mobiles : (c.mobile ? [c.mobile] : []);
+            document.getElementById('psfReModalInfo').innerHTML = `<b>${c.customer_name}</b> | <b>${c.reg_no || c.frame_no}</b> (${c.model})<br>Delivery: ${c.delivery_date} | Mechanic: ${c.technician_name || '-'}<br>PSF: ${c.psf_status} (Mark: ${c.psf_rating})${buildPsfMultiContactActions(mobs, c.customer_name)}`;
             document.getElementById('psfReCallStatus').value = c.call_status || '';
             document.getElementById('psfReRemarks').value = c.remarks || '';
             document.getElementById('psfReSelfCheck').checked = !!c.self_checked;
