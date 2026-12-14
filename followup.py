@@ -9290,7 +9290,7 @@ def api_reports_free_service_due_vs_done():
                 "mobile": clean_mobile_str(sv["mobile_1"]) or clean_mobile_str(sv["mobile"]),
                 "model": str(sv["model"] or "").strip(), "branch": sv_br,
                 "service_type": str(sv["service_type"] or "").strip(),
-                "sale_date": format_date_iso(parse_date_obj(sv["sale_date"])) or "",
+                "sale_date": normalize_date_iso(sv["sale_date"]) or "",
             }
             if any(t in sv_item["model"].lower() for t in ("iqube", "i-qube", "orbiter")):
                 sv_ev_by_frame.setdefault(fno, []).append(sv_item)
@@ -9502,15 +9502,15 @@ def _compute_psf_refollowup_window(batch_param, ref_dt=None):
     if b in ("auto", ""):
         b = "25th" if d.day >= 25 else "10th"
     if b == "25th":
-        start_d = date(y, m, 1)
-        end_d = date(y, m, 15)
-        open_d = date(y, m, 25)
+        start_d = datetime(y, m, 1).date()
+        end_d = datetime(y, m, 15).date()
+        open_d = datetime(y, m, 25).date()
         return (f"{y:04d}-{m:02d}-25", start_d.isoformat(), end_d.isoformat(), open_d.isoformat(), f"25th Batch ({start_d.strftime('%d-%b')} to {end_d.strftime('%d-%b')})")
     # 10th batch = previous month 16 to end of previous month
-    first_cur = date(y, m, 1)
+    first_cur = datetime(y, m, 1).date()
     prev_end = first_cur - timedelta(days=1)
-    prev_start = date(prev_end.year, prev_end.month, 16)
-    open_d = date(y, m, 10)
+    prev_start = datetime(prev_end.year, prev_end.month, 16).date()
+    open_d = datetime(y, m, 10).date()
     return (f"{y:04d}-{m:02d}-10", prev_start.isoformat(), prev_end.isoformat(), open_d.isoformat(), f"10th Batch ({prev_start.strftime('%d-%b')} to {prev_end.strftime('%d-%b')})")
 
 
