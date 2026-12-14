@@ -3143,13 +3143,13 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                         SET jc_status = COALESCE(NULLIF(?, ''), jc_status),
                             jc_closed_time = COALESCE(NULLIF(?, ''), jc_closed_time),
                             delivery_date = CASE
-                                WHEN ? != '' THEN ?
+                                WHEN ? != '' AND (TRIM(COALESCE(delivery_date, '')) = '' OR delivery_date < ?) THEN ?
                                 WHEN COALESCE(has_s605, 0) = 0 AND LOWER(TRIM(COALESCE(?, ''))) NOT IN ('', 'closed', 'jc closed', 'job card closed') THEN ''
                                 ELSE delivery_date
                             END
                         WHERE id = ?
                         """,
-                        (jstat_raw, jc_closed_604, del_604_val, del_604_val, jstat_raw, existing_row["id"]),
+                        (jstat_raw, jc_closed_604, del_604_val, del_604_val, del_604_val, del_604_val, jstat_raw, existing_row["id"]),
                     )
                 dup += 1
                 rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), "Duplicate S604 (Already Exists)"))
@@ -3240,7 +3240,7 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
     c_cmode = _col_by_norms(df, "Convenience Mode")
     c_vin = _col_by_norms(df, "Veh In Time")
     c_vout = _col_by_norms(df, "Veh Out Time")
-    c_deldt = _col_by_norms(df, "Delivery Date", "Del Date", "Invoice Date", "Bill Date")
+    c_deldt = _col_by_norms(df, "Delivery Date", "Del Date", "Invoice Date", "Bill Date", "Inv Date", "Inv Dt", "Invoice Dt", "Bill Dt", "Closing Date", "Jc Close Date", "Jc Closed Time")
     c_mech = _col_by_norms(df, "Mechanic")
     c_sup = _col_by_norms(df, "Supervisor")
     c_saledt = _col_by_norms(df, "Sale Date")
@@ -3259,7 +3259,7 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
     c_amc = _col_by_norms(df, "IS AMC")
 
     existing_rows = conn.execute(
-        "SELECT id, jc_no, reg_no, frame_no, mobile_1, job_card_date FROM service_vehicles"
+        "SELECT id, jc_no, reg_no, frame_no, mobile_1, job_card_date, jc_status, jc_closed_time FROM service_vehicles"
     ).fetchall()
     tech_exact_map, tech_alnum_map = _build_tech_lookup(conn)
     by_jcno = {}
@@ -3269,7 +3269,13 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         jcn = str(er["jc_no"] or "").strip()
         fn_norm = clean_vehicle_id(er["frame_no"]).lower()
         jdt = format_date_iso(parse_date_obj(er["job_card_date"])) or str(er["job_card_date"] or "").strip()
-        er_info = {"id": er["id"], "frame_no": fn_norm, "jc_date": jdt}
+        er_info = {
+            "id": er["id"],
+            "frame_no": fn_norm,
+            "jc_date": jdt,
+            "jc_status": str(er["jc_status"] or "").strip(),
+            "jc_closed_time": str(er["jc_closed_time"] or "").strip(),
+        }
         if jcn and fn_norm:
             by_jc_frame[(jcn, fn_norm)] = er_info
         if jcn:
@@ -3392,6 +3398,11 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
 
         existing_sv_id = matched_er["id"] if matched_er else None
         if existing_sv_id:
+            eff_s605_del_iso = delivery_iso
+            if str((matched_er or {}).get("jc_status") or "").strip().lower() in ("closed", "jc closed", "job card closed"):
+                cl_iso_ex = format_date_iso(parse_date_obj((matched_er or {}).get("jc_closed_time")))
+                if cl_iso_ex and (not eff_s605_del_iso or cl_iso_ex > eff_s605_del_iso):
+                    eff_s605_del_iso = cl_iso_ex
             conn.execute(
                 """
                 UPDATE service_vehicles
@@ -3417,7 +3428,7 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                 (
                     r_no, f_no, _cell_str(row, c_model), _cell_str(row, c_cust),
                     m1, m1, m2, m1, m2, m3, m4,
-                    raw_br, resolved_br, jc_iso, delivery_iso, cls_info["label"], cls_info["category"], km_v,
+                    raw_br, resolved_br, jc_iso, eff_s605_del_iso, cls_info["label"], cls_info["category"], km_v,
                     veh_in_str, veh_out_str, sale_iso, adv_name, tech_name,
                     _cell_str(row, c_smode), _cell_str(row, c_cmode), parts_amt, labour_amt, total_amt,
                     pdisc, ldisc, hdisc, _cell_str(row, c_amc),
@@ -3425,7 +3436,13 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                     appt_iso, _cell_str(row, c_apptno), batch_id, jc_no, existing_sv_id,
                 ),
             )
-            upd_info = {"id": existing_sv_id, "frame_no": f_no_low, "jc_date": (matched_er or {}).get("jc_date") or jc_iso}
+            upd_info = {
+                "id": existing_sv_id,
+                "frame_no": f_no_low,
+                "jc_date": (matched_er or {}).get("jc_date") or jc_iso,
+                "jc_status": (matched_er or {}).get("jc_status") or "",
+                "jc_closed_time": (matched_er or {}).get("jc_closed_time") or "",
+            }
             if jc_no and f_no_low:
                 by_jc_frame[(jc_no, f_no_low)] = upd_info
             if jc_no:

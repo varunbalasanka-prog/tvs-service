@@ -1151,6 +1151,70 @@ def api_self_check_card():
     init_db()
     today_iso = datetime.now().strftime("%Y-%m-%d")
     with db_session() as conn:
+        sv_rows = conn.execute(
+            """
+            SELECT id, reg_no, frame_no, jc_no, job_card_date, inflow_date, delivery_date,
+                   veh_out_time, jc_closed_time, jc_status, service_type, advisor_name,
+                   branch, resolved_branch, has_s604, has_s605, sheet_type, is_pdi
+            FROM service_vehicles
+            WHERE UPPER(REPLACE(COALESCE(reg_no, ''), ' ', '')) = ?
+               OR UPPER(REPLACE(COALESCE(frame_no, ''), ' ', '')) = ?
+               OR UPPER(REPLACE(COALESCE(jc_no, ''), '.0', '')) = ?
+            ORDER BY job_card_date DESC, id DESC
+            LIMIT 10
+            """,
+            (q, q, q),
+        ).fetchall()
+
+        stock_rows = []
+        for sr in sv_rows:
+            s_jc_iso = normalize_date_iso(sr["job_card_date"] or sr["inflow_date"])
+            s_del_iso, s_is_del = _resolve_sv_delivery_status(sr)
+            s_br = resolve_branch_by_jc_or_staff(
+                conn, sr["jc_no"], "advisor", sr["advisor_name"], s_jc_iso,
+                fallback_branch=sr["resolved_branch"] or sr["branch"] or "",
+            ) or "Rathinam Nagar"
+            s_st_low = str(sr["jc_status"] or "").strip().lower()
+            s_closed_iso = normalize_date_iso(sr["jc_closed_time"]) if s_st_low in ("closed", "jc closed", "job card closed") else ""
+            s_stored_del_iso = normalize_date_iso(sr["delivery_date"])
+            if auto_fix:
+                if (not sr["has_s605"]) and s_st_low not in ("", "closed", "jc closed", "job card closed") and str(sr["delivery_date"] or "").strip():
+                    conn.execute("UPDATE service_vehicles SET delivery_date = '' WHERE id = ?", (sr["id"],))
+                    fixed_actions.append(f"Cleared polluted delivery_date '{sr['delivery_date']}' on non-closed JC #{sr['jc_no']}.")
+                elif s_closed_iso and (not s_stored_del_iso or s_stored_del_iso < s_closed_iso):
+                    conn.execute("UPDATE service_vehicles SET delivery_date = ? WHERE id = ?", (s_closed_iso, sr["id"]))
+                    fixed_actions.append(f"Updated JC #{sr['jc_no']} delivery_date -> '{s_closed_iso}' from JC Closed Time.")
+            has_604 = bool(sr["has_s604"] or sr["sheet_type"] == "S604")
+            if sr["is_pdi"] or "pdi" in str(sr["service_type"] or "").lower():
+                open_st = "Excluded: PDI"
+            elif "cancel" in s_st_low:
+                open_st = "Excluded: Cancelled"
+            elif not s_jc_iso or s_jc_iso < STOCK_CUTOFF_DATE:
+                open_st = f"Excluded: JC Date ({s_jc_iso or '-'}) before cutoff"
+            elif s_jc_iso == today_iso:
+                open_st = "Today In (Not Opening)"
+            elif s_jc_iso > today_iso:
+                open_st = f"Excluded: Future JC Date ({s_jc_iso})"
+            elif s_is_del and s_del_iso and s_del_iso < today_iso:
+                open_st = f"Excluded: Delivered before today ({s_del_iso})"
+            elif not has_604 and not (s_is_del and s_del_iso == today_iso):
+                open_st = "Excluded: has_s604 = 0 (No S604)"
+            else:
+                open_st = f"Included in Opening Stock ({s_br})"
+            stock_rows.append({
+                "jc_no": sr["jc_no"] or "-",
+                "jc_date": s_jc_iso or "-",
+                "jc_status": sr["jc_status"] or "-",
+                "jc_closed_time": sr["jc_closed_time"] or "-",
+                "delivery_date": sr["delivery_date"] or "-",
+                "veh_out_time": sr["veh_out_time"] or "-",
+                "has_s604": int(sr["has_s604"] or 0),
+                "has_s605": int(sr["has_s605"] or 0),
+                "branch": s_br,
+                "eff_delivery": s_del_iso if s_is_del else "In Workshop",
+                "opening_status": open_st,
+            })
+
         rows = conn.execute(
             """
             SELECT * FROM customers
@@ -1160,8 +1224,19 @@ def api_self_check_card():
             """,
             (q, q),
         ).fetchall()
+        if not rows and not stock_rows:
+            return jsonify({"status": "error", "message": f"No customer card or workshop JC found for '{q}'."}), 404
         if not rows:
-            return jsonify({"status": "error", "message": f"No customer card found for '{q}'."}), 404
+            if auto_fix and fixed_actions:
+                conn.commit()
+            return jsonify({
+                "status": "success",
+                "customer": {"reg_no": q, "customer_name": "Workshop JC Only", "current_status": "No Follow-up Card"},
+                "issues": [],
+                "fixed_actions": fixed_actions,
+                "stock_rows": stock_rows,
+                "healthy": True,
+            })
 
         from service_schedule import compute_vehicle_service_plan
         issues = []
@@ -1278,6 +1353,7 @@ def api_self_check_card():
             },
             "issues": issues,
             "fixed_actions": fixed_actions,
+            "stock_rows": stock_rows,
             "healthy": len(issues) == 0,
         })
 
@@ -1292,6 +1368,7 @@ def api_self_check_stock():
     auto_fix = bool(data.get("auto_fix", False))
 
     init_db()
+    today_iso = datetime.now().strftime("%Y-%m-%d")
     with db_session() as conn:
         fixed_actions = []
         if auto_fix:
@@ -1306,18 +1383,19 @@ def api_self_check_stock():
                 """
             )
             clr_cnt = cur_clr.rowcount or 0
-            # 2. Reconcile S604 Closed rows missing delivery_date (any date format)
+            # 2. Reconcile S604 Closed rows missing delivery_date or carrying an older stale delivery_date (< jc_closed_time)
             upd = 0
             for sr_cl in conn.execute(
                 """
-                SELECT id, jc_closed_time FROM service_vehicles
-                WHERE LOWER(TRIM(COALESCE(jc_status, ''))) IN ('closed', 'jc closed', 'job card closed')
-                  AND TRIM(COALESCE(jc_closed_time, '')) != ''
-                  AND TRIM(COALESCE(delivery_date, '')) = ''
+                SELECT id, jc_closed_time, delivery_date, veh_out_time, jc_status, has_s605 FROM service_vehicles
+                WHERE (LOWER(TRIM(COALESCE(jc_status, ''))) IN ('closed', 'jc closed', 'job card closed') AND TRIM(COALESCE(jc_closed_time, '')) != '')
+                   OR (COALESCE(has_s605, 0) = 1 AND TRIM(COALESCE(veh_out_time, '')) != '')
                 """
             ).fetchall():
-                d_iso_cl = normalize_date_iso(sr_cl["jc_closed_time"])
-                if d_iso_cl:
+                st_l = str(sr_cl["jc_status"] or "").strip().lower()
+                d_iso_cl = normalize_date_iso(sr_cl["jc_closed_time"]) if st_l in ("closed", "jc closed", "job card closed") else normalize_date_iso(sr_cl["veh_out_time"])
+                cur_del_iso = normalize_date_iso(sr_cl["delivery_date"])
+                if d_iso_cl and d_iso_cl <= today_iso and (not cur_del_iso or cur_del_iso < d_iso_cl):
                     conn.execute("UPDATE service_vehicles SET delivery_date = ? WHERE id = ?", (d_iso_cl, sr_cl["id"]))
                     upd += 1
             if clr_cnt or upd:
@@ -7682,11 +7760,17 @@ def _resolve_sv_delivery_status(sr):
     if (not has_605) and (not is_closed_604) and jc_st_low:
         return "", False
     jc_iso = normalize_date_iso(sr["job_card_date"] or (sr["inflow_date"] if "inflow_date" in keys else ""))
+    closed_iso = normalize_date_iso(sr["jc_closed_time"]) if is_closed_604 else ""
     del_iso = normalize_date_iso(
         sr["delivery_date"]
         or (sr["jc_closed_time"] if (has_605 or is_closed_604) else "")
         or sr["veh_out_time"]
     )
+    if closed_iso and (not del_iso or del_iso < closed_iso):
+        del_iso = closed_iso
+    vout_iso = normalize_date_iso(sr["veh_out_time"]) if has_605 else ""
+    if has_605 and (not is_closed_604) and vout_iso and (not del_iso or del_iso < vout_iso):
+        del_iso = vout_iso
     if has_605 and not del_iso:
         del_iso = jc_iso
     is_delivered = bool((has_605 or is_closed_604 or str(sr["delivery_date"] or "").strip()) and del_iso and (not jc_iso or del_iso >= jc_iso))
@@ -7764,12 +7848,12 @@ def _compute_workshop_stock_data(conn, fuel_filter="All", branch_filter=""):
 
         buckets = []
         row_obj = grid[(fuel, jt)]
-        if has_604 and jc_iso < today_iso and (not is_delivered or del_iso >= today_iso):
+        if (has_604 or (is_delivered and del_iso == today_iso)) and jc_iso < today_iso and (not is_delivered or del_iso >= today_iso):
             ob = "open_1d" if age_days == 1 else ("open_2d" if age_days == 2 else ("open_3d" if age_days == 3 else "open_gt3d"))
             row_obj[ob] += 1
             row_obj["open_total"] += 1
             buckets.extend([ob, "open_total"])
-        if has_604 and jc_iso == today_iso:
+        if (has_604 or (is_delivered and del_iso == today_iso)) and jc_iso == today_iso:
             row_obj["today_in"] += 1
             buckets.append("today_in")
         if is_delivered and del_iso == today_iso:

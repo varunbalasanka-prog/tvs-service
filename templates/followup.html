@@ -8876,11 +8876,14 @@
             const c = d.customer || {};
             const iss = (d.issues || []).map(x => `<li style="color:#b91c1c;">${x}</li>`).join('');
             const fix = (d.fixed_actions || []).map(x => `<li style="color:#15803d;">✅ ${x}</li>`).join('');
+            const srows = d.stock_rows || [];
+            const stockHtml = srows.length ? `<div style="margin-top:8px; overflow-x:auto;"><div style="font-weight:700; color:#1e293b; margin-bottom:4px;">Workshop Stock Records (service_vehicles):</div><table style="width:100%; border-collapse:collapse; font-size:11px; background:#fff;"><thead><tr style="background:#e2e8f0; text-align:left;"><th style="padding:3px 6px;">JC No</th><th style="padding:3px 6px;">JC Date</th><th style="padding:3px 6px;">JC Status</th><th style="padding:3px 6px;">JC Closed Time</th><th style="padding:3px 6px;">Delivery Date</th><th style="padding:3px 6px;">S604/S605</th><th style="padding:3px 6px;">Branch</th><th style="padding:3px 6px;">Opening Stock Status</th></tr></thead><tbody>${srows.map(sr => `<tr style="border-top:1px solid #e2e8f0;"><td style="padding:3px 6px;">${sr.jc_no}</td><td style="padding:3px 6px;">${sr.jc_date}</td><td style="padding:3px 6px;"><b>${sr.jc_status}</b></td><td style="padding:3px 6px;">${sr.jc_closed_time}</td><td style="padding:3px 6px;">${sr.delivery_date}</td><td style="padding:3px 6px;">${sr.has_s604}/${sr.has_s605}</td><td style="padding:3px 6px;">${sr.branch}</td><td style="padding:3px 6px; color:${String(sr.opening_status).startsWith('Included') ? '#15803d' : '#b91c1c'};"><b>${sr.opening_status}</b></td></tr>`).join('')}</tbody></table></div>` : '';
             out.innerHTML = `<div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:8px;">
                 <div><b>${c.reg_no || c.frame_no}</b> (${c.customer_name || '-'}) • CCE: <b>${c.cce_name || '-'}</b></div>
                 <div>Status: <b>${c.current_status}</b> | Sale: ${c.sale_date || '-'} | Last Svc: ${c.last_service_date || '-'} | Due: ${c.service_due_date || '-'}</div>
                 ${iss ? `<ul style="margin:6px 0 0 18px;">${iss}</ul>` : '<div style="color:#15803d; font-weight:700; margin-top:4px;">✅ No Card View mismatch found.</div>'}
                 ${fix ? `<ul style="margin:6px 0 0 18px;">${fix}</ul>` : ''}
+                ${stockHtml}
             </div>`;
             if (autoFix && (d.fixed_actions || []).length) loadCustomersForSource('', document.getElementById('cceSelect')?.value || '', true);
         }
