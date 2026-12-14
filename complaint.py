@@ -2,6 +2,7 @@ from datetime import datetime
 from flask import Blueprint, jsonify, render_template, request
 
 from db import (
+    check_cce_card_ownership,
     compute_deadline_2h_str,
     customer_row_to_sheet_dict,
     db_session,
@@ -10,6 +11,9 @@ from db import (
     get_customer_by_ref,
     init_db,
     log_followup_transition,
+    parse_dt_flexible,
+    validate_future_horizon,
+    validate_not_backdated,
 )
 
 complaint_bp = Blueprint("complaint_bp", __name__)
@@ -118,6 +122,9 @@ def create_customer_complaint():
             cust_row = get_customer_by_ref(conn, row_index)
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer not found!"}), 404
+            ok_own, err_own = check_cce_card_ownership(cust_row)
+            if not ok_own:
+                return jsonify({"status": "error", "message": err_own}), 403
 
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             note = f"[{now_str}] Dissatisfied Complaint logged by CCE -> {complaint_text} (Prev Adv: {advisor_name}, Tech: {tech_name})"
@@ -183,6 +190,9 @@ def advisor_update_complaint():
             cust_row = get_customer_by_ref(conn, row_index)
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer not found!"}), 404
+            ok_own, err_own = check_cce_card_ownership(cust_row)
+            if not ok_own:
+                return jsonify({"status": "error", "message": err_own}), 403
 
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             remarks_lines = [str(cust_row["remarks"] or "").strip()] if str(cust_row["remarks"] or "").strip() else []
@@ -190,6 +200,10 @@ def advisor_update_complaint():
             first_call = str(cust_row["advisor_calling_datetime"] or "").strip()
             r1 = str(cust_row["advisor_retry_1_datetime"] or "").strip()
             r2 = str(cust_row["advisor_retry_2_datetime"] or "").strip()
+            if calling_status != "Contacted":
+                last_adv_dt = parse_dt_flexible(r2 or r1 or first_call)
+                if last_adv_dt and abs((datetime.now() - last_adv_dt).total_seconds()) < 60:
+                    return jsonify({"status": "error", "message": "Duplicate / rapid Advisor retry blocked! Wait at least 1 minute."}), 400
 
             updates = {}
             if not first_call:
@@ -244,6 +258,12 @@ def advisor_update_complaint():
                 next_dt = str(data.get("next_followup_datetime", "")).strip()
                 if not next_action or not next_dt:
                     return jsonify({"status": "error", "message": "Select Appointment Fixed or Call Back with Date & Time!"}), 400
+                ok_bd, err_bd = validate_not_backdated(next_dt, "Follow-up / Appointment Date")
+                if not ok_bd:
+                    return jsonify({"status": "error", "message": err_bd}), 400
+                ok_fh, err_fh = validate_future_horizon(next_dt, "Follow-up / Appointment Date", max_days=30)
+                if not ok_fh:
+                    return jsonify({"status": "error", "message": err_fh}), 400
 
                 updates["contacted_status"] = "Call Back" if next_action == "Call Back" else "Appointment Fixed"
                 if next_action == "Appointment Fixed":
@@ -321,6 +341,9 @@ def admin_resolve_complaint():
             cust_row = get_customer_by_ref(conn, row_index)
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer not found!"}), 404
+            ok_own, err_own = check_cce_card_ownership(cust_row)
+            if not ok_own:
+                return jsonify({"status": "error", "message": err_own}), 403
 
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             existing_rem = str(cust_row["remarks"] or "").strip()
@@ -329,6 +352,12 @@ def admin_resolve_complaint():
             if decision == "appointment_fixed":
                 if not next_dt:
                     return jsonify({"status": "error", "message": "Select Appointment Date & Time!"}), 400
+                ok_bd, err_bd = validate_not_backdated(next_dt, "Appointment Date")
+                if not ok_bd:
+                    return jsonify({"status": "error", "message": err_bd}), 400
+                ok_fh, err_fh = validate_future_horizon(next_dt, "Appointment Date", max_days=30)
+                if not ok_fh:
+                    return jsonify({"status": "error", "message": err_fh}), 400
                 updates["complaint_status"] = "Resolved - Admin"
                 updates["contacted_status"] = "Appointment Fixed"
                 updates["appointment_date"] = next_dt
@@ -338,6 +367,12 @@ def admin_resolve_complaint():
             elif decision == "call_back":
                 if not next_dt:
                     return jsonify({"status": "error", "message": "Select Call Back Date & Time!"}), 400
+                ok_bd, err_bd = validate_not_backdated(next_dt, "Call Back Date")
+                if not ok_bd:
+                    return jsonify({"status": "error", "message": err_bd}), 400
+                ok_fh, err_fh = validate_future_horizon(next_dt, "Call Back Date", max_days=30)
+                if not ok_fh:
+                    return jsonify({"status": "error", "message": err_fh}), 400
                 updates["complaint_status"] = "Resolved - Admin (Call Back)"
                 updates["contacted_status"] = "Call Back"
                 updates["cb1_date"] = next_dt

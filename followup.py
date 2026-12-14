@@ -79,7 +79,10 @@ from db import (
     skip_sunday_date,
     sync_existing_90d_holds,
     sync_pickup_drop_row,
+    validate_future_horizon,
     validate_not_backdated,
+    check_card_mutable,
+    check_cce_card_ownership,
 )
 
 followup_bp = Blueprint("followup_bp", __name__)
@@ -2699,6 +2702,9 @@ def update_customer():
             cust_row = get_customer_by_ref(conn, row_index)
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer not found!"}), 404
+            ok_own, err_own = check_cce_card_ownership(cust_row)
+            if not ok_own:
+                return jsonify({"status": "error", "message": err_own}), 403
 
             updates = {"updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
             if str(data.get("customer_name", "")).strip():
@@ -2752,6 +2758,12 @@ def service_done():
             cust_row = get_customer_by_ref(conn, row_index)
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer not found!"}), 404
+            ok_own, err_own = check_cce_card_ownership(cust_row)
+            if not ok_own:
+                return jsonify({"status": "error", "message": err_own}), 403
+            ok_mut, err_mut = check_card_mutable(cust_row)
+            if not ok_mut:
+                return jsonify({"status": "error", "message": err_mut}), 400
 
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             existing_rem = str(cust_row["remarks"] or "").strip()
@@ -2817,6 +2829,9 @@ def reschedule_appointment():
             ok_bd, err_bd = validate_not_backdated(chk_val, chk_lbl)
             if not ok_bd:
                 return jsonify({"status": "error", "message": err_bd}), 400
+            ok_fh, err_fh = validate_future_horizon(chk_val, chk_lbl, max_days=30)
+            if not ok_fh:
+                return jsonify({"status": "error", "message": err_fh}), 400
 
     init_db()
     try:
@@ -2824,6 +2839,12 @@ def reschedule_appointment():
             cust_row = get_customer_by_ref(conn, row_index)
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer not found!"}), 404
+            ok_own, err_own = check_cce_card_ownership(cust_row)
+            if not ok_own:
+                return jsonify({"status": "error", "message": err_own}), 403
+            ok_mut, err_mut = check_card_mutable(cust_row)
+            if not ok_mut:
+                return jsonify({"status": "error", "message": err_mut}), 400
 
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             existing_rem = str(cust_row["remarks"] or "").strip()
@@ -2948,6 +2969,12 @@ def not_contactable():
             cust_row = get_customer_by_ref(conn, row_index)
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer not found!"}), 404
+            ok_own, err_own = check_cce_card_ownership(cust_row)
+            if not ok_own:
+                return jsonify({"status": "error", "message": err_own}), 403
+            ok_mut, err_mut = check_card_mutable(cust_row)
+            if not ok_mut:
+                return jsonify({"status": "error", "message": err_mut}), 400
 
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             next_day_9am = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d 09:00 AM")
@@ -3020,6 +3047,12 @@ def dropped_appointment():
             cust_row = get_customer_by_ref(conn, row_index)
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer not found!"}), 404
+            ok_own, err_own = check_cce_card_ownership(cust_row)
+            if not ok_own:
+                return jsonify({"status": "error", "message": err_own}), 403
+            ok_mut, err_mut = check_card_mutable(cust_row)
+            if not ok_mut:
+                return jsonify({"status": "error", "message": err_mut}), 400
 
             if not is_reentry_close and str(cust_row["resched_1_date"] or "").strip():
                 r1_call_iso_drp = normalize_date_iso(cust_row["resched_1_calling_date"])
@@ -7047,6 +7080,9 @@ def api_psf_card_action():
             nc_reason = str(data.get("reason") or "Not Reachable").strip()
             if "wrong" in nc_reason.lower():
                 return jsonify({"status": "error", "message": "Wrong Number is not allowed in PSF Flow!"}), 400
+            last_psf_dt = parse_dt_flexible(c_dict.get("last_followup_at"))
+            if last_psf_dt and abs((datetime.now() - last_psf_dt).total_seconds()) < 120:
+                return jsonify({"status": "error", "message": "PSF Not Contacted already saved moments ago! Please wait at least 2 minutes before retrying."}), 400
             new_cnt = int(c_dict.get("not_contacted_count") or 0) + 1
             new_st = f"Not Contacted ({nc_reason}) - #{new_cnt}"
             conn.execute(
@@ -7065,6 +7101,12 @@ def api_psf_card_action():
             rem = str(data.get("remarks") or "").strip()
             if not cb_dt:
                 return jsonify({"status": "error", "message": "callback_date is required"}), 400
+            ok_bd, err_bd = validate_not_backdated(cb_dt, "PSF Call Back Date")
+            if not ok_bd:
+                return jsonify({"status": "error", "message": err_bd}), 400
+            ok_fh, err_fh = validate_future_horizon(cb_dt, "PSF Call Back Date", max_days=30)
+            if not ok_fh:
+                return jsonify({"status": "error", "message": err_fh}), 400
             new_st = f"Call Back ({cb_dt})"
             conn.execute(
                 """
@@ -7087,6 +7129,9 @@ def api_psf_card_action():
             ok_bd, err_bd = validate_not_backdated(appt_dt, "PSF Appointment Date")
             if not ok_bd:
                 return jsonify({"status": "error", "message": err_bd}), 400
+            ok_fh, err_fh = validate_future_horizon(appt_dt, "PSF Appointment Date", max_days=30)
+            if not ok_fh:
+                return jsonify({"status": "error", "message": err_fh}), 400
 
             pd_id_val = c_dict.get("pd_id")
             assigned_cce = str(c_dict.get("assigned_cce") or "").strip()

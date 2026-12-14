@@ -22,7 +22,10 @@ from db import (
     parse_dt_flexible,
     sanitize_4digit_otp,
     sync_pickup_drop_row,
+    validate_future_horizon,
     validate_not_backdated,
+    check_card_mutable,
+    check_cce_card_ownership,
 )
 
 callback_bp = Blueprint("callback_bp", __name__)
@@ -121,6 +124,14 @@ def save_callback_status():
             ok_bd, err_bd = validate_not_backdated(chk_val, chk_lbl)
             if not ok_bd:
                 return jsonify({"status": "error", "message": err_bd}), 400
+            max_cb_days = 45 if "out of station" in cb_status.lower() else 30
+            ok_fh, err_fh = validate_future_horizon(chk_val, chk_lbl, max_days=max_cb_days)
+            if not ok_fh:
+                return jsonify({"status": "error", "message": err_fh}), 400
+    if cb_status == "Local Service" and str(data.get("next_service_willing") or "Yes").strip().lower() == "no" and len(remarks) < 3:
+        return jsonify({"status": "error", "message": "Remarks / Reason details are compulsory when Customer is Not Interested!"}), 400
+    if cb_status in ("Wrong Number", "Vehicle Sold", "Customer Not Available", "Shifting to") and len(remarks) < 3:
+        return jsonify({"status": "error", "message": f"Remarks / Reason details are compulsory for {cb_status}!"}), 400
 
     init_db()
     try:
@@ -128,6 +139,15 @@ def save_callback_status():
             cust_row = get_customer_by_ref(conn, row_index)
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer not found!"}), 404
+            ok_own, err_own = check_cce_card_ownership(cust_row)
+            if not ok_own:
+                return jsonify({"status": "error", "message": err_own}), 403
+            ok_mut, err_mut = check_card_mutable(cust_row)
+            if not ok_mut:
+                return jsonify({"status": "error", "message": err_mut}), 400
+            cur_st_cb_l = str(cust_row["current_status"] or "").strip().lower()
+            if not (str(cust_row["cb1_date"] or "").strip() or "call back" in cur_st_cb_l or "out of station" in cur_st_cb_l):
+                return jsonify({"status": "error", "message": f"இந்த கார்டு Call Back நிலையில் இல்லை ({cust_row['current_status'] or 'Follow-up Not Started'})!"}), 400
 
             now_dt = datetime.now()
             today_iso = now_dt.strftime("%Y-%m-%d")

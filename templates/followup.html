@@ -5853,6 +5853,8 @@
                 return;
             }
 
+            if (window._savingApptModal) return;
+            window._savingApptModal = true;
             msgDiv.style.color = "#d69e2e";
             msgDiv.innerText = "Processing status...";
 
@@ -5868,6 +5870,10 @@
                         msgDiv.style.color = "green";
                         msgDiv.innerText = "Appointment Done recorded (Awaiting S604 verification).";
                         setTimeout(() => { closeModal('appointmentModal'); refreshSingleCardWithoutFullReload(activeRowIndex); }, 600);
+                    } else {
+                        const errD = await res.json().catch(() => ({}));
+                        msgDiv.style.color = "red";
+                        msgDiv.innerText = errD.message || "Failed to update status!";
                     }
                 } else if (statusVal === "Not Done") {
                     if (isReentryMode) {
@@ -5880,6 +5886,10 @@
                             msgDiv.style.color = "green";
                             msgDiv.innerText = "Re-entry closed as Not Done!";
                             setTimeout(() => { closeModal('appointmentModal'); refreshSingleCardWithoutFullReload(activeRowIndex); }, 600);
+                        } else {
+                            const errD = await res.json().catch(() => ({}));
+                            msgDiv.style.color = "red";
+                            msgDiv.innerText = errD.message || "Failed to close re-entry!";
                         }
                         return;
                     }
@@ -5897,6 +5907,10 @@
                             msgDiv.style.color = "green";
                             msgDiv.innerText = "Appointment cancelled due to max reschedule limit!";
                             setTimeout(() => { closeModal('appointmentModal'); refreshSingleCardWithoutFullReload(activeRowIndex); }, 600);
+                        } else {
+                            const errD = await res.json().catch(() => ({}));
+                            msgDiv.style.color = "red";
+                            msgDiv.innerText = errD.message || "Failed to cancel appointment!";
                         }
                     } else {
                         const reason = document.getElementById('notDoneReason').value;
@@ -5987,6 +6001,10 @@
                                 msgDiv.style.color = "green";
                                 msgDiv.innerText = "Not Contactable status saved successfully!";
                                 setTimeout(() => { closeModal('appointmentModal'); refreshSingleCardWithoutFullReload(activeRowIndex); }, 600);
+                            } else {
+                                const errD = await res.json().catch(() => ({}));
+                                msgDiv.style.color = "red";
+                                msgDiv.innerText = errD.message || "Failed to save Not Contactable!";
                             }
                         } else if (reason === "Dropped / Cancelled") {
                             const res = await fetch('/api/followup/dropped', {
@@ -5998,6 +6016,10 @@
                                 msgDiv.style.color = "green";
                                 msgDiv.innerText = "Appointment marked as Dropped / Cancelled!";
                                 setTimeout(() => { closeModal('appointmentModal'); refreshSingleCardWithoutFullReload(activeRowIndex); }, 600);
+                            } else {
+                                const errD = await res.json().catch(() => ({}));
+                                msgDiv.style.color = "red";
+                                msgDiv.innerText = errD.message || "Failed to mark Dropped / Cancelled!";
                             }
                         }
                     }
@@ -6005,6 +6027,8 @@
             } catch (e) {
                 msgDiv.style.color = "red";
                 msgDiv.innerText = "Connection error while saving!";
+            } finally {
+                window._savingApptModal = false;
             }
         }
 
@@ -8934,10 +8958,10 @@
                 const c = d.counts || {};
                 const byCce = Array.isArray(d.by_cce) ? d.by_cce : [];
                 const items = Array.isArray(d.items) ? d.items : [];
-                const cceTbl = byCce.length ? `<div style="margin-top:8px; overflow:auto;"><div style="font-weight:700; color:#7f1d1d; margin-bottom:4px;">👤 CCE-Wise Misuse Summary:</div><table class="boxed-report-table"><thead><tr style="background:#7f1d1d; color:#fff;"><th>CCE Name</th><th>Total</th><th>Follow-up</th><th>Call Back</th><th>Reschedule R1&amp;2</th><th>Vehicles</th></tr></thead><tbody>${byCce.map(r => `<tr><td><b>${r.cce_name}</b></td><td><b>${r.total}</b></td><td>${r.fu_misuse}</td><td>${r.cb_misuse}</td><td>${r.resched_misuse}</td><td style="font-size:11px;">${(r.vehicles || []).join(', ')}</td></tr>`).join('')}</tbody></table></div>` : '';
+                const cceTbl = byCce.length ? `<div style="margin-top:8px; overflow:auto;"><div style="font-weight:700; color:#7f1d1d; margin-bottom:4px;">👤 CCE-Wise Misuse Summary:</div><table class="boxed-report-table"><thead><tr style="background:#7f1d1d; color:#fff;"><th>CCE Name</th><th>Total</th><th>Follow-up</th><th>Call Back</th><th>Reschedule R1&amp;2</th><th>Far-Future (&gt;45d)</th><th>Vehicles</th></tr></thead><tbody>${byCce.map(r => `<tr><td><b>${r.cce_name}</b></td><td><b>${r.total}</b></td><td>${r.fu_misuse}</td><td>${r.cb_misuse}</td><td>${r.resched_misuse}</td><td>${r.far_future_misuse || 0}</td><td style="font-size:11px;">${(r.vehicles || []).join(', ')}</td></tr>`).join('')}</tbody></table></div>` : '';
                 const tbl = items.length ? `<details style="margin-top:8px;" open><summary style="cursor:pointer; font-weight:700; color:#991b1b;">📋 Detected Misused Vehicles (${items.length})</summary><div style="max-height:210px; overflow:auto; margin-top:4px;"><table class="boxed-report-table"><thead><tr style="background:#991b1b; color:#fff;"><th>Regn No</th><th>Customer</th><th>CCE</th><th>Type</th><th>Current Status</th><th>Details</th><th>Reversed To</th></tr></thead><tbody>${items.map(it => `<tr><td><b>${it.reg_no}</b></td><td>${it.customer_name}</td><td>${it.cce_name}</td><td>${it.misuse_type}</td><td>${it.current_status}</td><td>${it.detail}</td><td style="color:#15803d;"><b>${it.reversed_to}</b></td></tr>`).join('')}</tbody></table></div></details>` : '';
                 out.innerHTML = `<div style="background:#fff; border:1px solid #fecaca; border-radius:6px; padding:8px;">
-                    <div><b>Active Misused Count:</b> <span style="color:#b91c1c; font-weight:700;">${d.total_misused_active || 0}</span> (Follow-up: <b>${c.fu_misuse || 0}</b> | Call Back: <b>${c.cb_misuse || 0}</b> | Reschedule R1&amp;R2: <b>${c.resched_misuse || 0}</b> | Already Serviced/Hold Skipped: <b>${c.skipped_already_done || 0}</b>)</div>
+                    <div><b>Active Misused Count:</b> <span style="color:#b91c1c; font-weight:700;">${d.total_misused_active || 0}</span> (Follow-up: <b>${c.fu_misuse || 0}</b> | Call Back: <b>${c.cb_misuse || 0}</b> | Reschedule R1&amp;R2: <b>${c.resched_misuse || 0}</b> | Far-Future (&gt;45d): <b>${c.far_future_misuse || 0}</b> | Already Serviced/Hold Skipped: <b>${c.skipped_already_done || 0}</b>)</div>
                     ${autoFix ? `<div style="color:#15803d; font-weight:700; margin-top:4px;">✅ Reversed ${d.reversed_count || 0} vehicle(s) back to their previous active Follow-up / Call Back / Reschedule stage!</div>` : ''}
                     ${cceTbl}
                     ${tbl || '<div style="color:#15803d; font-weight:700; margin-top:4px;">✅ No active same-day misuse records found.</div>'}

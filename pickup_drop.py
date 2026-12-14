@@ -1,5 +1,6 @@
 from datetime import datetime
-from flask import Blueprint, jsonify, render_template, request
+from flask import Blueprint, jsonify, render_template, request, session
+from security import otp_limiter
 
 from db import (
     BRANCH_LOCATIONS,
@@ -22,6 +23,7 @@ from db import (
     round_charge_clean,
     round_km_half_up,
     sync_pickup_drop_row,
+    validate_future_horizon,
     validate_not_backdated,
 )
 
@@ -294,6 +296,9 @@ def update_pickup_drop_record():
                 ok_bd, err_bd = validate_not_backdated(reschedule_dt, "Reschedule Date")
                 if not ok_bd:
                     return jsonify({"status": "error", "message": err_bd}), 400
+                ok_fh, err_fh = validate_future_horizon(reschedule_dt, "Reschedule Date", max_days=30)
+                if not ok_fh:
+                    return jsonify({"status": "error", "message": err_fh}), 400
                 full_resched_str = f"{reschedule_dt} {reschedule_slot}".strip()
                 has_r1 = bool(str(cust_row["resched_1_date"] or "").strip())
                 cust_updates["appointment_date"] = full_resched_str
@@ -358,6 +363,9 @@ def update_pickup_drop_record():
                     pd_updates["pd_mode"] = pd_mode
                 if allow_revised:
                     pd_updates["allow_revised"] = allow_revised
+                sess_role_pd = str(session.get("user_role") or "").strip().lower()
+                if (pickup_status.lower() in ("done", "completed") or drop_status.lower() in ("done", "completed")) and not otp_action and sess_role_pd not in ("super_admin", "admin"):
+                    return jsonify({"status": "error", "message": "OTP சரிபார்ப்பு இல்லாமல் Pickup/Drop Status-ஐ Done என மாற்ற முடியாது!"}), 403
                 if pickup_status:
                     pd_updates["pickup_status"] = pickup_status
                 if drop_status:
@@ -422,8 +430,13 @@ def update_pickup_drop_record():
                     post_updates["pickup_otp"] = out_p_otp
                     post_updates["pickup_otp_status"] = "Generated"
                 elif otp_action == "verify_pickup":
+                    rl_key_p = f"pd_pickup_otp:{row_index}"
+                    if otp_limiter.is_blocked(rl_key_p):
+                        return jsonify({"status": "error", "message": "Too many wrong Pickup OTP attempts! Wait 15 minutes."}), 429
                     if not entered_otp or not out_p_otp or entered_otp != out_p_otp:
+                        otp_limiter.hit(rl_key_p)
                         return jsonify({"status": "error", "message": "Invalid Pickup OTP! Please check and try again."}), 400
+                    otp_limiter.reset(rl_key_p)
                     otp_verified_flag = True
                     post_updates["pickup_otp_status"] = "Verified"
                     post_updates["pickup_verified_time"] = now_str
@@ -461,8 +474,18 @@ def update_pickup_drop_record():
                     out_adv_msg = deliv_msgs.get("dropping_person_message", "")
                     out_cust_msg = deliv_msgs.get("customer_delivery_message", "")
                 elif otp_action == "verify_drop":
+                    if not is_p_only and active_req_type.strip().lower() != "drop only":
+                        p_ver_chk = str(pd_saved.get("pickup_otp_status") or "").strip().lower()
+                        p_st_chk = str(pd_saved.get("pickup_status") or "").strip().lower()
+                        if p_ver_chk != "verified" and "done" not in p_st_chk and "complete" not in p_st_chk:
+                            return jsonify({"status": "error", "message": "Pickup OTP சரிபார்க்கப்பட்ட பிறகே Dropping OTP சரிபார்க்க முடியும்!"}), 400
+                    rl_key_d = f"pd_drop_otp:{row_index}"
+                    if otp_limiter.is_blocked(rl_key_d):
+                        return jsonify({"status": "error", "message": "Too many wrong Dropping OTP attempts! Wait 15 minutes."}), 429
                     if not entered_otp or not out_d_otp or entered_otp != out_d_otp:
+                        otp_limiter.hit(rl_key_d)
                         return jsonify({"status": "error", "message": "Invalid Dropping OTP! Please check and try again."}), 400
+                    otp_limiter.reset(rl_key_d)
                     otp_verified_flag = True
                     post_updates["drop_otp_status"] = "Verified"
                     post_updates["actual_drop_time"] = now_str

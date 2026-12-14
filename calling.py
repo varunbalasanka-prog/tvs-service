@@ -37,7 +37,10 @@ from db import (
     sanitize_4digit_otp,
     skip_sunday_date,
     sync_pickup_drop_row,
+    validate_future_horizon,
     validate_not_backdated,
+    check_card_mutable,
+    check_cce_card_ownership,
 )
 
 calling_bp = Blueprint("calling_bp", __name__)
@@ -730,6 +733,14 @@ def save_calling_status():
             ok_bd, err_bd = validate_not_backdated(sub_date, "Appointment / Call Back Date")
             if not ok_bd:
                 return jsonify({"status": "error", "message": err_bd}), 400
+            max_h_days = 45 if norm_c_status == "out of station" else 30
+            ok_fh, err_fh = validate_future_horizon(sub_date, "Appointment / Call Back Date", max_days=max_h_days)
+            if not ok_fh:
+                return jsonify({"status": "error", "message": err_fh}), 400
+        if (norm_c_status in ("wrong number",) or "sold" in norm_c_status) and len(remarks) < 3:
+            return jsonify({"status": "error", "message": f"Remarks / Reason details are compulsory for {contact_status}!"}), 400
+        if norm_c_status == "local service" and str(data.get("next_service_willing") or "Yes").strip().lower() == "no" and len(remarks) < 3:
+            return jsonify({"status": "error", "message": "Remarks / Reason details are compulsory when Customer is Not Interested!"}), 400
         if norm_c_status == "appointment fixed":
             if selected_branch not in ["Rathinam Nagar", "Palanichettipatti"]:
                 return jsonify({"status": "error", "message": "கிளையைத் (Rathinam Nagar / Palanichettipatti) தேர்ந்தெடுக்கவும்."}), 400
@@ -744,12 +755,18 @@ def save_calling_status():
                     ok_bd, err_bd = validate_not_backdated(pickup_date, "Pickup Date")
                     if not ok_bd:
                         return jsonify({"status": "error", "message": err_bd}), 400
+                    ok_fh, err_fh = validate_future_horizon(pickup_date, "Pickup Date", max_days=30)
+                    if not ok_fh:
+                        return jsonify({"status": "error", "message": err_fh}), 400
                 if type_of_request in ["Drop Only", "Pickup & Drop"] and (not drop_date or not drop_time):
                     return jsonify({"status": "error", "message": "Dropping Date & Time is required!"}), 400
                 if drop_date:
                     ok_bd, err_bd = validate_not_backdated(drop_date, "Dropping Date")
                     if not ok_bd:
                         return jsonify({"status": "error", "message": err_bd}), 400
+                    ok_fh, err_fh = validate_future_horizon(drop_date, "Dropping Date", max_days=35)
+                    if not ok_fh:
+                        return jsonify({"status": "error", "message": err_fh}), 400
                 if type_of_request == "Drop Only" and not sub_date:
                     return jsonify({"status": "error", "message": "Appointment Date & Time is required for Drop Only!"}), 400
             elif not sub_date:
@@ -761,6 +778,12 @@ def save_calling_status():
             cust_row = get_customer_by_ref(conn, row_index)
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer not found!"}), 404
+            ok_own, err_own = check_cce_card_ownership(cust_row)
+            if not ok_own:
+                return jsonify({"status": "error", "message": err_own}), 403
+            ok_mut, err_mut = check_card_mutable(cust_row)
+            if not ok_mut:
+                return jsonify({"status": "error", "message": err_mut}), 400
 
             # Determine active follow-up round (1, 2, or 3)
             f1_date = str(cust_row["f1_date"] or "").strip()

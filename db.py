@@ -1722,6 +1722,72 @@ def validate_not_backdated(raw_dt_str, label="Date"):
     return True, ""
 
 
+def validate_future_horizon(raw_dt_str, label="Date", max_days=30):
+    """Return (True, '') if within max_days from today; (False, error_msg) if pushed absurdly far."""
+    s = str(raw_dt_str or "").strip()
+    if not s:
+        return True, ""
+    parsed_date = parse_date_obj(s[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", s) else s)
+    if parsed_date is None:
+        dt = parse_dt_flexible(s)
+        parsed_date = dt.date() if dt else None
+    if parsed_date is None:
+        return True, ""
+    today = datetime.now().date()
+    if (parsed_date - today).days > int(max_days):
+        return (
+            False,
+            f"{label} ({parsed_date.strftime('%Y-%m-%d')}) அதிகபட்சமாக {int(max_days)} நாட்களுக்குள் மட்டுமே இருக்க வேண்டும்!",
+        )
+    return True, ""
+
+
+TERMINAL_CARD_STATUS_TOKENS = (
+    "service done",
+    "deferred - within 90 days",
+    "blacklisted",
+    "dropped -",
+    "appointment dropped",
+    "customer not interested",
+    "pending veda audit",
+    "complaint dropped",
+)
+
+
+def check_card_mutable(cust_row):
+    """Block staff overwrites on already finalized / terminal customer cards."""
+    if not cust_row:
+        return False, "Customer not found!"
+    st = str(cust_row["current_status"] or "").strip()
+    st_low = st.lower()
+    if any(tok in st_low for tok in TERMINAL_CARD_STATUS_TOKENS):
+        return False, f"இந்த கார்டு ஏற்கனவே '{st}' நிலையில் க்ளோஸ் ஆகிவிட்டது! மீண்டும் மாற்ற முடியாது (Super Admin மட்டுமே மாற்ற முடியும்)."
+    return True, ""
+
+
+def check_cce_card_ownership(cust_row):
+    """If logged-in user is a CCE, ensure they only modify customers assigned to them."""
+    if not cust_row:
+        return False, "Customer not found!"
+    try:
+        from flask import has_request_context, session
+
+        if not has_request_context():
+            return True, ""
+        role = str(session.get("user_role") or "").strip().lower()
+        uname = str(session.get("user_name") or "").strip().lower()
+        if role != "cce" or not uname:
+            return True, ""
+        c_cce = str(cust_row["cce_name"] or "").strip().lower()
+        t_cce = str(cust_row["temp_assigned_cce"] or "").strip().lower() if "temp_assigned_cce" in cust_row.keys() else ""
+        if uname not in (c_cce, t_cce):
+            owner = str(cust_row["cce_name"] or "Unassigned").strip()
+            return False, f"இந்த வாடிக்கையாளர் வேறு CCE ({owner})-க்கு ஒதுக்கப்பட்டுள்ளார்! உங்கள் கார்டை மட்டுமே மாற்ற முடியும்."
+    except Exception:
+        return True, ""
+    return True, ""
+
+
 def compute_next_working_day_10am(now_dt=None):
     """Return next non-Sunday day formatted as 'YYYY-MM-DD 10:00'."""
     base = (now_dt or datetime.now()).date() + timedelta(days=1)
@@ -4463,7 +4529,7 @@ def audit_and_reverse_same_day_misuse(conn, apply_fix=False):
 
     rows = conn.execute("SELECT * FROM customers ORDER BY id ASC").fetchall()
     items = []
-    counts = {"fu_misuse": 0, "cb_misuse": 0, "resched_misuse": 0, "skipped_already_done": 0}
+    counts = {"fu_misuse": 0, "cb_misuse": 0, "resched_misuse": 0, "far_future_misuse": 0, "skipped_already_done": 0}
     by_cce = {}
     reversed_count = 0
 
@@ -4477,6 +4543,7 @@ def audit_and_reverse_same_day_misuse(conn, apply_fix=False):
         f3_d = normalize_date_iso(r.get("f3_actual"))
         f2_due_d = normalize_date_iso(r.get("f2_due"))
         f3_due_d = normalize_date_iso(r.get("f3_due"))
+        f1_st_l = str(r.get("f1_status") or "").strip().lower()
         f2_st_l = str(r.get("f2_status") or "").strip().lower()
         f3_st_l = str(r.get("f3_status") or "").strip().lower()
 
@@ -4491,6 +4558,7 @@ def audit_and_reverse_same_day_misuse(conn, apply_fix=False):
         r1_cd = normalize_date_iso(r.get("resched_1_calling_date"))
         r2_cd = normalize_date_iso(r.get("resched_2_calling_date"))
 
+        f1_contacted_then_dropped = bool(f1_st_l == "contacted" and "dropped" in st_low and (f2_d or f3_d))
         f3_bad = bool(f3_d and any(t in f3_st_l for t in nc_toks) and ((f2_d and f3_d == f2_d) or (f3_due_d and f3_d < f3_due_d)))
         f2_bad = bool(f2_d and any(t in f2_st_l for t in nc_toks) and ((f1_d and f2_d == f1_d) or (f2_due_d and f2_d < f2_due_d)))
 
@@ -4518,7 +4586,22 @@ def audit_and_reverse_same_day_misuse(conn, apply_fix=False):
             and (not cb1_d or r1_cd >= cb1_d)
         )
 
-        if not (f3_bad or f2_bad or cb3_bad or cb2_bad or resched_bad):
+        # Check absurd far-future (>45 days) open Call Back / Reschedule dates hiding cards
+        far_future_col = ""
+        far_future_dt = ""
+        far_future_days = 0
+        if ("call back" in st_low or "reschedule" in st_low) and ("dropped" not in st_low):
+            ref_d = parse_date_obj(r.get("updated_at")) or now_dt.date()
+            for fcol in ("cb3_date", "cb2_date", "cb1_date", "resched_2_date", "resched_1_date"):
+                fval = str(r.get(fcol) or "").strip()
+                fdt = parse_date_obj(fval)
+                if fdt and (fdt - ref_d).days > 45:
+                    far_future_col = fcol
+                    far_future_dt = fval
+                    far_future_days = (fdt - ref_d).days
+                    break
+
+        if not (f1_contacted_then_dropped or f3_bad or f2_bad or cb3_bad or cb2_bad or resched_bad or far_future_col):
             continue
 
         if ("service done" in st_low) or (st_low == "deferred - within 90 days") or ("appointment fixed" in st_low):
@@ -4530,10 +4613,22 @@ def audit_and_reverse_same_day_misuse(conn, apply_fix=False):
         details = []
         reversed_to = ""
 
-        if f2_bad or f3_bad:
+        if f1_contacted_then_dropped or f2_bad or f3_bad:
             counts["fu_misuse"] += 1
             misuse_types.append("Follow-up Same-Day / Before-Due")
-            if f2_bad and (f3_d and not f3_bad):
+            if f1_contacted_then_dropped:
+                details.append(f"F1 was Contacted ({r.get('f1_date')}) but overwritten with non-contactable F2/F3 -> Dropped")
+                updates.update({
+                    "f2_due": "",
+                    "f2_actual": "",
+                    "f2_status": "",
+                    "f3_due": "",
+                    "f3_actual": "",
+                    "f3_status": "",
+                    "dropped_reason": "",
+                    "current_status": f"Contacted: {r.get('contacted_status') or 'Pending Action'}",
+                })
+            elif f2_bad and (f3_d and not f3_bad):
                 details.append(f"F1 ({r.get('f1_date')}) -> F2 ({r.get('f2_actual')} {r.get('f2_status')}) same day; demoted F3 -> F2")
                 f3_dt_obj = parse_dt_flexible(r.get("f3_actual")) or now_dt
                 new_f3_due = compute_next_working_day_10am(f3_dt_obj)
@@ -4629,6 +4724,24 @@ def audit_and_reverse_same_day_misuse(conn, apply_fix=False):
             })
             reversed_to = updates["current_status"]
 
+        elif far_future_col:
+            counts["far_future_misuse"] += 1
+            misuse_types.append(f"Far-Future Date (>{far_future_days}d)")
+            details.append(f"{far_future_col} set to {far_future_dt} ({far_future_days} days ahead)")
+            nxt_10 = compute_next_working_day_10am(now_dt)
+            updates[far_future_col] = nxt_10
+            if far_future_col == "cb1_date":
+                updates["current_status"] = f"1st Call Back ({nxt_10})"
+            elif far_future_col == "cb2_date":
+                updates["current_status"] = f"2nd Call Back ({nxt_10})"
+            elif far_future_col == "cb3_date":
+                updates["current_status"] = f"3rd Call Back ({nxt_10})"
+            elif far_future_col == "resched_1_date":
+                updates["current_status"] = f"1st Reschedule ({nxt_10})"
+            else:
+                updates["current_status"] = f"2nd Reschedule ({nxt_10})"
+            reversed_to = updates["current_status"]
+
         if apply_fix and updates:
             updates["updated_at"] = now_str
             set_sql = ", ".join(f"{k} = ?" for k in updates.keys())
@@ -4648,14 +4761,16 @@ def audit_and_reverse_same_day_misuse(conn, apply_fix=False):
             reversed_count += 1
 
         cce_nm = str(r.get("cce_name") or "Unassigned").strip() or "Unassigned"
-        ent = by_cce.setdefault(cce_nm, {"cce_name": cce_nm, "total": 0, "fu_misuse": 0, "cb_misuse": 0, "resched_misuse": 0, "vehicles": []})
+        ent = by_cce.setdefault(cce_nm, {"cce_name": cce_nm, "total": 0, "fu_misuse": 0, "cb_misuse": 0, "resched_misuse": 0, "far_future_misuse": 0, "vehicles": []})
         ent["total"] += 1
-        if f2_bad or f3_bad:
+        if f1_contacted_then_dropped or f2_bad or f3_bad:
             ent["fu_misuse"] += 1
         elif cb2_bad or cb3_bad:
             ent["cb_misuse"] += 1
         elif resched_bad:
             ent["resched_misuse"] += 1
+        elif far_future_col:
+            ent["far_future_misuse"] = ent.get("far_future_misuse", 0) + 1
         if r.get("reg_no"):
             ent["vehicles"].append(str(r.get("reg_no")))
 
