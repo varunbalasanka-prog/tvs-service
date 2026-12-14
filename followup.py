@@ -1407,6 +1407,7 @@ def api_self_check_stock():
                     upd += 1
             if clr_cnt or upd:
                 conn.commit()
+                invalidate_analytics_cache()
                 if clr_cnt:
                     fixed_actions.append(f"Cleared polluted delivery_date on {clr_cnt} non-closed (Unallocated/Allocated/Job Completed) row(s).")
                 if upd:
@@ -2621,84 +2622,43 @@ def api_advisor_stock_details():
     """Return exact vehicle rows for a clicked cell in Advisor-wise Stock Report (including Unassigned)."""
     advisor_q = str(request.args.get("advisor") or "").strip()
     col_q = str(request.args.get("col") or "closing_stock").strip().lower()
+    branch_q = str(request.args.get("branch") or "").strip()
     from_date = normalize_date_iso(request.args.get("from_date"))
     to_date = normalize_date_iso(request.args.get("to_date"))
-    today_iso = datetime.now().strftime("%Y-%m-%d")
-    ref_start = from_date or today_iso
-    ref_end = to_date or today_iso
 
     try:
         with db_session() as conn:
-            adv_canon_map = {}
-            active_adv_names = []
-            active_adv_low = {}
-            for r in conn.execute("SELECT name, dms_aliases FROM advisors ORDER BY id ASC").fetchall():
-                nm = str(r["name"] or "").strip()
-                if nm:
-                    active_adv_names.append(nm)
-                    active_adv_low[nm.lower()] = nm
-                    adv_canon_map[nm.lower()] = nm
-                    for al in str(r["dms_aliases"] or "").split(","):
-                        als = al.strip()
-                        if als:
-                            adv_canon_map[als.lower()] = nm
-
-            rows = conn.execute(
-                """
-                SELECT id, jc_no, reg_no, frame_no, customer_name, model, job_card_date, inflow_date,
-                       delivery_date, veh_in_time, veh_out_time, jc_closed_time, has_s605,
-                       service_type, advisor_name, branch, resolved_branch, jc_status
-                FROM service_vehicles
-                WHERE (COALESCE(has_s604, 0) = 1 OR COALESCE(has_s904, 0) = 1 OR sheet_type IN ('S604', 'S904'))
-                  AND COALESCE(is_pdi, 0) = 0
-                  AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
-                  AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
-                  AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%pending%'
-                  AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%online%'
-                ORDER BY job_card_date DESC, id DESC
-                """
-            ).fetchall()
-
+            entries, _, _ = _iter_canonical_stock_entries(
+                conn,
+                ref_start=from_date,
+                ref_end=to_date,
+                branch_filter=branch_q,
+                include_s605_only_deliveries=True,
+            )
             matched = []
-            for sr in rows:
-                jc_iso_s = normalize_date_iso(sr["job_card_date"] or sr["inflow_date"])
-                if not jc_iso_s or jc_iso_s < STOCK_CUTOFF_DATE or jc_iso_s > ref_end:
+            for e in entries:
+                if advisor_q and e["adv_stock_key"].lower() != advisor_q.lower():
                     continue
-                raw_adv = re.sub(r"\s+", " ", str(sr["advisor_name"] or "").strip())
-                target_adv = ""
-                if raw_adv:
-                    target_adv = adv_canon_map.get(raw_adv.lower()) or active_adv_low.get(raw_adv.lower()) or raw_adv
-                adv_key = target_adv or "Unassigned"
-                if advisor_q and adv_key.lower() != advisor_q.lower():
-                    continue
-
-                del_iso_s, is_delivered = _resolve_sv_delivery_status(sr)
-                was_open_at_start = (jc_iso_s < ref_start) and ((not is_delivered) or (del_iso_s >= ref_start))
-                is_inflow_in_rng = (ref_start <= jc_iso_s <= ref_end)
-                is_del_in_rng = bool(is_delivered and ref_start <= del_iso_s <= ref_end)
-                is_closing_open = (not is_delivered) or (del_iso_s > ref_end)
-
                 hit = (
-                    (col_q == "previous_stock" and was_open_at_start)
-                    or (col_q in ("today_jc", "today_inflow") and is_inflow_in_rng)
-                    or (col_q == "today_delivery" and is_del_in_rng)
-                    or (col_q == "closing_stock" and is_closing_open)
+                    (col_q == "previous_stock" and e["was_open_at_start"])
+                    or (col_q in ("today_jc", "today_inflow") and e["is_inflow_in_rng"])
+                    or (col_q == "today_delivery" and e["is_del_in_rng"])
+                    or (col_q == "closing_stock" and e["is_closing_open"])
                 )
                 if hit:
-                    eff_br = resolve_branch_by_jc_or_staff(conn, sr["jc_no"], "advisor", raw_adv, jc_iso_s, fallback_branch=sr["resolved_branch"] or sr["branch"] or "") or "Rathinam Nagar"
                     matched.append({
-                        "jc_no": sr["jc_no"] or "",
-                        "reg_no": sr["reg_no"] or "",
-                        "frame_no": sr["frame_no"] or "",
-                        "customer_name": sr["customer_name"] or "",
-                        "model": sr["model"] or "",
-                        "job_card_date": jc_iso_s,
-                        "veh_in_time": sr["veh_in_time"] or "",
-                        "jc_closed_time": sr["jc_closed_time"] or del_iso_s or "",
-                        "service_type": sr["service_type"] or "",
-                        "advisor_name": adv_key,
-                        "branch": eff_br,
-                        "jc_status": sr["jc_status"] or ("Closed" if is_delivered else "Open"),
+                        "jc_no": e["jc_no"],
+                        "reg_no": e["reg_no"],
+                        "frame_no": e["frame_no"],
+                        "customer_name": e["customer_name"],
+                        "model": e["model"],
+                        "job_card_date": e["jc_iso"],
+                        "veh_in_time": e["veh_in_time"],
+                        "jc_closed_time": e["jc_closed_time"] or e["del_iso"] or "",
+                        "service_type": e["service_type"],
+                        "advisor_name": e["adv_stock_key"],
+                        "branch": e["eff_br"],
+                        "jc_status": e["jc_status"] or ("Closed" if e["is_delivered"] else "Open"),
                     })
         return jsonify({"status": "success", "count": len(matched), "data": matched})
     except Exception as e:
@@ -6536,109 +6496,56 @@ def api_s605_analytics_report():
                     tp.pop("labour_rev", None)
                     tp.pop("spares_rev", None)
 
-            # 3. Advisor-wise Vehicle Stock Report (S604 opened, NOT yet in S605) + Unallocated Stock
-            active_adv_names = [str(a["name"] or "").strip() for a in conn.execute("SELECT name FROM advisors ORDER BY id ASC").fetchall() if str(a["name"] or "").strip()]
-            active_adv_low = {a.lower(): a for a in active_adv_names}
+            # 3. Advisor-wise Vehicle Stock Report + Branch Stock + Unallocated + Turnaround + Aging (Single Canonical Engine)
             stock_by_adv = {}
             unallocated_stock = []
             stock_by_branch = {}
             aging_by_adv = {}
             turnaround_by_adv = {}
             turnaround_totals = {"same_day": 0, "day_1": 0, "day_2": 0, "day_3": 0, "above_3": 0, "total": 0}
-            today_dt_an = parse_date_obj(today_iso_an) or datetime.now().date()
 
-            sv_adv_fallback_map = {}
-            for avr in conn.execute(
-                "SELECT reg_no, frame_no, advisor_name FROM service_vehicles WHERE TRIM(COALESCE(advisor_name, '')) != '' ORDER BY job_card_date DESC, id DESC"
-            ).fetchall():
-                anm = str(avr["advisor_name"] or "").strip()
-                for ak in (clean_vehicle_id(avr["reg_no"]).lower(), clean_vehicle_id(avr["frame_no"]).lower()):
-                    if ak and ak not in sv_adv_fallback_map:
-                        sv_adv_fallback_map[ak] = anm
-
-            stock_rows = conn.execute(
-                """
-                SELECT id, jc_no, reg_no, frame_no, customer_name, model, job_card_date, inflow_date,
-                       delivery_date, veh_in_time, veh_out_time, jc_closed_time, has_s605,
-                       service_type, advisor_name, branch, resolved_branch, jc_status
-                FROM service_vehicles
-                WHERE (COALESCE(has_s604, 0) = 1 OR COALESCE(has_s904, 0) = 1 OR sheet_type IN ('S604', 'S904'))
-                  AND COALESCE(is_pdi, 0) = 0
-                  AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
-                  AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
-                  AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%pending%'
-                  AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%online%'
-                ORDER BY job_card_date DESC, id DESC
-                """
-            ).fetchall()
-            ref_start = from_date or today_iso_an
-            ref_end = to_date or today_iso_an
-            rr_stk = 0
-            for sr in stock_rows:
-                jc_iso_s = normalize_date_iso(sr["job_card_date"] or sr["inflow_date"])
-                if not jc_iso_s or jc_iso_s < STOCK_CUTOFF_DATE:
-                    continue
-                if jc_iso_s > ref_end:
-                    continue
-                raw_adv = re.sub(r"\s+", " ", str(sr["advisor_name"] or "").strip())
-                if not raw_adv:
-                    rk_s = clean_vehicle_id(sr["reg_no"]).lower()
-                    fk_s = clean_vehicle_id(sr["frame_no"]).lower()
-                    raw_adv = re.sub(r"\s+", " ", str(sv_adv_fallback_map.get(rk_s) or sv_adv_fallback_map.get(fk_s) or "").strip())
-                eff_br = resolve_branch_by_jc_or_staff(conn, sr["jc_no"], "advisor", raw_adv, jc_iso_s, fallback_branch=sr["resolved_branch"] or sr["branch"] or "") or "Rathinam Nagar"
-                if br_filter_norm and eff_br.lower() != br_filter_norm.lower():
-                    continue
-                if staff_filter and raw_adv and staff_filter not in raw_adv.lower():
-                    continue
-
-                del_iso_s = normalize_date_iso(sr["delivery_date"] or sr["veh_out_time"] or (sr["jc_closed_time"] if sr["has_s605"] else ""))
-                if sr["has_s605"] and not del_iso_s:
-                    del_iso_s = jc_iso_s
-                is_delivered = bool((sr["has_s605"] or str(sr["delivery_date"] or "").strip()) and del_iso_s and del_iso_s >= jc_iso_s)
-
-                target_adv = ""
-                if raw_adv:
-                    canon_raw = _canon_staff(raw_adv, adv_canon_map, fallback="")
-                    target_adv = active_adv_low.get(canon_raw.lower()) if canon_raw else None
-                    if not target_adv and active_adv_names:
-                        target_adv = active_adv_names[rr_stk % len(active_adv_names)]
-                        rr_stk += 1
-                    target_adv = target_adv or canon_raw or raw_adv
-
-                # Branch-wise Opening Stock + S604 Inflow - S605 Delivery = Closing Stock
-                was_open_at_start = (jc_iso_s < ref_start) and ((not is_delivered) or (del_iso_s >= ref_start))
-                is_inflow_in_rng = (ref_start <= jc_iso_s <= ref_end)
-                is_del_in_rng = bool(is_delivered and ref_start <= del_iso_s <= ref_end)
-                is_closing_open = (not is_delivered) or (del_iso_s > ref_end)
+            stock_entries, _, ref_end = _iter_canonical_stock_entries(
+                conn,
+                ref_start=from_date,
+                ref_end=today_iso_an if not to_date else to_date,
+                branch_filter=branch_filter,
+                staff_filter=staff_filter,
+                include_s605_only_deliveries=True,
+            )
+            ref_end_dt_an = parse_date_obj(ref_end) or datetime.now().date()
+            for e in stock_entries:
+                eff_br = e["eff_br"]
+                adv_stock_key = e["adv_stock_key"]
+                jc_iso_s = e["jc_iso"]
+                del_iso_s = e["del_iso"]
+                is_delivered = e["is_delivered"]
 
                 br_s = stock_by_branch.setdefault(eff_br, {
                     "branch": eff_br, "previous_stock": 0, "today_inflow": 0, "today_delivery": 0, "closing_stock": 0,
                 })
-                if was_open_at_start:
+                if e["was_open_at_start"]:
                     br_s["previous_stock"] += 1
-                if is_inflow_in_rng:
+                if e["is_inflow_in_rng"]:
                     br_s["today_inflow"] += 1
-                if is_del_in_rng:
+                if e["is_del_in_rng"]:
                     br_s["today_delivery"] += 1
-                if is_closing_open:
+                if e["is_closing_open"]:
                     br_s["closing_stock"] += 1
 
-                adv_stock_key = target_adv or "Unassigned"
                 sb = stock_by_adv.setdefault(adv_stock_key, {
                     "advisor": adv_stock_key, "branch": "All" if adv_stock_key == "Unassigned" else eff_br,
                     "previous_stock": 0, "today_jc": 0, "today_delivery": 0, "closing_stock": 0,
                 })
-                if was_open_at_start:
+                if e["was_open_at_start"]:
                     sb["previous_stock"] += 1
-                if is_inflow_in_rng:
+                if e["is_inflow_in_rng"]:
                     sb["today_jc"] += 1
-                if is_del_in_rng:
+                if e["is_del_in_rng"]:
                     sb["today_delivery"] += 1
-                if is_closing_open:
+                if e["is_closing_open"]:
                     sb["closing_stock"] += 1
 
                 if is_delivered:
-                    # Delivery Turnaround Report (Same Day, 1D, 2D, 3D, 3+D)
                     in_rng = (not from_date or del_iso_s >= from_date) and (not to_date or del_iso_s <= to_date)
                     if in_rng:
                         jc_d_obj = parse_date_obj(jc_iso_s)
@@ -6647,25 +6554,22 @@ def api_s605_analytics_report():
                         bkt = "same_day" if diff_d == 0 else ("day_1" if diff_d == 1 else ("day_2" if diff_d == 2 else ("day_3" if diff_d == 3 else "above_3")))
                         turnaround_totals[bkt] += 1
                         turnaround_totals["total"] += 1
-                        adv_t = target_adv or "Unassigned"
-                        ta = turnaround_by_adv.setdefault(adv_t, {"advisor": adv_t, "branch": eff_br, "same_day": 0, "day_1": 0, "day_2": 0, "day_3": 0, "above_3": 0, "total": 0})
+                        ta = turnaround_by_adv.setdefault(adv_stock_key, {"advisor": adv_stock_key, "branch": eff_br, "same_day": 0, "day_1": 0, "day_2": 0, "day_3": 0, "above_3": 0, "total": 0})
                         ta[bkt] += 1
                         ta["total"] += 1
-                    continue
 
-                if not raw_adv:
-                    unallocated_stock.append({
-                        "sv_id": sr["id"], "reg_no": sr["reg_no"], "customer_name": sr["customer_name"],
-                        "model": sr["model"], "job_card_date": jc_iso_s, "service_type": sr["service_type"], "branch": eff_br,
-                    })
-
-                # Undelivered Stock Aging buckets (0d, 1d, 2d, 3d, 4d, 5d, >5d)
-                jc_d_obj = parse_date_obj(jc_iso_s)
-                age_d = max(0, (today_dt_an - jc_d_obj).days) if jc_d_obj else 0
-                abkt = "today_0d" if age_d == 0 else (f"day_{age_d}" if 1 <= age_d <= 5 else "above_5d")
-                ag = aging_by_adv.setdefault(adv_stock_key, {"advisor": adv_stock_key, "branch": "All" if adv_stock_key == "Unassigned" else eff_br, "today_0d": 0, "day_1": 0, "day_2": 0, "day_3": 0, "day_4": 0, "day_5": 0, "above_5d": 0, "total": 0})
-                ag[abkt] += 1
-                ag["total"] += 1
+                if e["is_closing_open"]:
+                    if not e["raw_adv"]:
+                        unallocated_stock.append({
+                            "sv_id": e["sv_id"], "reg_no": e["reg_no"], "customer_name": e["customer_name"],
+                            "model": e["model"], "job_card_date": jc_iso_s, "service_type": e["service_type"], "branch": eff_br,
+                        })
+                    jc_d_obj = parse_date_obj(jc_iso_s)
+                    age_d = max(0, (ref_end_dt_an - jc_d_obj).days) if jc_d_obj else 0
+                    abkt = "today_0d" if age_d == 0 else (f"day_{age_d}" if 1 <= age_d <= 5 else "above_5d")
+                    ag = aging_by_adv.setdefault(adv_stock_key, {"advisor": adv_stock_key, "branch": "All" if adv_stock_key == "Unassigned" else eff_br, "today_0d": 0, "day_1": 0, "day_2": 0, "day_3": 0, "day_4": 0, "day_5": 0, "above_5d": 0, "total": 0})
+                    ag[abkt] += 1
+                    ag["total"] += 1
 
             # 4. P&D Staff-wise (crediting both paired staff) & Advisor-wise Report
             pd_by_adv = {}
@@ -7910,10 +7814,150 @@ def _resolve_sv_delivery_status(sr):
     return del_iso, is_delivered
 
 
-def _compute_workshop_stock_data(conn, fuel_filter="All", branch_filter=""):
+def _iter_canonical_stock_entries(
+    conn,
+    ref_start="",
+    ref_end="",
+    branch_filter="",
+    fuel_filter="All",
+    staff_filter="",
+    include_s605_only_deliveries=True,
+):
+    """Single canonical Stock engine shared by Workshop Stock, Advisor Stock, Stock Aging,
+    Advisor Drilldown, Self Check, and DMS Stock Verify so all numbers remain 100% uniform."""
     today_iso = datetime.now().strftime("%Y-%m-%d")
-    today_dt = parse_date_obj(today_iso) or datetime.now().date()
+    r_start = normalize_date_iso(ref_start) or today_iso
+    r_end = normalize_date_iso(ref_end) or today_iso
     br_filter_norm = normalize_branch_label(branch_filter) if branch_filter else ""
+    ff_norm = str(fuel_filter or "All").strip().upper()
+    st_filter_low = str(staff_filter or "").strip().lower()
+
+    adv_canon_map = {}
+    active_adv_names = []
+    active_adv_low = {}
+    for mr in conn.execute("SELECT name, dms_aliases FROM advisors ORDER BY id ASC").fetchall():
+        nm = str(mr["name"] or "").strip()
+        if not nm:
+            continue
+        active_adv_names.append(nm)
+        active_adv_low[nm.lower()] = nm
+        adv_canon_map[nm.lower()] = nm
+        alnum_c = re.sub(r"[^a-z0-9]+", "", nm.lower())
+        if alnum_c:
+            adv_canon_map.setdefault(alnum_c, nm)
+        for al in str(mr["dms_aliases"] or "").split(","):
+            als = al.strip()
+            if als:
+                adv_canon_map[als.lower()] = nm
+                alnum_a = re.sub(r"[^a-z0-9]+", "", als.lower())
+                if alnum_a:
+                    adv_canon_map.setdefault(alnum_a, nm)
+
+    sv_adv_fallback_map = {}
+    for avr in conn.execute(
+        "SELECT reg_no, frame_no, advisor_name FROM service_vehicles WHERE TRIM(COALESCE(advisor_name, '')) != '' ORDER BY job_card_date DESC, id DESC"
+    ).fetchall():
+        anm = str(avr["advisor_name"] or "").strip()
+        for ak in (clean_vehicle_id(avr["reg_no"]).lower(), clean_vehicle_id(avr["frame_no"]).lower()):
+            if ak and ak not in sv_adv_fallback_map:
+                sv_adv_fallback_map[ak] = anm
+
+    rows = conn.execute(
+        """
+        SELECT id, jc_no, reg_no, frame_no, customer_name, model, job_card_date, inflow_date,
+               delivery_date, veh_in_time, veh_out_time, jc_closed_time,
+               has_s604, COALESCE(has_s904, 0) AS has_s904, has_s605, sheet_type,
+               service_type, advisor_name, branch, resolved_branch, jc_status
+        FROM service_vehicles
+        WHERE (COALESCE(has_s604, 0) = 1 OR COALESCE(has_s904, 0) = 1 OR COALESCE(has_s605, 0) = 1 OR sheet_type IN ('S604', 'S904', 'S605'))
+          AND COALESCE(is_pdi, 0) = 0
+          AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
+          AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+          AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%pending%'
+          AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%online%'
+        ORDER BY job_card_date DESC, id DESC
+        """
+    ).fetchall()
+
+    entries = []
+    rr_stk = 0
+    for sr in rows:
+        sheet_tp = str(sr["sheet_type"] or "").strip().upper()
+        has_jc_src = bool(sr["has_s604"] or sr["has_s904"] or sheet_tp in ("S604", "S904"))
+        jc_iso = normalize_date_iso(sr["job_card_date"] or sr["inflow_date"])
+        if not jc_iso or jc_iso < STOCK_CUTOFF_DATE or jc_iso > r_end:
+            continue
+
+        del_iso, is_delivered = _resolve_sv_delivery_status(sr)
+        if not has_jc_src:
+            if not (include_s605_only_deliveries and is_delivered and r_start <= del_iso <= r_end):
+                continue
+
+        raw_adv = re.sub(r"\s+", " ", str(sr["advisor_name"] or "").strip())
+        if not raw_adv:
+            rk_s = clean_vehicle_id(sr["reg_no"]).lower()
+            fk_s = clean_vehicle_id(sr["frame_no"]).lower()
+            raw_adv = re.sub(r"\s+", " ", str(sv_adv_fallback_map.get(rk_s) or sv_adv_fallback_map.get(fk_s) or "").strip())
+
+        eff_br = resolve_branch_by_jc_or_staff(
+            conn, sr["jc_no"], "advisor", raw_adv, jc_iso,
+            fallback_branch=sr["resolved_branch"] or sr["branch"] or "",
+        ) or "Rathinam Nagar"
+        if br_filter_norm and eff_br.lower() != br_filter_norm.lower():
+            continue
+        if st_filter_low and (not raw_adv or st_filter_low not in raw_adv.lower()):
+            continue
+
+        fuel = _classify_fuel_type(sr["model"])
+        if ff_norm in ("ICE", "EV") and fuel != ff_norm:
+            continue
+
+        target_adv = ""
+        if raw_adv:
+            low_adv = raw_adv.lower()
+            alnum_adv = re.sub(r"[^a-z0-9]+", "", low_adv)
+            canon_raw = adv_canon_map.get(low_adv) or (adv_canon_map.get(alnum_adv) if alnum_adv else None) or raw_adv
+            target_adv = active_adv_low.get(canon_raw.lower())
+            if not target_adv and active_adv_names:
+                target_adv = active_adv_names[rr_stk % len(active_adv_names)]
+                rr_stk += 1
+            target_adv = target_adv or canon_raw or raw_adv
+        adv_stock_key = target_adv or "Unassigned"
+
+        was_open_at_start = (jc_iso < r_start) and ((not is_delivered) or (del_iso >= r_start))
+        is_inflow_in_rng = (r_start <= jc_iso <= r_end)
+        is_del_in_rng = bool(is_delivered and r_start <= del_iso <= r_end)
+        is_closing_open = has_jc_src and ((not is_delivered) or (del_iso > r_end))
+
+        entries.append({
+            "sv_id": sr["id"],
+            "jc_no": str(sr["jc_no"] or "").strip(),
+            "reg_no": str(sr["reg_no"] or "").strip(),
+            "frame_no": str(sr["frame_no"] or "").strip(),
+            "customer_name": str(sr["customer_name"] or "").strip(),
+            "model": str(sr["model"] or "").strip(),
+            "service_type": str(sr["service_type"] or "").strip(),
+            "jc_status": str(sr["jc_status"] or "").strip(),
+            "veh_in_time": str(sr["veh_in_time"] or "").strip(),
+            "jc_closed_time": str(sr["jc_closed_time"] or "").strip(),
+            "fuel": fuel,
+            "job_type": _workshop_job_bucket(sr["service_type"], fuel_type=fuel),
+            "raw_adv": raw_adv,
+            "adv_stock_key": adv_stock_key,
+            "eff_br": eff_br,
+            "jc_iso": jc_iso,
+            "del_iso": del_iso,
+            "is_delivered": is_delivered,
+            "has_jc_src": has_jc_src,
+            "was_open_at_start": was_open_at_start,
+            "is_inflow_in_rng": is_inflow_in_rng,
+            "is_del_in_rng": is_del_in_rng,
+            "is_closing_open": is_closing_open,
+        })
+    return entries, r_start, r_end
+
+
+def _compute_workshop_stock_data(conn, fuel_filter="All", branch_filter="", from_date="", to_date=""):
     ff_norm = str(fuel_filter or "All").strip().upper()
 
     ice_types = ["Free Service", "Paid Service", "Running Repair / Rework", "PSF", "Accident Work"]
@@ -7926,7 +7970,7 @@ def _compute_workshop_stock_data(conn, fuel_filter="All", branch_filter=""):
     ]
 
     def _blank_row(fuel, jt, is_sub=False, is_grand=False):
-        r = {"fuel": fuel, "job_type": jt, "is_subtotal": is_sub, "is_grand": is_grand}
+        r = {"fuel": fuel, "job_type": jt, "is_sub": is_sub, "is_subtotal": is_sub, "is_grand": is_grand}
         for c in cols:
             r[c] = 0
         return r
@@ -7938,63 +7982,44 @@ def _compute_workshop_stock_data(conn, fuel_filter="All", branch_filter=""):
         grid[("EV", jt)] = _blank_row("EV", jt)
 
     detail_items = []
-    rows = conn.execute(
-        """
-        SELECT id, reg_no, frame_no, customer_name, model, jc_no, job_card_date, inflow_date,
-               delivery_date, veh_in_time, veh_out_time, jc_closed_time, has_s604, has_s605, sheet_type,
-               service_type, advisor_name, branch, resolved_branch, jc_status
-        FROM service_vehicles
-        WHERE (COALESCE(has_s604, 0) = 1 OR COALESCE(has_s605, 0) = 1 OR sheet_type IN ('S604', 'S605'))
-          AND COALESCE(is_pdi, 0) = 0
-          AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
-          AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
-        ORDER BY job_card_date DESC, id DESC
-        """
-    ).fetchall()
+    entries, _, ref_end = _iter_canonical_stock_entries(
+        conn,
+        ref_start=from_date,
+        ref_end=to_date,
+        branch_filter=branch_filter,
+        fuel_filter=fuel_filter,
+        include_s605_only_deliveries=True,
+    )
+    ref_end_dt = parse_date_obj(ref_end) or datetime.now().date()
 
-    for sr in rows:
-        has_604 = bool(sr["has_s604"] or sr["sheet_type"] == "S604")
-        has_605 = bool(sr["has_s605"] or sr["sheet_type"] == "S605")
-        jc_iso = normalize_date_iso(sr["job_card_date"] or sr["inflow_date"])
-        del_iso, is_delivered = _resolve_sv_delivery_status(sr)
-        # For S605-only rows (no S604), only count today's deliveries (not historical S605)
-        if not has_604 and not (is_delivered and del_iso == today_iso):
-            continue
-        if not jc_iso or jc_iso < STOCK_CUTOFF_DATE or jc_iso > today_iso:
-            continue
-        eff_br = resolve_branch_by_jc_or_staff(
-            conn, sr["jc_no"], "advisor", sr["advisor_name"], jc_iso,
-            fallback_branch=sr["resolved_branch"] or sr["branch"] or "",
-        ) or "Rathinam Nagar"
-        if br_filter_norm and eff_br.lower() != br_filter_norm.lower():
-            continue
+    for e in entries:
+        jc_iso = e["jc_iso"]
+        del_iso = e["del_iso"]
+        is_delivered = e["is_delivered"]
+        fuel = e["fuel"]
+        jt = e["job_type"]
 
-        fuel = _classify_fuel_type(sr["model"])
-        if ff_norm in ("ICE", "EV") and fuel != ff_norm:
-            continue
-        jt = _workshop_job_bucket(sr["service_type"], fuel_type=fuel)
-
-        jc_dt = parse_date_obj(jc_iso) or today_dt
+        jc_dt = parse_date_obj(jc_iso) or ref_end_dt
         del_dt = parse_date_obj(del_iso) if del_iso else None
-        age_days = max(0, (today_dt - jc_dt).days)
+        age_days = max(0, (ref_end_dt - jc_dt).days)
         turn_days = max(0, (del_dt - jc_dt).days) if del_dt else 0
 
         buckets = []
         row_obj = grid[(fuel, jt)]
-        if (has_604 or (is_delivered and del_iso == today_iso)) and jc_iso < today_iso and (not is_delivered or del_iso >= today_iso):
+        if e["was_open_at_start"]:
             ob = "open_1d" if age_days == 1 else ("open_2d" if age_days == 2 else ("open_3d" if age_days == 3 else "open_gt3d"))
             row_obj[ob] += 1
             row_obj["open_total"] += 1
             buckets.extend([ob, "open_total"])
-        if (has_604 or (is_delivered and del_iso == today_iso)) and jc_iso == today_iso:
+        if e["is_inflow_in_rng"]:
             row_obj["today_in"] += 1
             buckets.append("today_in")
-        if is_delivered and del_iso == today_iso:
+        if e["is_del_in_rng"]:
             db_k = "del_today" if turn_days == 0 else ("del_1d" if turn_days == 1 else ("del_2d" if turn_days == 2 else ("del_3d" if turn_days == 3 else "del_gt3d")))
             row_obj[db_k] += 1
             row_obj["del_total"] += 1
             buckets.extend([db_k, "del_total"])
-        if has_604 and ((not is_delivered) or (del_iso > today_iso)):
+        if e["is_closing_open"]:
             cb_k = "close_today" if age_days == 0 else ("close_1d" if age_days == 1 else ("close_2d" if age_days == 2 else ("close_3d" if age_days == 3 else "close_gt3d")))
             row_obj[cb_k] += 1
             row_obj["close_total"] += 1
@@ -8002,17 +8027,18 @@ def _compute_workshop_stock_data(conn, fuel_filter="All", branch_filter=""):
 
         if buckets:
             detail_items.append({
-                "reg_no": sr["reg_no"] or "",
-                "frame_no": sr["frame_no"] or "",
-                "customer_name": sr["customer_name"] or "",
-                "model": sr["model"] or "",
+                "reg_no": e["reg_no"],
+                "frame_no": e["frame_no"],
+                "customer_name": e["customer_name"],
+                "model": e["model"],
                 "fuel": fuel,
                 "job_type": jt,
-                "advisor": str(sr["advisor_name"] or "").strip() or "Unassigned",
-                "branch": eff_br,
-                "jc_no": sr["jc_no"] or "",
+                "advisor": e["adv_stock_key"],
+                "branch": e["eff_br"],
+                "jc_no": e["jc_no"],
                 "jc_date": jc_iso,
                 "delivery_date": del_iso if is_delivered else "",
+                "jc_status": e["jc_status"],
                 "aging_days": age_days,
                 "buckets": buckets,
             })
@@ -8032,7 +8058,7 @@ def _compute_workshop_stock_data(conn, fuel_filter="All", branch_filter=""):
         out_rows.append(sub)
     if ff_norm not in ("ICE", "EV"):
         out_rows.append(grand)
-    return out_rows, detail_items, today_iso
+    return out_rows, detail_items, ref_end
 
 
 @followup_bp.route("/api/reports/workshop_stock/export", methods=["GET"])
@@ -8041,9 +8067,13 @@ def api_workshop_stock_export():
     job_type = str(request.args.get("job_type") or "ALL").strip()
     bucket = str(request.args.get("bucket") or "close_total").strip()
     branch_filter = str(request.args.get("branch") or "").strip()
+    from_date = str(request.args.get("from_date") or "").strip()
+    to_date = str(request.args.get("to_date") or "").strip()
     init_db()
     with db_session() as conn:
-        _, items, today_iso = _compute_workshop_stock_data(conn, fuel_filter="All", branch_filter=branch_filter)
+        _, items, today_iso = _compute_workshop_stock_data(
+            conn, fuel_filter="All", branch_filter=branch_filter, from_date=from_date, to_date=to_date,
+        )
     matched = []
     for it in items:
         if fuel not in ("", "ALL") and it["fuel"] != fuel:
@@ -8099,7 +8129,9 @@ def api_workshop_6_core():
             return adv_cmap.setdefault(s.lower(), s)
 
         # Report 1: As-on Live Workshop Stock
-        r1_rows, _, r1_as_on = _compute_workshop_stock_data(conn, fuel_filter=fuel_filter, branch_filter=branch_filter)
+        r1_rows, _, r1_as_on = _compute_workshop_stock_data(
+            conn, fuel_filter=fuel_filter, branch_filter=branch_filter, from_date=from_date, to_date=to_date,
+        )
 
         # Report 2, 3, 5, 6 from S605
         slots = [f"{h:02d}:00-{h+1:02d}:00" for h in range(8, 20)]
@@ -8578,36 +8610,31 @@ def api_dms_stock_verify():
         ).fetchall()
 
         sv_by_jc = {}
-        portal_stock = {}
         for sr in all_sv:
             jc_no = str(sr["jc_no"] or "").strip().split(".")[0]
             reg_no = clean_vehicle_id(sr["reg_no"])
             key = jc_no or reg_no
             if key and key not in sv_by_jc:
                 sv_by_jc[key] = sr
-            if not sr["has_s604"]:
+
+        canon_entries, _, _ = _iter_canonical_stock_entries(
+            conn,
+            ref_start=target_date,
+            ref_end=target_date,
+            branch_filter=branch_filter,
+            include_s605_only_deliveries=False,
+        )
+        portal_stock = {}
+        for e in canon_entries:
+            in_target = e["is_closing_open"] if mode == "closing" else e["was_open_at_start"]
+            if not in_target:
                 continue
-            jc_iso = normalize_date_iso(sr["job_card_date"] or sr["inflow_date"])
-            if not jc_iso or jc_iso < STOCK_CUTOFF_DATE:
-                continue
-            if mode == "closing":
-                if jc_iso > target_date:
-                    continue
-            else:
-                if jc_iso >= target_date:
-                    continue
-            eff_br = resolve_branch_by_jc_or_staff(conn, jc_no, "advisor", sr["advisor_name"], jc_iso, fallback_branch=sr["resolved_branch"] or sr["branch"] or "") or "Rathinam Nagar"
-            if br_filter_norm and eff_br.lower() != br_filter_norm.lower():
-                continue
-            del_iso, is_delivered = _resolve_sv_delivery_status(sr)
-            cutoff_del = target_date if mode == "opening" else (parse_date_obj(target_date) + timedelta(days=1)).strftime("%Y-%m-%d")
-            if is_delivered and del_iso < cutoff_del:
-                continue
+            key = e["jc_no"] or clean_vehicle_id(e["reg_no"])
             portal_stock[key] = {
-                "jc_no": jc_no, "reg_no": reg_no, "jc_date": jc_iso,
-                "jc_status": sr["jc_status"] or "", "service_type": sr["service_type"] or "",
-                "model": sr["model"] or "", "customer": sr["customer_name"] or "",
-                "advisor": sr["advisor_name"] or "", "branch": eff_br,
+                "jc_no": e["jc_no"], "reg_no": clean_vehicle_id(e["reg_no"]), "jc_date": e["jc_iso"],
+                "jc_status": e["jc_status"], "service_type": e["service_type"],
+                "model": e["model"], "customer": e["customer_name"],
+                "advisor": e["adv_stock_key"], "branch": e["eff_br"],
             }
 
     matched = [k for k in dms_by_jc if k in portal_stock]

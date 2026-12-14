@@ -8399,9 +8399,9 @@
                     if (rType === 'core_1_stock') {
                         const r1 = d6.report1_stock || { as_on: '-', rows: [] };
                         const _clk = (r, bkt, val) => {
-                            const jtEnc = encodeURIComponent(r.is_grand || r.is_sub ? 'ALL' : r.job_type);
+                            const jtEnc = encodeURIComponent(r.is_grand || r.is_sub || r.is_subtotal ? 'ALL' : r.job_type);
                             const fEnc = encodeURIComponent(r.is_grand ? 'ALL' : r.fuel);
-                            const url = `/api/reports/workshop_stock/export?fuel=${fEnc}&job_type=${jtEnc}&bucket=${encodeURIComponent(bkt)}&branch=${encodeURIComponent(br)}`;
+                            const url = `/api/reports/workshop_stock/export?fuel=${fEnc}&job_type=${jtEnc}&bucket=${encodeURIComponent(bkt)}&branch=${encodeURIComponent(br)}&from_date=${encodeURIComponent(f)}&to_date=${encodeURIComponent(t)}`;
                             return `<a href="${url}" style="color:inherit; text-decoration:underline; font-weight:700; cursor:pointer;" title="Click to download ${val} vehicle(s) CSV">${val}</a>`;
                         };
                         box.innerHTML = `
@@ -9343,11 +9343,12 @@
         async function openAdvisorStockDetailsModal(advisor, col) {
             const fromD = document.getElementById('repFromDate')?.value || '';
             const toD = document.getElementById('repToDate')?.value || '';
+            const brVal = document.getElementById('repBranchFilter')?.value || '';
             document.getElementById('advStockModalTitle').textContent = `🛵 ${advisor} — ${col.replace('_', ' ').toUpperCase()}`;
             document.getElementById('advisorStockDetailsModal').style.display = 'flex';
             const tbody = document.getElementById('advStockDetailsTbody');
             tbody.innerHTML = '<tr><td colspan="10" style="padding:14px; text-align:center;">Loading...</td></tr>';
-            const res = await fetch(`/api/reports/advisor_stock_details?advisor=${encodeURIComponent(advisor)}&col=${encodeURIComponent(col)}&from_date=${encodeURIComponent(fromD)}&to_date=${encodeURIComponent(toD)}`);
+            const res = await fetch(`/api/reports/advisor_stock_details?advisor=${encodeURIComponent(advisor)}&col=${encodeURIComponent(col)}&from_date=${encodeURIComponent(fromD)}&to_date=${encodeURIComponent(toD)}&branch=${encodeURIComponent(brVal)}`);
             const data = await res.json();
             const rows = data.data || [];
             if (!rows.length) {
