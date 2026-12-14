@@ -3133,18 +3133,23 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         if existing_row:
             jc_closed_604 = _cell_str(row, c_closed)
             jc_closed_iso_604 = format_date_iso(parse_date_obj(jc_closed_604)) if jc_closed_604 else ""
+            is_closed_604_st = str(jstat_raw or "").strip().lower() in ("closed", "jc closed", "job card closed")
+            del_604_val = jc_closed_iso_604 if is_closed_604_st else ""
             if existing_row["has_s604"]:
                 if jstat_raw or jc_closed_604:
-                    del_604_val = "" if ("job completed" in jstat_raw.lower()) else jc_closed_iso_604
                     conn.execute(
                         """
                         UPDATE service_vehicles
                         SET jc_status = COALESCE(NULLIF(?, ''), jc_status),
                             jc_closed_time = COALESCE(NULLIF(?, ''), jc_closed_time),
-                            delivery_date = CASE WHEN TRIM(COALESCE(delivery_date, '')) = '' AND ? != '' THEN ? ELSE delivery_date END
+                            delivery_date = CASE
+                                WHEN ? != '' THEN ?
+                                WHEN COALESCE(has_s605, 0) = 0 AND LOWER(TRIM(COALESCE(?, ''))) NOT IN ('', 'closed', 'jc closed', 'job card closed') THEN ''
+                                ELSE delivery_date
+                            END
                         WHERE id = ?
                         """,
-                        (jstat_raw, jc_closed_604, del_604_val, del_604_val, existing_row["id"]),
+                        (jstat_raw, jc_closed_604, del_604_val, del_604_val, jstat_raw, existing_row["id"]),
                     )
                 dup += 1
                 rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), "Duplicate S604 (Already Exists)"))
@@ -3157,12 +3162,16 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                     jc_no = COALESCE(NULLIF(jc_no, ''), ?),
                     jc_status = COALESCE(NULLIF(?, ''), jc_status),
                     jc_closed_time = COALESCE(NULLIF(?, ''), jc_closed_time),
-                    delivery_date = CASE WHEN ? != '' THEN ? ELSE delivery_date END,
+                    delivery_date = CASE
+                        WHEN ? != '' THEN ?
+                        WHEN COALESCE(has_s605, 0) = 0 THEN ''
+                        ELSE delivery_date
+                    END,
                     advisor_name = COALESCE(NULLIF(advisor_name, ''), ?),
                     resolved_branch = COALESCE(NULLIF(resolved_branch, ''), ?)
                 WHERE id = ?
                 """,
-                (inflow_iso, jc_no, jstat_raw, jc_closed_604, jc_closed_iso_604, jc_closed_iso_604, adv_name_604, resolved_br_604, existing_row["id"]),
+                (inflow_iso, jc_no, jstat_raw, jc_closed_604, del_604_val, del_604_val, adv_name_604, resolved_br_604, existing_row["id"]),
             )
             merged += 1
             if jc_no:
@@ -3171,20 +3180,23 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             continue
 
         dedup_sig = f"jc|{jc_no or veh_id.lower()}|{jc_iso}"
+        jc_closed_ins_604 = _cell_str(row, c_closed)
+        jc_closed_ins_iso = format_date_iso(parse_date_obj(jc_closed_ins_604)) if jc_closed_ins_604 else ""
+        del_ins_604 = jc_closed_ins_iso if str(jstat_raw or "").strip().lower() in ("closed", "jc closed", "job card closed") else ""
         cur = conn.execute(
             """
             INSERT INTO service_vehicles (
                 s_no, uploaded_at, reg_no, frame_no, model, customer_name,
                 mobile, mobile_1, mobile_2, customer_mobile_1, customer_mobile_2, customer_mobile_3, customer_mobile_4,
-                branch, resolved_branch, advisor_name, job_card_date, service_type, service_category, source, dedup_key, upload_batch_id,
+                branch, resolved_branch, advisor_name, job_card_date, delivery_date, service_type, service_category, source, dedup_key, upload_batch_id,
                 jc_no, jc_status, jc_closed_time, sheet_type, inflow_date, is_pdi, has_s604, has_s605
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'S604', ?, 0, 1, 0)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'S604', ?, 0, 1, 0)
             """,
             (
                 next_sno_ref[0], now_dt_str, r_no, f_no, _cell_str(row, c_model), _cell_str(row, c_cust) or "N/A",
                 m1, m1, m2, m1, m2, m3, m4,
-                raw_br_604, resolved_br_604, adv_name_604, jc_iso, cls_info["label"], cls_info["category"], f"S604 ({fname_raw})", dedup_sig, batch_id,
-                jc_no, jstat_raw, _cell_str(row, c_closed), inflow_iso,
+                raw_br_604, resolved_br_604, adv_name_604, jc_iso, del_ins_604, cls_info["label"], cls_info["category"], f"S604 ({fname_raw})", dedup_sig, batch_id,
+                jc_no, jstat_raw, jc_closed_ins_604, inflow_iso,
             ),
         )
         new_ref = {"id": cur.lastrowid, "has_s604": 1}

@@ -1295,12 +1295,23 @@ def api_self_check_stock():
     with db_session() as conn:
         fixed_actions = []
         if auto_fix:
-            # Reconcile S604 Closed rows missing delivery_date (any date format; never touching Job Completed without S605)
+            # 1. Clear polluted delivery_date on non-closed S604-only rows (Unallocated / Allocated / Job Completed)
+            cur_clr = conn.execute(
+                """
+                UPDATE service_vehicles
+                SET delivery_date = ''
+                WHERE COALESCE(has_s605, 0) = 0
+                  AND LOWER(TRIM(COALESCE(jc_status, ''))) NOT IN ('', 'closed', 'jc closed', 'job card closed')
+                  AND TRIM(COALESCE(delivery_date, '')) != ''
+                """
+            )
+            clr_cnt = cur_clr.rowcount or 0
+            # 2. Reconcile S604 Closed rows missing delivery_date (any date format)
             upd = 0
             for sr_cl in conn.execute(
                 """
                 SELECT id, jc_closed_time FROM service_vehicles
-                WHERE LOWER(TRIM(COALESCE(jc_status, ''))) = 'closed'
+                WHERE LOWER(TRIM(COALESCE(jc_status, ''))) IN ('closed', 'jc closed', 'job card closed')
                   AND TRIM(COALESCE(jc_closed_time, '')) != ''
                   AND TRIM(COALESCE(delivery_date, '')) = ''
                 """
@@ -1309,9 +1320,12 @@ def api_self_check_stock():
                 if d_iso_cl:
                     conn.execute("UPDATE service_vehicles SET delivery_date = ? WHERE id = ?", (d_iso_cl, sr_cl["id"]))
                     upd += 1
-            if upd:
+            if clr_cnt or upd:
                 conn.commit()
-                fixed_actions.append(f"Synced delivery_date on {upd} S604 Closed row(s).")
+                if clr_cnt:
+                    fixed_actions.append(f"Cleared polluted delivery_date on {clr_cnt} non-closed (Unallocated/Allocated/Job Completed) row(s).")
+                if upd:
+                    fixed_actions.append(f"Synced delivery_date on {upd} S604 Closed row(s).")
 
         ws_rows, ws_details, today_iso = _compute_workshop_stock_data(conn, branch_filter=branch)
         grand = next((x for x in ws_rows if x.get("is_grand")), {})
@@ -7658,13 +7672,15 @@ def _workshop_job_bucket(raw_st, fuel_type="ICE"):
 
 
 def _resolve_sv_delivery_status(sr):
-    """Resolve canonical (del_iso, is_delivered) for a service_vehicles row; Job Completed without S605 is never Delivered."""
+    """Resolve canonical (del_iso, is_delivered) for a service_vehicles row.
+    Only JC Closed / Job Card Closed (S604) or S605 Invoice counts as Delivered;
+    Unallocated, Allocated, and Job Completed without S605 remain in Open Stock."""
     keys = sr.keys() if hasattr(sr, "keys") else ()
     has_605 = bool(sr["has_s605"] or ("sheet_type" in keys and sr["sheet_type"] == "S605"))
     jc_st_low = str(sr["jc_status"] or "").strip().lower() if "jc_status" in keys else ""
-    if (not has_605) and ("job completed" in jc_st_low):
+    is_closed_604 = (jc_st_low in ("closed", "jc closed", "job card closed")) and bool(sr["jc_closed_time"])
+    if (not has_605) and (not is_closed_604) and jc_st_low:
         return "", False
-    is_closed_604 = (jc_st_low == "closed") and bool(sr["jc_closed_time"])
     jc_iso = normalize_date_iso(sr["job_card_date"] or (sr["inflow_date"] if "inflow_date" in keys else ""))
     del_iso = normalize_date_iso(
         sr["delivery_date"]
@@ -8366,10 +8382,7 @@ def api_dms_stock_verify():
             eff_br = resolve_branch_by_jc_or_staff(conn, jc_no, "advisor", sr["advisor_name"], jc_iso, fallback_branch=sr["resolved_branch"] or sr["branch"] or "") or "Rathinam Nagar"
             if br_filter_norm and eff_br.lower() != br_filter_norm.lower():
                 continue
-            del_iso = normalize_date_iso(sr["jc_closed_time"] or sr["delivery_date"] or sr["veh_out_time"])
-            if sr["has_s605"] and not del_iso:
-                del_iso = jc_iso
-            is_delivered = bool(sr["has_s605"] and del_iso and del_iso >= jc_iso)
+            del_iso, is_delivered = _resolve_sv_delivery_status(sr)
             cutoff_del = target_date if mode == "opening" else (parse_date_obj(target_date) + timedelta(days=1)).strftime("%Y-%m-%d")
             if is_delivered and del_iso < cutoff_del:
                 continue
