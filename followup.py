@@ -1763,11 +1763,21 @@ def get_followup_customers():
                     hold_90d_count += 1
                     continue
                 sv_det = (sv_det_by_reg.get(rk_det) if rk_det else None) or (sv_det_by_frame.get(fk_det) if fk_det else None) or {}
-                prev_adv = str(r["prev_service_advisor"] or "").strip() or str(sv_det.get("prev_service_advisor") or "").strip()
-                prev_tech = str(r["prev_service_technician"] or "").strip() or str(sv_det.get("prev_service_technician") or "").strip()
+                r_keys = r.keys()
+                prev_adv = (
+                    str(r["prev_service_advisor"] or "").strip()
+                    or str(sv_det.get("prev_service_advisor") or "").strip()
+                    or (str(r["psf_advisor"] or "").strip() if "psf_advisor" in r_keys else "")
+                )
+                prev_tech = (
+                    str(r["prev_service_technician"] or "").strip()
+                    or str(sv_det.get("prev_service_technician") or "").strip()
+                    or (str(r["psf_technician"] or "").strip() if "psf_technician" in r_keys else "")
+                )
                 prev_svc_type = str(r["last_service_type"] or "").strip() or str(sv_det.get("last_service_type") or "").strip()
                 prev_svc_date = str(r["last_service_date"] or "").strip() or str(sv_det.get("last_service_date") or "").strip()
                 prev_svc_km = str(r["last_service_km"] or "").strip() or str(sv_det.get("last_service_km") or "").strip()
+                psf_rating_val = str(r["psf_rating"] or "").strip() if "psf_rating" in r_keys else ""
                 orig_cce_name = str(r["cce_name"] or "").strip()
                 temp_cce_name = str(r["temp_assigned_cce"] or "").strip() if "temp_assigned_cce" in r.keys() else ""
                 is_temp_leave_cover = bool(temp_cce_name)
@@ -1963,6 +1973,7 @@ def get_followup_customers():
                     "prev_service_km": prev_svc_km or "N/A",
                     "prev_advisor": prev_adv,
                     "prev_technician": prev_tech,
+                    "psf_rating": psf_rating_val,
                     "Customer Complaint Date & Time": str(r["complaint_datetime"] or "").strip() or (str(r["f1_date"] or r["updated_at"] or "").strip() if ("dissatisfied" in st_low or "complaint" in st_low) else ""),
                     "Customer Complaints": str(r["customer_complaints"] or "").strip() or (str(r["dissatisfied_reason"] or r["remarks"] or "").strip() if ("dissatisfied" in st_low or "complaint" in st_low) else ""),
                     "Customer Complaint Status": str(r["complaint_status"] or "").strip(),
@@ -6921,13 +6932,123 @@ def api_cce_live_ticker():
 
 
 
+def _build_psf_vehicle_enrichment_maps(conn):
+    """Build vehicle, customer & technician lookup maps so PSF cards always show Advisor/Tech/Rating."""
+    sv_det_reg, sv_det_frame = build_sv_latest_details_map(conn)
+    sv_psf_by_key = {}
+    sv_psf_by_jc = {}
+    for sr in conn.execute(
+        """
+        SELECT reg_no, frame_no, job_card_date, delivery_date, advisor_name, technician_name,
+               psf_rating, psf_status, psf_date, branch, resolved_branch,
+               mobile, mobile_1, mobile_2, customer_mobile_1, customer_mobile_2, customer_mobile_3, customer_mobile_4
+        FROM service_vehicles
+        WHERE COALESCE(is_pdi, 0) = 0
+          AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+        ORDER BY COALESCE(has_s605, 0) DESC, job_card_date DESC, id DESC
+        """
+    ).fetchall():
+        d_sr = dict(sr)
+        rk = clean_vehicle_id(sr["reg_no"]).lower()
+        fk = clean_vehicle_id(sr["frame_no"]).lower()
+        jc_iso = normalize_date_iso(sr["job_card_date"]) or str(sr["job_card_date"] or "").strip()
+        for vk in (rk, fk):
+            if not vk:
+                continue
+            cur = sv_psf_by_key.get(vk)
+            if not cur:
+                sv_psf_by_key[vk] = dict(d_sr)
+            else:
+                for fld in ("advisor_name", "technician_name", "psf_rating", "psf_status", "psf_date", "delivery_date", "resolved_branch", "branch"):
+                    if not str(cur.get(fld) or "").strip() and str(d_sr.get(fld) or "").strip():
+                        cur[fld] = d_sr[fld]
+            if jc_iso and (vk, jc_iso) not in sv_psf_by_jc:
+                sv_psf_by_jc[(vk, jc_iso)] = dict(d_sr)
+
+    cust_det_map = {}
+    cust_mobs_map = {}
+    for cmr in conn.execute(
+        "SELECT reg_no, frame_no, mobile_1, mobile_2, mobile_3, mobile_4, prev_service_advisor, prev_service_technician, psf_advisor, psf_technician, psf_rating, branch FROM customers ORDER BY id DESC"
+    ).fetchall():
+        m_list = [clean_mobile_str(cmr[mc]) for mc in ("mobile_1", "mobile_2", "mobile_3", "mobile_4") if clean_mobile_str(cmr[mc])]
+        d_cm = dict(cmr)
+        for vk in (clean_vehicle_id(cmr["reg_no"]).lower(), clean_vehicle_id(cmr["frame_no"]).lower()):
+            if not vk:
+                continue
+            if m_list:
+                cust_mobs_map.setdefault(vk, []).extend(m_list)
+            if vk not in cust_det_map:
+                cust_det_map[vk] = d_cm
+
+    tech_map = get_tech_mobile_lookup(conn)
+    tech_alnum_map = {re.sub(r"[^a-z0-9]+", "", k): v for k, v in tech_map.items() if re.sub(r"[^a-z0-9]+", "", k)}
+    return sv_det_reg, sv_det_frame, sv_psf_by_key, sv_psf_by_jc, cust_det_map, cust_mobs_map, tech_map, tech_alnum_map
+
+
+def _enrich_psf_card_dict(d, maps):
+    """Cross-fill advisor_name, technician_name, rating, branch & technician_mobile on a PSF card."""
+    sv_det_reg, sv_det_frame, sv_psf_by_key, sv_psf_by_jc, cust_det_map, cust_mobs_map, tech_map, tech_alnum_map = maps
+    rk = clean_vehicle_id(d.get("reg_no")).lower()
+    fk = clean_vehicle_id(d.get("frame_no")).lower()
+    jc_iso = normalize_date_iso(d.get("jc_date")) or str(d.get("jc_date") or "").strip()
+    sv_jc = (sv_psf_by_jc.get((rk, jc_iso)) if rk and jc_iso else None) or (sv_psf_by_jc.get((fk, jc_iso)) if fk and jc_iso else None) or {}
+    sv_lat = (sv_psf_by_key.get(rk) if rk else None) or (sv_psf_by_key.get(fk) if fk else None) or {}
+    sv_det = (sv_det_reg.get(rk) if rk else None) or (sv_det_frame.get(fk) if fk else None) or {}
+    cm = (cust_det_map.get(rk) if rk else None) or (cust_det_map.get(fk) if fk else None) or {}
+
+    if not str(d.get("advisor_name") or "").strip():
+        d["advisor_name"] = (
+            str(sv_jc.get("advisor_name") or "").strip()
+            or str(sv_lat.get("advisor_name") or "").strip()
+            or str(sv_det.get("prev_service_advisor") or "").strip()
+            or str(cm.get("psf_advisor") or cm.get("prev_service_advisor") or "").strip()
+            or str(d.get("original_advisor") or "").strip()
+        )
+    if not str(d.get("technician_name") or "").strip():
+        d["technician_name"] = (
+            str(sv_jc.get("technician_name") or "").strip()
+            or str(sv_lat.get("technician_name") or "").strip()
+            or str(sv_det.get("prev_service_technician") or "").strip()
+            or str(cm.get("psf_technician") or cm.get("prev_service_technician") or "").strip()
+        )
+    cur_rat = str(d.get("rating") or "").strip()
+    if not cur_rat or cur_rat == "-":
+        d["rating"] = (
+            str(sv_jc.get("psf_rating") or "").strip()
+            or str(sv_lat.get("psf_rating") or "").strip()
+            or str(cm.get("psf_rating") or "").strip()
+        )
+    if not str(d.get("branch") or "").strip():
+        d["branch"] = (
+            str(sv_jc.get("resolved_branch") or sv_jc.get("branch") or "").strip()
+            or str(sv_lat.get("resolved_branch") or sv_lat.get("branch") or "").strip()
+            or str(cm.get("branch") or "").strip()
+        )
+
+    sv_mobs = [
+        clean_mobile_str(src.get(mf))
+        for src in (sv_jc, sv_lat)
+        for mf in ("mobile", "mobile_1", "mobile_2", "customer_mobile_1", "customer_mobile_2", "customer_mobile_3", "customer_mobile_4")
+    ]
+    raw_mobs = [clean_mobile_str(d.get("mobile"))] + sv_mobs + (cust_mobs_map.get(rk, []) if rk else []) + (cust_mobs_map.get(fk, []) if fk else [])
+    d["all_mobiles"] = list(dict.fromkeys([m for m in raw_mobs if m]))
+    if not d.get("mobile") and d["all_mobiles"]:
+        d["mobile"] = d["all_mobiles"][0]
+    t_key = str(d.get("technician_name") or "").strip().lower()
+    t_alnum = re.sub(r"[^a-z0-9]+", "", t_key)
+    t_info = tech_map.get(t_key) or (tech_alnum_map.get(t_alnum) if t_alnum else {}) or {}
+    d["technician_mobile"] = str(t_info.get("mobile") or "")
+    return d
+
+
 @followup_bp.route("/api/psf_cards", methods=["GET"])
 def api_get_psf_cards():
     """Return Advisor PSF Cards with 72h SLA, 3h/15h Not Started flags, Ageing, and no-phone Tech WA messages."""
-    role = str(request.args.get("role") or "").strip().lower()
+    role = str(request.args.get("role") or session.get("user_role") or "").strip().lower()
     if role == "cce":
-        return jsonify({"status": "success", "cards": []})
-    user_name = str(request.args.get("user") or "").strip()
+        return jsonify({"status": "success", "cards": [], "advisors": []})
+    user_name = str(request.args.get("user") or session.get("user_name") or "").strip()
+    advisor_filter = user_name if role == "advisor" else str(request.args.get("advisor") or "").strip()
     status_filter = str(request.args.get("status") or "").strip().lower()
     init_db()
     try:
@@ -6936,39 +7057,30 @@ def api_get_psf_cards():
         with db_session() as conn:
             sql = "SELECT * FROM psf_cards WHERE COALESCE(NULLIF(TRIM(delivery_date), ''), NULLIF(TRIM(psf_date), ''), TRIM(jc_date), '') >= ?"
             params = [PSF_COMPLAINT_CUTOFF_DATE]
-            if role == "advisor" and user_name:
-                sql += " AND LOWER(TRIM(advisor_name)) = ?"
-                params.append(user_name.lower())
             if status_filter and status_filter != "all":
                 sql += " AND LOWER(TRIM(status)) = ?"
                 params.append(status_filter)
             sql += " ORDER BY psf_date DESC, id DESC"
-            tech_map = get_tech_mobile_lookup(conn)
+            maps = _build_psf_vehicle_enrichment_maps(conn)
             tpl_nc = get_active_message_template("psf_not_contactable", "Customer")
             tpl_cb = get_active_message_template("psf_callback_freepd", "Customer")
             tpl_ap = get_active_message_template("psf_appt_confirmed", "Customer")
             tpl_t1 = get_active_message_template("psf_tech_complaint", "Technician")
             tpl_t2 = get_active_message_template("psf_tech_appt", "Technician")
             host_base = request.host_url.rstrip("/")
-            cust_mobs_map = {}
-            for cmr in conn.execute("SELECT reg_no, frame_no, mobile_1, mobile_2, mobile_3, mobile_4 FROM customers").fetchall():
-                m_list = [clean_mobile_str(cmr[mc]) for mc in ("mobile_1", "mobile_2", "mobile_3", "mobile_4") if clean_mobile_str(cmr[mc])]
-                if m_list:
-                    for vk in (clean_vehicle_id(cmr["reg_no"]).lower(), clean_vehicle_id(cmr["frame_no"]).lower()):
-                        if vk:
-                            cust_mobs_map.setdefault(vk, []).extend(m_list)
 
+            adv_names_set = {
+                str(ar["name"] or "").strip()
+                for ar in conn.execute("SELECT name FROM advisors ORDER BY name ASC").fetchall()
+                if str(ar["name"] or "").strip()
+            }
             cards = []
             for r in conn.execute(sql, params).fetchall():
-                d = dict(r)
-                vk_psf = clean_vehicle_id(d.get("reg_no")).lower() or clean_vehicle_id(d.get("frame_no")).lower()
-                raw_mobs = [clean_mobile_str(d.get("mobile"))] + (cust_mobs_map.get(vk_psf, []) if vk_psf else [])
-                d["all_mobiles"] = list(dict.fromkeys([m for m in raw_mobs if m]))
-                if not d.get("mobile") and d["all_mobiles"]:
-                    d["mobile"] = d["all_mobiles"][0]
-                t_key = str(d.get("technician_name") or "").strip().lower()
-                t_info = tech_map.get(t_key, {})
-                d["technician_mobile"] = str(t_info.get("mobile") or "")
+                d = _enrich_psf_card_dict(dict(r), maps)
+                if d.get("advisor_name"):
+                    adv_names_set.add(str(d["advisor_name"]).strip())
+                if advisor_filter and str(d.get("advisor_name") or "").strip().lower() != advisor_filter.lower():
+                    continue
                 st_low = str(d.get("status") or "").strip().lower()
                 is_closed = st_low.startswith("closed")
                 created_dt = parse_dt_flexible(d.get("created_at")) or now_dt
@@ -7008,7 +7120,7 @@ def api_get_psf_cards():
                 d["cust_appt_msg"] = render_template_placeholders(tpl_ap, ctx) if tpl_ap else ""
                 d["technician_wa_message"] = d["technician_wa_complaint_msg"]
                 cards.append(d)
-        return jsonify({"status": "success", "cards": cards})
+        return jsonify({"status": "success", "cards": cards, "advisors": sorted(adv_names_set)})
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
 
@@ -7240,18 +7352,21 @@ def api_psf_admin_close_action():
 @followup_bp.route("/api/psf_cards/sla_analytics", methods=["GET"])
 def api_psf_sla_analytics():
     """Return 3h/15h Not Started, 72h SLA breached, and 1d/2d/3d/4d+ Ageing PSF summary & rows."""
-    role = str(request.args.get("role") or "").strip().lower()
-    user_name = str(request.args.get("user") or "").strip()
+    role = str(request.args.get("role") or session.get("user_role") or "").strip().lower()
+    user_name = str(request.args.get("user") or session.get("user_name") or "").strip()
+    advisor_filter = user_name if role == "advisor" else str(request.args.get("advisor") or "").strip()
     if role == "cce":
         return jsonify({"status": "error", "message": "Access restricted to Advisor / Admin / Super Admin"}), 403
     now_dt = datetime.now()
     with db_session() as conn:
         sql = "SELECT * FROM psf_cards WHERE COALESCE(NULLIF(TRIM(delivery_date), ''), NULLIF(TRIM(psf_date), ''), TRIM(jc_date), '') >= ? AND LOWER(COALESCE(status, '')) NOT LIKE 'closed%'"
-        params = [PSF_COMPLAINT_CUTOFF_DATE]
-        if role == "advisor" and user_name:
-            sql += " AND LOWER(TRIM(advisor_name)) = ?"
-            params.append(user_name.lower())
-        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        maps = _build_psf_vehicle_enrichment_maps(conn)
+        rows = []
+        for r in conn.execute(sql, [PSF_COMPLAINT_CUTOFF_DATE]).fetchall():
+            d = _enrich_psf_card_dict(dict(r), maps)
+            if advisor_filter and str(d.get("advisor_name") or "").strip().lower() != advisor_filter.lower():
+                continue
+            rows.append(d)
     buckets = {"not_started_3h": [], "not_started_15h": [], "age_1d": [], "age_2d": [], "age_3d": [], "age_4d_plus": [], "sla_breached": [], "pending_admin": []}
     for d in rows:
         st_low = str(d.get("status") or "").strip().lower()
@@ -9835,7 +9950,9 @@ def _compute_psf_refollowup_window(batch_param, ref_dt=None):
 @followup_bp.route("/api/advisor/psf_refollowup_cards", methods=["GET"])
 def api_advisor_psf_refollowup_cards():
     """Return Advisor-only delivered vehicles for 10th / 25th Head Office NPS PSF Re-Follow-up."""
-    advisor_filter = str(request.args.get("advisor") or "").strip()
+    sess_role = str(session.get("user_role") or "").strip().lower()
+    sess_user = str(session.get("user_name") or "").strip()
+    advisor_filter = sess_user if (sess_role == "advisor" and sess_user) else str(request.args.get("advisor") or "").strip()
     batch_param = str(request.args.get("batch") or "auto").strip()
     batch_key, w_start, w_end, open_iso, batch_label = _compute_psf_refollowup_window(batch_param)
 
@@ -9844,21 +9961,33 @@ def api_advisor_psf_refollowup_cards():
     with db_session() as conn:
         age_years = ensure_psf_refollowup_table(conn)
         cutoff_sale_dt = today_d - timedelta(days=age_years * 365)
+        sv_det_reg, sv_det_frame = build_sv_latest_details_map(conn)
 
         psf_by_key = {}
-        for pr in conn.execute("SELECT reg_no, frame_no, psf_date, rating, status, complaint_text, admin_approval_status FROM psf_cards ORDER BY id DESC").fetchall():
+        for pr in conn.execute("SELECT reg_no, frame_no, psf_date, rating, status, complaint_text, admin_approval_status, advisor_name, technician_name FROM psf_cards ORDER BY id DESC").fetchall():
             for k in (clean_vehicle_id(pr["reg_no"]).lower(), clean_vehicle_id(pr["frame_no"]).lower()):
                 if k and k not in psf_by_key:
                     psf_by_key[k] = dict(pr)
 
         logs_by_sv = {int(r["sv_id"]): dict(r) for r in conn.execute("SELECT * FROM psf_refollowup_logs WHERE batch_key = ?", (batch_key,)).fetchall()}
         cust_mobs_re = {}
-        for cmr in conn.execute("SELECT reg_no, frame_no, mobile_1, mobile_2, mobile_3, mobile_4 FROM customers").fetchall():
+        cust_meta_re = {}
+        for cmr in conn.execute("SELECT reg_no, frame_no, mobile_1, mobile_2, mobile_3, mobile_4, prev_service_advisor, prev_service_technician, psf_rating FROM customers ORDER BY id DESC").fetchall():
             ml = [clean_mobile_str(cmr[mc]) for mc in ("mobile_1", "mobile_2", "mobile_3", "mobile_4") if clean_mobile_str(cmr[mc])]
-            if ml:
-                for vk in (clean_vehicle_id(cmr["reg_no"]).lower(), clean_vehicle_id(cmr["frame_no"]).lower()):
-                    if vk:
-                        cust_mobs_re.setdefault(vk, []).extend(ml)
+            d_cm = dict(cmr)
+            for vk in (clean_vehicle_id(cmr["reg_no"]).lower(), clean_vehicle_id(cmr["frame_no"]).lower()):
+                if not vk:
+                    continue
+                if ml:
+                    cust_mobs_re.setdefault(vk, []).extend(ml)
+                if vk not in cust_meta_re:
+                    cust_meta_re[vk] = d_cm
+
+        adv_names_re = {
+            str(ar["name"] or "").strip()
+            for ar in conn.execute("SELECT name FROM advisors ORDER BY name ASC").fetchall()
+            if str(ar["name"] or "").strip()
+        }
 
         sv_rows = conn.execute(
             """
@@ -9884,9 +10013,6 @@ def api_advisor_psf_refollowup_cards():
             del_iso = del_dt.strftime("%Y-%m-%d")
             if not (w_start <= del_iso <= w_end):
                 continue
-            adv_nm = str(sv["advisor_name"] or "").strip()
-            if advisor_filter and adv_nm.lower() != advisor_filter.lower():
-                continue
             s_dt = parse_date_obj(sv["sale_date"])
             if s_dt and s_dt < cutoff_sale_dt:
                 continue
@@ -9898,13 +10024,36 @@ def api_advisor_psf_refollowup_cards():
             seen_veh.add(vkey)
 
             p_info = (psf_by_key.get(rk) if rk else None) or (psf_by_key.get(fk) if fk else None)
+            sv_det = (sv_det_reg.get(rk) if rk else None) or (sv_det_frame.get(fk) if fk else None) or {}
+            cm_re = (cust_meta_re.get(rk) if rk else None) or (cust_meta_re.get(fk) if fk else None) or {}
+
+            adv_nm = (
+                str(sv["advisor_name"] or "").strip()
+                or str((p_info or {}).get("advisor_name") or "").strip()
+                or str(sv_det.get("prev_service_advisor") or "").strip()
+                or str(cm_re.get("prev_service_advisor") or "").strip()
+            )
+            if adv_nm:
+                adv_names_re.add(adv_nm)
+            if advisor_filter and adv_nm.lower() != advisor_filter.lower():
+                continue
+
+            tech_nm = (
+                str(sv["technician_name"] or "").strip()
+                or str((p_info or {}).get("technician_name") or "").strip()
+                or str(sv_det.get("prev_service_technician") or "").strip()
+                or str(cm_re.get("prev_service_technician") or "").strip()
+            )
+
             psf_done_flag = bool(p_info or str(sv["psf_status"] or "").strip() or str(sv["psf_date"] or "").strip())
             psf_st_lbl = (str(sv["psf_status"] or "").strip() or ("Dissatisfied" if p_info else ("Done" if psf_done_flag else "Not Done")))
-            psf_rating_val = str((p_info["rating"] if p_info else "") or sv["psf_rating"] or "").strip()
-            psf_date_val = str((p_info["psf_date"] if p_info else "") or sv["psf_date"] or "").strip()
+            psf_rating_val = str((p_info.get("rating") if p_info else "") or sv["psf_rating"] or cm_re.get("psf_rating") or "").strip()
+            psf_date_val = str((p_info.get("psf_date") if p_info else "") or sv["psf_date"] or "").strip()
             comp_resolved = True
-            if p_info and str(p_info.get("status") or "").lower() not in ("closed", "resolved"):
-                comp_resolved = False
+            if p_info:
+                p_st_low = str(p_info.get("status") or "").strip().lower()
+                if not (p_st_low.startswith("closed") or "resolved" in p_st_low):
+                    comp_resolved = False
 
             log_r = logs_by_sv.get(int(sv["id"])) or {}
             sv_mobs = [clean_mobile_str(sv["mobile_1"]), clean_mobile_str(sv["mobile"]), clean_mobile_str(sv["mobile_2"])] + (cust_mobs_re.get(rk, []) if rk else []) + (cust_mobs_re.get(fk, []) if fk else [])
@@ -9919,7 +10068,7 @@ def api_advisor_psf_refollowup_cards():
                 "model": str(sv["model"] or "").strip(),
                 "branch": str(sv["resolved_branch"] or sv["branch"] or "").strip(),
                 "advisor_name": adv_nm,
-                "technician_name": str(sv["technician_name"] or "").strip(),
+                "technician_name": tech_nm,
                 "service_type": str(sv["service_type"] or "").strip(),
                 "delivery_date": del_iso,
                 "sale_date": s_dt.strftime("%Y-%m-%d") if s_dt else "-",
@@ -9943,6 +10092,7 @@ def api_advisor_psf_refollowup_cards():
         "batch_label": batch_label,
         "open_date": open_iso,
         "age_limit_years": age_years,
+        "advisors": sorted(adv_names_re),
         "cards": cards,
     })
 

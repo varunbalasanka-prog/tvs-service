@@ -3241,8 +3241,8 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
     c_vin = _col_by_norms(df, "Veh In Time")
     c_vout = _col_by_norms(df, "Veh Out Time")
     c_deldt = _col_by_norms(df, "Delivery Date", "Del Date", "Invoice Date", "Bill Date", "Inv Date", "Inv Dt", "Invoice Dt", "Bill Dt", "Closing Date", "Jc Close Date", "Jc Closed Time")
-    c_mech = _col_by_norms(df, "Mechanic")
-    c_sup = _col_by_norms(df, "Supervisor")
+    c_mech = _col_by_norms(df, "Mechanic", "Technician", "Technician Name", "Mech Name", "Tech Name")
+    c_sup = _col_by_norms(df, "Supervisor", "Ser Advisor", "Service Advisor", "Advisor", "Advisor Name", "SA Name")
     c_saledt = _col_by_norms(df, "Sale Date")
     c_parts = _col_by_norms(df, "Invoiced Parts")
     c_pdisc = _col_by_norms(df, "Parts Discount")
@@ -3250,9 +3250,9 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
     c_ldisc = _col_by_norms(df, "Labour Disc")
     c_hdisc = _col_by_norms(df, "Header Disc")
     c_branch = _col_by_norms(df, "Branch Name")
-    c_psf_dt = _col_by_norms(df, "PSF_DATE")
-    c_rating = _col_by_norms(df, "Rating")
-    c_sat = _col_by_norms(df, "Satisfied_DisSatisfied")
+    c_psf_dt = _col_by_norms(df, "PSF_DATE", "PSF Date", "Followup Date")
+    c_rating = _col_by_norms(df, "Rating", "PSF Rating", "Customer Rating", "Score", "Rating Value", "Satisfaction Rating", "NPS Score")
+    c_sat = _col_by_norms(df, "Satisfied_DisSatisfied", "Satisfied / Dissatisfied", "Satisfied DisSatisfied", "Satisfaction", "PSF Status")
     c_apptno = _col_by_norms(df, "APPOINTMENT_NO")
     c_apptdt = _col_by_norms(df, "APPOINT_DATE")
     c_rem = _col_by_norms(df, "REMARKS")
@@ -3642,15 +3642,15 @@ def _process_s702_df(conn, df, fname_raw, batch_id, now_dt_str):
     S702 Cumulative Dissatisfied PSF match (no raw sheet storage in service_vehicles).
     Ignores 'Appoint on', matches by Reg No against S605/customers, creates Advisor PSF Cards.
     """
-    c_cust = _col_by_norms(df, "Customer")
-    c_mob = _col_by_norms(df, "Contact Number")
-    c_jcdt = _col_by_norms(df, "JC Date")
-    c_fudt = _col_by_norms(df, "Followup Date")
-    c_reg = _col_by_norms(df, "Reg No")
-    c_adv = _col_by_norms(df, "Ser Advisor")
-    c_mech = _col_by_norms(df, "Mechanic")
-    c_prob = _col_by_norms(df, "Problem mentioned by customer")
-    c_rating = _col_by_norms(df, "Rating")
+    c_cust = _col_by_norms(df, "Customer", "Customer Name")
+    c_mob = _col_by_norms(df, "Contact Number", "Mobile", "Customer Mobile", "Phone")
+    c_jcdt = _col_by_norms(df, "JC Date", "Job Card Date")
+    c_fudt = _col_by_norms(df, "Followup Date", "PSF Date", "PSF_DATE")
+    c_reg = _col_by_norms(df, "Reg No", "Regn No", "RegnNo", "Registration No")
+    c_adv = _col_by_norms(df, "Ser Advisor", "Service Advisor", "Advisor", "Advisor Name", "SA Name", "Supervisor")
+    c_mech = _col_by_norms(df, "Mechanic", "Technician", "Technician Name", "Mech Name", "Tech Name")
+    c_prob = _col_by_norms(df, "Problem mentioned by customer", "Problem", "Remarks", "Complaint")
+    c_rating = _col_by_norms(df, "Rating", "PSF Rating", "Customer Rating", "Score", "Rating Value", "Satisfaction Rating", "NPS Score")
 
     existing_keys = {
         str(r["dedup_key"] or "")
@@ -3668,16 +3668,29 @@ def _process_s702_df(conn, df, fname_raw, batch_id, now_dt_str):
     sv_lookup = {}
     sv_exact_jc_lookup = {}
     for sv in conn.execute(
-        "SELECT reg_no, frame_no, model, advisor_name, technician_name, resolved_branch, branch, invoiced_parts, invoiced_labour, total_bill, psf_rating, jc_closed_time, delivery_date, veh_out_time, job_card_date FROM service_vehicles WHERE COALESCE(has_s605, 0) = 1 OR sheet_type = 'S605' OR TRIM(COALESCE(jc_closed_time, '')) != '' ORDER BY job_card_date DESC, id DESC"
+        "SELECT reg_no, frame_no, model, advisor_name, technician_name, resolved_branch, branch, invoiced_parts, invoiced_labour, total_bill, psf_rating, jc_closed_time, delivery_date, veh_out_time, job_card_date FROM service_vehicles WHERE COALESCE(is_pdi, 0) = 0 AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%' ORDER BY COALESCE(has_s605, 0) DESC, job_card_date DESC, id DESC"
     ).fetchall():
         rk = clean_vehicle_id(sv["reg_no"]).lower()
-        if rk:
-            d_sv = dict(sv)
-            if rk not in sv_lookup:
-                sv_lookup[rk] = d_sv
+        fk_sv = clean_vehicle_id(sv["frame_no"]).lower()
+        d_sv = dict(sv)
+        for vkey_sv in (rk, fk_sv):
+            if not vkey_sv:
+                continue
+            cur_sv = sv_lookup.get(vkey_sv)
+            if not cur_sv:
+                sv_lookup[vkey_sv] = dict(d_sv)
+            else:
+                for fld in ("advisor_name", "technician_name", "psf_rating", "model", "resolved_branch", "branch", "jc_closed_time", "delivery_date", "veh_out_time"):
+                    if not str(cur_sv.get(fld) or "").strip() and str(d_sv.get(fld) or "").strip():
+                        cur_sv[fld] = d_sv[fld]
             j_iso_sv = format_date_iso(parse_date_obj(sv["job_card_date"]))
-            if j_iso_sv and (rk, j_iso_sv) not in sv_exact_jc_lookup:
-                sv_exact_jc_lookup[(rk, j_iso_sv)] = d_sv
+            if j_iso_sv and (vkey_sv, j_iso_sv) not in sv_exact_jc_lookup:
+                sv_exact_jc_lookup[(vkey_sv, j_iso_sv)] = dict(d_sv)
+            elif j_iso_sv:
+                ex_sv = sv_exact_jc_lookup[(vkey_sv, j_iso_sv)]
+                for fld in ("advisor_name", "technician_name", "psf_rating", "model", "resolved_branch", "branch", "jc_closed_time", "delivery_date", "veh_out_time"):
+                    if not str(ex_sv.get(fld) or "").strip() and str(d_sv.get(fld) or "").strip():
+                        ex_sv[fld] = d_sv[fld]
 
     closed_psf_regs = {
         clean_vehicle_id(r["reg_no"]).lower()
@@ -3686,10 +3699,12 @@ def _process_s702_df(conn, df, fname_raw, batch_id, now_dt_str):
     }
 
     cust_lookup = {}
-    for cr in conn.execute("SELECT id, reg_no, frame_no, model, branch FROM customers ORDER BY id DESC").fetchall():
+    for cr in conn.execute("SELECT id, reg_no, frame_no, model, branch, prev_service_advisor, prev_service_technician, psf_rating FROM customers ORDER BY id DESC").fetchall():
         rk = clean_vehicle_id(cr["reg_no"]).lower()
-        if rk and rk not in cust_lookup:
-            cust_lookup[rk] = dict(cr)
+        fk_cr = clean_vehicle_id(cr["frame_no"]).lower()
+        for vkey_cr in (rk, fk_cr):
+            if vkey_cr and vkey_cr not in cust_lookup:
+                cust_lookup[vkey_cr] = dict(cr)
 
     added = dup = excl = relieved_split_count = 0
     relieved_advisors = set()
@@ -3720,7 +3735,11 @@ def _process_s702_df(conn, df, fname_raw, batch_id, now_dt_str):
         is_repeat = 1 if r_no.lower() in closed_psf_regs else 0
         sla_dl = (datetime.now() + timedelta(hours=72)).strftime("%Y-%m-%d %H:%M:%S")
         cust_match = cust_lookup.get(r_no.lower(), {})
-        raw_adv_name = _cell_str(row, c_adv) or str(sv_match.get("advisor_name") or "").strip()
+        raw_adv_name = (
+            _cell_str(row, c_adv)
+            or str(sv_match.get("advisor_name") or "").strip()
+            or str(cust_match.get("prev_service_advisor") or "").strip()
+        )
         raw_adv_norm = re.sub(r"[^a-z0-9]+", "", raw_adv_name.lower())
         is_relieved = 0
         assigned_adv = raw_adv_name
@@ -3736,8 +3755,13 @@ def _process_s702_df(conn, df, fname_raw, batch_id, now_dt_str):
             rr_idx += 1
             relieved_split_count += 1
 
+        raw_mech_name = (
+            _cell_str(row, c_mech)
+            or str(sv_match.get("technician_name") or "").strip()
+            or str(cust_match.get("prev_service_technician") or "").strip()
+        )
         tech_name = _resolve_or_insert_technician(
-            conn, _cell_str(row, c_mech) or str(sv_match.get("technician_name") or "").strip(),
+            conn, raw_mech_name,
             "", fname_raw, tech_exact_map, tech_alnum_map, allow_insert=True,
         )
 
@@ -3745,7 +3769,7 @@ def _process_s702_df(conn, df, fname_raw, batch_id, now_dt_str):
             resolve_staff_branch(conn, "advisor", assigned_adv, jc_iso or fu_iso)
             or normalize_branch_label(sv_match.get("resolved_branch") or sv_match.get("branch") or cust_match.get("branch") or "")
         )
-        rating_v = _cell_str(row, c_rating) or str(sv_match.get("psf_rating") or "").strip()
+        rating_v = _cell_str(row, c_rating) or str(sv_match.get("psf_rating") or "").strip() or str(cust_match.get("psf_rating") or "").strip()
         parts_v = float(sv_match.get("invoiced_parts") or 0.0)
         labour_v = float(sv_match.get("invoiced_labour") or 0.0)
         total_v = float(sv_match.get("total_bill") or (parts_v + labour_v))

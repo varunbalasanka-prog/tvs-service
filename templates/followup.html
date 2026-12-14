@@ -250,6 +250,23 @@
         .mini-cust-sms { background: #0f766e; color: #ffffff; padding: 4px 8px; border-radius: 4px; text-decoration: none; font-size: 10.5px; font-weight: 700; display: inline-block; }
         .card-body p { font-size: 13px; color: #334155; margin-bottom: 5px; }
         .card-body span { font-weight: 700; color: #1e293b; }
+        .card-meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; margin: 6px 0; }
+        .card-meta-item { background: rgba(255, 255, 255, 0.72); border: 1px solid #e2e8f0; border-radius: 5px; padding: 4px 7px; font-size: 11.5px; line-height: 1.3; }
+        .card-meta-label { display: block; font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.2px; }
+        .card-meta-val { display: block; font-size: 11.5px; font-weight: 700; color: #0f172a; word-break: break-word; }
+        .card-complaint-box { margin: 6px 0; background: #fff; padding: 6px 8px; border-radius: 5px; border: 1px solid #fecdd3; font-size: 11.5px; color: #7f1d1d; line-height: 1.35; }
+        .cust-contact-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin: 3px 0; }
+        .pill-btn { display: inline-flex; align-items: center; gap: 3px; border-radius: 5px; padding: 3px 8px; font-size: 11px; font-weight: 700; text-decoration: none; border: none; cursor: pointer; line-height: 1.25; }
+        .pill-call { background: #0f766e; color: #fff; }
+        .pill-wa { background: #15803d; color: #fff; }
+        .pill-apology { background: #b45309; color: #fff; }
+        .pill-sms { background: #0284c7; color: #fff; }
+        .pill-sec { background: #f8fafc; color: #0f766e; border: 1px solid #99f6e4; }
+        .pill-primary { background: #1e3a8a; color: #fff; }
+        .pill-danger { background: #9f1239; color: #fff; }
+        .card-actions-bar { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 8px; padding-top: 7px; border-top: 1px dashed #cbd5e1; }
+        .customer-card.closed-readonly-card { background: #f8fafc !important; border: 1.5px solid #94a3b8 !important; }
+        .vh-closed-summary-banner { background: #f0fdfa; border: 1.5px solid #0d9488; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; font-size: 12px; color: #134e4a; }
 
         .pagination-bar { display: none; justify-content: center; align-items: center; gap: 12px; margin-top: 16px; padding: 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; flex-wrap: wrap; }
         .page-nav-btn { background: #1a365d; color: #ffffff; border: none; border-radius: 6px; padding: 7px 14px; font-size: 12px; font-weight: 700; cursor: pointer; }
@@ -572,7 +589,7 @@
                 <a href="/dashboard" class="top-btn" id="superAdminDashboardBtn" style="display: none;" title="Open Master & Uploads Dashboard">Master Dashboard</a>
             </div>
 
-            <div class="filters-bar">
+            <div class="filters-bar" id="topMainFiltersBar">
                 <div class="filter-box" id="sourceFilterGroup">
                     <label for="sourceSelect">Follow-up Source (for Not Started):</label>
                     <select id="sourceSelect" class="form-control-select">
@@ -584,6 +601,23 @@
                     <label for="cceSelect">CCE Name Filter:</label>
                     <select id="cceSelect" class="form-control-select">
                         <option value="">-- All CCEs --</option>
+                    </select>
+                </div>
+
+                <div class="filter-box" id="adminAdvisorFilterGroup" style="display: none;">
+                    <label for="advisorSelect">Advisor Filter:</label>
+                    <select id="advisorSelect" class="form-control-select" onchange="currentCardPage=1; renderActiveView()">
+                        <option value="">-- All Advisors --</option>
+                    </select>
+                </div>
+
+                <div class="filter-box" id="dissatStageFilterGroup" style="display: none;">
+                    <label for="dissatStageSelect">Complaint Stage:</label>
+                    <select id="dissatStageSelect" class="form-control-select" onchange="currentCardPage=1; renderActiveView()">
+                        <option value="">-- All Stages --</option>
+                        <option value="waiting">Waiting for Advisor</option>
+                        <option value="retry">In Retry / Follow-up</option>
+                        <option value="pending_admin">Pending Admin Close</option>
                     </select>
                 </div>
 
@@ -1035,6 +1069,7 @@
                 <div class="modal-content" style="max-width:780px;">
                     <span class="close-btn" onclick="closeModal('vehicleHistoryModal')">&times;</span>
                     <div class="modal-title" style="color:#0f766e;">📜 Vehicle History &amp; Follow-up Summary</div>
+                    <div id="vhClosedSummaryBanner" class="vh-closed-summary-banner" style="display:none;"></div>
                     <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
                         <input type="text" id="vhSearchInput" class="form-input" style="flex:1; min-width:220px;" placeholder="Enter Regn No / Frame No / Mobile..." onkeydown="if(event.key==='Enter') searchVehicleHistory()">
                         <button type="button" class="top-btn" style="background:#0f766e;" onclick="searchVehicleHistory()">Search History</button>
@@ -1082,12 +1117,19 @@
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
                     <h2 style="margin:0; font-size:15px; color:#9f1239;">📋 Advisor PSF Dissatisfied Cards (72h SLA | Dec 1+ Cutoff)</h2>
                     <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-                        <button type="button" class="top-btn" style="background:#475569; font-size:11px;" onclick="setPsfFilter('all')">All</button>
+                        <div id="psfPanelAdvisorWrap" style="display:none; align-items:center; gap:5px;">
+                            <span style="font-size:11.5px; font-weight:700; color:#475569;">Advisor:</span>
+                            <select id="psfPanelAdvisorSelect" class="form-control-select" style="width:auto; min-width:155px;" onchange="loadAdvisorPsfCards()">
+                                <option value="">-- All Advisors --</option>
+                            </select>
+                        </div>
+                        <input type="search" id="psfPanelSearchInput" class="search-input" style="width:190px;" placeholder="Search Regn / Cust / Tech..." oninput="renderPsfCardsList()">
+                        <button type="button" class="top-btn" style="background:#475569; font-size:11px;" onclick="setPsfFilter('all')">All Open</button>
                         <button type="button" class="top-btn" style="background:#9f1239;" onclick="loadAdvisorPsfCards()">🔄 Refresh PSF Cards</button>
                     </div>
                 </div>
                 <div id="psfSlaBar" style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;"></div>
-                <div id="psfCardsGrid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:10px;"></div>
+                <div id="psfCardsGrid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(330px, 1fr)); gap:10px;"></div>
             </div>
 
             <!-- ADVISOR PSF RE-FOLLOWUP (HEAD OFFICE NPS 10th & 25th BATCH) -->
@@ -1098,12 +1140,19 @@
                         <div id="psfRefollowupBatchLabel" style="font-size:12px; color:#475569;">Delivered vehicles only (excludes PDI)</div>
                     </div>
                     <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-                        <select id="psfRefollowupBatchSel" class="form-control-select" onchange="loadAdvisorPsfRefollowup()">
+                        <div id="psfReAdvisorWrap" style="display:none; align-items:center; gap:5px;">
+                            <span style="font-size:11.5px; font-weight:700; color:#475569;">Advisor:</span>
+                            <select id="psfReAdvisorSelect" class="form-control-select" style="width:auto; min-width:155px;" onchange="loadAdvisorPsfRefollowup()">
+                                <option value="">-- All Advisors --</option>
+                            </select>
+                        </div>
+                        <input type="search" id="psfReSearchInput" class="search-input" style="width:180px;" placeholder="Search Regn / Cust / Tech..." oninput="renderPsfRefollowupGrid()">
+                        <select id="psfRefollowupBatchSel" class="form-control-select" style="width:auto;" onchange="loadAdvisorPsfRefollowup()">
                             <option value="auto">Auto (Current Batch)</option>
                             <option value="10th">10th Batch (Prev 16 - End)</option>
                             <option value="25th">25th Batch (1 - 15)</option>
                         </select>
-                        <select id="psfRefollowupViewFilter" class="form-control-select" onchange="renderPsfRefollowupGrid()">
+                        <select id="psfRefollowupViewFilter" class="form-control-select" style="width:auto;" onchange="renderPsfRefollowupGrid()">
                             <option value="pending">Pending Only (Auto List-Out)</option>
                             <option value="completed">Completed / Resolved</option>
                             <option value="all">All</option>
@@ -1117,7 +1166,7 @@
                     </div>
                 </div>
                 <div id="psfRefollowupSummaryBar" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; font-size:12px;"></div>
-                <div id="psfRefollowupGrid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:10px;"></div>
+                <div id="psfRefollowupGrid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(330px, 1fr)); gap:10px;"></div>
             </div>
 
             <!-- 6-CARD PAGINATION BAR -->
@@ -1584,7 +1633,7 @@
             <div class="modal-body" id="modalBodyContent"></div>
 
             <div style="display: flex; gap: 10px; margin-top: 15px; flex-wrap:wrap;">
-                <button style="background-color: #1a365d; color: white; padding: 8px 14px; border: none; border-radius: 6px; font-size: 12px; font-weight: bold; cursor: pointer; flex: 1;" onclick="saveCustomerDetails()">Save Missing Info</button>
+                <button id="modalSaveCustomerBtn" style="background-color: #1a365d; color: white; padding: 8px 14px; border: none; border-radius: 6px; font-size: 12px; font-weight: bold; cursor: pointer; flex: 1;" onclick="saveCustomerDetails()">Save Missing Info</button>
                 <button id="modalUpdateFollowupBtn" style="background-color: #319795; color: white; padding: 8px 14px; border: none; border-radius: 6px; font-size: 12px; font-weight: bold; cursor: pointer; flex: 1;" onclick="openCallingWindow()">Update Follow-up</button>
                 <button type="button" id="saModalResetStatusBtn" style="display:none; background-color: #b45309; color: white; padding: 8px 14px; border: none; border-radius: 6px; font-size: 12px; font-weight: bold; cursor: pointer; flex: 1;" onclick="openSuperAdminStatusModal(activeRowIndex, (activeCustomerObj && activeCustomerObj.current_status) || '')">🔄 Reset Status (SA)</button>
             </div>
@@ -1830,6 +1879,7 @@
         let serverSdWithoutFuCount = 0;
         let serverSdWithoutApptCount = 0;
         let allCceNames = [];
+        let allAdvisorNames = [];
         let activeRowIndex = null;
         let activeCustomerObj = null;
         let pendingBranchChangeContext = null;
@@ -2793,8 +2843,6 @@
 
             if (role === 'advisor') {
                 document.getElementById('superAdminDashboardBtn').style.display = 'none';
-                document.getElementById('adminCceFilterGroup').style.display = 'none';
-                document.getElementById('sourceFilterGroup').style.display = 'none';
                 document.getElementById('topWrongNumBtn').style.display = 'none';
                 const vhTop = document.getElementById('topVehicleHistoryBtn');
                 if (vhTop) vhTop.style.display = 'none';
@@ -2835,26 +2883,19 @@
                 document.getElementById('superAdminDashboardBtn').innerText = 'Master Dashboard';
                 const scBtn = document.getElementById('topSelfCheckBtn');
                 if (scBtn) scBtn.style.display = 'inline-block';
-                document.getElementById('adminCceFilterGroup').style.display = 'flex';
-                document.getElementById('sourceFilterGroup').style.display = 'flex';
             } else if (role === 'uploader') {
                 document.getElementById('superAdminDashboardBtn').style.display = 'inline-block';
                 document.getElementById('superAdminDashboardBtn').innerText = '← Master Dashboard';
                 const scBtnUpl = document.getElementById('topSelfCheckBtn');
                 if (scBtnUpl) scBtnUpl.style.display = 'inline-block';
-                document.getElementById('adminCceFilterGroup').style.display = 'flex';
-                document.getElementById('sourceFilterGroup').style.display = 'flex';
             } else if (role === 'admin') {
                 document.getElementById('superAdminDashboardBtn').style.display = 'none';
                 const scBtnAdm = document.getElementById('topSelfCheckBtn');
                 if (scBtnAdm) scBtnAdm.style.display = 'inline-block';
-                document.getElementById('adminCceFilterGroup').style.display = 'flex';
-                document.getElementById('sourceFilterGroup').style.display = 'flex';
             } else {
                 document.getElementById('superAdminDashboardBtn').style.display = 'none';
-                document.getElementById('adminCceFilterGroup').style.display = 'none';
-                document.getElementById('sourceFilterGroup').style.display = 'flex';
             }
+            syncContextFiltersVisibility(currentSection || 'not_started');
 
             return role;
         }
@@ -3018,14 +3059,54 @@
             }
         }
 
+        function populateAdvisorSelectEl(selEl, namesList, defaultLabel = '-- All Advisors --') {
+            if (!selEl) return;
+            const prevVal = selEl.value || '';
+            const uniq = Array.from(new Set((namesList || []).map(x => String(x || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b));
+            selEl.innerHTML = `<option value="">${defaultLabel}</option>` + uniq.map(n => `<option value="${n.replace(/"/g, '&quot;')}">${n}</option>`).join('');
+            if (prevVal && uniq.includes(prevVal)) selEl.value = prevVal;
+        }
+
+        function syncContextFiltersVisibility(secKey) {
+            const role = getCurrentRole();
+            const sec = String(secKey || currentSection || 'not_started').toLowerCase();
+            const isToolOrPsf = ['wrong_number', 'admin_otp_list', 'business_report', 'followup_history', 'psf_cards', 'psf_refollowup'].includes(sec);
+            const isMgr = ['super_admin', 'admin', 'uploader'].includes(role);
+
+            const topBar = document.getElementById('topMainFiltersBar');
+            if (topBar) topBar.style.display = isToolOrPsf ? 'none' : 'flex';
+
+            const srcGrp = document.getElementById('sourceFilterGroup');
+            if (srcGrp) srcGrp.style.display = (sec === 'not_started' && role !== 'advisor') ? 'flex' : 'none';
+
+            const cceGrp = document.getElementById('adminCceFilterGroup');
+            if (cceGrp) cceGrp.style.display = (isMgr && !isToolOrPsf && sec !== 'dissatisfied') ? 'flex' : 'none';
+
+            const advGrp = document.getElementById('adminAdvisorFilterGroup');
+            if (advGrp) advGrp.style.display = (sec === 'dissatisfied' && role !== 'advisor') ? 'flex' : 'none';
+
+            const disGrp = document.getElementById('dissatStageFilterGroup');
+            if (disGrp) disGrp.style.display = (sec === 'dissatisfied') ? 'flex' : 'none';
+
+            const gapBar = document.getElementById('serviceGapFilterBar');
+            if (gapBar) gapBar.style.display = ['morning_queue', 'not_started', 'in_followup', 'callback'].includes(sec) ? 'flex' : 'none';
+
+            const psfAdvWrap = document.getElementById('psfPanelAdvisorWrap');
+            if (psfAdvWrap) psfAdvWrap.style.display = (role === 'advisor') ? 'none' : 'flex';
+            const psfReAdvWrap = document.getElementById('psfReAdvisorWrap');
+            if (psfReAdvWrap) psfReAdvWrap.style.display = (role === 'advisor') ? 'none' : 'flex';
+        }
+
         async function loadFilters() {
             try {
-                const [srcRes, cceRes] = await Promise.all([
+                const [srcRes, cceRes, advRes] = await Promise.all([
                     fetch('/api/followup/sources'),
-                    fetch('/api/followup/cce_list')
+                    fetch('/api/followup/cce_list'),
+                    fetch('/api/advisor/get').catch(() => null)
                 ]);
                 const srcData = await srcRes.json();
                 const cceData = await cceRes.json();
+                const advData = (advRes && advRes.ok) ? await advRes.json().catch(() => ({})) : {};
 
                 if (srcRes.ok && srcData.sources) {
                     const sel = document.getElementById('sourceSelect');
@@ -3040,6 +3121,11 @@
                         if (rptSel) rptSel.innerHTML += `<option value="${c}">${c}</option>`;
                     });
                 }
+                const advRows = advData.data || advData.advisors || [];
+                allAdvisorNames = advRows.map(a => String(a['Advisor Name'] || a.name || a || '').trim()).filter(Boolean);
+                populateAdvisorSelectEl(document.getElementById('advisorSelect'), allAdvisorNames);
+                populateAdvisorSelectEl(document.getElementById('psfPanelAdvisorSelect'), allAdvisorNames);
+                populateAdvisorSelectEl(document.getElementById('psfReAdvisorSelect'), allAdvisorNames);
             } catch (e) {}
         }
 
@@ -3056,9 +3142,13 @@
             const role = getCurrentRole();
             const srcEl = document.getElementById('sourceSelect');
             const cceEl = document.getElementById('cceSelect');
+            const advEl = document.getElementById('advisorSelect');
+            const disEl = document.getElementById('dissatStageSelect');
             const srchEl = document.getElementById('globalSearchInput');
             if (srcEl) srcEl.value = '';
             if (cceEl && role !== 'cce') cceEl.value = '';
+            if (advEl) advEl.value = '';
+            if (disEl) disEl.value = '';
             if (srchEl) srchEl.value = '';
             selectedServiceGap = '';
             selectedVehicleAge = '';
@@ -3148,8 +3238,7 @@
             if (psfRePanel) psfRePanel.style.display = (secKey === 'psf_refollowup') ? 'block' : 'none';
             const inFuStrip = document.getElementById('inFollowupSourceStrip');
             if (inFuStrip) inFuStrip.style.display = (secKey === 'in_followup') ? 'flex' : 'none';
-            const gapBar = document.getElementById('serviceGapFilterBar');
-            if (gapBar) gapBar.style.display = ['wrong_number', 'admin_otp_list', 'business_report', 'followup_history', 'psf_cards', 'psf_refollowup'].includes(secKey) ? 'none' : 'flex';
+            syncContextFiltersVisibility(secKey);
             syncApptBranchButtonsUI();
 
             if (secKey === 'admin_otp_list') {
@@ -3168,7 +3257,7 @@
                 if (fhInp) setTimeout(() => fhInp.focus(), 100);
             }
 
-            const needsData = ['morning_queue', 'not_started', 'in_followup', 'callback', 'appointment', 'pickup_drop', 'reentry', 'dissatisfied', 'blacklisted', 'dropped', 'sd_with_appt', 'sd_without_appt', 'sd_without_fu'].includes(secKey);
+            const needsData = ['morning_queue', 'not_started', 'in_followup', 'callback', 'appointment', 'pickup_drop', 'reentry', 'dissatisfied', 'blacklisted', 'dropped', 'service_skipped', 'sd_with_appt', 'sd_without_appt', 'sd_without_fu'].includes(secKey);
             if (needsData && currentCustomersData.length === 0) {
                 loadCustomersForSource('', document.getElementById('cceSelect').value, false);
             } else {
@@ -3852,12 +3941,48 @@
             rebuildDynamicSidebarButtons(searchQuery);
         }
 
+        function isClosedSectionKey(secKey) {
+            return ['sd_with_appt', 'sd_without_appt', 'sd_without_fu', 'dropped', 'blacklisted', 'service_skipped'].includes(String(secKey || '').toLowerCase());
+        }
+
+        function renderCardMetaGrid(items) {
+            const cells = (items || []).filter(x => x && x.val !== undefined && x.val !== null && String(x.val).trim() !== '').map(x => `
+                <div class="card-meta-item"${x.style ? ` style="${x.style}"` : ''}>
+                    <span class="card-meta-label">${x.label}</span>
+                    <span class="card-meta-val"${x.valStyle ? ` style="${x.valStyle}"` : ''}>${x.val}</span>
+                </div>
+            `).join('');
+            return cells ? `<div class="card-meta-grid">${cells}</div>` : '';
+        }
+
+        function buildDissatisfiedResponsibilityText(custName, vehicleText, advName) {
+            const nm = (custName || 'வாடிக்கையாளர்').trim();
+            const veh = (vehicleText || 'தங்கள் வாகனம்').trim();
+            const adv = (advName || 'Service Advisor').trim();
+            return `அன்பார்ந்த ${nm} அவர்களே,\n\nதங்கள் ${veh} வாகனத்தின் சர்வீஸில் உங்களுக்குச் சிறிய அசௌகரியம் / மனவருத்தம் ஏற்பட்டதற்காக நாங்கள் மனமார்ந்த வருத்தத்தைத் தெரிவித்துக் கொள்கிறோம்.\n\nஇனிமேல் இதுபோன்ற தவறு மீண்டும் வராமல் மிகக் கவனமாகப் பார்த்துக் கொள்வோம். இந்த முறை ஏற்பட்ட குறைக்கு முழுப் பொறுப்பையும் நானே ஏற்று (${adv}), தங்கள் புகாரை உடனடியாகச் சரிசெய்து முழு திருப்தியுடன் வாகனத்தை வழங்க உறுதி அளிக்கிறேன்.\n\nஉங்கள் நம்பிக்கைக்கு மிக்க நன்றி — ஸ்ரீ முருகேசன் மோட்டார் LLP, தேனி.`;
+        }
+
+        function buildDissatisfiedContactActions(mobiles, custName, vehicleText, advName) {
+            const list = Array.isArray(mobiles) ? mobiles.filter(Boolean) : [];
+            if (!list.length) return '<div style="font-size:11px; color:#64748b; margin:4px 0;">Mobile: N/A</div>';
+            const respEnc = encodeURIComponent(buildDissatisfiedResponsibilityText(custName, vehicleText, advName));
+            const rows = list.map((m, idx) => {
+                const digits = String(m).replace(/\D/g, '');
+                if (!digits) return '';
+                return `<div class="cust-contact-row" onclick="event.stopPropagation()">
+                    <span style="font-size:11px; font-weight:700; color:#334155;">${list.length > 1 ? `Mob ${idx + 1}: ` : ''}${m}</span>
+                    <a href="tel:${digits}" class="pill-btn pill-call">📞 Call</a>
+                    <a href="https://wa.me/91${digits}?text=${respEnc}" target="_blank" class="pill-btn pill-apology">💬 Apology WA</a>
+                    <a href="sms:${digits}?body=${respEnc}" class="pill-btn pill-sms">✉️ SMS</a>
+                </div>`;
+            }).filter(Boolean).join('');
+            return `<div style="margin:5px 0; background:#fff7ed; padding:5px 7px; border-radius:6px; border:1px solid #fed7aa;">${rows}</div>`;
+        }
+
         function buildDissatisfiedCardBadge(cust, currentSt) {
             const compDtRaw = (cust['Customer Complaint Date & Time'] || '').trim();
             const compDtText = compDtRaw ? ` (${compDtRaw})` : '';
-            const compTxt = (cust['Customer Complaints'] || cust['Remarks'] || '').trim();
             const baseRaise = `${currentSt || 'Dissatisfied'}${compDtText}`;
-            const compLine = compTxt ? `<br><span style="font-size:10.5px; font-weight:600;">📝 ${compTxt.slice(0, 80)}${compTxt.length > 80 ? '...' : ''}</span>` : '';
 
             const advCallSt = (cust['Advisor Calling Status'] || '').trim();
             const advCompSt = (cust['Customer Complaint Status'] || '').trim();
@@ -3866,17 +3991,17 @@
             const r3St = (cust['Advisor 3rd Retry Status'] || '').trim();
 
             let advSubLine = '';
-            if (r3St) advSubLine = `<br><span style="font-size:10px; font-weight:600;">Advisor Follow-up - 3rd Retry: ${r3St}</span>`;
-            else if (r2St) advSubLine = `<br><span style="font-size:10px; font-weight:600;">Advisor Follow-up - 2nd Retry: ${r2St}</span>`;
-            else if (r1St) advSubLine = `<br><span style="font-size:10px; font-weight:600;">Advisor Follow-up - 1st Retry: ${r1St}</span>`;
+            if (r3St) advSubLine = `Advisor Follow-up (3rd Retry): ${r3St}`;
+            else if (r2St) advSubLine = `Advisor Follow-up (2nd Retry): ${r2St}`;
+            else if (r1St) advSubLine = `Advisor Follow-up (1st Retry): ${r1St}`;
             else if (advCallSt) {
                 const extraDetail = advCompSt && advCompSt !== 'Dissatisfied - Pending Advisor Action' ? ` - ${advCompSt}` : '';
-                advSubLine = `<br><span style="font-size:10px; font-weight:600;">Advisor Follow-up (${advCallSt}${extraDetail})</span>`;
+                advSubLine = `Advisor Follow-up: ${advCallSt}${extraDetail}`;
             } else {
-                advSubLine = `<br><span style="font-size:10px; font-weight:600;">Waiting for Advisor</span>`;
+                advSubLine = `Waiting for Advisor`;
             }
 
-            return `<span style="background: #c53030; color: white; padding: 4px 8px; border-radius: 4px; font-size: 11px; font-weight: bold; display: inline-block; line-height: 1.35;">${baseRaise}${compLine}${advSubLine}</span>`;
+            return `<span style="background: #991b1b; color: white; padding: 4px 8px; border-radius: 5px; font-size: 11px; font-weight: 700; display: inline-block; line-height: 1.35;">${baseRaise}<br><span style="font-size:10px; font-weight:600; color:#fee2e2;">${advSubLine}</span></span>`;
         }
 
         function cancelBranchConflictModal() {
@@ -4071,7 +4196,7 @@
             const grid = document.getElementById('cardGridContainer');
             const pageBar = document.getElementById('paginationBar');
 
-            if (currentSection === 'wrong_number' || currentSection === 'admin_otp_list' || currentSection === 'business_report' || currentSection === 'followup_history') {
+            if (['wrong_number', 'admin_otp_list', 'business_report', 'followup_history', 'psf_cards', 'psf_refollowup'].includes(currentSection)) {
                 grid.innerHTML = '';
                 if (pageBar) pageBar.style.display = 'none';
                 renderTodayWorksSummaryBanner(getTodayIsoLocal());
@@ -4081,6 +4206,8 @@
             grid.innerHTML = '';
             const focusRow = sessionStorage.getItem('followupFocusRow');
             const pdSrcFilter = document.getElementById('pdCreatedByFilter') ? document.getElementById('pdCreatedByFilter').value : 'all';
+            const selectedAdvisor = (document.getElementById('advisorSelect')?.value || '').trim().toLowerCase();
+            const selectedDissatStage = (document.getElementById('dissatStageSelect')?.value || '').trim().toLowerCase();
             const todayIso = getTodayIsoLocal();
             renderTodayWorksSummaryBanner(todayIso);
 
@@ -4124,6 +4251,24 @@
                 }
 
                 if (classifyCustomerSection(c) !== currentSection) return false;
+
+                if (currentSection === 'dissatisfied') {
+                    if (selectedAdvisor && getCurrentRole() !== 'advisor') {
+                        if (String(c.prev_advisor || '').trim().toLowerCase() !== selectedAdvisor) return false;
+                    }
+                    if (selectedDissatStage) {
+                        const hasRetry = Boolean(
+                            String(c['Advisor Calling Status'] || '').trim() ||
+                            String(c['Advisor 1st Retry Status'] || '').trim() ||
+                            String(c['Advisor 2nd Retry Status'] || '').trim() ||
+                            String(c['Advisor 3rd Retry Status'] || '').trim()
+                        );
+                        const compLow = String(c['Customer Complaint Status'] || c['current_status'] || '').toLowerCase();
+                        if (selectedDissatStage === 'waiting' && hasRetry) return false;
+                        if (selectedDissatStage === 'retry' && !hasRetry) return false;
+                        if (selectedDissatStage === 'pending_admin' && !compLow.includes('admin') && !compLow.includes('unresolved')) return false;
+                    }
+                }
 
                 if (currentSection === 'appointment') {
                     if (apptSubFilter === 'walkin' && isPickupDropCustomer(c)) return false;
@@ -4235,7 +4380,10 @@
                     }
                 }
 
-                const showChangeBranch = (sec === 'appointment') || isPd;
+                const isClosedCard = isClosedSectionKey(sec);
+                const isDissatCard = (sec === 'dissatisfied');
+                const roleNow = getCurrentRole();
+                const showChangeBranch = !isClosedCard && !isDissatCard && ((sec === 'appointment') || isPd);
                 const curBr = cust.branch || '';
                 const branchSelectorHtml = showChangeBranch ? `
                     <div class="card-branch-bar" onclick="event.stopPropagation()">
@@ -4248,43 +4396,42 @@
                     </div>
                 ` : '';
 
-                // Admin Card View on P&D cards removed per policy; Dropping Person & Mode shown cleanly
                 const cardNotifButtonsHtml = '';
-                if (isPd && (cust.pd_allocated_drop_person || (cust.pd_mode || '').toLowerCase() === 'single')) {
+                if (isPd && !isClosedCard && (cust.pd_allocated_drop_person || (cust.pd_mode || '').toLowerCase() === 'single')) {
                     pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:700; color:#5b21b6;">${cust.pd_allocated_drop_person ? `🚚 Drop: ${cust.pd_allocated_drop_person}` : ''}${(cust.pd_mode || '').toLowerCase() === 'single' ? ' | 👤 Single Rider' : ''}</div>`;
                 }
 
-                const return30dBadge = cust.previous_history ? `<span class="badge" style="background:#fffbeb; color:#975a16; border:1px solid #f6ad55; margin-left:4px;">🔁 30D Return</span>` : '';
+                const return30dBadge = (!isClosedCard && cust.previous_history) ? `<span class="badge" style="background:#fffbeb; color:#975a16; border:1px solid #f6ad55; margin-left:4px;">🔁 30D Return</span>` : '';
                 const mqReasonLabel = (currentSection === 'morning_queue') ? getMorningQueueReason(cust, todayIso) : '';
                 const mqBadge = mqReasonLabel ? `<span style="background:#d97706; color:#fff; padding:2px 6px; border-radius:4px; font-size:10.5px; font-weight:700; margin-left:4px;">☀️ ${mqReasonLabel}</span>` : '';
                 const histQueryKey = (cust.reg_no || cust.frame_no || cust.mobile || '').replace(/'/g, '');
-                const histBtnHtml = `<button type="button" style="background:#f0fdfa; border:1px solid #0f766e; color:#0f766e; border-radius:4px; padding:2px 7px; font-size:11px; font-weight:700; cursor:pointer; margin-top:6px;" onclick="event.stopPropagation(); openVehicleHistoryModal('${histQueryKey}', ${cust.row_index})">📜 Vehicle History</button>`;
+                const histBtnHtml = `<button type="button" class="pill-btn pill-sec" onclick="event.stopPropagation(); openVehicleHistoryModal('${histQueryKey}', ${cust.row_index}, ${isClosedCard ? `{readOnlyClosed:true, custIndex:${index}}` : 'null'})">📜 History</button>`;
                 const ageBadgeHtml = (cust.vehicle_age_label && cust.vehicle_age_bucket !== 'unknown')
-                    ? `<span style="background:#ede9fe; color:#5b21b6; padding:1px 6px; border-radius:4px; font-size:10.5px; font-weight:700; margin-left:4px;">🛵 ${cust.vehicle_age_label}</span>`
+                    ? `<span style="background:#ede9fe; color:#5b21b6; padding:1px 6px; border-radius:4px; font-size:10px; font-weight:700; margin-left:4px;">🛵 ${cust.vehicle_age_label}</span>`
                     : '';
                 const isTempCover = !!cust.is_temp_leave_cover;
-                const tempCoverStyle = isTempCover ? ' style="border:2px solid #7c3aed; background:#f5f3ff;"' : '';
+                const tempCoverStyle = (!isClosedCard && isTempCover) ? ' style="border:2px solid #7c3aed; background:#f5f3ff;"' : '';
                 const latestTransferNote = cust.cce_transfer_note
                     ? String(cust.cce_transfer_note).split(';').map(s => s.trim()).filter(Boolean).pop() || ''
                     : '';
-                const tempCoverNoteHtml = isTempCover
+                const tempCoverNoteHtml = (!isClosedCard && isTempCover)
                     ? `<div style="background:#ede9fe; border:1px solid #c4b5fd; color:#5b21b6; border-radius:5px; padding:5px 7px; font-size:11px; font-weight:700; margin-bottom:6px;">⚠️ இந்த CCE (${cust.temp_cover_from_cce}) லீவில் இருப்பதால் அவரின் இந்த வேலையைப் பார்த்து அப்டேட் செய்யவும் (${cust.temp_cce_from} – ${cust.temp_cce_to})</div>`
-                    : (latestTransferNote ? `<div style="background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; border-radius:4px; padding:2px 6px; font-size:10.5px; font-weight:700; margin-bottom:5px;">🔄 ${latestTransferNote}</div>` : '');
-                const superAdminOverrideBtn = getCurrentRole() === 'super_admin'
-                    ? `<button type="button" style="background:#7f1d1d; color:#fff; border:none; border-radius:4px; padding:2px 7px; font-size:11px; font-weight:700; cursor:pointer; margin-top:6px; margin-left:4px;" onclick="event.stopPropagation(); openSuperAdminStatusModal(${cust.row_index}, '${String(cust.current_status || '').replace(/'/g, '')}')">⚡ Override Status</button>`
+                    : ((!isClosedCard && latestTransferNote) ? `<div style="background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; border-radius:4px; padding:2px 6px; font-size:10.5px; font-weight:700; margin-bottom:5px;">🔄 ${latestTransferNote}</div>` : '');
+                const superAdminOverrideBtn = roleNow === 'super_admin'
+                    ? `<button type="button" class="pill-btn pill-danger" onclick="event.stopPropagation(); openSuperAdminStatusModal(${cust.row_index}, '${String(cust.current_status || '').replace(/'/g, '')}')">⚡ Override</button>`
                     : '';
 
                 const hasApptForTransfer = String(cust.current_status || '').toLowerCase().includes('appointment') || String(cust['Contacted Status'] || '').toLowerCase().includes('appointment');
-                const transferBtnHtml = (['cce', 'super_admin'].includes(getCurrentRole()) && hasApptForTransfer)
-                    ? `<button type="button" style="background:#1e40af; color:#fff; border:none; border-radius:4px; padding:2px 7px; font-size:11px; font-weight:700; cursor:pointer; margin-top:6px; margin-left:4px;" onclick="event.stopPropagation(); openTransferFollowupModal(${cust.row_index}, '${String(cust.customer_name || '').replace(/'/g, '')}', '${String(cust.cce_name || '').replace(/'/g, '')}')">🔄 Transfer Follow-up</button>`
+                const transferBtnHtml = (!isClosedCard && !isDissatCard && ['cce', 'super_admin'].includes(roleNow) && hasApptForTransfer)
+                    ? `<button type="button" class="pill-btn pill-primary" onclick="event.stopPropagation(); openTransferFollowupModal(${cust.row_index}, '${String(cust.customer_name || '').replace(/'/g, '')}', '${String(cust.cce_name || '').replace(/'/g, '')}')">🔄 Transfer Appt</button>`
                     : '';
                 const isStartedForTransfer = !['', 'not started', 'follow-up not started'].includes(String(cust.current_status || '').trim().toLowerCase());
-                const transferReqBtnHtml = (['cce', 'super_admin'].includes(getCurrentRole()) && isStartedForTransfer)
-                    ? `<button type="button" style="background:#b45309; color:#fff; border:none; border-radius:4px; padding:2px 7px; font-size:11px; font-weight:700; cursor:pointer; margin-top:6px; margin-left:4px;" onclick="event.stopPropagation(); openRequestTransferModal(${cust.row_index}, '${String(cust.customer_name || '').replace(/'/g, '')}', '${String(cust.cce_name || '').replace(/'/g, '')}')">📩 Request Transfer</button>`
+                const transferReqBtnHtml = (!isClosedCard && !isDissatCard && ['cce', 'super_admin'].includes(roleNow) && isStartedForTransfer)
+                    ? `<button type="button" class="pill-btn" style="background:#b45309; color:#fff;" onclick="event.stopPropagation(); openRequestTransferModal(${cust.row_index}, '${String(cust.customer_name || '').replace(/'/g, '')}', '${String(cust.cce_name || '').replace(/'/g, '')}')">📩 Transfer</button>`
                     : '';
                 const svcLowCard = String(cust.service_type || '').toLowerCase();
                 const isEvCardModel = /iqube|i-qube|orbiter|\bev\b/i.test(String(cust.model || ''));
-                const is1stFreeCard = !isEvCardModel && (svcLowCard.includes('first') || svcLowCard.includes('1st')) && (svcLowCard.includes('free') || svcLowCard.includes('periodic'));
+                const is1stFreeCard = !isClosedCard && !isDissatCard && !isEvCardModel && (svcLowCard.includes('first') || svcLowCard.includes('1st')) && (svcLowCard.includes('free') || svcLowCard.includes('periodic'));
                 const msgSentDateCard = String(cust.first_msg_sent_date || '').trim();
                 const dueIsoCard = _extractIsoDatePrefix(cust['Service Due Date'] || cust.service_due_date);
                 const plus7CardDt = new Date(todayIso + 'T00:00:00');
@@ -4293,38 +4440,99 @@
                 const canSend1stMsg = is1stFreeCard && !msgSentDateCard && dueIsoCard && (dueIsoCard > todayIso) && (dueIsoCard <= plus7CardIso);
                 const firstMsgBtnHtml = is1stFreeCard
                     ? (msgSentDateCard
-                        ? `<span style="background:#dcfce7; color:#166534; border:1px solid #86efac; border-radius:4px; padding:2px 6px; font-size:10.5px; font-weight:700; margin-top:6px; margin-left:4px; display:inline-block;">✅ Msg Sent (${msgSentDateCard})</span>`
+                        ? `<span class="pill-btn" style="background:#dcfce7; color:#166534; border:1px solid #86efac;">✅ 1st Msg (${msgSentDateCard})</span>`
                         : (canSend1stMsg
-                            ? `<button type="button" style="background:#15803d; color:#fff; border:none; border-radius:4px; padding:2px 7px; font-size:11px; font-weight:700; cursor:pointer; margin-top:6px; margin-left:4px;" onclick="event.stopPropagation(); openFirstFreeMsgModal(${cust.row_index})">📩 1st Free SMS/WA</button>`
+                            ? `<button type="button" class="pill-btn pill-wa" onclick="event.stopPropagation(); openFirstFreeMsgModal(${cust.row_index})">📩 1st Free WA</button>`
                             : ''))
                     : '';
 
-                const highKmBadge = cust.is_high_km
-                    ? `<span style="background:#ffedd5; color:#9a3412; border:1px solid #fdba74; padding:2px 6px; border-radius:4px; font-size:10.5px; font-weight:700; margin-left:4px;">⚡ High KM (~${Math.round(cust.km_per_day || 0)} km/day | ${cust.latest_km || cust.prev_service_km || 0} km)</span>`
+                const highKmBadge = (!isClosedCard && !isDissatCard && cust.is_high_km)
+                    ? `<span style="background:#ffedd5; color:#9a3412; border:1px solid #fdba74; padding:2px 6px; border-radius:4px; font-size:10.5px; font-weight:700; margin-left:4px;">⚡ High KM (~${Math.round(cust.km_per_day || 0)} km/d | ${cust.latest_km || cust.prev_service_km || 0} km)</span>`
                     : '';
                 const psfPdBadge = cust.is_psf_pd
-                    ? `<span style="background:#fdf2f8; color:#9d174d; border:1px solid #f472b6; padding:2px 7px; border-radius:4px; font-size:10.5px; font-weight:700; margin-left:4px;">🛡️ PSF Pickup &amp; Drop Appointment (Free ₹0)</span>`
+                    ? `<span style="background:#fdf2f8; color:#9d174d; border:1px solid #f472b6; padding:2px 7px; border-radius:4px; font-size:10.5px; font-weight:700; margin-left:4px;">🛡️ PSF Free P&amp;D (₹0)</span>`
                     : '';
-                const cardStyleExtra = cust.is_psf_pd ? ' style="border:2px solid #9d174d; background:#fdf2f8;"' : tempCoverStyle;
+                const mobsList = (cust.all_mobiles && cust.all_mobiles.length) ? cust.all_mobiles : (cust.mobile ? [cust.mobile] : []);
+
+                let cardHeaderRight = `CCE: ${cust.cce_name || '-'}`;
+                let cardHeaderLeft = cust.service_type || 'Service';
+                let bodyInnerHtml = '';
+                let finalCardClass = isClosedCard ? `${cardClass.replace('reentry-card', '').replace('appointment-fixed', '').trim()} closed-readonly-card` : cardClass;
+                const cardStyleExtra = (!isClosedCard && cust.is_psf_pd) ? ' style="border:2px solid #9d174d; background:#fdf2f8;"' : tempCoverStyle;
+
+                if (isClosedCard) {
+                    const finalDateVal = cust.actual_service_date || (cust.prev_service_date && cust.prev_service_date !== 'N/A' ? cust.prev_service_date : '') || cust['Last Follow-up Date'] || '';
+                    const closeReasonVal = cust['Dropped Reason'] || cust['Blacklist Status'] || '';
+                    bodyInnerHtml = `
+                        ${renderCardMetaGrid([
+                            { label: 'Customer', val: cust.customer_name || 'N/A' },
+                            { label: 'Regn / Frame', val: cust.vehicle_id || 'N/A' },
+                            { label: 'Model', val: (cust.model || 'N/A') + ageBadgeHtml },
+                            { label: 'Mobile', val: mobsList.join(', ') || 'N/A' },
+                            { label: sec.startsWith('sd_') ? 'Service Date' : 'Updated Date', val: finalDateVal ? formatReadableDate(finalDateVal) : 'N/A' },
+                            { label: 'Advisor / Tech', val: [cust.prev_advisor, cust.prev_technician].filter(Boolean).join(' / ') || 'N/A' },
+                            closeReasonVal ? { label: 'Reason', val: closeReasonVal, style: 'grid-column:1/-1;' } : null
+                        ])}
+                        <div class="card-actions-bar">
+                            <span style="font-size:10.5px; font-weight:700; color:#475569; margin-right:auto;">🔒 Read-Only Closed View</span>
+                            ${histBtnHtml}
+                            ${superAdminOverrideBtn}
+                        </div>
+                    `;
+                } else if (isDissatCard) {
+                    cardHeaderLeft = (cust.prev_service_type && cust.prev_service_type !== 'N/A') ? cust.prev_service_type : (cust.service_type || 'Service');
+                    cardHeaderRight = `Adv: ${cust.prev_advisor || 'Unassigned'}`;
+                    const compTextFull = (cust['Customer Complaints'] || cust['Remarks'] || '').trim() || 'No complaint remarks recorded.';
+                    const psfRatVal = String(cust.psf_rating || '').trim();
+                    bodyInnerHtml = `
+                        ${renderCardMetaGrid([
+                            { label: 'Customer', val: cust.customer_name || 'N/A' },
+                            { label: 'Regn / Frame', val: cust.vehicle_id || 'N/A' },
+                            { label: 'Service Advisor', val: cust.prev_advisor || '<span style="color:#b91c1c;">Not Mapped</span>' },
+                            { label: 'Technician', val: cust.prev_technician || '<span style="color:#b91c1c;">Not Mapped</span>' },
+                            { label: 'Last Service', val: cust.prev_service_date && cust.prev_service_date !== 'N/A' ? formatReadableDate(cust.prev_service_date) : 'N/A' },
+                            { label: 'Model' + (psfRatVal ? ' / PSF Rating' : ''), val: `${cust.model || 'N/A'}${psfRatVal ? ` | <b>${psfRatVal} ★</b>` : ''}` }
+                        ])}
+                        <div class="card-complaint-box"><b>📝 Complaint:</b> ${compTextFull}</div>
+                        ${buildDissatisfiedContactActions(mobsList, cust.customer_name, getCustomerVehicleText(cust), cust.prev_advisor || 'Service Advisor')}
+                        <div class="card-actions-bar">
+                            <button type="button" class="pill-btn pill-danger" onclick="event.stopPropagation(); openInlinePageModal('/complaint/${cust.row_index}', 'Customer Complaint - ${String(cust.customer_name || '').replace(/'/g, '')}')">📋 Complaint Action</button>
+                            ${histBtnHtml}
+                            ${superAdminOverrideBtn}
+                        </div>
+                    `;
+                } else {
+                    const dueDtDisplay = (cust['Service Due Date'] || cust.service_due_date) ? formatReadableDate(cust['Service Due Date'] || cust.service_due_date) : 'N/A';
+                    const lastSvcDisplay = (cust.prev_service_date && cust.prev_service_date !== 'N/A') ? formatReadableDate(cust.prev_service_date) : 'N/A';
+                    const gapBadgeStr = (cust.service_gap_label && cust.service_gap_bucket !== 'none')
+                        ? ` <span style="background:#fef3c7; color:#92400e; padding:1px 5px; border-radius:4px; font-size:10px; font-weight:700;">${cust.service_gap_label}${cust.service_gap_days != null ? ` (${cust.service_gap_days}d)` : ''}</span>`
+                        : '';
+                    bodyInnerHtml = `
+                        ${renderCardMetaGrid([
+                            { label: 'Customer', val: cust.customer_name || 'N/A' },
+                            { label: 'Regn / Frame', val: cust.vehicle_id || 'N/A' },
+                            { label: 'Model', val: (cust.model || 'N/A') + ageBadgeHtml },
+                            { label: 'Service Due', val: dueDtDisplay, valStyle: 'color:#b91c1c;' },
+                            { label: 'Last Service', val: lastSvcDisplay + gapBadgeStr },
+                            { label: 'Date of Sale', val: cust.sale_date ? formatReadableDate(cust.sale_date) : 'N/A' },
+                            { label: 'Mobile', val: mobsList.join(', ') || 'N/A', style: 'grid-column:1/-1;' }
+                        ])}
+                        <div class="card-actions-bar">
+                            ${histBtnHtml}${transferBtnHtml}${transferReqBtnHtml}${firstMsgBtnHtml}${superAdminOverrideBtn}
+                        </div>
+                    `;
+                }
+
                 grid.innerHTML += `
-                    <div id="cust_card_${cust.row_index}" class="${cardClass}"${cardStyleExtra} onclick="handleCardClick(${index})">
+                    <div id="cust_card_${cust.row_index}" class="${finalCardClass}"${cardStyleExtra} onclick="handleCardClick(${index})">
                         <div class="card-header">
-                            <span class="service-badge">${cust.service_type}</span>
-                            <span class="cce-badge">CCE: ${cust.cce_name}</span>
+                            <span class="service-badge">${cardHeaderLeft}</span>
+                            <span class="cce-badge"${isDissatCard ? ' style="background:#991b1b;"' : ''}>${cardHeaderRight}</span>
                         </div>
                         ${tempCoverNoteHtml}
                         <div style="margin-bottom: 6px;">${statusBadge}${mqBadge}${return30dBadge}${highKmBadge}${psfPdBadge}${pdExtraHtml}</div>
                         <div class="card-body">
-                            <p>Customer: <span>${cust.customer_name}</span></p>
-                            <p>Regn / Frame: <span>${cust.vehicle_id || 'N/A'}</span></p>
-                            <p>Model: <span>${cust.model || 'N/A'}</span>${ageBadgeHtml}</p>
-                            <p>Date of Sale: <span>${cust.sale_date ? formatReadableDate(cust.sale_date) : 'N/A'}</span></p>
-                            <p>Service Due Date: <span style="color:#b91c1c; font-weight:700;">${(cust['Service Due Date'] || cust.service_due_date) ? formatReadableDate(cust['Service Due Date'] || cust.service_due_date) : 'N/A'}</span></p>
-                            <p>Mobile: <span>${(cust.all_mobiles && cust.all_mobiles.length) ? cust.all_mobiles.join(', ') : (cust.mobile || 'N/A')}</span></p>
-                            <p>Last Service: <span>${cust.prev_service_date && cust.prev_service_date !== 'N/A' ? formatReadableDate(cust.prev_service_date) : 'N/A'}</span>
-                                ${cust.service_gap_label && cust.service_gap_bucket !== 'none' ? `<span style="background:#fef3c7; color:#92400e; padding:1px 6px; border-radius:4px; font-size:10.5px; font-weight:700; margin-left:4px;">${cust.service_gap_label}${cust.service_gap_days != null ? ` (${cust.service_gap_days}d)` : ''}</span>` : ''}
-                            </p>
-                            <div>${histBtnHtml}${transferBtnHtml}${transferReqBtnHtml}${firstMsgBtnHtml}${superAdminOverrideBtn}</div>
+                            ${bodyInnerHtml}
                         </div>
                         ${branchSelectorHtml}
                         ${cardNotifButtonsHtml}
@@ -4481,12 +4689,9 @@
             const currentSt = (cust['current_status'] || '').toLowerCase();
             const cStatus = (cust['Contacted Status'] || '').toLowerCase();
 
-            if (sec === 'sd_without_fu' || sec === 'sd_with_appt' || sec === 'sd_without_appt' || currentSt.includes('service done')) {
-                if (!isSuperAdmin()) {
-                    alert('இந்த வாகனம் ஏற்கனவே சர்வீஸ் முடிந்த வண்டி (Service Done). இதில் Follow-up தொடங்க / செய்ய முடியாது.');
-                    return;
-                }
-                openCustomerModal(index);
+            if (isClosedSectionKey(sec) || currentSt.includes('service done')) {
+                const histKey = (cust.reg_no || cust.frame_no || cust.mobile || '').replace(/'/g, '');
+                openVehicleHistoryModal(histKey, cust.row_index, { readOnlyClosed: true, custIndex: index, cust });
                 return;
             }
 
@@ -5160,8 +5365,11 @@
             const saResetBtn = document.getElementById('saModalResetStatusBtn');
             if (saResetBtn) saResetBtn.style.display = isSuperAdmin() ? 'block' : 'none';
             const fuBtn = document.getElementById('modalUpdateFollowupBtn');
-            const isSdCust = String(cust['current_status'] || '').toLowerCase().includes('service done') || classifyCustomerSection(cust).startsWith('sd_');
-            if (fuBtn) fuBtn.style.display = isSdCust ? 'none' : 'block';
+            const saveBtn = document.getElementById('modalSaveCustomerBtn');
+            const secModalCust = classifyCustomerSection(cust);
+            const isClosedModal = isClosedSectionKey(secModalCust) || String(cust['current_status'] || '').toLowerCase().includes('service done');
+            if (fuBtn) fuBtn.style.display = isClosedModal ? 'none' : 'block';
+            if (saveBtn) saveBtn.style.display = isClosedModal ? 'none' : 'block';
             document.getElementById('updateMsg').innerText = '';
 
             const mobs = Array.isArray(cust.all_mobiles) ? cust.all_mobiles : (cust.mobile ? [cust.mobile] : []);
@@ -6787,11 +6995,44 @@
         // ==========================================
         let activeHistoryCustomerId = null;
 
-        function openVehicleHistoryModal(prefillQuery = '', customerId = null) {
+        function openVehicleHistoryModal(prefillQuery = '', customerId = null, opts = null) {
             activeHistoryCustomerId = customerId || null;
             const modal = document.getElementById('vehicleHistoryModal');
             const inp = document.getElementById('vhSearchInput');
             const resBox = document.getElementById('vhResultContainer');
+            const sumBanner = document.getElementById('vhClosedSummaryBanner');
+            if (sumBanner) {
+                const cObj = (opts && opts.cust) || (opts && typeof opts.custIndex === 'number' ? currentCustomersData[opts.custIndex] : null);
+                if (opts && opts.readOnlyClosed && cObj) {
+                    const stText = cObj.current_status || 'Closed';
+                    const svcDt = cObj.actual_service_date || (cObj.prev_service_date && cObj.prev_service_date !== 'N/A' ? cObj.prev_service_date : '') || cObj['Last Follow-up Date'] || '-';
+                    const reasonText = cObj['Dropped Reason'] || cObj['Blacklist Status'] || '';
+                    const saOverrideInline = isSuperAdmin()
+                        ? `<button type="button" class="pill-btn pill-danger" onclick="closeModal('vehicleHistoryModal'); openSuperAdminStatusModal(${cObj.row_index}, '${String(cObj.current_status || '').replace(/'/g, '')}')">⚡ Override Status (SA)</button>`
+                        : '';
+                    sumBanner.style.display = 'block';
+                    sumBanner.innerHTML = `
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:5px;">
+                            <div>
+                                <span style="background:#0f766e; color:#fff; padding:2px 8px; border-radius:4px; font-weight:700; font-size:11px;">🔒 ${stText}</span>
+                                <b style="margin-left:6px; font-size:13px;">${cObj.customer_name || 'N/A'}</b> (${cObj.vehicle_id || 'N/A'})
+                            </div>
+                            ${saOverrideInline}
+                        </div>
+                        <div style="font-size:11.5px; color:#115e59;">
+                            <b>Service / Closed Date:</b> ${svcDt !== '-' ? formatReadableDate(svcDt) : '-'} |
+                            <b>CCE:</b> ${cObj.cce_name || '-'} |
+                            <b>Advisor:</b> ${cObj.prev_advisor || '-'} |
+                            <b>Technician:</b> ${cObj.prev_technician || '-'}
+                            ${reasonText ? `<br><b>Reason:</b> ${reasonText}` : ''}
+                            <br><span style="color:#475569;">ℹ️ இந்த வாகனம் முடிந்த நிலையில் (Closed Read-Only Summary) உள்ளது — கீழே முழு Follow-up &amp; Service History விவரங்களைப் பார்க்கலாம்.</span>
+                        </div>
+                    `;
+                } else {
+                    sumBanner.style.display = 'none';
+                    sumBanner.innerHTML = '';
+                }
+            }
             if (inp) inp.value = prefillQuery || '';
             if (resBox) resBox.innerHTML = '';
             if (modal) modal.style.display = 'flex';
@@ -7883,15 +8124,20 @@
                 return;
             }
             const user = localStorage.getItem('userName') || '';
+            const advFilter = (role === 'advisor') ? '' : (document.getElementById('psfPanelAdvisorSelect')?.value || '');
+            const advQ = advFilter ? `&advisor=${encodeURIComponent(advFilter)}` : '';
             grid.innerHTML = '<div style="padding:12px; color:#475569;">Loading Advisor PSF Cards...</div>';
             try {
                 const [res, slaRes] = await Promise.all([
-                    fetch(`/api/psf_cards?role=${encodeURIComponent(role)}&user=${encodeURIComponent(user)}`),
-                    fetch(`/api/psf_cards/sla_analytics?role=${encodeURIComponent(role)}&user=${encodeURIComponent(user)}`)
+                    fetch(`/api/psf_cards?role=${encodeURIComponent(role)}&user=${encodeURIComponent(user)}${advQ}`),
+                    fetch(`/api/psf_cards/sla_analytics?role=${encodeURIComponent(role)}&user=${encodeURIComponent(user)}${advQ}`)
                 ]);
                 const data = await res.json();
                 const slaData = await slaRes.json().catch(() => ({}));
                 _psfCardsCache = data.cards || [];
+                if (role !== 'advisor' && Array.isArray(data.advisors) && data.advisors.length) {
+                    populateAdvisorSelectEl(document.getElementById('psfPanelAdvisorSelect'), data.advisors);
+                }
                 const cnts = slaData.counts || {};
                 const slaBar = document.getElementById('psfSlaBar');
                 if (slaBar) {
@@ -7919,16 +8165,21 @@
             if (!grid) return;
             const role = getCurrentRole();
             const isAdminRole = ['admin', 'super_admin'].includes(role);
+            const psfSearch = (document.getElementById('psfPanelSearchInput')?.value || '').trim().toLowerCase();
             const filtered = _psfCardsCache.filter(c => {
+                if (psfSearch) {
+                    const hay = `${c.reg_no || ''} ${c.frame_no || ''} ${c.customer_name || ''} ${c.model || ''} ${c.advisor_name || ''} ${c.technician_name || ''} ${c.complaint_text || ''} ${c.mobile || ''}`.toLowerCase();
+                    if (!hay.includes(psfSearch)) return false;
+                }
                 const isCl = String(c.status || '').toLowerCase().startsWith('closed');
                 if (_psfFilterKey === 'all') return !isCl;
                 if (_psfFilterKey === 'closed') return isCl;
                 if (_psfFilterKey === 'not_started_3h') return !!c.not_started_3h;
                 if (_psfFilterKey === 'not_started_15h') return !!c.not_started_15h;
-                if (_psfFilterKey === 'age_1d') return c.age_days === 1 && !String(c.status || '').toLowerCase().startsWith('closed');
-                if (_psfFilterKey === 'age_2d') return c.age_days === 2 && !String(c.status || '').toLowerCase().startsWith('closed');
-                if (_psfFilterKey === 'age_3d') return c.age_days === 3 && !String(c.status || '').toLowerCase().startsWith('closed');
-                if (_psfFilterKey === 'age_4d_plus') return c.age_days >= 4 && !String(c.status || '').toLowerCase().startsWith('closed');
+                if (_psfFilterKey === 'age_1d') return c.age_days === 1 && !isCl;
+                if (_psfFilterKey === 'age_2d') return c.age_days === 2 && !isCl;
+                if (_psfFilterKey === 'age_3d') return c.age_days === 3 && !isCl;
+                if (_psfFilterKey === 'age_4d_plus') return c.age_days >= 4 && !isCl;
                 if (_psfFilterKey === 'sla_breached') return !!c.sla_breached;
                 if (_psfFilterKey === 'pending_admin') return String(c.admin_approval_status || '').toLowerCase() === 'pending';
                 return true;
@@ -7942,37 +8193,42 @@
                 const waTech1 = tMob ? `https://wa.me/91${tMob}?text=${encodeURIComponent(c.technician_wa_complaint_msg || '')}` : '#';
                 const waTech2 = tMob ? `https://wa.me/91${tMob}?text=${encodeURIComponent(c.technician_wa_appt_msg || '')}` : '#';
                 const slaBadge = c.sla_breached
-                    ? `<span style="background:#dc2626; color:#fff; padding:2px 6px; border-radius:4px; font-size:10.5px; font-weight:700;">🚨 72h SLA Breached</span>`
-                    : `<span style="background:#fef3c7; color:#92400e; padding:2px 6px; border-radius:4px; font-size:10.5px; font-weight:700;">⏱ SLA: ${c.sla_remaining_hours}h left (${c.age_bucket})</span>`;
-                const repeatBadge = c.is_repeat_complaint ? `<span style="background:#7c3aed; color:#fff; padding:2px 6px; border-radius:4px; font-size:10.5px; font-weight:700;">🔁 Repeat</span>` : '';
-                const jcBadge = c.rework_jc_no ? `<div style="margin-top:4px; color:#0f766e; font-weight:700;">🔧 Rework JC #${c.rework_jc_no} (${c.rework_jc_date || '-'}) ${c.rework_jc_closed_at ? '✅ Closed' : '⏳ Open'}</div>` : '';
+                    ? `<span style="background:#dc2626; color:#fff; padding:2px 7px; border-radius:4px; font-size:10.5px; font-weight:700;">🚨 72h SLA Breached</span>`
+                    : `<span style="background:#fef3c7; color:#92400e; padding:2px 7px; border-radius:4px; font-size:10.5px; font-weight:700;">⏱ SLA: ${c.sla_remaining_hours}h left (${c.age_bucket})</span>`;
+                const ratingBadge = `<span style="background:#fee2e2; color:#991b1b; border:1px solid #fca5a5; padding:2px 7px; border-radius:4px; font-size:10.5px; font-weight:800;">★ Rating: ${c.rating || 'N/A'}</span>`;
+                const repeatBadge = c.is_repeat_complaint ? `<span style="background:#7c3aed; color:#fff; padding:2px 7px; border-radius:4px; font-size:10.5px; font-weight:700;">🔁 Repeat</span>` : '';
+                const jcBadge = c.rework_jc_no ? `<div style="margin-top:4px; color:#0f766e; font-weight:700; font-size:11px;">🔧 Rework JC #${c.rework_jc_no} (${c.rework_jc_date || '-'}) ${c.rework_jc_closed_at ? '✅ Closed' : '⏳ Open'}</div>` : '';
                 const adminApproveHtml = (isAdminRole && String(c.admin_approval_status || '').toLowerCase() === 'pending')
                     ? `<div style="margin-top:6px; padding:6px; background:#f3e8ff; border-radius:5px; border:1px solid #d8b4fe;">
                         <b>🛡️ Rare Close Request:</b> ${c.closure_reason || '-'} (${c.closure_remarks || '-'})<br>
-                        <button type="button" class="top-btn" style="background:#15803d; font-size:11px; margin-top:4px;" onclick="adminPsfCloseDecision(${c.id}, 'approve')">✅ Approve Close</button>
-                        <button type="button" class="top-btn" style="background:#b91c1c; font-size:11px; margin-top:4px;" onclick="adminPsfCloseDecision(${c.id}, 'reject')">↩ Reject</button>
+                        <button type="button" class="pill-btn pill-wa" style="margin-top:4px;" onclick="adminPsfCloseDecision(${c.id}, 'approve')">✅ Approve Close</button>
+                        <button type="button" class="pill-btn pill-danger" style="margin-top:4px;" onclick="adminPsfCloseDecision(${c.id}, 'reject')">↩ Reject</button>
                        </div>`
                     : '';
+                const mobs = (c.all_mobiles && c.all_mobiles.length) ? c.all_mobiles : (c.mobile ? [c.mobile] : []);
                 return `
-                    <div style="background:#fff1f2; border:1px solid #fda4af; border-radius:8px; padding:12px; font-size:12px;">
-                        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;">
+                    <div style="background:#fff1f2; border:1.5px solid #fda4af; border-radius:9px; padding:12px; font-size:12px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px; border-bottom:1px solid #fecdd3; padding-bottom:6px;">
                             <b style="font-size:13.5px; color:#9f1239;">${c.reg_no} — ${c.customer_name}</b>
-                            <span style="background:#fff; border:1px solid #f43f5e; color:#9f1239; padding:2px 7px; border-radius:999px; font-weight:700; font-size:11px;">${c.status}</span>
+                            <span style="background:#fff; border:1px solid #f43f5e; color:#9f1239; padding:2px 8px; border-radius:999px; font-weight:700; font-size:11px;">${c.status}</span>
                         </div>
-                        <div style="display:flex; gap:5px; flex-wrap:wrap; margin-bottom:6px;">${slaBadge}${repeatBadge}</div>
-                        <div><b>Model:</b> ${c.model || '-'}</div>
-                        ${buildPsfMultiContactActions(c.all_mobiles && c.all_mobiles.length ? c.all_mobiles : (c.mobile ? [c.mobile] : []), c.customer_name)}
-                        <div><b>Delivery Date:</b> ${c.delivery_date || c.jc_date || '-'} | <b>PSF Date:</b> ${c.psf_date || '-'} | <b>Rating:</b> ${c.rating || '-'}</div>
-                        <div><b>Advisor:</b> ${c.advisor_name || '-'} | <b>Tech:</b> ${c.technician_name || '-'} (${c.branch || '-'})</div>
+                        <div style="display:flex; gap:5px; flex-wrap:wrap; margin-bottom:6px;">${slaBadge}${ratingBadge}${repeatBadge}</div>
+                        ${renderCardMetaGrid([
+                            { label: 'Advisor', val: c.advisor_name || '<span style="color:#b91c1c;">Not Mapped</span>' },
+                            { label: 'Technician', val: c.technician_name || '<span style="color:#b91c1c;">Not Mapped</span>' },
+                            { label: 'Model', val: c.model || '-' },
+                            { label: 'Branch', val: c.branch || '-' },
+                            { label: 'Delivery Date', val: c.delivery_date || c.jc_date || '-' },
+                            { label: 'PSF Date', val: c.psf_date || '-' }
+                        ])}
+                        ${buildDissatisfiedContactActions(mobs, c.customer_name, `${c.reg_no || ''} ${c.model || ''}`.trim(), c.advisor_name)}
                         ${jcBadge}
-                        <div style="margin:5px 0; background:#fff; padding:6px; border-radius:5px; border:1px solid #fecdd3;">
-                            <b>Complaint:</b> <span style="color:#991b1b;">${c.complaint_text || '-'}</span>
-                        </div>
+                        <div class="card-complaint-box"><b>📝 PSF Complaint:</b> ${c.complaint_text || '-'}</div>
                         ${adminApproveHtml}
-                        <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:8px;">
-                            <button type="button" class="top-btn" style="background:#0f766e; font-size:11px;" onclick="openPsfActionModal(${c.id})">📋 PSF Follow-up / Action</button>
-                            ${tMob ? `<a href="${waTech1}" target="_blank" class="top-btn" style="background:#16a34a; font-size:11px;">1️⃣ Tech Complaint WA</a>` : ''}
-                            ${tMob ? `<a href="${waTech2}" target="_blank" class="top-btn" style="background:#0284c7; font-size:11px;">2️⃣ Tech Appt WA</a>` : ''}
+                        <div class="card-actions-bar" style="border-top-color:#fecdd3;">
+                            <button type="button" class="pill-btn pill-call" onclick="openPsfActionModal(${c.id})">📋 Follow-up / Action</button>
+                            ${tMob ? `<a href="${waTech1}" target="_blank" class="pill-btn pill-wa">1️⃣ Tech WA</a>` : ''}
+                            ${tMob ? `<a href="${waTech2}" target="_blank" class="pill-btn pill-sms">2️⃣ Appt Tech WA</a>` : ''}
                         </div>
                     </div>
                 `;
@@ -9634,7 +9890,7 @@
             document.getElementById('psfActType').value = '';
             document.getElementById('psfActDynamicBox').innerHTML = '';
             document.getElementById('psfActMsg').innerText = '';
-            document.getElementById('psfActHeaderInfo').innerHTML = `<b>${card.reg_no} — ${card.customer_name}</b> | Mobile: <a href="tel:${card.mobile || ''}">${card.mobile || '-'}</a><br>Complaint: <span style="color:#991b1b;">${card.complaint_text || '-'}</span>`;
+            document.getElementById('psfActHeaderInfo').innerHTML = `<b>${card.reg_no} — ${card.customer_name}</b> | Mobile: <a href="tel:${card.mobile || ''}">${card.mobile || '-'}</a><br><b>Advisor:</b> ${card.advisor_name || '-'} | <b>Technician:</b> ${card.technician_name || '-'} | <b>PSF Rating:</b> ${card.rating || '-'} ★<br>Complaint: <span style="color:#991b1b;">${card.complaint_text || '-'}</span>`;
             document.getElementById('psfActionModal').style.display = 'flex';
         }
         function onPsfActionTypeChange() {
@@ -10301,35 +10557,54 @@
         function buildPsfFullMarkThanksText(custName) {
             return `அன்பார்ந்த ${custName || 'வாடிக்கையாளர்'} அவர்களே, எங்களது சர்வீஸை முழுமையாகப் பயன்படுத்தி எங்களுக்கு முழு மதிப்பும் (10/10) வழங்கியதற்கு மிக்க நன்றி! எங்களது தலைமை அலுவலகத்திலிருந்து (Head Office) கால் செய்து கேட்கும்போதும் இதேபோல் முழு மதிப்பினை வழங்கி எங்களுக்கு ஆதரவு தருமாறு அன்புடன் கேட்டுக்கொள்கிறோம். நன்றி, ஸ்ரீ முருகேசன் மோட்டார் LLP, தேனி.`;
         }
-        function buildPsfMultiContactActions(mobiles, custName) {
+        function buildPsfMultiContactActions(mobiles, cardOrName) {
             const list = Array.isArray(mobiles) ? mobiles.filter(Boolean) : [];
+            const isCardObj = (cardOrName && typeof cardOrName === 'object');
+            const cName = isCardObj ? (cardOrName.customer_name || '') : String(cardOrName || '');
+            if (isCardObj) {
+                const stLow = String(cardOrName.psf_status || '').toLowerCase();
+                if (stLow.includes('dissat') || cardOrName.complaint_resolved === false) {
+                    return buildDissatisfiedContactActions(
+                        list,
+                        cName,
+                        `${cardOrName.reg_no || cardOrName.frame_no || ''} ${cardOrName.model || ''}`.trim(),
+                        cardOrName.advisor_name || 'Service Advisor'
+                    );
+                }
+            }
             if (!list.length) return '<div style="font-size:11px; color:#64748b; margin:4px 0;">Mobile: N/A</div>';
-            const thanksTxt = encodeURIComponent(buildPsfFullMarkThanksText(custName));
+            const thanksTxt = encodeURIComponent(buildPsfFullMarkThanksText(cName));
             const rows = list.map((m, idx) => {
                 const digits = String(m).replace(/\D/g, '');
-                return `<div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin:3px 0;" onclick="event.stopPropagation()">
-                    <span style="font-size:11px; font-weight:700; color:#334155;">Mob ${idx + 1}: ${m}</span>
-                    <a href="tel:${digits}" class="call-btn" style="padding:2px 7px; font-size:10.5px;">📞 Call</a>
-                    <a href="https://wa.me/91${digits}?text=${thanksTxt}" target="_blank" class="wa-btn" style="padding:2px 7px; font-size:10.5px;">💬 WA (Thanks)</a>
-                    <a href="sms:${digits}?body=${thanksTxt}" style="background:#0284c7; color:#fff; padding:2px 7px; border-radius:4px; text-decoration:none; font-size:10.5px; font-weight:700;">✉️ SMS</a>
+                if (!digits) return '';
+                return `<div class="cust-contact-row" onclick="event.stopPropagation()">
+                    <span style="font-size:11px; font-weight:700; color:#334155;">${list.length > 1 ? `Mob ${idx + 1}: ` : ''}${m}</span>
+                    <a href="tel:${digits}" class="pill-btn pill-call">📞 Call</a>
+                    <a href="https://wa.me/91${digits}?text=${thanksTxt}" target="_blank" class="pill-btn pill-wa">💬 WA (Thanks)</a>
+                    <a href="sms:${digits}?body=${thanksTxt}" class="pill-btn pill-sms">✉️ SMS</a>
                 </div>`;
-            }).join('');
-            return `<div style="margin:4px 0; background:#f8fafc; padding:5px 7px; border-radius:5px; border:1px solid #cbd5e1;">${rows}</div>`;
+            }).filter(Boolean).join('');
+            return `<div style="margin:4px 0; background:#f8fafc; padding:5px 7px; border-radius:6px; border:1px solid #cbd5e1;">${rows}</div>`;
         }
         let _psfReCardsCache = [];
         async function loadAdvisorPsfRefollowup() {
             const role = getCurrentRole();
             const uname = localStorage.getItem('userName') || '';
             const batch = document.getElementById('psfRefollowupBatchSel')?.value || 'auto';
-            const advParam = (role === 'advisor') ? uname : '';
+            const advParam = (role === 'advisor') ? uname : (document.getElementById('psfReAdvisorSelect')?.value || '');
             const ageWrap = document.getElementById('psfRefollowupAgeLimitWrap');
             if (ageWrap) ageWrap.style.display = ['admin', 'super_admin'].includes(role) ? 'flex' : 'none';
+            const advWrap = document.getElementById('psfReAdvisorWrap');
+            if (advWrap) advWrap.style.display = (role === 'advisor') ? 'none' : 'flex';
             const grid = document.getElementById('psfRefollowupGrid');
             if (grid) grid.innerHTML = 'Loading PSF Re-Follow-up cards...';
             const res = await fetch(`/api/advisor/psf_refollowup_cards?advisor=${encodeURIComponent(advParam)}&batch=${encodeURIComponent(batch)}`);
             const d = await res.json();
             if (!res.ok || d.status !== 'success') { if (grid) grid.innerHTML = 'Error loading.'; return; }
             _psfReCardsCache = d.cards || [];
+            if (role !== 'advisor' && Array.isArray(d.advisors) && d.advisors.length) {
+                populateAdvisorSelectEl(document.getElementById('psfReAdvisorSelect'), d.advisors);
+            }
             const lbl = document.getElementById('psfRefollowupBatchLabel');
             if (lbl) lbl.innerText = `${d.batch_label} | Max Vehicle Age: ${d.age_limit_years} Years | Delivered Vehicles Only`;
             const ageInp = document.getElementById('psfRefollowupAgeInput');
@@ -10345,7 +10620,12 @@
             const grid = document.getElementById('psfRefollowupGrid');
             if (!grid) return;
             const viewMode = document.getElementById('psfRefollowupViewFilter')?.value || 'pending';
+            const reSearch = (document.getElementById('psfReSearchInput')?.value || '').trim().toLowerCase();
             const list = _psfReCardsCache.filter(c => {
+                if (reSearch) {
+                    const hay = `${c.reg_no || ''} ${c.frame_no || ''} ${c.customer_name || ''} ${c.model || ''} ${c.advisor_name || ''} ${c.technician_name || ''} ${c.mobile || ''}`.toLowerCase();
+                    if (!hay.includes(reSearch)) return false;
+                }
                 const isDone = c.refollowup_status.includes('Completed') || c.refollowup_status.includes('Resolved');
                 if (viewMode === 'pending') return !isDone;
                 if (viewMode === 'completed') return isDone;
@@ -10353,19 +10633,23 @@
             });
             grid.innerHTML = list.length ? list.map(c => {
                 const isDone = c.refollowup_status.includes('Completed') || c.refollowup_status.includes('Resolved');
-                const psfTag = c.psf_done ? `PSF Done: <b>Yes</b> (${c.psf_status} | Score/Mark: <b>${c.psf_rating}</b> | ${c.psf_date})` : 'PSF Done: <b>No (Not Done Yet)</b>';
-                const resTag = c.psf_status.toLowerCase().includes('dissat') ? `<br><span style="color:${c.complaint_resolved ? '#15803d' : '#dc2626'}; font-weight:700;">Complaint Resolved: ${c.complaint_resolved ? 'Yes ✅' : 'No ⚠️'}</span>` : '';
+                const isDissatRe = String(c.psf_status || '').toLowerCase().includes('dissat') || c.complaint_resolved === false;
+                const psfTag = c.psf_done ? `PSF Done: <b>Yes</b> (${c.psf_status} | Score: <b>${c.psf_rating} ★</b> | ${c.psf_date})` : 'PSF Done: <b>No (Not Done Yet)</b>';
+                const resTag = isDissatRe ? `<br><span style="color:${c.complaint_resolved ? '#15803d' : '#dc2626'}; font-weight:700;">Complaint Resolved: ${c.complaint_resolved ? 'Yes ✅' : 'No ⚠️'}</span>` : '';
                 const mobs = (c.all_mobiles && c.all_mobiles.length) ? c.all_mobiles : (c.mobile ? [c.mobile] : []);
-                return `<div class="customer-card" style="border-left:4px solid ${isDone ? '#16a34a' : '#f59e0b'}; cursor:pointer;" onclick="openPsfRefollowupModal(${c.sv_id})">
+                return `<div class="customer-card" style="border-left:4px solid ${isDone ? '#16a34a' : (isDissatRe ? '#dc2626' : '#f59e0b')}; cursor:pointer;" onclick="openPsfRefollowupModal(${c.sv_id})">
                     <div class="card-header"><span class="service-badge">${c.service_type || 'Service'}</span><span class="cce-badge">Adv: ${c.advisor_name || '-'}</span></div>
-                    <div style="font-size:11px; font-weight:700; margin-bottom:4px; color:${isDone ? '#15803d' : '#b45309'};">${c.refollowup_status}</div>
+                    <div style="font-size:11px; font-weight:700; margin-bottom:5px; color:${isDone ? '#15803d' : '#b45309'};">${c.refollowup_status}</div>
                     <div class="card-body">
-                        <p>Customer: <span>${c.customer_name || '-'}</span></p>
-                        <p>Regn / Model: <span>${c.reg_no || c.frame_no} (${c.model || '-'})</span></p>
-                        <p>Delivery: <span>${c.delivery_date}</span> | Mechanic: <span>${c.technician_name || '-'}</span></p>
-                        ${buildPsfMultiContactActions(mobs, c.customer_name)}
-                        <p style="background:#fffbeb; padding:4px 6px; border-radius:4px;">${psfTag}${resTag}</p>
-                        <div style="margin-top:6px; text-align:right;"><button type="button" class="top-btn" style="background:#b45309; padding:4px 10px; font-size:11px;" onclick="event.stopPropagation(); openPsfRefollowupModal(${c.sv_id})">📝 Update Status</button></div>
+                        ${renderCardMetaGrid([
+                            { label: 'Customer', val: c.customer_name || '-' },
+                            { label: 'Regn / Model', val: `${c.reg_no || c.frame_no} (${c.model || '-'})` },
+                            { label: 'Delivery Date', val: c.delivery_date || '-' },
+                            { label: 'Technician', val: c.technician_name || '-' }
+                        ])}
+                        ${buildPsfMultiContactActions(mobs, c)}
+                        <p style="background:${isDissatRe ? '#fef2f2' : '#fffbeb'}; padding:5px 7px; border-radius:5px; border:1px solid ${isDissatRe ? '#fecaca' : '#fde68a'}; font-size:11.5px;">${psfTag}${resTag}</p>
+                        <div class="card-actions-bar"><button type="button" class="pill-btn" style="background:#b45309; color:#fff; margin-left:auto;" onclick="event.stopPropagation(); openPsfRefollowupModal(${c.sv_id})">📝 Update Status</button></div>
                     </div>
                 </div>`;
             }).join('') : '<div style="color:#475569; padding:12px;">No pending vehicles in this batch (all completed cards are listed out).</div>';
@@ -10376,7 +10660,7 @@
             document.getElementById('psfReSvId').value = c.sv_id;
             document.getElementById('psfReBatchKey').value = c.batch_key;
             const mobs = (c.all_mobiles && c.all_mobiles.length) ? c.all_mobiles : (c.mobile ? [c.mobile] : []);
-            document.getElementById('psfReModalInfo').innerHTML = `<b>${c.customer_name}</b> | <b>${c.reg_no || c.frame_no}</b> (${c.model})<br>Delivery: ${c.delivery_date} | Mechanic: ${c.technician_name || '-'}<br>PSF: ${c.psf_status} (Mark: ${c.psf_rating})${buildPsfMultiContactActions(mobs, c.customer_name)}`;
+            document.getElementById('psfReModalInfo').innerHTML = `<b>${c.customer_name}</b> | <b>${c.reg_no || c.frame_no}</b> (${c.model})<br>Delivery: ${c.delivery_date} | Advisor: ${c.advisor_name || '-'} | Mechanic: ${c.technician_name || '-'}<br>PSF: ${c.psf_status} (Mark: ${c.psf_rating})${buildPsfMultiContactActions(mobs, c)}`;
             document.getElementById('psfReCallStatus').value = c.call_status || '';
             document.getElementById('psfReRemarks').value = c.remarks || '';
             document.getElementById('psfReSelfCheck').checked = !!c.self_checked;
