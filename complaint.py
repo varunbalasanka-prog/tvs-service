@@ -252,7 +252,7 @@ def advisor_update_complaint():
                     updates["current_status"] = f"Appointment Fixed ({next_dt})"
                 else:
                     updates["cb1_date"] = next_dt
-                    updates["current_status"] = f"Call Back ({next_dt})"
+                    updates["current_status"] = f"1st Call Back ({next_dt})"
 
                 remarks_lines.append(f"[{now_str}] Complaint Resolved -> {next_action} ({next_dt})")
                 updates["remarks"] = "\n".join(remarks_lines)
@@ -335,14 +335,21 @@ def admin_resolve_complaint():
                 updates["appointment_through"] = "Admin Complaint Resolution"
                 updates["current_status"] = f"Appointment Fixed ({next_dt})"
                 note_line = f"[{now_str}] Admin ({actor_name}) Resolved -> Appointment Fixed ({next_dt}) | {admin_note}"
+            elif decision == "call_back":
+                if not next_dt:
+                    return jsonify({"status": "error", "message": "Select Call Back Date & Time!"}), 400
+                updates["complaint_status"] = "Resolved - Admin (Call Back)"
+                updates["contacted_status"] = "Call Back"
+                updates["cb1_date"] = next_dt
+                updates["current_status"] = f"1st Call Back ({next_dt})"
+                note_line = f"[{now_str}] Admin ({actor_name}) Resolved -> Call Back ({next_dt}) | {admin_note}"
             elif decision == "dropped_not_visiting":
                 updates["complaint_status"] = "Complaint Dropped - Customer Not Visiting"
                 updates["dropped_reason"] = "Complaint Dropped - Customer Not Visiting"
                 updates["current_status"] = "Complaint Dropped - Customer Not Visiting"
                 note_line = f"[{now_str}] Admin ({actor_name}) Marked Dropped (Customer Not Visiting) | {admin_note}"
             else:
-                updates["complaint_status"] = "Closed - Admin Resolved"
-                updates["current_status"] = f"Complaint Closed ({now_str})"
+                return jsonify({"status": "error", "message": "Select Appointment Fixed, Call Back, or Dropped!"}), 400
                 note_line = f"[{now_str}] Admin ({actor_name}) Closed Complaint | {admin_note}"
 
             updates["remarks"] = f"{existing_rem}\n{note_line}".strip() if existing_rem else note_line

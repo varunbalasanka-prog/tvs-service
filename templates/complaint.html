@@ -226,14 +226,14 @@
             <div class="grid-2">
                 <div class="form-group">
                     <label>Admin Decision:</label>
-                    <select id="adminDecisionSelect" class="form-control" onchange="document.getElementById('adminApptDtWrap').style.display=(this.value==='appointment_fixed'?'block':'none')">
-                        <option value="closed">Complaint Resolved &amp; Closed</option>
-                        <option value="appointment_fixed">Resolved -> Appointment Fixed</option>
+                    <select id="adminDecisionSelect" class="form-control" onchange="document.getElementById('adminApptDtWrap').style.display=((this.value==='appointment_fixed'||this.value==='call_back')?'block':'none')">
+                        <option value="appointment_fixed">Customer Satisfied -&gt; Appointment Fixed</option>
+                        <option value="call_back">Customer Satisfied -&gt; Call Back (Later Visit)</option>
                         <option value="dropped_not_visiting">Complaint Dropped - Customer Not Visiting</option>
                     </select>
                 </div>
-                <div class="form-group" id="adminApptDtWrap" style="display:none;">
-                    <label>Appointment Date &amp; Time:</label>
+                <div class="form-group" id="adminApptDtWrap" style="display:block;">
+                    <label>Appointment / Call Back Date &amp; Time:</label>
                     <input type="datetime-local" id="adminApptDatetime" class="form-control">
                 </div>
             </div>

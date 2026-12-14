@@ -2994,8 +2994,12 @@ def derive_customer_stage(cust_dict_or_row):
         return "Service Done Without Appointment" if has_followup_started(r) else "Service Done Without Follow-up"
     if "service skipped" in st:
         return "Service Skipped"
-    if "dropped" in st or "cancel" in st:
+    if "dropped" in st or "cancel" in st or "complaint closed" in st:
         return "Dropped"
+    if "appointment fixed" in st or "reschedule" in st:
+        return "Appointment Fixed"
+    if "call back" in st or "callback" in st:
+        return "Call Back"
     if "dissatisfied" in st or "complaint" in st:
         return "Dissatisfied"
     if "re entry" in st or "re-entry" in st or "reentry" in st:
