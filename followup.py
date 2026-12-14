@@ -9145,3 +9145,322 @@ def api_fix_service_details_and_saranya():
         )
         cleared_saranya = cur_s.rowcount or 0
     return jsonify({"status": "success", "updated_service_details": updated_sv, "cleared_saranya_cards": cleared_saranya})
+
+
+
+def _free_step_from_label(svc_text):
+    """Map Free Service label text to step number 1..5, or None if not Free Service."""
+    s = str(svc_text or "").strip().lower()
+    if "free" not in s:
+        return None
+    if any(t in s for t in ("first", "1st", "free 1", "fs1")):
+        return 1
+    if any(t in s for t in ("second", "2nd", "free 2", "fs2")):
+        return 2
+    if any(t in s for t in ("third", "3rd", "free 3", "fs3")):
+        return 3
+    if any(t in s for t in ("fourth", "4th", "free 4", "fs4")):
+        return 4
+    if any(t in s for t in ("fifth", "5th", "free 5", "fs5")):
+        return 5
+    return None
+
+
+@followup_bp.route("/api/reports/free_service_due_vs_done", methods=["GET"])
+def api_reports_free_service_due_vs_done():
+    """
+    Sale-Date (vehicle_sales) 1st-5th Free Service Due vs S604 (job_card_date) Done report.
+    Excludes S408. Separates Own Sale, Sub-Dealer (is_ad/sub_dealer_name), and Other Main Dealer.
+    """
+    from service_schedule import get_model_schedule
+
+    raw_month = str(request.args.get("month") or "").strip()
+    from_dt_arg = str(request.args.get("from_date") or "").strip()
+    if not raw_month and len(from_dt_arg) >= 7:
+        raw_month = from_dt_arg[:7]
+    if not re.match(r"^\d{4}-\d{2}$", raw_month):
+        raw_month = datetime.now().strftime("%Y-%m")
+    branch_filter = str(request.args.get("branch") or "").strip()
+    br_low = branch_filter.lower()
+
+    step_names = {1: "1st Free", 2: "2nd Free", 3: "3rd Free", 4: "4th Free", 5: "5th Free"}
+    init_db()
+    with db_session() as conn:
+        # 1. Load vehicle_sales (Date of Sale based; no S408)
+        sales_rows = conn.execute(
+            """
+            SELECT frame_no, invoice_date, model_color, model_family,
+                   customer_name, phone, mobile, address, is_ad, sub_dealer_name
+            FROM vehicle_sales
+            WHERE TRIM(COALESCE(invoice_date, '')) != ''
+            """
+        ).fetchall()
+
+        all_sale_frames = {}
+        sale_due_lookup = {}
+        own_due_buckets = {i: [] for i in range(1, 6)}
+
+        for sr in sales_rows:
+            fno = clean_vehicle_id(sr["frame_no"])
+            if not fno:
+                continue
+            sale_dt = parse_date_obj(sr["invoice_date"])
+            if not sale_dt:
+                continue
+            sub_nm = str(sr["sub_dealer_name"] or "").strip()
+            is_sub = bool(int(sr["is_ad"] or 0) == 1 or sub_nm != "")
+            model_txt = str(sr["model_family"] or sr["model_color"] or "").strip()
+            mob_txt = clean_mobile_str(sr["mobile"]) or clean_mobile_str(sr["phone"])
+            sale_iso = sale_dt.strftime("%Y-%m-%d")
+
+            all_sale_frames[fno] = {
+                "frame_no": fno,
+                "sale_date": sale_iso,
+                "model": model_txt,
+                "customer_name": str(sr["customer_name"] or "").strip(),
+                "mobile": mob_txt,
+                "is_sub_dealer": is_sub,
+                "sub_dealer_name": sub_nm,
+            }
+
+            _, m_sched = get_model_schedule(model_txt)
+            for step_days, _cutoff_km, svc_lbl in (m_sched.get("free_steps") or []):
+                st_idx = _free_step_from_label(svc_lbl)
+                if not st_idx:
+                    continue
+                due_dt = sale_dt + timedelta(days=int(step_days))
+                due_iso = due_dt.strftime("%Y-%m-%d")
+                due_mon = due_dt.strftime("%Y-%m")
+                rec = {
+                    "frame_no": fno,
+                    "reg_no": "",
+                    "customer_name": str(sr["customer_name"] or "").strip(),
+                    "mobile": mob_txt,
+                    "model": model_txt,
+                    "sale_date": sale_iso,
+                    "due_date": due_iso,
+                    "due_month": due_mon,
+                    "service_type": step_names[st_idx],
+                    "step_idx": st_idx,
+                    "is_sub_dealer": is_sub,
+                    "sub_dealer_name": sub_nm,
+                }
+                sale_due_lookup[(fno, st_idx)] = rec
+                if not is_sub and due_mon == raw_month:
+                    own_due_buckets[st_idx].append(rec)
+
+        # 2. Load S604 Free Service records from service_vehicles (job_card_date based)
+        sv_rows = conn.execute(
+            """
+            SELECT reg_no, frame_no, customer_name, mobile, mobile_1, model,
+                   job_card_date, service_type, jc_no, jc_status, branch, resolved_branch,
+                   advisor_name, technician_name, is_pdi, km
+            FROM service_vehicles
+            WHERE LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+              AND COALESCE(is_pdi, 0) = 0
+              AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
+              AND LOWER(COALESCE(service_type, '')) LIKE '%free%'
+              AND TRIM(COALESCE(job_card_date, '')) != ''
+            ORDER BY job_card_date ASC, id ASC
+            """
+        ).fetchall()
+
+        sv_by_frame_step = {}
+        sv_done_this_month = {i: [] for i in range(1, 6)}
+        seen_month_keys = set()
+
+        for sv in sv_rows:
+            st_idx = _free_step_from_label(sv["service_type"])
+            if not st_idx:
+                continue
+            jc_dt = parse_date_obj(sv["job_card_date"])
+            if not jc_dt:
+                continue
+            sv_br = str(sv["resolved_branch"] or sv["branch"] or "").strip()
+            if br_low and br_low not in sv_br.lower():
+                continue
+            fno = clean_vehicle_id(sv["frame_no"])
+            rno = clean_vehicle_id(sv["reg_no"])
+            vkey = fno or rno
+            if not vkey:
+                continue
+            jc_iso = jc_dt.strftime("%Y-%m-%d")
+            jc_mon = jc_dt.strftime("%Y-%m")
+            sv_item = {
+                "frame_no": fno,
+                "reg_no": rno,
+                "jc_no": str(sv["jc_no"] or "").strip(),
+                "jc_date": jc_iso,
+                "jc_month": jc_mon,
+                "km": str(sv["km"] or "").split(".")[0].strip(),
+                "customer_name": str(sv["customer_name"] or "").strip(),
+                "mobile": clean_mobile_str(sv["mobile_1"]) or clean_mobile_str(sv["mobile"]),
+                "model": str(sv["model"] or "").strip(),
+                "branch": sv_br,
+                "advisor": str(sv["advisor_name"] or "").strip(),
+                "technician": str(sv["technician_name"] or "").strip(),
+                "service_type": step_names[st_idx],
+            }
+            if fno and (fno, st_idx) not in sv_by_frame_step:
+                sv_by_frame_step[(fno, st_idx)] = sv_item
+            if jc_mon == raw_month and (vkey, st_idx) not in seen_month_keys:
+                seen_month_keys.add((vkey, st_idx))
+                sv_done_this_month[st_idx].append(sv_item)
+
+        # 3. Build Table 1 (Own Sale Due vs Done) & Table 2 (S604 Free Done Breakdown) + Drilldown Lists
+        lists = {}
+
+        def _add_list(key, item):
+            lists.setdefault(key, []).append(item)
+
+        t1_rows = []
+        t2_rows = []
+        t1_tot = {"due": 0, "done_prev": 0, "done_curr": 0, "total_done": 0, "pending": 0}
+        t2_tot = {"on_time": 0, "late_prev": 0, "advance_next": 0, "sub_dealer": 0, "other_dealer": 0, "total_done": 0}
+
+        for st_idx in range(1, 6):
+            svc_lbl = step_names[st_idx]
+            due_list = own_due_buckets[st_idx]
+            c_due = len(due_list)
+            c_prev = 0
+            c_curr = 0
+            c_pend = 0
+
+            for rec in due_list:
+                sv = sv_by_frame_step.get((rec["frame_no"], st_idx))
+                row_detail = {
+                    "frame_no": rec["frame_no"],
+                    "reg_no": sv["reg_no"] if sv else "",
+                    "customer_name": rec["customer_name"] or (sv["customer_name"] if sv else ""),
+                    "mobile": rec["mobile"] or (sv["mobile"] if sv else ""),
+                    "model": rec["model"] or (sv["model"] if sv else ""),
+                    "sale_date": rec["sale_date"],
+                    "due_date": rec["due_date"],
+                    "jc_date": sv["jc_date"] if sv else "-",
+                    "jc_no": sv["jc_no"] if sv else "-",
+                    "branch": sv["branch"] if sv else "-",
+                    "origin": "Own Sale",
+                    "status": "",
+                }
+                _add_list(f"t1_{st_idx}_due", row_detail)
+                _add_list("t1_all_due", row_detail)
+                if sv and sv["jc_month"] < raw_month:
+                    c_prev += 1
+                    row_detail["status"] = "Done Previous Month"
+                    _add_list(f"t1_{st_idx}_done_prev", row_detail)
+                    _add_list("t1_all_done_prev", row_detail)
+                    _add_list(f"t1_{st_idx}_total_done", row_detail)
+                    _add_list("t1_all_total_done", row_detail)
+                elif sv and sv["jc_month"] == raw_month:
+                    c_curr += 1
+                    row_detail["status"] = "Done This Month"
+                    _add_list(f"t1_{st_idx}_done_curr", row_detail)
+                    _add_list("t1_all_done_curr", row_detail)
+                    _add_list(f"t1_{st_idx}_total_done", row_detail)
+                    _add_list("t1_all_total_done", row_detail)
+                else:
+                    c_pend += 1
+                    row_detail["status"] = "Pending"
+                    _add_list(f"t1_{st_idx}_pending", row_detail)
+                    _add_list("t1_all_pending", row_detail)
+
+            c_tot_done = c_prev + c_curr
+            pct = round((c_tot_done * 100.0 / c_due), 1) if c_due > 0 else 0.0
+            t1_rows.append({
+                "step_idx": st_idx,
+                "service_type": svc_lbl,
+                "due": c_due,
+                "done_prev": c_prev,
+                "done_curr": c_curr,
+                "total_done": c_tot_done,
+                "pending": c_pend,
+                "done_pct": pct,
+            })
+            t1_tot["due"] += c_due
+            t1_tot["done_prev"] += c_prev
+            t1_tot["done_curr"] += c_curr
+            t1_tot["total_done"] += c_tot_done
+            t1_tot["pending"] += c_pend
+
+            # Table 2: S604 Free Services performed in target month
+            s_on_time = s_late = s_adv = s_sub = s_other = 0
+            for sv in sv_done_this_month[st_idx]:
+                fno = sv["frame_no"]
+                sale_info = all_sale_frames.get(fno) if fno else None
+                due_info = sale_due_lookup.get((fno, st_idx)) if fno else None
+                row_detail = {
+                    "frame_no": fno,
+                    "reg_no": sv["reg_no"],
+                    "customer_name": sv["customer_name"] or (sale_info["customer_name"] if sale_info else ""),
+                    "mobile": sv["mobile"] or (sale_info["mobile"] if sale_info else ""),
+                    "model": sv["model"] or (sale_info["model"] if sale_info else ""),
+                    "sale_date": sale_info["sale_date"] if sale_info else "-",
+                    "due_date": due_info["due_date"] if due_info else "-",
+                    "jc_date": sv["jc_date"],
+                    "jc_no": sv["jc_no"],
+                    "branch": sv["branch"],
+                    "origin": "",
+                    "status": sv["service_type"],
+                }
+                if not sale_info:
+                    s_other += 1
+                    row_detail["origin"] = "Other Main Dealer"
+                    _add_list(f"t2_{st_idx}_other_dealer", row_detail)
+                    _add_list("t2_all_other_dealer", row_detail)
+                elif sale_info["is_sub_dealer"]:
+                    s_sub += 1
+                    sub_lbl = sale_info["sub_dealer_name"] or "Sub-Dealer"
+                    row_detail["origin"] = f"Sub-Dealer ({sub_lbl})"
+                    _add_list(f"t2_{st_idx}_sub_dealer", row_detail)
+                    _add_list("t2_all_sub_dealer", row_detail)
+                else:
+                    row_detail["origin"] = "Own Sale"
+                    if due_info and due_info["due_month"] < raw_month:
+                        s_late += 1
+                        row_detail["status"] = "Prev Month Due (Pending Done)"
+                        _add_list(f"t2_{st_idx}_late_prev", row_detail)
+                        _add_list("t2_all_late_prev", row_detail)
+                    elif due_info and due_info["due_month"] > raw_month:
+                        s_adv += 1
+                        row_detail["status"] = "Next Month Due (Advance Done)"
+                        _add_list(f"t2_{st_idx}_advance_next", row_detail)
+                        _add_list("t2_all_advance_next", row_detail)
+                    else:
+                        s_on_time += 1
+                        row_detail["status"] = "This Month Due (On-Time)"
+                        _add_list(f"t2_{st_idx}_on_time", row_detail)
+                        _add_list("t2_all_on_time", row_detail)
+
+                _add_list(f"t2_{st_idx}_total_done", row_detail)
+                _add_list("t2_all_total_done", row_detail)
+
+            s_tot = s_on_time + s_late + s_adv + s_sub + s_other
+            t2_rows.append({
+                "step_idx": st_idx,
+                "service_type": svc_lbl,
+                "on_time": s_on_time,
+                "late_prev": s_late,
+                "advance_next": s_adv,
+                "sub_dealer": s_sub,
+                "other_dealer": s_other,
+                "total_done": s_tot,
+            })
+            t2_tot["on_time"] += s_on_time
+            t2_tot["late_prev"] += s_late
+            t2_tot["advance_next"] += s_adv
+            t2_tot["sub_dealer"] += s_sub
+            t2_tot["other_dealer"] += s_other
+            t2_tot["total_done"] += s_tot
+
+        t1_tot["done_pct"] = round((t1_tot["total_done"] * 100.0 / t1_tot["due"]), 1) if t1_tot["due"] > 0 else 0.0
+
+    return jsonify({
+        "status": "success",
+        "month": raw_month,
+        "branch": branch_filter or "All Branches",
+        "table1_due_vs_done": t1_rows,
+        "table1_total": t1_tot,
+        "table2_s604_breakdown": t2_rows,
+        "table2_total": t2_tot,
+        "lists": lists,
+    })

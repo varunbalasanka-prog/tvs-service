@@ -7917,7 +7917,8 @@
                 { id: 'core_5_advisor_rev', label: '5. Advisor-wise Revenue Report (Multi-Advisor + ICE & EV)', desc: 'Select 1 or multiple Advisors (checkboxes) for per-Advisor ICE/EV Labor & Spares revenue.' },
                 { id: 'core_6_discount', label: '6. Discount Report (Free / Paid / AMC & Non-AMC)', desc: 'Delivery-date based Labor Disc, Spares Disc, Header Disc & Total Disc across Free, Paid, AMC & Non-AMC.' },
                 { id: 'core_7_zero_billing', label: '7. Zero Billing Report (Free Parts=0 / Paid AMC vs Non-AMC / Accident)', desc: 'Excludes Running Repair & PSF. Click any count to view Excel details & export CSV.' },
-                { id: 'core_8_short_30m', label: '8. Short-Time Delivery (<= 30 Mins: Free / Paid / Accident)', desc: 'Creation vs Delivered within 30 minutes. Click any count to view Excel details & export CSV.' }
+                { id: 'core_8_short_30m', label: '8. Short-Time Delivery (<= 30 Mins: Free / Paid / Accident)', desc: 'Creation vs Delivered within 30 minutes. Click any count to view Excel details & export CSV.' },
+                { id: 'core_9_free_due_vs_done', label: '9. Free Service Due vs Done (Sale Date + Sub-Dealer & Other Dealer)', desc: 'Date of Sale (vehicle_sales) 1st-5th Free Service Due vs S604 Done (Prev Month / This Month / Pending) + On-Time / Late / Advance / Sub-Dealer / Other Main Dealer. Click any count to open Vehicle List.' }
             ],
             cce: [
                 { id: 'cce_prod', label: 'CCE Productivity (Tried, Connected, Appt, P&D, Conversion & Rev)', desc: 'Compares calls attempted, connected, appointments created, P&D bookings & conversion rate per CCE.' },
@@ -7957,6 +7958,21 @@
         };
 
         let _currentCleanReportCat = 'overview';
+
+        function openFreeDueDetailModal(listKey, title) {
+            const rows = (window._freeDueListsCache && window._freeDueListsCache[listKey]) || [];
+            document.getElementById('czsModalTitle').innerText = `${title} (${rows.length})`;
+            const csvBtn = document.getElementById('czsDownloadCsvBtn');
+            if (csvBtn) {
+                const hdr = ['Frame No', 'Regn No', 'Customer Name', 'Mobile', 'Model', 'Sale Date', 'Due Date', 'S604 JC Date', 'JC No', 'Branch', 'Origin', 'Status'];
+                const csvStr = [hdr.join(',')].concat(rows.map(r => [r.frame_no, r.reg_no, r.customer_name, r.mobile, r.model, r.sale_date, r.due_date, r.jc_date, r.jc_no, r.branch, r.origin, r.status].map(v => `"${String(v || '').replace(/"/g, '""')}"`).join(','))).join('\n');
+                csvBtn.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csvStr);
+                csvBtn.setAttribute('download', `${listKey}.csv`);
+            }
+            const body = document.getElementById('czsModalBody');
+            body.innerHTML = rows.length ? `<table class="boxed-report-table"><thead><tr style="background:#1e3a8a; color:#fff;"><th>Frame No</th><th>Regn No</th><th>Customer</th><th>Mobile</th><th>Model</th><th>Sale Date</th><th>Due Date</th><th>S604 JC Date</th><th>JC No</th><th>Branch</th><th>Origin</th><th>Status</th></tr></thead><tbody>${rows.map(r => `<tr><td><b>${r.frame_no}</b></td><td><b>${r.reg_no || '-'}</b></td><td>${r.customer_name || '-'}</td><td>${r.mobile || '-'}</td><td>${r.model || '-'}</td><td>${r.sale_date || '-'}</td><td>${r.due_date || '-'}</td><td>${r.jc_date || '-'}</td><td>${r.jc_no || '-'}</td><td>${r.branch || '-'}</td><td>${r.origin || '-'}</td><td><b>${r.status || '-'}</b></td></tr>`).join('')}</tbody></table>` : '<div>No matching vehicles.</div>';
+            document.getElementById('coreZeroShortModal').style.display = 'flex';
+        }
 
         async function openZeroShortDetailModal(kind, tag, dt) {
             const f = document.getElementById('cleanRptFrom')?.value || '';
@@ -8140,6 +8156,78 @@
             box.style.display = 'block';
             box.innerHTML = 'Loading report...';
             try {
+                if (rType === 'core_9_free_due_vs_done') {
+                    const monthVal = (f && f.length >= 7) ? f.slice(0, 7) : ((t && t.length >= 7) ? t.slice(0, 7) : new Date().toISOString().slice(0, 7));
+                    const resFs = await fetch(`/api/reports/free_service_due_vs_done?month=${encodeURIComponent(monthVal)}&branch=${encodeURIComponent(br)}`);
+                    const dFs = await resFs.json();
+                    if (!resFs.ok || dFs.status !== 'success') { box.innerHTML = `<span style="color:red;">${dFs.message || 'Error loading report'}</span>`; return; }
+                    window._freeDueListsCache = dFs.lists || {};
+                    const mkClk = (lKey, val, title, colStyle) => {
+                        const n = Number(val || 0);
+                        if (!n) return `<span style="color:#94a3b8;">0</span>`;
+                        return `<button type="button" onclick="openFreeDueDetailModal('${lKey}', '${title.replace(/'/g, '')}')" style="background:none; border:none; cursor:pointer; font-weight:800; text-decoration:underline; font-size:12.5px; ${colStyle || 'color:#1d4ed8;'}">${n}</button>`;
+                    };
+                    const t1RowsHtml = (dFs.table1_due_vs_done || []).map(r => `
+                        <tr>
+                            <td><b>${r.service_type}</b></td>
+                            <td>${mkClk(`t1_${r.step_idx}_due`, r.due, `${r.service_type} — This Month Due`)}</td>
+                            <td>${mkClk(`t1_${r.step_idx}_done_prev`, r.done_prev, `${r.service_type} — Done Previous Month`, 'color:#0f766e;')}</td>
+                            <td>${mkClk(`t1_${r.step_idx}_done_curr`, r.done_curr, `${r.service_type} — Done This Month`, 'color:#15803d;')}</td>
+                            <td>${mkClk(`t1_${r.step_idx}_total_done`, r.total_done, `${r.service_type} — Total Done (Actual)`, 'color:#15803d;')}</td>
+                            <td>${mkClk(`t1_${r.step_idx}_pending`, r.pending, `${r.service_type} — Pending`, 'color:#dc2626;')}</td>
+                            <td><b>${r.done_pct}%</b></td>
+                        </tr>
+                    `).join('');
+                    const t1Tot = dFs.table1_total || {};
+                    const t2RowsHtml = (dFs.table2_s604_breakdown || []).map(r => `
+                        <tr>
+                            <td><b>${r.service_type}</b></td>
+                            <td>${mkClk(`t2_${r.step_idx}_on_time`, r.on_time, `${r.service_type} — This Month Due (On-Time)`, 'color:#15803d;')}</td>
+                            <td>${mkClk(`t2_${r.step_idx}_late_prev`, r.late_prev, `${r.service_type} — Prev Month Due (Pending Done)`, 'color:#b45309;')}</td>
+                            <td>${mkClk(`t2_${r.step_idx}_advance_next`, r.advance_next, `${r.service_type} — Next Month Due (Advance Done)`, 'color:#2563eb;')}</td>
+                            <td>${mkClk(`t2_${r.step_idx}_sub_dealer`, r.sub_dealer, `${r.service_type} — Sub-Dealer Service`, 'color:#7c3aed;')}</td>
+                            <td>${mkClk(`t2_${r.step_idx}_other_dealer`, r.other_dealer, `${r.service_type} — Other Main Dealer Service`, 'color:#9f1239;')}</td>
+                            <td>${mkClk(`t2_${r.step_idx}_total_done`, r.total_done, `${r.service_type} — Total S604 Free Done`, 'color:#0f172a;')}</td>
+                        </tr>
+                    `).join('');
+                    const t2Tot = dFs.table2_total || {};
+                    box.innerHTML = `
+                        <div style="margin-bottom:10px; font-size:12px; color:#1e3a8a; font-weight:700;">📅 Month: ${dFs.month} | Branch: ${dFs.branch} (Click any number to open Vehicle Details &amp; CSV)</div>
+                        <h4 style="margin:6px 0; color:#1e3a8a;">1. Free Service Due vs Done (Own Sale — vehicle_sales Date of Sale Based)</h4>
+                        <table class="boxed-report-table" style="margin-bottom:16px;">
+                            <thead><tr style="background:#1e3a8a; color:#fff;"><th>Service</th><th>This Month Due</th><th>Done Previous Month</th><th>Done This Month</th><th>Total Done (Actual)</th><th>Pending</th><th>Done %</th></tr></thead>
+                            <tbody>
+                                ${t1RowsHtml}
+                                <tr style="background:#dbeafe; font-weight:800;">
+                                    <td>Total</td>
+                                    <td>${mkClk('t1_all_due', t1Tot.due, 'All — This Month Due')}</td>
+                                    <td>${mkClk('t1_all_done_prev', t1Tot.done_prev, 'All — Done Previous Month', 'color:#0f766e;')}</td>
+                                    <td>${mkClk('t1_all_done_curr', t1Tot.done_curr, 'All — Done This Month', 'color:#15803d;')}</td>
+                                    <td>${mkClk('t1_all_total_done', t1Tot.total_done, 'All — Total Done (Actual)', 'color:#15803d;')}</td>
+                                    <td>${mkClk('t1_all_pending', t1Tot.pending, 'All — Pending', 'color:#dc2626;')}</td>
+                                    <td>${t1Tot.done_pct || 0}%</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                        <h4 style="margin:6px 0; color:#0f766e;">2. S604 Free Services Done in ${dFs.month} (On-Time / Prev Pending / Advance / Sub-Dealer / Other Main Dealer)</h4>
+                        <table class="boxed-report-table">
+                            <thead><tr style="background:#0f766e; color:#fff;"><th>Service</th><th>This Month Due (On-Time)</th><th>Prev Month Due (Pending Done)</th><th>Next Month Due (Advance Done)</th><th>Sub-Dealer Service</th><th>Other Main Dealer Service</th><th>Total S604 Free Done</th></tr></thead>
+                            <tbody>
+                                ${t2RowsHtml}
+                                <tr style="background:#ccfbf1; font-weight:800;">
+                                    <td>Total</td>
+                                    <td>${mkClk('t2_all_on_time', t2Tot.on_time, 'All — This Month Due (On-Time)', 'color:#15803d;')}</td>
+                                    <td>${mkClk('t2_all_late_prev', t2Tot.late_prev, 'All — Prev Month Due (Pending Done)', 'color:#b45309;')}</td>
+                                    <td>${mkClk('t2_all_advance_next', t2Tot.advance_next, 'All — Next Month Due (Advance Done)', 'color:#2563eb;')}</td>
+                                    <td>${mkClk('t2_all_sub_dealer', t2Tot.sub_dealer, 'All — Sub-Dealer Service', 'color:#7c3aed;')}</td>
+                                    <td>${mkClk('t2_all_other_dealer', t2Tot.other_dealer, 'All — Other Main Dealer Service', 'color:#9f1239;')}</td>
+                                    <td>${mkClk('t2_all_total_done', t2Tot.total_done, 'All — Total S604 Free Done', 'color:#0f172a;')}</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    `;
+                    return;
+                }
                 if (rType.startsWith('core_')) {
                     const fuelVal = document.getElementById('coreStockFuelFilter')?.value || 'All';
                     const advChecks = Array.from(document.querySelectorAll('.core5-adv-chk:checked')).map(c => c.value);
