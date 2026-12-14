@@ -3795,9 +3795,11 @@
         }
 
         function buildDissatisfiedCardBadge(cust, currentSt) {
-            const compDtRaw = cust['Customer Complaint Date & Time'] || '';
-            const compDtText = compDtRaw ? ` (${formatReadableDate(compDtRaw)})` : '';
+            const compDtRaw = (cust['Customer Complaint Date & Time'] || '').trim();
+            const compDtText = compDtRaw ? ` (${compDtRaw})` : '';
+            const compTxt = (cust['Customer Complaints'] || cust['Remarks'] || '').trim();
             const baseRaise = `${currentSt || 'Dissatisfied'}${compDtText}`;
+            const compLine = compTxt ? `<br><span style="font-size:10.5px; font-weight:600;">📝 ${compTxt.slice(0, 80)}${compTxt.length > 80 ? '...' : ''}</span>` : '';
 
             const advCallSt = (cust['Advisor Calling Status'] || '').trim();
             const advCompSt = (cust['Customer Complaint Status'] || '').trim();
@@ -3816,7 +3818,7 @@
                 advSubLine = `<br><span style="font-size:10px; font-weight:600;">Waiting for Advisor</span>`;
             }
 
-            return `<span style="background: #c53030; color: white; padding: 4px 8px; border-radius: 4px; font-size: 11px; font-weight: bold; display: inline-block; line-height: 1.35;">${baseRaise}${advSubLine}</span>`;
+            return `<span style="background: #c53030; color: white; padding: 4px 8px; border-radius: 4px; font-size: 11px; font-weight: bold; display: inline-block; line-height: 1.35;">${baseRaise}${compLine}${advSubLine}</span>`;
         }
 
         function cancelBranchConflictModal() {

@@ -51,12 +51,32 @@ def complaint_page(row_index):
         cce_name = str(cust.get("CCE Name") or "").strip()
         cce_mobile = str(cust.get("CCE Mobile") or cce_mob_map.get(cce_name.lower(), "") or "").strip()
 
+        st_low_c = str(cust.get("Current Status") or "").lower()
+        has_existing_complaint = bool(
+            str(cust.get("Customer Complaints") or "").strip()
+            or "dissatisfied" in st_low_c
+            or "complaint" in st_low_c
+        )
+        if has_existing_complaint:
+            if not str(cust.get("Customer Complaints") or "").strip():
+                cust["Customer Complaints"] = (
+                    str(cust.get("Dissatisfied Reason") or "").strip()
+                    or str(cust.get("Remarks") or "").strip()
+                    or "Dissatisfied (Marked by CCE)"
+                )
+            if not str(cust.get("Customer Complaint Date & Time") or "").strip():
+                cust["Customer Complaint Date & Time"] = (
+                    str(cust_row["f1_date"] or "").strip()
+                    or str(cust_row["updated_at"] or "").strip()
+                )
+
     now_dt = datetime.now()
     deadline_str = compute_deadline_2h_str(now_dt)
     return render_template(
         "complaint.html",
         row_index=cust_row["id"],
         cust=cust,
+        has_existing_complaint=has_existing_complaint,
         mobiles=mobiles,
         advisors=advisors,
         technicians=technicians,

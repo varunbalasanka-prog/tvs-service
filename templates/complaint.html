@@ -82,7 +82,7 @@
         </div>
 
         <!-- 1. CCE COMPLAINT ENTRY SECTION (SHOWN ONLY FOR INITIAL CREATION; HIDDEN AFTER SAVE OR FOR ADVISOR) -->
-        <div class="section-box" id="cceComplaintEntrySection" {% if cust.get('Customer Complaints') %}style="display:none;"{% endif %}>
+        <div class="section-box" id="cceComplaintEntrySection" {% if has_existing_complaint %}style="display:none;"{% endif %}>
             <h2>1. CCE Complaint Entry & Notifications</h2>
             <div class="grid-2">
                 <div class="form-group">
@@ -134,7 +134,7 @@
         </div>
 
         <!-- 2. SERVICE ADVISOR FOLLOW-UP & RESOLUTION SECTION -->
-        {% if cust.get('Customer Complaints') %}
+        {% if has_existing_complaint %}
         <div class="section-box" id="advisorResolutionSection" style="border-color: #2b6cb0; background: #ebf8ff;">
             <h2>2. Service Advisor Follow-up & Resolution</h2>
 

@@ -907,6 +907,12 @@ def save_calling_status():
                     updates["current_status"] = f"1st Call Back ({sub_date})"
                 elif norm_c_status in ["dissatisfied", "previous service complaint"]:
                     updates["current_status"] = "Dissatisfied - Complaint Pending"
+                    if not str(cust_row["complaint_datetime"] or "").strip():
+                        updates["complaint_datetime"] = now_str
+                    if not str(cust_row["customer_complaints"] or "").strip():
+                        updates["customer_complaints"] = remarks or "Dissatisfied"
+                    if not str(cust_row["complaint_status"] or "").strip():
+                        updates["complaint_status"] = "Dissatisfied - Pending Advisor Action"
                 elif norm_c_status == "other dealer service":
                     willing = str(data.get("next_service_willing") or "Yes").strip().lower()
                     ods_raw = str(data.get("other_dealer_service_date") or sub_date or "").strip()
