@@ -571,6 +571,10 @@
                 <button type="button" class="top-btn" id="topVehicleHistoryBtn" style="background:#0f766e;" onclick="openVehicleHistoryModal()" title="Search 1-Year Service & Follow-up History">
                     <span>📜 History</span>
                 </button>
+                <button type="button" class="top-btn" id="topAdvStockListBtn" style="background:#b45309; display:none;" onclick="openAdvisorStockModal()" title="Advisor Completed &amp; Open Delivery Stock List">
+                    <span>🚗 Delivery Stock</span>
+                    <span class="top-cnt-badge" id="topAdvStockCnt">0</span>
+                </button>
                 <button type="button" class="top-btn" id="topApptListBtn" style="background:#4338ca;" onclick="openAppointmentListModal()" title="Generate Date-wise & CCE-wise Appointment / Reschedule Excel">
                     <span>📋 Generate Appointment List</span>
                 </button>
@@ -2840,6 +2844,8 @@
             const scBtnAll = document.getElementById('topSelfCheckBtn');
             const mlBtnAll = document.getElementById('topMisuseLogBtn');
             if (mlBtnAll) mlBtnAll.style.display = (role === 'super_admin') ? 'inline-flex' : 'none';
+            const advStkBtnAll = document.getElementById('topAdvStockListBtn');
+            if (advStkBtnAll) advStkBtnAll.style.display = ['advisor', 'admin', 'super_admin', 'uploader'].includes(role) ? 'inline-flex' : 'none';
 
             if (role === 'advisor') {
                 document.getElementById('superAdminDashboardBtn').style.display = 'none';
@@ -8017,8 +8023,8 @@
                 const cceTop2 = (data.as_on_date_top2 || data.today_toppers || data.ticker || []).slice(0, 2);
                 const advList = (advData.ranking || []).slice(0, 5);
                 const techList = (techData.ranking || []).slice(0, 5);
-                const advTop2 = advList.slice(0, 2);
-                const techTop2 = techList.slice(0, 2);
+                const advTop2 = (advData.as_on_date_top2 || advList).slice(0, 2);
+                const techTop2 = (techData.as_on_date_top2 || techList).slice(0, 2);
 
                 const renderPills = (arr, isToday) => arr.length
                     ? arr.map((t, idx) => `
@@ -8026,7 +8032,7 @@
                             <b>#${t.rank || (idx + 1)} ${t.cce_name}</b>
                             <span style="opacity:0.95; font-weight:700; margin-left:4px;">(${t.score ?? 0}/100)</span>
                             <div style="color:#e0f2fe; font-size:10px;">
-                                Calls: <b>${isToday ? t.followups_today : t.followups}</b> | Appts: <b>${isToday ? t.appointments_today : t.appointments}</b> | Conv: <b>${t.conversion_pct}%</b>
+                                Calls: <b>${isToday ? t.followups_today : t.followups}</b> | Appts: <b>${isToday ? t.appointments_today : t.appointments}</b> | Exact: <b>${t.exact_appt_conv||0} (${t.exact_appt_pct||0}%)</b>
                             </div>
                         </div>`).join('')
                     : '<span style="color:#ffffff; font-size:11px;">No activity yet.</span>';
@@ -8037,7 +8043,7 @@
                             <b>#${a.rank || (idx + 1)} ${a.advisor_name}</b>
                             <span style="opacity:0.95; font-weight:700; margin-left:4px;">(${a.score ?? 0}/100)</span>
                             <div style="color:#fef08a; font-size:10px;">
-                                F:${a.free_jc_count||0} P:${a.paid_jc_count||0} A:${a.accident_jc_count||0} | SameDay: <b>${a.same_day_pct}%</b>${a.gap_to_first > 0 ? ` | Gap: <b>-${a.gap_to_first}</b>` : ''}
+                                Del:${a.total_del||0}/${a.today_inflow||0} In | SameDay: <b>${a.same_day_pct}%</b> | Stk: <b>${a.closing_stock||0}</b>${a.job_completed_undelivered ? ` (<span style="color:#fca5a5;">JC Done:${a.job_completed_undelivered}</span>)` : ''}${a.gap_to_first > 0 ? ` | Gap: <b>-${a.gap_to_first}</b>` : ''}
                             </div>
                         </div>`).join('')
                     : '<span style="color:#ffffff; font-size:11px;">No advisor delivery data yet.</span>';
@@ -8048,7 +8054,7 @@
                             <b>#${t.rank || (idx + 1)} ${t.technician_name}</b>
                             <span style="opacity:0.95; font-weight:700; margin-left:4px;">(${t.score ?? 0}/100)</span>
                             <div style="color:#bbf7d0; font-size:10px;">
-                                F:${t.free_jc_count||0} P:${t.paid_jc_count||0} Tot:${t.total_service_count||0} | PSF Sat: <b>${t.psf_satisfied_cnt||0}</b>${t.gap_to_first > 0 ? ` | Gap: <b>-${t.gap_to_first}</b>` : ''}
+                                F:${t.free_jc_count||0} P:${t.paid_jc_count||0} A:${t.accident_jc_count||0} Tot:${t.total_service_count||0} | PSF: <b>${t.psf_satisfied_cnt||0}</b>${t.gap_to_first > 0 ? ` | Gap: <b>-${t.gap_to_first}</b>` : ''}
                             </div>
                         </div>`).join('')
                     : '<span style="color:#ffffff; font-size:11px;">No technician service data yet.</span>';
@@ -8273,6 +8279,7 @@
             ],
             cce: [
                 { id: 'cce_prod', label: 'CCE Productivity (Tried, Connected, Appt, P&D, Conversion & Rev)', desc: 'Compares calls attempted, connected, appointments created, P&D bookings & conversion rate per CCE.' },
+                { id: 'cce_appt_effectiveness', label: 'CCE Exact-Date & Reschedule Appointment Effectiveness', desc: 'Checks genuine Appointment adherence: Exact Committed Appt Date vs Rescheduled Exact Date vs Shifted Early/Late vs Missed.' },
                 { id: 'cce_datewise', label: 'CCE Date-wise Follow-ups (01 to 30/31 + Totals)', desc: 'Day-by-day (01 to 31) follow-up call activity per CCE with Side Total & Bottom Total.' },
                 { id: 'cce_before_fu', label: 'Serviced Before Follow-up (Workshop Info Only)', desc: 'Vehicles that arrived for service before CCE follow-up started (excluded from CCE conversion).' },
                 { id: 'cce_dropped', label: 'Dropped Reason-wise Report', desc: 'Summary of why customers dropped or declined service follow-up.' }
@@ -8508,6 +8515,87 @@
             box.style.display = 'block';
             box.innerHTML = 'Loading report...';
             try {
+                if (rType === 'cce_appt_effectiveness') {
+                    const resEff = await fetch(`/api/reports/cce_appt_effectiveness?from_date=${encodeURIComponent(f)}&to_date=${encodeURIComponent(t)}&staff_name=${encodeURIComponent(staff)}&branch=${encodeURIComponent(br)}`);
+                    const dEff = await resEff.json();
+                    if (!resEff.ok || dEff.status !== 'success') { box.innerHTML = `<span style="color:red;">${dEff.message || 'Error loading report'}</span>`; return; }
+                    const rows = dEff.rows || [];
+                    const dets = dEff.details || [];
+                    const effTot = rows.reduce((a, r) => ({
+                        sd: a.sd + (r.scheduled_due || 0),
+                        ef: a.ef + (r.exact_first_arrived || 0),
+                        er: a.er + (r.exact_resched_arrived || 0),
+                        et: a.et + (r.exact_total || 0),
+                        sh: a.sh + (r.shifted_arrived || 0),
+                        fu: a.fu + (r.followup_only_arrived || 0),
+                        ms: a.ms + (r.missed_past_due || 0),
+                        ws: a.ws + (r.weighted_score || 0)
+                    }), { sd: 0, ef: 0, er: 0, et: 0, sh: 0, fu: 0, ms: 0, ws: 0 });
+                    const totHitPct = effTot.sd ? Math.round((effTot.et * 1000 / effTot.sd)) / 10 : 0;
+                    const totOvPct = effTot.sd ? Math.round(((effTot.et + effTot.sh) * 1000 / effTot.sd)) / 10 : 0;
+                    const tblClsEff = 'boxed-report-table';
+                    const tagColor = (m) => {
+                        if (m.includes('Exact Appt')) return 'background:#dcfce7; color:#15803d;';
+                        if (m.includes('Exact Reschedule')) return 'background:#ccfbf1; color:#0f766e;';
+                        if (m.includes('Shifted')) return 'background:#fef3c7; color:#b45309;';
+                        if (m.includes('Missed')) return 'background:#fee2e2; color:#b91c1c;';
+                        return 'background:#e2e8f0; color:#334155;';
+                    };
+                    box.innerHTML = `
+                        <div style="margin-bottom:8px; padding:8px 10px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px; font-size:12px; color:#1e3a8a;">
+                            <b>🎯 CCE Appointment Effectiveness (${dEff.from_date} to ${dEff.to_date}):</b>
+                            Exact Appt / Exact Reschedule Same-Date = <b>+3.0 pts</b> | Shifted Early/Late = <b>+1.5 pts</b> | Follow-up Only (No Appt) = <b>+1.0 pt</b>
+                        </div>
+                        <div style="overflow-x:auto; margin-bottom:14px;">
+                            <table class="${tblClsEff}">
+                                <thead>
+                                    <tr style="background:#1e3a8a; color:#fff;">
+                                        <th>CCE</th><th>Branch</th><th>Scheduled Due</th><th>Exact 1st Appt</th><th>Exact Resched</th><th>Total Exact</th><th>Exact Hit %</th><th>Shifted (Early/Late)</th><th>FU Only (No Appt)</th><th>Missed Due</th><th>Overall Conv %</th><th>Eff Score</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${rows.map(r => `
+                                        <tr>
+                                            <td><b>${r.cce_name}</b></td>
+                                            <td>${r.branch || '-'}</td>
+                                            <td><b>${r.scheduled_due}</b></td>
+                                            <td style="color:#15803d; font-weight:700;">${r.exact_first_arrived}</td>
+                                            <td style="color:#0f766e; font-weight:700;">${r.exact_resched_arrived}</td>
+                                            <td style="background:#f0fdf4; color:#15803d; font-weight:800;">${r.exact_total}</td>
+                                            <td><b>${r.exact_hit_pct}%</b></td>
+                                            <td style="color:#b45309; font-weight:700;">${r.shifted_arrived}</td>
+                                            <td>${r.followup_only_arrived}</td>
+                                            <td style="color:#dc2626; font-weight:700;">${r.missed_past_due}</td>
+                                            <td>${r.overall_conv_pct}%</td>
+                                            <td style="background:#eff6ff; font-weight:800;">${r.weighted_score}</td>
+                                        </tr>
+                                    `).join('') || '<tr><td colspan="12">No appointment effectiveness data for selected range.</td></tr>'}
+                                    ${rows.length ? `<tr style="background:#e2e8f0; font-weight:800;"><td colspan="2">Total</td><td>${effTot.sd}</td><td>${effTot.ef}</td><td>${effTot.er}</td><td>${effTot.et}</td><td>${totHitPct}%</td><td>${effTot.sh}</td><td>${effTot.fu}</td><td>${effTot.ms}</td><td>${totOvPct}%</td><td>${Math.round(effTot.ws * 10) / 10}</td></tr>` : ''}
+                                </tbody>
+                            </table>
+                        </div>
+                        <h4 style="margin:6px 0; color:#1e3a8a;">📋 Vehicle-wise Exact vs Shifted / Missed Breakdown (Showing ${dets.length})</h4>
+                        <div style="overflow-x:auto; max-height:360px;">
+                            <table class="${tblClsEff}">
+                                <thead><tr style="background:#334155; color:#fff;"><th>Regn No</th><th>Customer</th><th>CCE</th><th>Scheduled / Resched Date</th><th>Actual Arrival Date</th><th>Effectiveness Match</th><th>Current Status</th></tr></thead>
+                                <tbody>
+                                    ${dets.map(d => `
+                                        <tr>
+                                            <td><b>${d.reg_no}</b></td>
+                                            <td>${d.customer_name}</td>
+                                            <td>${d.cce_name}</td>
+                                            <td>${d.scheduled_date || '-'}</td>
+                                            <td>${d.actual_date || '-'}</td>
+                                            <td><span style="${tagColor(d.match_type)} padding:2px 7px; border-radius:4px; font-size:11px; font-weight:700;">${d.match_type}</span></td>
+                                            <td>${d.status || '-'}</td>
+                                        </tr>
+                                    `).join('') || '<tr><td colspan="7">No detailed rows.</td></tr>'}
+                                </tbody>
+                            </table>
+                        </div>
+                    `;
+                    return;
+                }
                 if (rType === 'core_9_free_due_vs_done') {
                     const monthVal = (f && f.length >= 7) ? f.slice(0, 7) : ((t && t.length >= 7) ? t.slice(0, 7) : new Date().toISOString().slice(0, 7));
                     const resFs = await fetch(`/api/reports/free_service_due_vs_done?month=${encodeURIComponent(monthVal)}&branch=${encodeURIComponent(br)}`);
@@ -10091,12 +10179,13 @@
 
         async function loadRankingsModalData() {
             const dt = document.getElementById('rkDateFilter')?.value || getTodayIsoLocal();
+            const scope = document.getElementById('rkScopeFilter')?.value || 'daily';
             if (_activeRankTab === 'cce') {
                 const body = document.getElementById('rkCceBody');
-                if (body) body.innerHTML = '<tr><td colspan="7" class="rk-empty">Loading CCE rankings...</td></tr>';
+                if (body) body.innerHTML = '<tr><td colspan="8" class="rk-empty">Loading CCE rankings...</td></tr>';
                 const res = await fetch(`/api/cce/live_ticker?date=${encodeURIComponent(dt)}`);
                 const data = await res.json().catch(() => ({}));
-                const list = data.today_toppers || data.ticker || [];
+                const list = (scope === 'month') ? (data.as_on_date || data.today_toppers || []) : (data.today_toppers || data.ticker || []);
                 const todayMap = {};
                 (data.today_toppers || data.ticker || []).forEach(t => {
                     const k = String(t.cce_name || '').trim().toLowerCase();
@@ -10109,7 +10198,7 @@
                     ? `<div style="margin-top:4px; font-size:11.5px; color:#1e3a8a; font-weight:700;">📅 Month-End Summary — Previous Month Topper: <b>${data.prev_month_topper.cce_name}</b> (${data.prev_month_topper.score}/100) | Today Topper: <b>${tw ? tw.cce_name : '-'}</b></div>`
                     : '';
                 if (wCce) {
-                    wCce.innerHTML = (tw ? _renderWinnerWishButton('CCE', tw.cce_name, tw.mobile, `Today Calls: ${tw.followups_today ?? 0} | Appts: ${tw.appointments_today ?? 0} | Score: ${tw.score ?? 0}`) : '') + pmTopHtml;
+                    wCce.innerHTML = (tw ? _renderWinnerWishButton('CCE', tw.cce_name, tw.mobile, `Calls: ${tw.followups_today ?? 0} | Exact Appt: ${tw.exact_appt_conv ?? 0} (${tw.exact_appt_pct ?? 0}%) | Score: ${tw.score ?? 0}`) : '') + pmTopHtml;
                 }
                 if (body) {
                     body.innerHTML = list.length ? list.map((r, i) => {
@@ -10123,27 +10212,35 @@
                                 <div class="rk-name">${r.cce_name}</div>
                                 ${r.branch ? `<div class="rk-sub">${r.branch}${r.followup_type ? ' • ' + r.followup_type : ''}</div>` : ''}
                             </td>
-                            <td class="rk-num"><span class="rk-today-pill">${todayCalls}</span></td>
-                            <td class="rk-num"><b>${r.followups ?? 0}</b></td>
-                            <td class="rk-num">${r.appointments ?? 0}</td>
-                            <td class="rk-num">${r.conversion_pct ?? 0}%</td>
+                            <td class="rk-num"><span class="rk-today-pill">${todayCalls}</span>${scope === 'month' ? `<div class="rk-sub">Mon: ${r.followups ?? 0}</div>` : ''}</td>
+                            <td class="rk-num"><b>${r.appointments ?? 0}</b></td>
+                            <td class="rk-num">
+                                <span style="color:#15803d; font-weight:800;">${r.exact_appt_conv ?? 0}</span> <small>(${r.exact_appt_pct ?? 0}%)</small>
+                                <div class="rk-sub">1st:${r.exact_first_conv ?? 0} | RS:${r.exact_resched_conv ?? 0}</div>
+                            </td>
+                            <td class="rk-num">
+                                Shifted:${r.shifted_appt_conv ?? 0} | FU:${r.followup_only_conv ?? 0}
+                                <div class="rk-sub">Conv Rate: ${r.conversion_pct ?? 0}%</div>
+                            </td>
+                            <td class="rk-num">${(r.overdue_pending_cnt || 0) > 0 ? `<span class="rk-gap-neg">${r.overdue_pending_cnt} (-${r.minus_pts || 0})</span>` : '<span style="color:#15803d; font-weight:700;">0 (+5)</span>'}</td>
                             <td class="rk-num">
                                 <span class="rk-score-pill">${r.score ?? 0} / 100</span>
+                                <div class="rk-sub">+${r.plus_pts ?? 0} / -${r.minus_pts ?? 0}</div>
                                 ${gap > 0 ? `<span class="rk-gap-neg">-${gap}</span>` : '<span class="rk-gap-top">Leader</span>'}
                             </td>
                         </tr>`;
-                    }).join('') : '<tr><td colspan="7" class="rk-empty">No CCE ranking data yet.</td></tr>';
+                    }).join('') : '<tr><td colspan="8" class="rk-empty">No CCE ranking data yet.</td></tr>';
                 }
             } else if (_activeRankTab === 'advisor') {
                 const body = document.getElementById('rkAdvBody');
                 if (body) body.innerHTML = '<tr><td colspan="10" class="rk-empty">Loading Advisor KPI rankings...</td></tr>';
-                const res = await fetch(`/api/advisor/psf_ranking?date=${encodeURIComponent(dt)}`);
+                const res = await fetch(`/api/advisor/psf_ranking?date=${encodeURIComponent(dt)}&scope=${encodeURIComponent(scope)}`);
                 const data = await res.json().catch(() => ({}));
                 const list = data.ranking || [];
                 const wAdv = document.getElementById('rkAdvWishBar');
                 const aw = data.today_winner || list[0];
                 if (wAdv) {
-                    wAdv.innerHTML = aw ? _renderWinnerWishButton('Service Advisor', aw.advisor_name, aw.mobile, `Free: ${aw.free_jc_count}, Paid: ${aw.paid_jc_count}, Acc: ${aw.accident_jc_count} | Same-Day: ${aw.same_day_pct}% | Score: ${aw.score}`) : '';
+                    wAdv.innerHTML = aw ? _renderWinnerWishButton('Service Advisor', aw.advisor_name, aw.mobile, `Del:${aw.total_del||0} | SameDay:${aw.same_day_pct}% (${aw.same_day_del}/${aw.today_inflow||0}) | OpenStk:${aw.closing_stock||0} | Score:${aw.score}`) : '';
                 }
                 if (body) {
                     body.innerHTML = list.length ? list.map((a, i) => {
@@ -10154,27 +10251,33 @@
                                 <div class="rk-name">${a.advisor_name}</div>
                                 ${a.branch ? `<div class="rk-sub">${a.branch}</div>` : ''}
                             </td>
-                            <td class="rk-num">F:${a.free_jc_count||0} P:${a.paid_jc_count||0} A:${a.accident_jc_count||0}</td>
+                            <td class="rk-num">
+                                <b>${a.total_del || 0}</b> Del <small>(SD:${a.same_day_del||0} | Old:${a.old_stock_cleared||0})</small>
+                                <div class="rk-sub">F:${a.free_jc_count||0} P:${a.paid_jc_count||0} A:${a.accident_jc_count||0}</div>
+                            </td>
                             <td class="rk-num">₹${Math.round((a.labour_amt||0) + (a.parts_amt||0)).toLocaleString()}<div class="rk-sub">L:₹${Math.round(a.labour_amt||0).toLocaleString()} P:₹${Math.round(a.parts_amt||0).toLocaleString()}</div></td>
-                            <td class="rk-num"><b>${a.same_day_pct}%</b><div class="rk-sub">${a.same_day_del}/${a.total_del}</div></td>
+                            <td class="rk-num"><b>${a.same_day_pct}%</b><div class="rk-sub">${a.same_day_del}/${a.today_inflow||0} Inflow</div></td>
+                            <td class="rk-num">
+                                Open: <b>${a.closing_stock||0}</b> ${a.job_completed_undelivered > 0 ? `(<span style="color:#dc2626; font-weight:800;">JC Done:${a.job_completed_undelivered}</span>)` : ''}
+                                <div class="rk-sub">${a.stock_minus_pts > 0 ? `<span style="color:#b91c1c; font-weight:700;">-${a.stock_minus_pts} pts</span>` : '0 pts'}</div>
+                            </td>
                             <td class="rk-num"><span style="color:#15803d;">+${a.psf_satisfied_cnt||0}</span> / <span style="color:#b91c1c;">-${a.dissat_cnt||0}</span></td>
                             <td class="rk-num">1d:${a.closed_1d||0} 2d:${a.closed_2d||0} 3d:${a.closed_3d||0}${a.psf_over3d_days > 0 ? `<div class="rk-gap-neg">&gt;3d: -${a.psf_over3d_days * 5}</div>` : ''}</td>
                             <td class="rk-num"><span style="color:#15803d;">+${a.cce_dissat_recovered||0}</span> / <span style="color:#b91c1c;">-${(a.cce_dissat_pending||0)+(a.cce_dissat_unfollowed||0)}</span></td>
-                            <td class="rk-num"><span class="rk-score-pill">${a.score} / 100</span><div class="rk-sub">+${a.plus_pts||0} / -${a.minus_pts||0}</div></td>
-                            <td class="rk-num">${a.gap_to_first > 0 ? `<span class="rk-gap-neg">-${a.gap_to_first}</span>` : '<span class="rk-gap-top">#1 Leader</span>'}</td>
+                            <td class="rk-num"><span class="rk-score-pill">${a.score} / 100</span><div class="rk-sub">+${a.plus_pts||0} / -${a.minus_pts||0}</div>${a.gap_to_first > 0 ? `<span class="rk-gap-neg">-${a.gap_to_first}</span>` : '<span class="rk-gap-top">#1</span>'}</td>
                         </tr>`;
-                    }).join('') : '<tr><td colspan="10" class="rk-empty">No Service Advisor delivery data found for this month.</td></tr>';
+                    }).join('') : '<tr><td colspan="10" class="rk-empty">No Service Advisor delivery data found for this period.</td></tr>';
                 }
             } else if (_activeRankTab === 'tech') {
                 const body = document.getElementById('rkTechBody');
-                if (body) body.innerHTML = '<tr><td colspan="10" class="rk-empty">Loading Technician rankings...</td></tr>';
-                const res = await fetch(`/api/technician/ranking?date=${encodeURIComponent(dt)}`);
+                if (body) body.innerHTML = '<tr><td colspan="11" class="rk-empty">Loading Technician rankings...</td></tr>';
+                const res = await fetch(`/api/technician/ranking?date=${encodeURIComponent(dt)}&scope=${encodeURIComponent(scope)}`);
                 const data = await res.json().catch(() => ({}));
                 const list = data.ranking || [];
                 const wTech = document.getElementById('rkTechWishBar');
                 const tw2 = data.today_winner || list[0];
                 if (wTech) {
-                    wTech.innerHTML = tw2 ? _renderWinnerWishButton('Technician', tw2.technician_name, tw2.mobile, `Free: ${tw2.free_jc_count}, Paid: ${tw2.paid_jc_count}, Total: ${tw2.total_service_count} | PSF Sat: ${tw2.psf_satisfied_cnt} | Score: ${tw2.score}`) : '';
+                    wTech.innerHTML = tw2 ? _renderWinnerWishButton('Technician', tw2.technician_name, tw2.mobile, `Free: ${tw2.free_jc_count}, Paid: ${tw2.paid_jc_count}, Acc: ${tw2.accident_jc_count||0}, Total: ${tw2.total_service_count} | PSF Sat: ${tw2.psf_satisfied_cnt} | Score: ${tw2.score}`) : '';
                 }
                 if (body) {
                     body.innerHTML = list.length ? list.map((t, i) => {
@@ -10187,6 +10290,7 @@
                             </td>
                             <td class="rk-num">${t.free_jc_count||0}</td>
                             <td class="rk-num">${t.paid_jc_count||0}</td>
+                            <td class="rk-num">${t.accident_jc_count||0}</td>
                             <td class="rk-num"><b>${t.total_service_count||0}</b></td>
                             <td class="rk-num">₹${Math.round((t.labour_amt||0) + (t.parts_amt||0)).toLocaleString()}</td>
                             <td class="rk-num"><span style="color:#15803d;">+${t.psf_satisfied_cnt||0}</span> / <span style="color:#b91c1c;">-${t.psf_dissat_cnt||0}</span></td>
@@ -10194,7 +10298,7 @@
                             <td class="rk-num"><span class="rk-score-pill">${t.score} / 100</span><div class="rk-sub">+${t.plus_pts||0} / -${t.minus_pts||0}</div></td>
                             <td class="rk-num">${t.gap_to_first > 0 ? `<span class="rk-gap-neg">-${t.gap_to_first}</span>` : '<span class="rk-gap-top">#1 Leader</span>'}</td>
                         </tr>`;
-                    }).join('') : '<tr><td colspan="10" class="rk-empty">No Technician service data found for this month.</td></tr>';
+                    }).join('') : '<tr><td colspan="11" class="rk-empty">No Technician delivered service data found for this period.</td></tr>';
                 }
             } else if (_activeRankTab === 'audit') {
                 const body = document.getElementById('rkAuditBody');
@@ -10257,24 +10361,33 @@
                     <button type="button" id="rkTabTechBtn" onclick="switchRankingsTab('tech')" style="border:none; border-radius:8px; padding:8px 15px; font-weight:700; cursor:pointer;">🔧 Technician Ranking</button>
                     <button type="button" id="rkTabAuditBtn" onclick="switchRankingsTab('audit')" style="display:none; border:none; border-radius:8px; padding:8px 15px; font-weight:700; cursor:pointer;">🚫 CCE Skip Audit</button>
                 </div>
-                <div style="display:flex; gap:6px; align-items:center; background:#f8fafc; padding:5px 10px; border-radius:8px; border:1px solid #e2e8f0;">
-                    <label style="font-size:12px; font-weight:600; color:#475569;">As-On Date:</label>
+                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; background:#f8fafc; padding:5px 10px; border-radius:8px; border:1px solid #e2e8f0;">
+                    <label style="font-size:12px; font-weight:600; color:#475569;">Scope:</label>
+                    <select id="rkScopeFilter" onchange="loadRankingsModalData()" style="padding:4px 8px; border:1px solid #cbd5e1; border-radius:6px; font-size:12px; font-weight:700;">
+                        <option value="daily">Daily (Selected Date)</option>
+                        <option value="month">Month (1st to Date)</option>
+                    </select>
+                    <label style="font-size:12px; font-weight:600; color:#475569;">Date:</label>
                     <input type="date" id="rkDateFilter" onchange="loadRankingsModalData()" style="padding:4px 8px; border:1px solid #cbd5e1; border-radius:6px; font-size:12px;">
                 </div>
             </div>
 
             <div id="rkPane_cce">
                 <div id="rkCceWishBar"></div>
+                <p style="font-size:11.5px; color:#475569; margin:0 0 10px 0; background:#f8fafc; padding:8px 12px; border-radius:8px; border:1px solid #e2e8f0;">
+                    Marks (100): <b>Calls (20)</b> + <b>Appts Created (20)</b> + <b>Exact Appt/Resched Conversion Weightage (25: Exact 12, Shifted 6, FU-Only 3)</b> + <b>Conv % (15)</b> + <b>Rev (15)</b> + <b>Timely Adherence (+5)</b> − Overdue Pending (-1.5/v)
+                </p>
                 <div class="rk-table-wrap">
                     <table class="rk-table">
                         <thead>
                             <tr>
                                 <th>Rank</th>
                                 <th>CCE Name</th>
-                                <th class="rk-num">Today Calls</th>
-                                <th class="rk-num">Month Calls</th>
-                                <th class="rk-num">Month Appts</th>
-                                <th class="rk-num">Conv %</th>
+                                <th class="rk-num">Calls</th>
+                                <th class="rk-num">Appts</th>
+                                <th class="rk-num">Exact-Date Conv</th>
+                                <th class="rk-num">Shifted / FU</th>
+                                <th class="rk-num">Overdue Pend</th>
                                 <th class="rk-num">Score &amp; Gap</th>
                             </tr>
                         </thead>
@@ -10286,7 +10399,7 @@
             <div id="rkPane_advisor" style="display:none;">
                 <div id="rkAdvWishBar"></div>
                 <p style="font-size:11.5px; color:#475569; margin:0 0 10px 0; background:#f8fafc; padding:8px 12px; border-radius:8px; border:1px solid #e2e8f0;">
-                    Marks (100): <b>JC (25)</b> + <b>Labour 70% / Spares 30% (25)</b> + <b>Same-Day % (20)</b> + <b>PSF Sat &amp; 1d/2d/3d Close (20)</b> + <b>CCE Recov (10)</b> − Deductions (PSF Dissat -5, &gt;3d Late -5/d, CCE Pend -5, Unfol -8)
+                    Marks (100): <b>Delivered (25)</b> + <b>Labour 70% / Spares 30% (25)</b> + <b>Same-Day / Inflow % (20)</b> + <b>PSF Sat &amp; SLA (20)</b> + <b>CCE Recov (10)</b> − <b>Open Stock (-1/v)</b> − <b>Job Completed Undelivered (-3/v)</b> − PSF/CCE Penalties
                 </p>
                 <div class="rk-table-wrap">
                     <table class="rk-table">
@@ -10294,14 +10407,14 @@
                             <tr>
                                 <th>Rank</th>
                                 <th>Advisor</th>
-                                <th class="rk-num">Free / Paid / Acc</th>
+                                <th class="rk-num">Today Del (SD/Old)</th>
                                 <th class="rk-num">Labour &amp; Spares</th>
-                                <th class="rk-num">Same-Day %</th>
+                                <th class="rk-num">Same-Day % (SD/In)</th>
+                                <th class="rk-num">Stock / JC Done (-pts)</th>
                                 <th class="rk-num">PSF Sat/Dissat</th>
-                                <th class="rk-num">PSF Close (1/2/3/&gt;3d)</th>
+                                <th class="rk-num">PSF Close</th>
                                 <th class="rk-num">CCE Dissat</th>
-                                <th class="rk-num">Score (+ / -)</th>
-                                <th class="rk-num">Gap to #1</th>
+                                <th class="rk-num">Score (+ / -) &amp; Gap</th>
                             </tr>
                         </thead>
                         <tbody id="rkAdvBody"></tbody>
@@ -10312,7 +10425,7 @@
             <div id="rkPane_tech" style="display:none;">
                 <div id="rkTechWishBar"></div>
                 <p style="font-size:11.5px; color:#475569; margin:0 0 10px 0; background:#f8fafc; padding:8px 12px; border-radius:8px; border:1px solid #e2e8f0;">
-                    Marks (100): <b>Free/Paid/Total Svc (35)</b> + <b>Labour 70% / Spares 30% (35)</b> + <b>PSF Sat (30)</b> − Deductions (PSF Dissat -5, CCE Tech Complaint -5; Advisor complaints excluded)
+                    Marks (100, Delivered Only): <b>Free(+2)/Paid(+3)/Acc(+4)/Total (35)</b> + <b>Labour 70% / Spares 30% (35)</b> + <b>PSF Sat (30)</b> − Deductions (PSF Dissat -5, CCE Tech Complaint -5)
                 </p>
                 <div class="rk-table-wrap">
                     <table class="rk-table">
@@ -10322,7 +10435,8 @@
                                 <th>Technician</th>
                                 <th class="rk-num">Free JC</th>
                                 <th class="rk-num">Paid JC</th>
-                                <th class="rk-num">Total Svc</th>
+                                <th class="rk-num">Acc JC</th>
+                                <th class="rk-num">Total Del</th>
                                 <th class="rk-num">Labour &amp; Spares</th>
                                 <th class="rk-num">PSF Sat/Dissat</th>
                                 <th class="rk-num">CCE Tech Dissat</th>
@@ -10465,9 +10579,92 @@
             alert(d.message || 'Saved');
         }
     </script>
+    <div id="advisorStockModal" class="modal" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.55); z-index:9999; align-items:center; justify-content:center;">
+        <div style="background:#fff; border-radius:10px; max-width:940px; width:96%; max-height:88vh; overflow:auto; padding:18px 20px; box-shadow:0 12px 32px rgba(0,0,0,0.25);">
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0; padding-bottom:10px; margin-bottom:12px;">
+                <div>
+                    <h3 style="margin:0; font-size:16px; color:#9a3412;">🚗 Advisor Open Stock &amp; Job Completed (Ready for Delivery)</h3>
+                    <div style="font-size:11.5px; color:#475569;">Job Completed Undelivered: <b style="color:#b91c1c;">-3.0 pts / vehicle</b> | Open Stock (Unallocated/Allocated): <b>-1.0 pt / vehicle</b></div>
+                </div>
+                <button type="button" onclick="document.getElementById('advisorStockModal').style.display='none'" style="background:#ef4444; color:#fff; border:none; border-radius:6px; padding:5px 12px; cursor:pointer; font-weight:700;">✕ Close</button>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
+                <div id="advStkFilterWrap" style="display:none; align-items:center; gap:6px;">
+                    <span style="font-size:12px; font-weight:700;">Advisor:</span>
+                    <select id="advStkAdvisorSel" class="form-control-select" style="width:auto; min-width:170px;" onchange="loadAdvisorStockModalData()">
+                        <option value="">-- All Advisors --</option>
+                    </select>
+                </div>
+                <div id="advStkSummaryBar" style="display:flex; gap:6px; flex-wrap:wrap;"></div>
+                <button type="button" class="top-btn" style="background:#0f766e; margin-left:auto;" onclick="loadAdvisorStockModalData()">🔄 Refresh</button>
+            </div>
+            <div id="advStkBody">Loading stock details...</div>
+        </div>
+    </div>
     <div id="portalLiveAlertsBar" style="position:fixed; bottom:12px; right:12px; z-index:9999; max-width:420px; display:flex; flex-direction:column; gap:8px;"></div>
     <script>
         let advisorWarningAccepted = false;
+        let advisorStockWarningAccepted = false;
+        async function openAdvisorStockModal() {
+            const modal = document.getElementById('advisorStockModal');
+            if (!modal) return;
+            modal.style.display = 'flex';
+            const role = (typeof getCurrentRole === 'function' ? getCurrentRole() : (localStorage.getItem('userRole') || '')).toLowerCase();
+            const wrap = document.getElementById('advStkFilterWrap');
+            if (wrap) wrap.style.display = (role === 'advisor') ? 'none' : 'flex';
+            await loadAdvisorStockModalData();
+        }
+        async function loadAdvisorStockModalData() {
+            const body = document.getElementById('advStkBody');
+            const sumBar = document.getElementById('advStkSummaryBar');
+            const role = (typeof getCurrentRole === 'function' ? getCurrentRole() : (localStorage.getItem('userRole') || '')).toLowerCase();
+            const advSel = document.getElementById('advStkAdvisorSel');
+            const advParam = (role === 'advisor') ? (localStorage.getItem('userName') || '') : (advSel?.value || '');
+            if (body) body.innerHTML = 'Loading completed &amp; open stock list...';
+            try {
+                const res = await fetch(`/api/advisor/pending_delivery_stock?advisor=${encodeURIComponent(advParam)}`);
+                const d = await res.json();
+                if (!res.ok || d.status !== 'success') { if (body) body.innerHTML = 'Error loading stock list.'; return; }
+                if (role !== 'advisor' && advSel && Array.isArray(d.advisors)) {
+                    const prev = advSel.value || '';
+                    advSel.innerHTML = '<option value="">-- All Advisors --</option>' + d.advisors.map(a => `<option value="${a}">${a}</option>`).join('');
+                    if (prev && d.advisors.includes(prev)) advSel.value = prev;
+                }
+                const topBadge = document.getElementById('topAdvStockCnt');
+                if (topBadge) topBadge.innerText = String(d.open_stock_count || 0);
+                if (sumBar) {
+                    sumBar.innerHTML = `
+                        <span class="badge" style="background:#fee2e2; color:#991b1b;">🔧 Job Completed Pending: ${d.job_completed_count || 0}</span>
+                        <span class="badge" style="background:#fef3c7; color:#92400e;">📦 Total Open Stock: ${d.open_stock_count || 0}</span>
+                        <span class="badge" style="background:#7f1d1d; color:#fff;">⚠️ Stock Penalty: -${d.stock_minus_pts || 0} pts</span>
+                    `;
+                }
+                const mkRows = (arr) => arr.length ? arr.map(x => `
+                    <tr style="${x.is_job_completed ? 'background:#fff1f2;' : ''}">
+                        <td><b>${x.reg_no || x.frame_no}</b><br><small>${x.model || '-'}</small></td>
+                        <td><b>${x.customer_name || '-'}</b>${x.mobile ? `<br><a href="tel:${x.mobile}" style="color:#0f766e; font-weight:700; text-decoration:none;">📞 ${x.mobile}</a>` : ''}</td>
+                        <td><b>${x.jc_no || '-'}</b><br><small>${x.service_type || '-'}</small></td>
+                        <td>${x.jc_date || '-'}<br><small><b>${x.aging_days}d</b> old</small></td>
+                        <td>${x.advisor_name || '-'}<br><small>${x.branch || '-'}</small></td>
+                        <td><span style="background:${x.is_job_completed ? '#dc2626' : '#d97706'}; color:#fff; padding:2px 7px; border-radius:4px; font-size:11px; font-weight:700;">${x.jc_status}</span><br><small style="color:#991b1b; font-weight:700;">-${x.penalty_pts} pt</small></td>
+                    </tr>
+                `).join('') : '<tr><td colspan="6" style="text-align:center; padding:12px; color:#15803d; font-weight:700;">🎉 No pending vehicles here!</td></tr>';
+                const jcList = d.job_completed_items || [];
+                const openAll = d.open_stock_items || [];
+                body.innerHTML = `
+                    <h4 style="margin:4px 0 6px; color:#991b1b;">🔧 Job Completed — வேலை முடிந்து டெலிவரி ஆகாமல் இருக்கும் வண்டிகள் (${jcList.length})</h4>
+                    <div style="overflow-x:auto; margin-bottom:14px;">
+                        <table class="boxed-report-table"><thead><tr style="background:#991b1b; color:#fff;"><th>Regn / Model</th><th>Customer / Mobile</th><th>JC No / Type</th><th>JC Date / Age</th><th>Advisor / Branch</th><th>Status / Penalty</th></tr></thead><tbody>${mkRows(jcList)}</tbody></table>
+                    </div>
+                    <h4 style="margin:6px 0; color:#92400e;">📦 All In-Workshop Open Stock (${openAll.length})</h4>
+                    <div style="overflow-x:auto;">
+                        <table class="boxed-report-table"><thead><tr style="background:#334155; color:#fff;"><th>Regn / Model</th><th>Customer / Mobile</th><th>JC No / Type</th><th>JC Date / Age</th><th>Advisor / Branch</th><th>Status / Penalty</th></tr></thead><tbody>${mkRows(openAll)}</tbody></table>
+                    </div>
+                `;
+            } catch (e) {
+                if (body) body.innerHTML = '<span style="color:red;">Error loading Advisor stock list.</span>';
+            }
+        }
         async function pollPortalWarningsAndAlerts() {
             try {
                 const role = (typeof getCurrentRole === 'function' ? getCurrentRole() : (localStorage.getItem('userRole') || '')).toLowerCase();
@@ -10476,6 +10673,10 @@
                 const res = await fetch(`/api/portal/alerts_and_warnings?role=${encodeURIComponent(role)}&user_name=${encodeURIComponent(uname)}`);
                 const d = await res.json();
                 if (d.status !== 'success') return;
+                const topStkBadge = document.getElementById('topAdvStockCnt');
+                if (topStkBadge && role === 'advisor') {
+                    topStkBadge.innerText = String(d.advisor_stock_count || 0);
+                }
                 const bar = document.getElementById('portalLiveAlertsBar');
                 if (!bar) return;
                 let html = '';
@@ -10488,6 +10689,9 @@
                 if (role === 'uploader' && d.uploader_upload_feedback) {
                     const isGood = d.uploader_upload_feedback.includes('சிறப்பு');
                     html += `<div style="background:${isGood ? '#f0fdf4' : '#fffbeb'}; border:2px solid ${isGood ? '#16a34a' : '#d97706'}; color:${isGood ? '#166534' : '#92400e'}; padding:10px 14px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 12px rgba(0,0,0,0.15);">${isGood ? '🎉' : '⏰'} ${d.uploader_upload_feedback}</div>`;
+                }
+                if (role === 'advisor' && d.advisor_stock_warning && !advisorStockWarningAccepted) {
+                    html += `<div style="background:#fff7ed; border:2px solid #c2410c; color:#7c2d12; padding:12px 14px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 16px rgba(0,0,0,0.2);">🚗 ${d.advisor_stock_warning}<div style="margin-top:8px; display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap;"><button type="button" onclick="openAdvisorStockModal()" style="background:#1e3a8a; color:#fff; border:none; padding:5px 10px; border-radius:5px; font-weight:700; cursor:pointer;">📋 முடிந்த வண்டிகள் லிஸ்ட் (${d.advisor_job_completed_count || 0}/${d.advisor_stock_count || 0})</button><button type="button" onclick="advisorStockWarningAccepted=true; pollPortalWarningsAndAlerts();" style="background:#c2410c; color:#fff; border:none; padding:5px 10px; border-radius:5px; font-weight:700; cursor:pointer;">Accept / சரி</button></div></div>`;
                 }
                 if (role === 'advisor' && d.advisor_psf_warning && !advisorWarningAccepted) {
                     html += `<div style="background:#fef2f2; border:2px solid #dc2626; color:#991b1b; padding:12px 14px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 16px rgba(0,0,0,0.2);">🚨 ${d.advisor_psf_warning}<div style="margin-top:8px; text-align:right;"><button type="button" onclick="advisorWarningAccepted=true; pollPortalWarningsAndAlerts();" style="background:#dc2626; color:#fff; border:none; padding:5px 12px; border-radius:5px; font-weight:700; cursor:pointer;">Accept / சரி</button></div></div>`;

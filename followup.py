@@ -6761,13 +6761,192 @@ def api_s605_analytics_report():
 
 
 
+def _build_staff_canon_map(conn, tbl_name):
+    """Build canonical alias map and details list from advisors, technicians, or cces table."""
+    cmap = {}
+    info_map = {}
+    cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl_name})").fetchall()}
+    sel_sql = (
+        f"SELECT name, mobile, branch, dms_aliases FROM {tbl_name} ORDER BY id ASC"
+        if "dms_aliases" in cols
+        else f"SELECT name, mobile, branch, '' AS dms_aliases FROM {tbl_name} ORDER BY id ASC"
+    )
+    for mr in conn.execute(sel_sql).fetchall():
+        canon = str(mr["name"] or "").strip()
+        if not canon:
+            continue
+        info_map[canon.lower()] = {
+            "name": canon,
+            "mobile": str(mr["mobile"] or ""),
+            "branch": str(mr["branch"] or ""),
+        }
+        cmap[canon.lower()] = canon
+        alnum_c = re.sub(r"[^a-z0-9]+", "", canon.lower())
+        if alnum_c:
+            cmap.setdefault(alnum_c, canon)
+        for al in str(mr["dms_aliases"] or "").split(","):
+            als = al.strip()
+            if als:
+                cmap[als.lower()] = canon
+                alnum_a = re.sub(r"[^a-z0-9]+", "", als.lower())
+                if alnum_a:
+                    cmap.setdefault(alnum_a, canon)
+    return cmap, info_map
+
+
+def _canon_staff_name(raw_nm, cmap, fallback="Unassigned"):
+    """Normalize a staff name via exact and alphanumeric canonical lookup."""
+    s = re.sub(r"\s+", " ", str(raw_nm or "").strip())
+    if not s or s.lower() == "unassigned":
+        return fallback
+    low = s.lower()
+    if low in cmap:
+        return cmap[low]
+    alnum = re.sub(r"[^a-z0-9]+", "", low)
+    if alnum and alnum in cmap:
+        return cmap[alnum]
+    cmap[low] = s
+    if alnum:
+        cmap[alnum] = s
+    return s
+
+
+def _classify_cce_service_conversion(cr):
+    """Classify a genuine CCE Service Done conversion into:
+    ('exact_first' | 'exact_resched' | 'shifted_appt' | 'followup_only' | None, target_appt_iso, actual_iso).
+    Returns None if customer arrived BEFORE CCE follow-up started or lacks service done."""
+    st_l = str(cr["current_status"] or "").strip().lower()
+    if "service done" not in st_l:
+        return None, "", ""
+    if not has_followup_started(cr):
+        return None, "", ""
+    act_d = normalize_date_iso(cr["actual_service_date"])
+    f1_d = normalize_date_iso(cr["f1_date"])
+    if not act_d:
+        return None, "", ""
+    if f1_d and f1_d > act_d:
+        return None, "", ""
+
+    curr_d = normalize_date_iso(cr["appointment_date"])
+    first_d = normalize_date_iso(cr["first_appointment_date"] if "first_appointment_date" in cr.keys() else "")
+    rs1_d = normalize_date_iso(cr["resched_1_date"])
+    rs2_d = normalize_date_iso(cr["resched_2_date"])
+    re_d = normalize_date_iso(cr["reentry_due_date"])
+    committed = {d for d in (curr_d, first_d, rs1_d, rs2_d, re_d) if d}
+    if not committed:
+        return "followup_only", "", act_d
+
+    target_d = rs2_d or rs1_d or re_d or curr_d or first_d
+    resched_dates = {d for d in (rs1_d, rs2_d) if d}
+    exact_candidates = {d for d in (curr_d, rs1_d, rs2_d, re_d) if d}
+    if act_d == target_d or act_d in exact_candidates:
+        if resched_dates and act_d in resched_dates:
+            return "exact_resched", target_d, act_d
+        return "exact_first", target_d, act_d
+    return "shifted_appt", target_d, act_d
+
+
+def _count_cce_overdue_pending_map(conn, ref_date_iso, cce_canon_map):
+    """Count open overdue scheduled callbacks / next follow-ups (<= ref_date_iso) per canonical CCE."""
+    counts = {}
+    rows = conn.execute(
+        """
+        SELECT cce_name, cb1_date, cb1_actual, cb2_date, cb2_actual, cb3_date, cb3_actual,
+               f2_due, f2_actual, f3_due, f3_actual, current_status
+        FROM customers
+        WHERE LOWER(COALESCE(current_status, '')) NOT LIKE '%service done%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%appointment%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%blacklisted%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%dropped%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%dissatisfied%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%skipped%'
+        """
+    ).fetchall()
+    for r in rows:
+        cn = _canon_staff_name(r["cce_name"], cce_canon_map, fallback="")
+        if not cn:
+            continue
+        is_overdue = False
+        for dcol, acol in (("cb1_date", "cb1_actual"), ("cb2_date", "cb2_actual"), ("cb3_date", "cb3_actual"), ("f2_due", "f2_actual"), ("f3_due", "f3_actual")):
+            dv = normalize_date_iso(r[dcol])
+            av = str(r[acol] or "").strip()
+            if dv and dv <= ref_date_iso and not av:
+                is_overdue = True
+                break
+        if is_overdue:
+            k = cn.lower()
+            counts[k] = counts.get(k, 0) + 1
+    return counts
+
+
+def _get_advisor_pending_delivery_data(conn, target_date_iso, advisor_filter=""):
+    """Build Advisor Open Stock & Job Completed (ready for delivery) list with exact penalty impact."""
+    adv_cmap, _ = _build_staff_canon_map(conn, "advisors")
+    filt_canon = _canon_staff_name(advisor_filter, adv_cmap, fallback="") if advisor_filter else ""
+    entries, _, ref_end = _iter_canonical_stock_entries(
+        conn, ref_start=target_date_iso, ref_end=target_date_iso, include_s605_only_deliveries=True
+    )
+    ref_dt = parse_date_obj(ref_end) or datetime.now().date()
+    mob_by_sv = {}
+    for sr in conn.execute("SELECT id, mobile, mobile_1, mobile_2, customer_mobile_1 FROM service_vehicles").fetchall():
+        mob_by_sv[int(sr["id"])] = clean_mobile_str(sr["mobile_1"] or sr["customer_mobile_1"] or sr["mobile"] or sr["mobile_2"])
+
+    job_completed_items = []
+    open_stock_items = []
+    for e in entries:
+        if not e["is_closing_open"]:
+            continue
+        if filt_canon and e["adv_stock_key"].lower() != filt_canon.lower():
+            continue
+        jc_dt = parse_date_obj(e["jc_iso"]) or ref_dt
+        aging_d = max(0, (ref_dt - jc_dt).days)
+        st_raw = str(e["jc_status"] or "").strip() or "Open"
+        is_jc_comp = "job completed" in st_raw.lower()
+        item = {
+            "sv_id": e["sv_id"],
+            "jc_no": e["jc_no"],
+            "reg_no": e["reg_no"],
+            "frame_no": e["frame_no"],
+            "customer_name": e["customer_name"],
+            "mobile": mob_by_sv.get(int(e["sv_id"]), ""),
+            "model": e["model"],
+            "service_type": e["service_type"],
+            "advisor_name": e["adv_stock_key"],
+            "branch": e["eff_br"],
+            "jc_date": e["jc_iso"],
+            "aging_days": aging_d,
+            "jc_status": st_raw,
+            "is_job_completed": is_jc_comp,
+            "penalty_pts": 3.0 if is_jc_comp else 1.0,
+        }
+        open_stock_items.append(item)
+        if is_jc_comp:
+            job_completed_items.append(item)
+
+    open_stock_items.sort(key=lambda x: (0 if x["is_job_completed"] else 1, -x["aging_days"], x["jc_date"]))
+    job_completed_items.sort(key=lambda x: (-x["aging_days"], x["jc_date"]))
+    jc_cnt = len(job_completed_items)
+    tot_cnt = len(open_stock_items)
+    non_jc_cnt = max(0, tot_cnt - jc_cnt)
+    minus_pts = round((non_jc_cnt * 1.0) + (jc_cnt * 3.0), 1)
+    return {
+        "target_date": ref_end,
+        "advisor": filt_canon or advisor_filter,
+        "open_stock_count": tot_cnt,
+        "job_completed_count": jc_cnt,
+        "non_jc_open_count": non_jc_cnt,
+        "stock_minus_pts": minus_pts,
+        "job_completed_items": job_completed_items,
+        "open_stock_items": open_stock_items,
+    }
+
+
 @followup_bp.route("/api/cce/live_ticker", methods=["GET"])
 def api_cce_live_ticker():
     """
     Live Auto-Scrolling CCE Ticker & Daily + As-On-Date (1st to Date) Ranking.
-    Counts ONLY genuine staff follow-up actions (excludes system syncs).
-    Counts Follow-ups, Customer Contacted (EXCLUDING Not Reachable / Switch Off / Not Contactable),
-    Appointment Creation, Conversion %, and Daily Rank.
+    Weights Exact-Date / Rescheduled Same-Date Appointment Conversions highest,
+    followed by Shifted Appt Conversions and Follow-up-only arrivals, plus Timely Adherence bonus/penalty.
     STRICTLY NO Revenue Value shown in CCE Ticker!
     """
     target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
@@ -6775,10 +6954,14 @@ def api_cce_live_ticker():
     init_db()
     try:
         with db_session() as conn:
-            cce_rows = conn.execute("SELECT name, mobile, branch, followup_type FROM cces ORDER BY id ASC").fetchall()
+            cce_canon_map, cce_info_map = _build_staff_canon_map(conn, "cces")
+            cce_extra_map = {}
+            for cr_ft in conn.execute("SELECT name, followup_type FROM cces").fetchall():
+                nm_ft = str(cr_ft["name"] or "").strip()
+                if nm_ft:
+                    cce_extra_map[nm_ft.lower()] = str(cr_ft["followup_type"] or "")
             non_contact_tokens = ("not reachable", "switch off", "switched off", "not contactable", "rnr", "ringing", "wrong number")
 
-            # Preload billing per reg_no from S605/service_vehicles for weighted revenue scoring
             sv_bill_map = {}
             for svr in conn.execute("SELECT reg_no, total_bill, invoiced_parts, invoiced_labour, job_card_date FROM service_vehicles").fetchall():
                 rk = clean_vehicle_id(svr["reg_no"]).lower()
@@ -6795,28 +6978,44 @@ def api_cce_live_ticker():
                     sv_bill_map.setdefault(rk, []).append((sd_iso, w_rev))
 
             cust_rows_all = conn.execute(
-                "SELECT id, cce_name, reg_no, current_status, f1_date, actual_service_date FROM customers"
+                """
+                SELECT id, cce_name, reg_no, current_status, contacted_status,
+                       f1_date, f2_due, f2_actual, f3_due, f3_actual,
+                       cb1_date, cb1_actual, cb2_date, cb2_actual, cb3_date, cb3_actual,
+                       appointment_date, first_appointment_date, resched_1_date, resched_2_date,
+                       reentry_due_date, actual_service_date
+                FROM customers
+                """
             ).fetchall()
+            overdue_map = _count_cce_overdue_pending_map(conn, target_date, cce_canon_map)
 
             def _compute_board(start_d, end_d):
                 board = {}
-                for cr in cce_rows:
-                    nm = str(cr["name"] or "").strip()
-                    if nm:
-                        board[nm.lower()] = {
-                            "cce_name": nm,
-                            "mobile": str(cr["mobile"] or ""),
-                            "branch": str(cr["branch"] or ""),
-                            "followup_type": str(cr["followup_type"] or ""),
-                            "followups": 0,
-                            "contacted": 0,
-                            "appointments": 0,
-                            "arrived_conversions": 0,
-                            "revenue": 0.0,
-                            "conversion_pct": 0.0,
-                            "score": 0.0,
-                            "rank": 0,
-                        }
+                for k_low, cinfo in cce_info_map.items():
+                    nm = cinfo["name"]
+                    board[k_low] = {
+                        "cce_name": nm,
+                        "mobile": cinfo["mobile"],
+                        "branch": cinfo["branch"],
+                        "followup_type": cce_extra_map.get(k_low, ""),
+                        "followups": 0,
+                        "contacted": 0,
+                        "appointments": 0,
+                        "exact_appt_conv": 0,
+                        "exact_first_conv": 0,
+                        "exact_resched_conv": 0,
+                        "shifted_appt_conv": 0,
+                        "followup_only_conv": 0,
+                        "arrived_conversions": 0,
+                        "overdue_pending_cnt": overdue_map.get(k_low, 0),
+                        "exact_appt_pct": 0.0,
+                        "revenue": 0.0,
+                        "conversion_pct": 0.0,
+                        "plus_pts": 0.0,
+                        "minus_pts": 0.0,
+                        "score": 0.0,
+                        "rank": 0,
+                    }
                 logs = conn.execute(
                     """
                     SELECT cce_name, contacted_status, to_stage, appointment_date, action_type
@@ -6831,16 +7030,24 @@ def api_cce_live_ticker():
                     (start_d, end_d),
                 ).fetchall()
 
-                for lg in logs:
-                    cn = str(lg["cce_name"] or "").strip()
+                def _ensure_cce_ent(raw_name):
+                    cn = _canon_staff_name(raw_name, cce_canon_map, fallback="")
                     if not cn or cn.lower() in ("unassigned", "cce", "system"):
-                        continue
-                    ent = board.setdefault(cn.lower(), {
-                        "cce_name": cn, "branch": "", "followup_type": "",
+                        return None
+                    return board.setdefault(cn.lower(), {
+                        "cce_name": cn, "mobile": "", "branch": "", "followup_type": "",
                         "followups": 0, "contacted": 0, "appointments": 0,
-                        "arrived_conversions": 0, "revenue": 0.0,
-                        "conversion_pct": 0.0, "score": 0.0, "rank": 0,
+                        "exact_appt_conv": 0, "exact_first_conv": 0, "exact_resched_conv": 0,
+                        "shifted_appt_conv": 0, "followup_only_conv": 0,
+                        "arrived_conversions": 0, "overdue_pending_cnt": overdue_map.get(cn.lower(), 0),
+                        "exact_appt_pct": 0.0, "revenue": 0.0, "conversion_pct": 0.0,
+                        "plus_pts": 0.0, "minus_pts": 0.0, "score": 0.0, "rank": 0,
                     })
+
+                for lg in logs:
+                    ent = _ensure_cce_ent(lg["cce_name"])
+                    if not ent:
+                        continue
                     ent["followups"] += 1
                     cs_low = str(lg["contacted_status"] or "").strip().lower()
                     st_low = str(lg["to_stage"] or "").strip().lower()
@@ -6852,60 +7059,82 @@ def api_cce_live_ticker():
                         ent["appointments"] += 1
 
                 for cr in cust_rows_all:
-                    cn = str(cr["cce_name"] or "").strip()
-                    if not cn or cn.lower() in ("unassigned", "cce", "system"):
+                    conv_kind, _, act_d = _classify_cce_service_conversion(cr)
+                    if not conv_kind or not act_d or not (start_d <= act_d <= end_d):
                         continue
-                    st_l = str(cr["current_status"] or "").strip().lower()
-                    act_d = normalize_date_iso(cr["actual_service_date"])
-                    f1_d = normalize_date_iso(cr["f1_date"])
-                    if "service done" in st_l and f1_d and act_d and start_d <= act_d <= end_d and f1_d <= act_d:
-                        ent = board.setdefault(cn.lower(), {
-                            "cce_name": cn, "branch": "", "followup_type": "",
-                            "followups": 0, "contacted": 0, "appointments": 0,
-                            "arrived_conversions": 0, "revenue": 0.0,
-                            "conversion_pct": 0.0, "score": 0.0, "rank": 0,
-                        })
-                        ent["arrived_conversions"] += 1
-                        rk = clean_vehicle_id(cr["reg_no"]).lower()
-                        bills = sv_bill_map.get(rk, [])
-                        matched_b = sum(b for sd, b in bills if not sd or (start_d <= sd <= end_d))
-                        ent["revenue"] = round(ent["revenue"] + matched_b, 2)
+                    ent = _ensure_cce_ent(cr["cce_name"])
+                    if not ent:
+                        continue
+                    ent["arrived_conversions"] += 1
+                    if conv_kind == "exact_first":
+                        ent["exact_first_conv"] += 1
+                        ent["exact_appt_conv"] += 1
+                    elif conv_kind == "exact_resched":
+                        ent["exact_resched_conv"] += 1
+                        ent["exact_appt_conv"] += 1
+                    elif conv_kind == "shifted_appt":
+                        ent["shifted_appt_conv"] += 1
+                    else:
+                        ent["followup_only_conv"] += 1
+                    rk = clean_vehicle_id(cr["reg_no"]).lower()
+                    bills = sv_bill_map.get(rk, [])
+                    matched_b = sum(b for sd, b in bills if not sd or (start_d <= sd <= end_d))
+                    ent["revenue"] = round(ent["revenue"] + matched_b, 2)
 
                 ranked = list(board.values())
+                for item in ranked:
+                    item["conv_quality_raw"] = (
+                        (item["exact_appt_conv"] * 12.0)
+                        + (item["shifted_appt_conv"] * 6.0)
+                        + (item["followup_only_conv"] * 3.0)
+                    )
                 max_fu = max([x["followups"] for x in ranked] or [1]) or 1
                 max_ap = max([x["appointments"] for x in ranked] or [1]) or 1
+                max_cq = max([x["conv_quality_raw"] for x in ranked] or [1.0]) or 1.0
                 max_rv = max([x["revenue"] for x in ranked] or [1.0]) or 1.0
+
                 for item in ranked:
                     denom = item["contacted"] or item["followups"]
                     item["conversion_pct"] = round((item["appointments"] * 100.0 / denom), 1) if denom else 0.0
+                    appt_arrivals = item["exact_appt_conv"] + item["shifted_appt_conv"]
+                    item["exact_appt_pct"] = round((item["exact_appt_conv"] * 100.0 / appt_arrivals), 1) if appt_arrivals else 0.0
                     item["followups_today"] = item["followups"]
                     item["contacted_today"] = item["contacted"]
                     item["appointments_today"] = item["appointments"]
                     item["raw_score"] = round(
                         item["followups"] * 1.0
-                        + item["appointments"] * 5.0
-                        + item["arrived_conversions"] * 10.0
-                        + item["conversion_pct"] * 0.5
+                        + item["appointments"] * 4.0
+                        + item["conv_quality_raw"]
+                        + item["conversion_pct"] * 0.4
                         + (item["revenue"] / 500.0),
                         1,
                     )
                     if item["followups"] == 0 and item["appointments"] == 0 and item["arrived_conversions"] == 0:
+                        item["plus_pts"] = 0.0
+                        item["minus_pts"] = min(15.0, round(item["overdue_pending_cnt"] * 1.5, 1)) if start_d == target_date else 0.0
                         item["score"] = 0.0
                     else:
-                        pts_calls = (item["followups"] / float(max_fu)) * 30.0
-                        pts_appts = (item["appointments"] / float(max_ap)) * 30.0
-                        pts_conv = min(25.0, (item["conversion_pct"] / 100.0) * 25.0)
+                        pts_calls = (item["followups"] / float(max_fu)) * 20.0
+                        pts_appts = (item["appointments"] / float(max_ap)) * 20.0
+                        pts_cq = (item["conv_quality_raw"] / float(max_cq)) * 25.0
+                        pts_conv = min(15.0, (item["conversion_pct"] / 100.0) * 15.0)
                         pts_rev = (item["revenue"] / float(max_rv)) * 15.0
-                        item["score"] = round(min(100.0, max(0.0, pts_calls + pts_appts + pts_conv + pts_rev)), 1)
+                        timely_bonus = 5.0 if item["overdue_pending_cnt"] == 0 else 0.0
+                        plus_total = pts_calls + pts_appts + pts_cq + pts_conv + pts_rev + timely_bonus
+                        minus_total = min(15.0, item["overdue_pending_cnt"] * 1.5)
+                        item["plus_pts"] = round(plus_total, 1)
+                        item["minus_pts"] = round(minus_total, 1)
+                        item["score"] = round(min(100.0, max(0.0, plus_total - minus_total)), 1)
 
-                ranked.sort(key=lambda x: (-x["score"], -x["appointments"], -x["conversion_pct"], -x["followups"], x["cce_name"].lower()))
+                ranked.sort(key=lambda x: (-x["score"], -x["exact_appt_conv"], -x["appointments"], -x["conversion_pct"], -x["followups"], x["cce_name"].lower()))
                 for idx, item in enumerate(ranked, start=1):
                     item["rank"] = idx
                 return ranked
 
             today_toppers = _compute_board(target_date, target_date)
-            today_winner = today_toppers[0] if (today_toppers and today_toppers[0]["followups"] > 0 and today_toppers[0]["score"] > 0) else None
-            as_on_date_top2 = _compute_board(month_start, target_date)[:2]
+            today_winner = today_toppers[0] if (today_toppers and (today_toppers[0]["followups"] > 0 or today_toppers[0]["score"] > 0)) else None
+            as_on_date_board = _compute_board(month_start, target_date)
+            as_on_date_top2 = as_on_date_board[:2]
             t_dt_obj = parse_date_obj(target_date) or datetime.now().date()
             is_month_end = (t_dt_obj + timedelta(days=1)).month != t_dt_obj.month
             prev_month_topper = None
@@ -6922,6 +7151,7 @@ def api_cce_live_ticker():
                 "is_month_end": is_month_end,
                 "ticker": today_toppers,
                 "today_toppers": today_toppers,
+                "as_on_date": as_on_date_board,
                 "as_on_date_top2": as_on_date_top2,
                 "today_winner": today_winner,
                 "today_topper": today_winner,
@@ -9017,32 +9247,56 @@ def _infer_complaint_responsibility(explicit_val, complaint_text):
 @followup_bp.route("/api/advisor/psf_ranking", methods=["GET"])
 def api_advisor_psf_ranking():
     """
-    Comprehensive Service Advisor Ranking:
-    Plus: Free Service (+2), Paid Service (+3), Accident (+4),
-          Labour & Spares (+1 per Rs.5000), Same-Day Delivery % (up to +20),
-          PSF Satisfied (+1 each), PSF Closing Speed (1d:+6, 2d:+4, 3d:+2),
-          CCE Dissatisfied Advisor-tagged Recovered/Service-Came (+6).
-    Minus: PSF Dissatisfied (-5 each), PSF >3 Days Overdue/Late (-5/day),
-           CCE Dissatisfied Advisor-tagged Pending (-5) or Unfollowed (-8).
+    Comprehensive Daily Service Advisor Ranking (unified with canonical Stock & Delivery engine):
+    - Same-Day Delivery % = Same-Day Delivered / Today Inflow (NEVER artificially 100% by ignoring pending inflows!)
+    - Counts ALL Today Delivered vehicles (both Same-Day Inflow & Yesterday/Carryover Stock Cleared Today)
+    - Standing Stock Penalty: Open Stock (-1/veh) & Job Completed Undelivered (-3/veh)
+    - Returns daily ranking + as_on_date_top2 (1st of month to target_date)
     """
     import math
     target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
-    month_start = target_date
-    t_dt_obj = parse_date_obj(target_date) or datetime.now().date()
-    is_month_end = (t_dt_obj + timedelta(days=1)).month != t_dt_obj.month
+    month_start = f"{target_date[:7]}-01"
+    scope = str(request.args.get("scope") or "daily").strip().lower()
     init_db()
     now_dt = datetime.now()
     with db_session() as conn:
-        adv_rows = conn.execute("SELECT name, mobile, branch FROM advisors ORDER BY id ASC").fetchall()
-        board = {}
-        for ar in adv_rows:
-            nm = str(ar["name"] or "").strip()
-            if nm:
-                board[nm.lower()] = {
-                    "advisor_name": nm,
-                    "mobile": str(ar["mobile"] or ""),
-                    "branch": str(ar["branch"] or ""),
+        adv_canon_map, adv_info_map = _build_staff_canon_map(conn, "advisors")
+        sv_bill_by_id = {}
+        for br_r in conn.execute("SELECT id, invoiced_labour, invoiced_parts FROM service_vehicles").fetchall():
+            sv_bill_by_id[int(br_r["id"])] = (float(br_r["invoiced_labour"] or 0.0), float(br_r["invoiced_parts"] or 0.0))
+
+        psf_all_rows = conn.execute(
+            """
+            SELECT advisor_name, status, created_at, updated_at,
+                   COALESCE(NULLIF(TRIM(delivery_date), ''), NULLIF(TRIM(psf_date), ''), TRIM(jc_date), '') AS eff_dt
+            FROM psf_cards
+            WHERE COALESCE(NULLIF(TRIM(delivery_date), ''), NULLIF(TRIM(psf_date), ''), TRIM(jc_date), '') != ''
+            """
+        ).fetchall()
+
+        cce_comp_all = conn.execute(
+            """
+            SELECT prev_service_advisor, customer_complaints, complaint_responsibility,
+                   complaint_status, advisor_calling_status, current_status, complaint_datetime, updated_at
+            FROM customers
+            WHERE TRIM(COALESCE(customer_complaints, '')) != ''
+            """
+        ).fetchall()
+
+        def _compute_adv_board(start_d, end_d):
+            board = {}
+            for k_low, ainfo in adv_info_map.items():
+                board[k_low] = {
+                    "advisor_name": ainfo["name"],
+                    "mobile": ainfo["mobile"],
+                    "branch": ainfo["branch"],
+                    "opening_stock": 0,
+                    "today_inflow": 0,
+                    "old_stock_cleared": 0,
                     "total_del": 0,
+                    "closing_stock": 0,
+                    "job_completed_undelivered": 0,
+                    "stock_minus_pts": 0.0,
                     "free_jc_count": 0,
                     "paid_jc_count": 0,
                     "accident_jc_count": 0,
@@ -9069,195 +9323,222 @@ def api_advisor_psf_ranking():
                     "rank": 0,
                 }
 
-        sv_rows = conn.execute(
-            """
-            SELECT advisor_name, branch, resolved_branch, service_type, job_card_date,
-                   jc_closed_time, delivery_date, veh_out_time, invoiced_labour, invoiced_parts, total_bill,
-                   has_s605, is_pdi, jc_status
-            FROM service_vehicles
-            WHERE job_card_date >= ? AND job_card_date <= ?
-              AND COALESCE(is_pdi, 0) = 0
-              AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
-              AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
-            """,
-            (month_start, target_date),
-        ).fetchall()
+            entries, _, _ = _iter_canonical_stock_entries(
+                conn, ref_start=start_d, ref_end=end_d, include_s605_only_deliveries=True
+            )
+            for e in entries:
+                adv = e["adv_stock_key"]
+                if not adv or adv.lower() == "unassigned":
+                    continue
+                k_low = adv.lower()
+                ent = board.get(k_low)
+                if not ent:
+                    ent = {
+                        "advisor_name": adv, "mobile": "", "branch": e["eff_br"],
+                        "opening_stock": 0, "today_inflow": 0, "old_stock_cleared": 0,
+                        "total_del": 0, "closing_stock": 0, "job_completed_undelivered": 0,
+                        "stock_minus_pts": 0.0, "free_jc_count": 0, "paid_jc_count": 0,
+                        "accident_jc_count": 0, "labour_amt": 0.0, "parts_amt": 0.0,
+                        "same_day_del": 0, "same_day_pct": 0.0, "psf_satisfied_cnt": 0,
+                        "dissat_cnt": 0, "dissat_pct": 0.0, "closed_1d": 0, "closed_2d": 0,
+                        "closed_3d": 0, "closed_72h": 0, "sla_72h_pct": 100.0,
+                        "psf_over3d_days": 0, "cce_dissat_recovered": 0, "cce_dissat_pending": 0,
+                        "cce_dissat_unfollowed": 0, "plus_pts": 0.0, "minus_pts": 0.0,
+                        "score": 0.0, "gap_to_first": 0.0, "rank": 0,
+                    }
+                    board[k_low] = ent
 
-        for sr in sv_rows:
-            adv = str(sr["advisor_name"] or "").strip()
-            if not adv:
-                continue
-            ent = board.get(adv.lower())
-            if not ent:
-                ent = {
-                    "advisor_name": adv, "mobile": "", "branch": str(sr["resolved_branch"] or sr["branch"] or ""),
-                    "total_del": 0, "free_jc_count": 0, "paid_jc_count": 0, "accident_jc_count": 0,
-                    "labour_amt": 0.0, "parts_amt": 0.0, "same_day_del": 0, "same_day_pct": 0.0,
-                    "psf_satisfied_cnt": 0, "dissat_cnt": 0, "dissat_pct": 0.0,
-                    "closed_1d": 0, "closed_2d": 0, "closed_3d": 0, "closed_72h": 0,
-                    "sla_72h_pct": 100.0, "psf_over3d_days": 0,
-                    "cce_dissat_recovered": 0, "cce_dissat_pending": 0, "cce_dissat_unfollowed": 0,
-                    "plus_pts": 0.0, "minus_pts": 0.0, "score": 0.0, "gap_to_first": 0.0, "rank": 0,
-                }
-                board[adv.lower()] = ent
-            svc_low = str(sr["service_type"] or "").lower()
-            if "accident" in svc_low or "acc" in svc_low or "body" in svc_low or "insurance" in svc_low:
-                ent["accident_jc_count"] += 1
-            elif "free" in svc_low:
-                ent["free_jc_count"] += 1
-            elif "paid" in svc_low:
-                ent["paid_jc_count"] += 1
+                if e["was_open_at_start"]:
+                    ent["opening_stock"] += 1
+                if e["is_inflow_in_rng"]:
+                    ent["today_inflow"] += 1
+                if e["is_del_in_rng"]:
+                    ent["total_del"] += 1
+                    if e["is_inflow_in_rng"] and e["del_iso"] == e["jc_iso"]:
+                        ent["same_day_del"] += 1
+                    else:
+                        ent["old_stock_cleared"] += 1
+                    svc_low = str(e["service_type"] or "").lower()
+                    if "accident" in svc_low or "acc" in svc_low or "body" in svc_low or "insurance" in svc_low:
+                        ent["accident_jc_count"] += 1
+                    elif "free" in svc_low:
+                        ent["free_jc_count"] += 1
+                    elif "paid" in svc_low:
+                        ent["paid_jc_count"] += 1
+                    lab_v, prt_v = sv_bill_by_id.get(int(e["sv_id"]), (0.0, 0.0))
+                    ent["labour_amt"] += lab_v
+                    ent["parts_amt"] += prt_v
+                if e["is_closing_open"]:
+                    ent["closing_stock"] += 1
+                    if "job completed" in str(e["jc_status"] or "").lower():
+                        ent["job_completed_undelivered"] += 1
 
-            jc_iso = normalize_date_iso(sr["job_card_date"])
-            del_iso, is_del_rank = _resolve_sv_delivery_status(sr)
-            if is_del_rank:
-                ent["total_del"] += 1
-                if del_iso and jc_iso and del_iso == jc_iso:
-                    ent["same_day_del"] += 1
-            ent["labour_amt"] += float(sr["invoiced_labour"] or 0.0)
-            ent["parts_amt"] += float(sr["invoiced_parts"] or 0.0)
+            for pr in psf_all_rows:
+                edt = normalize_date_iso(pr["eff_dt"])
+                if not edt or not (start_d <= edt <= end_d):
+                    continue
+                adv = _canon_staff_name(pr["advisor_name"], adv_canon_map, fallback="")
+                if not adv or adv.lower() not in board:
+                    continue
+                ent = board[adv.lower()]
+                ent["dissat_cnt"] += 1
+                st_low = str(pr["status"] or "").lower()
+                is_closed = st_low.startswith("closed")
+                c_dt = parse_dt_flexible(pr["created_at"]) or now_dt
+                u_dt = parse_dt_flexible(pr["updated_at"]) or now_dt
+                hrs = max(0.0, ((u_dt if is_closed else now_dt) - c_dt).total_seconds() / 3600.0)
+                if is_closed:
+                    if hrs <= 24.0:
+                        ent["closed_1d"] += 1
+                        ent["closed_72h"] += 1
+                    elif hrs <= 48.0:
+                        ent["closed_2d"] += 1
+                        ent["closed_72h"] += 1
+                    elif hrs <= 72.0:
+                        ent["closed_3d"] += 1
+                        ent["closed_72h"] += 1
+                    else:
+                        ent["psf_over3d_days"] += max(1, math.ceil((hrs - 72.0) / 24.0))
+                elif hrs > 72.0:
+                    ent["psf_over3d_days"] += max(1, math.ceil((hrs - 72.0) / 24.0))
 
-        psf_rows = conn.execute(
-            """
-            SELECT advisor_name, status, created_at, updated_at
-            FROM psf_cards
-            WHERE COALESCE(NULLIF(TRIM(delivery_date), ''), NULLIF(TRIM(psf_date), ''), TRIM(jc_date), '') >= ?
-            """,
-            (month_start,),
-        ).fetchall()
-        for pr in psf_rows:
-            adv = str(pr["advisor_name"] or "").strip()
-            if not adv or adv.lower() not in board:
-                continue
-            ent = board[adv.lower()]
-            ent["dissat_cnt"] += 1
-            st_low = str(pr["status"] or "").lower()
-            is_closed = st_low.startswith("closed")
-            c_dt = parse_dt_flexible(pr["created_at"]) or now_dt
-            u_dt = parse_dt_flexible(pr["updated_at"]) or now_dt
-            hrs = max(0.0, ((u_dt if is_closed else now_dt) - c_dt).total_seconds() / 3600.0)
-            if is_closed:
-                if hrs <= 24.0:
-                    ent["closed_1d"] += 1
-                    ent["closed_72h"] += 1
-                elif hrs <= 48.0:
-                    ent["closed_2d"] += 1
-                    ent["closed_72h"] += 1
-                elif hrs <= 72.0:
-                    ent["closed_3d"] += 1
-                    ent["closed_72h"] += 1
+            for cr in cce_comp_all:
+                cdt = normalize_date_iso(cr["complaint_datetime"] or cr["updated_at"])
+                if not cdt or not (start_d <= cdt <= end_d):
+                    continue
+                adv = _canon_staff_name(cr["prev_service_advisor"], adv_canon_map, fallback="")
+                if not adv or adv.lower() not in board:
+                    continue
+                resp = _infer_complaint_responsibility(cr["complaint_responsibility"], cr["customer_complaints"])
+                if resp not in ("Advisor", "Both"):
+                    continue
+                ent = board[adv.lower()]
+                cur_l = str(cr["current_status"] or "").lower()
+                cs_l = str(cr["complaint_status"] or "").lower()
+                adv_call_l = str(cr["advisor_calling_status"] or "").strip().lower()
+                if "service done" in cur_l or "appointment fixed" in cur_l or cs_l == "satisfied" or "closed" in cs_l or "resolved" in cs_l:
+                    ent["cce_dissat_recovered"] += 1
+                elif not adv_call_l and cs_l in ("", "open"):
+                    ent["cce_dissat_unfollowed"] += 1
                 else:
-                    ent["psf_over3d_days"] += max(1, math.ceil((hrs - 72.0) / 24.0))
-            else:
-                if hrs > 72.0:
-                    ent["psf_over3d_days"] += max(1, math.ceil((hrs - 72.0) / 24.0))
+                    ent["cce_dissat_pending"] += 1
 
-        cce_comp_rows = conn.execute(
-            """
-            SELECT prev_service_advisor, customer_complaints, complaint_responsibility,
-                   complaint_status, advisor_calling_status, current_status, complaint_datetime
-            FROM customers
-            WHERE TRIM(COALESCE(customer_complaints, '')) != ''
-              AND SUBSTR(COALESCE(complaint_datetime, updated_at, ''), 1, 10) >= ?
-            """,
-            (month_start,),
-        ).fetchall()
-        for cr in cce_comp_rows:
-            adv = str(cr["prev_service_advisor"] or "").strip()
-            if not adv or adv.lower() not in board:
-                continue
-            resp = _infer_complaint_responsibility(cr["complaint_responsibility"], cr["customer_complaints"])
-            if resp not in ("Advisor", "Both"):
-                continue
-            ent = board[adv.lower()]
-            cur_l = str(cr["current_status"] or "").lower()
-            cs_l = str(cr["complaint_status"] or "").lower()
-            adv_call_l = str(cr["advisor_calling_status"] or "").strip().lower()
-            if "service done" in cur_l or "appointment fixed" in cur_l or cs_l == "satisfied" or "closed" in cs_l or "resolved" in cs_l:
-                ent["cce_dissat_recovered"] += 1
-            elif not adv_call_l and cs_l in ("", "open"):
-                ent["cce_dissat_unfollowed"] += 1
-            else:
-                ent["cce_dissat_pending"] += 1
+            items = list(board.values())
+            for x in items:
+                x["labour_amt"] = round(x["labour_amt"], 0)
+                x["parts_amt"] = round(x["parts_amt"], 0)
+                x["weighted_rev"] = round((x["labour_amt"] * 0.70) + (x["parts_amt"] * 0.30), 0)
+                x["same_day_pct"] = round((x["same_day_del"] / x["today_inflow"]) * 100.0, 1) if x["today_inflow"] > 0 else 0.0
+                x["dissat_pct"] = round((x["dissat_cnt"] / x["total_del"]) * 100.0, 1) if x["total_del"] > 0 else 0.0
+                x["sla_72h_pct"] = round((x["closed_72h"] / x["dissat_cnt"]) * 100.0, 1) if x["dissat_cnt"] > 0 else 100.0
+                x["psf_satisfied_cnt"] = max(0, x["total_del"] - x["dissat_cnt"])
+                x["raw_jc_pts"] = (x["free_jc_count"] * 2.0) + (x["paid_jc_count"] * 3.0) + (x["accident_jc_count"] * 4.0) + (max(0, x["total_del"] - x["free_jc_count"] - x["paid_jc_count"] - x["accident_jc_count"]) * 1.5)
+                x["raw_psf_pts"] = (x["psf_satisfied_cnt"] * 1.0) + (x["closed_1d"] * 6.0) + (x["closed_2d"] * 4.0) + (x["closed_3d"] * 2.0)
+                non_jc_open = max(0, x["closing_stock"] - x["job_completed_undelivered"])
+                x["stock_minus_pts"] = round((non_jc_open * 1.0) + (x["job_completed_undelivered"] * 3.0), 1)
 
-    items = list(board.values())
-    for x in items:
-        x["labour_amt"] = round(x["labour_amt"], 0)
-        x["parts_amt"] = round(x["parts_amt"], 0)
-        x["weighted_rev"] = round((x["labour_amt"] * 0.70) + (x["parts_amt"] * 0.30), 0)
-        x["same_day_pct"] = round((x["same_day_del"] / x["total_del"]) * 100.0, 1) if x["total_del"] > 0 else 0.0
-        x["dissat_pct"] = round((x["dissat_cnt"] / x["total_del"]) * 100.0, 1) if x["total_del"] > 0 else 0.0
-        x["sla_72h_pct"] = round((x["closed_72h"] / x["dissat_cnt"]) * 100.0, 1) if x["dissat_cnt"] > 0 else 100.0
-        x["psf_satisfied_cnt"] = max(0, x["total_del"] - x["dissat_cnt"])
-        x["raw_jc_pts"] = (x["free_jc_count"] * 2.0) + (x["paid_jc_count"] * 3.0) + (x["accident_jc_count"] * 4.0)
-        x["raw_psf_pts"] = (x["psf_satisfied_cnt"] * 1.0) + (x["closed_1d"] * 6.0) + (x["closed_2d"] * 4.0) + (x["closed_3d"] * 2.0)
+            max_jc_pts = max([x["raw_jc_pts"] for x in items] or [1.0]) or 1.0
+            max_w_rev = max([x["weighted_rev"] for x in items] or [1.0]) or 1.0
+            max_psf_pts = max([x["raw_psf_pts"] for x in items] or [1.0]) or 1.0
+            max_recov = max([x["cce_dissat_recovered"] for x in items] or [1]) or 1
 
-    max_jc_pts = max([x["raw_jc_pts"] for x in items] or [1.0]) or 1.0
-    max_w_rev = max([x["weighted_rev"] for x in items] or [1.0]) or 1.0
-    max_psf_pts = max([x["raw_psf_pts"] for x in items] or [1.0]) or 1.0
-    max_recov = max([x["cce_dissat_recovered"] for x in items] or [1]) or 1
+            for x in items:
+                minus_pts = (
+                    x["stock_minus_pts"]
+                    + (x["dissat_cnt"] * 5.0)
+                    + (x["psf_over3d_days"] * 5.0)
+                    + (x["cce_dissat_pending"] * 5.0)
+                    + (x["cce_dissat_unfollowed"] * 8.0)
+                )
+                has_activity = (x["total_del"] > 0 or x["raw_jc_pts"] > 0 or x["today_inflow"] > 0)
+                if not has_activity:
+                    x["plus_pts"] = 0.0
+                    x["minus_pts"] = round(minus_pts, 1)
+                    x["score"] = 0.0
+                    continue
+                p_jc = (x["raw_jc_pts"] / float(max_jc_pts)) * 25.0
+                p_rev = (x["weighted_rev"] / float(max_w_rev)) * 25.0
+                p_sd = (x["same_day_pct"] / 100.0) * 20.0
+                p_psf = (x["raw_psf_pts"] / float(max_psf_pts)) * 20.0
+                p_recov = (x["cce_dissat_recovered"] / float(max_recov)) * 10.0 if x["cce_dissat_recovered"] > 0 else (10.0 if (x["cce_dissat_pending"] == 0 and x["cce_dissat_unfollowed"] == 0) else 0.0)
+                plus_pts = p_jc + p_rev + p_sd + p_psf + p_recov
+                x["plus_pts"] = round(plus_pts, 1)
+                x["minus_pts"] = round(minus_pts, 1)
+                x["score"] = round(min(100.0, max(0.0, plus_pts - minus_pts)), 1)
 
-    for x in items:
-        if x["total_del"] == 0 and x["raw_jc_pts"] == 0:
-            x["plus_pts"] = 0.0
-            x["minus_pts"] = 0.0
-            x["score"] = 0.0
-            continue
-        p_jc = (x["raw_jc_pts"] / float(max_jc_pts)) * 25.0
-        p_rev = (x["weighted_rev"] / float(max_w_rev)) * 25.0
-        p_sd = (x["same_day_pct"] / 100.0) * 20.0
-        p_psf = (x["raw_psf_pts"] / float(max_psf_pts)) * 20.0
-        p_recov = (x["cce_dissat_recovered"] / float(max_recov)) * 10.0 if x["cce_dissat_recovered"] > 0 else 10.0 if (x["cce_dissat_pending"] == 0 and x["cce_dissat_unfollowed"] == 0) else 0.0
-        plus_pts = p_jc + p_rev + p_sd + p_psf + p_recov
-        minus_pts = (
-            (x["dissat_cnt"] * 5.0)
-            + (x["psf_over3d_days"] * 5.0)
-            + (x["cce_dissat_pending"] * 5.0)
-            + (x["cce_dissat_unfollowed"] * 8.0)
-        )
-        x["plus_pts"] = round(plus_pts, 1)
-        x["minus_pts"] = round(minus_pts, 1)
-        x["score"] = round(min(100.0, max(0.0, plus_pts - minus_pts)), 1)
+            items.sort(key=lambda r: (-r["score"], r["job_completed_undelivered"], r["closing_stock"], -r["same_day_pct"], -r["total_del"]))
+            top_score = items[0]["score"] if items else 0.0
+            for idx, x in enumerate(items, 1):
+                x["rank"] = idx
+                x["gap_to_first"] = round(max(0.0, top_score - x["score"]), 1)
+            return items
 
-    items.sort(key=lambda r: (-r["score"], r["dissat_pct"], -r["same_day_pct"], -r["total_del"]))
-    top_score = items[0]["score"] if items else 0.0
-    for idx, x in enumerate(items, 1):
-        x["rank"] = idx
-        x["gap_to_first"] = round(max(0.0, top_score - x["score"]), 1)
+        main_start = month_start if scope == "month" else target_date
+        items = _compute_adv_board(main_start, target_date)
+        as_on_items = items if scope == "month" else _compute_adv_board(month_start, target_date)
 
     return jsonify({
         "status": "success",
-        "month_start": month_start,
+        "scope": scope,
+        "month_start": main_start,
         "target_date": target_date,
-        "formula": "Free(+2) + Paid(+3) + Accident(+4) + Rev/5000 + SameDay(20) + PSF_Sat(+1) + Close(1d:+6,2d:+4,3d:+2) + CCE_Recov(+6) - PSF_Dissat(-5) - >3d_Overdue(-5/d) - CCE_Pend(-5) - CCE_Unfol(-8)",
+        "formula": "Delivered(25) + Rev(25) + SameDay/Inflow%(20) + PSF_Sat&SLA(20) + CCE_Recov(10) - OpenStock(-1/v) - JobCompletedPending(-3/v) - PSF_Dissat(-5) - >3d_Late(-5/d) - CCE_Pend(-5/-8)",
         "ranking": items,
-        "today_winner": items[0] if items else None,
+        "as_on_date_top2": as_on_items[:2],
+        "today_winner": items[0] if (items and items[0]["score"] > 0) else (items[0] if items else None),
     })
 
 
 @followup_bp.route("/api/technician/ranking", methods=["GET"])
 def api_technician_ranking():
     """
-    Technician KPIs & Ranking:
-    Plus: Free Service (+2), Paid Service (+3), Total Service (+1),
-          Labour & Spares (+1 per Rs.5000), PSF Satisfied (+1 each).
-    Minus: PSF Dissatisfied (-5 each), CCE Follow-up Dissatisfied Technician-tagged (-5 each; Advisor complaints excluded).
+    Daily Technician Productivity & Quality Ranking:
+    - Counts DELIVERED / COMPLETED services on target_date (del_iso in [start_d, end_d]), including yesterday JCs completed & delivered today!
+    - Accident (+4), Paid (+3), Free (+2), Other (+1), Labour 70% / Spares 30%, PSF Satisfied.
+    - Deductions: PSF Dissatisfied (-5), CCE Tech-tagged Dissatisfied (-5; Advisor complaints excluded).
     """
     target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
-    month_start = target_date
-    t_dt_obj = parse_date_obj(target_date) or datetime.now().date()
-    is_month_end = (t_dt_obj + timedelta(days=1)).month != t_dt_obj.month
+    month_start = f"{target_date[:7]}-01"
+    scope = str(request.args.get("scope") or "daily").strip().lower()
     init_db()
     with db_session() as conn:
-        tech_rows = conn.execute("SELECT name, mobile, branch FROM technicians ORDER BY id ASC").fetchall()
-        board = {}
-        for tr in tech_rows:
-            nm = str(tr["name"] or "").strip()
-            if nm:
-                board[nm.lower()] = {
-                    "technician_name": nm,
-                    "mobile": str(tr["mobile"] or ""),
-                    "branch": str(tr["branch"] or ""),
+        tech_canon_map, tech_info_map = _build_staff_canon_map(conn, "technicians")
+        sv_all = conn.execute(
+            """
+            SELECT technician_name, branch, resolved_branch, service_type,
+                   job_card_date, delivery_date, jc_closed_time, veh_out_time,
+                   invoiced_labour, invoiced_parts, has_s605, sheet_type, jc_status, is_pdi
+            FROM service_vehicles
+            WHERE COALESCE(is_pdi, 0) = 0
+              AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
+              AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+            """
+        ).fetchall()
+
+        psf_all_t = conn.execute(
+            """
+            SELECT technician_name,
+                   COALESCE(NULLIF(TRIM(delivery_date), ''), NULLIF(TRIM(psf_date), ''), TRIM(jc_date), '') AS eff_dt
+            FROM psf_cards
+            WHERE COALESCE(NULLIF(TRIM(delivery_date), ''), NULLIF(TRIM(psf_date), ''), TRIM(jc_date), '') != ''
+            """
+        ).fetchall()
+
+        cce_comp_t = conn.execute(
+            """
+            SELECT prev_service_technician, customer_complaints, complaint_responsibility, complaint_datetime, updated_at
+            FROM customers
+            WHERE TRIM(COALESCE(customer_complaints, '')) != ''
+            """
+        ).fetchall()
+
+        def _compute_tech_board(start_d, end_d):
+            board = {}
+            for k_low, tinfo in tech_info_map.items():
+                board[k_low] = {
+                    "technician_name": tinfo["name"],
+                    "mobile": tinfo["mobile"],
+                    "branch": tinfo["branch"],
                     "free_jc_count": 0,
                     "paid_jc_count": 0,
                     "accident_jc_count": 0,
@@ -9274,114 +9555,107 @@ def api_technician_ranking():
                     "rank": 0,
                 }
 
-        sv_rows = conn.execute(
-            """
-            SELECT technician_name, branch, resolved_branch, service_type,
-                   invoiced_labour, invoiced_parts, has_s605, delivery_date, jc_closed_time
-            FROM service_vehicles
-            WHERE job_card_date >= ? AND job_card_date <= ?
-              AND COALESCE(is_pdi, 0) = 0
-              AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
-              AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
-            """,
-            (month_start, target_date),
-        ).fetchall()
-        for sr in sv_rows:
-            tn = str(sr["technician_name"] or "").strip()
-            if not tn:
-                continue
-            ent = board.get(tn.lower())
-            if not ent:
-                ent = {
-                    "technician_name": tn, "mobile": "", "branch": str(sr["resolved_branch"] or sr["branch"] or ""),
-                    "free_jc_count": 0, "paid_jc_count": 0, "total_service_count": 0,
-                    "labour_amt": 0.0, "parts_amt": 0.0, "psf_satisfied_cnt": 0,
-                    "psf_dissat_cnt": 0, "cce_tech_dissat_cnt": 0,
-                    "plus_pts": 0.0, "minus_pts": 0.0, "score": 0.0, "gap_to_first": 0.0, "rank": 0,
-                }
-                board[tn.lower()] = ent
-            svc_low = str(sr["service_type"] or "").lower()
-            if "free" in svc_low:
-                ent["free_jc_count"] += 1
-            elif "accident" in svc_low or "acc" in svc_low:
-                ent["accident_jc_count"] += 1
-            elif "paid" in svc_low:
-                ent["paid_jc_count"] += 1
-            ent["total_service_count"] += 1
-            if sr["has_s605"] or str(sr["delivery_date"] or "").strip():
+            for sr in sv_all:
+                del_iso, is_del_rank = _resolve_sv_delivery_status(sr)
+                if not is_del_rank or not del_iso or not (start_d <= del_iso <= end_d):
+                    continue
+                tn = _canon_staff_name(sr["technician_name"], tech_canon_map, fallback="")
+                if not tn:
+                    continue
+                ent = board.get(tn.lower())
+                if not ent:
+                    ent = {
+                        "technician_name": tn, "mobile": "", "branch": str(sr["resolved_branch"] or sr["branch"] or ""),
+                        "free_jc_count": 0, "paid_jc_count": 0, "accident_jc_count": 0,
+                        "total_service_count": 0, "labour_amt": 0.0, "parts_amt": 0.0,
+                        "psf_satisfied_cnt": 0, "psf_dissat_cnt": 0, "cce_tech_dissat_cnt": 0,
+                        "plus_pts": 0.0, "minus_pts": 0.0, "score": 0.0, "gap_to_first": 0.0, "rank": 0,
+                    }
+                    board[tn.lower()] = ent
+                svc_low = str(sr["service_type"] or "").lower()
+                if "free" in svc_low:
+                    ent["free_jc_count"] += 1
+                elif "accident" in svc_low or "acc" in svc_low or "body" in svc_low or "insurance" in svc_low:
+                    ent["accident_jc_count"] += 1
+                elif "paid" in svc_low:
+                    ent["paid_jc_count"] += 1
+                ent["total_service_count"] += 1
                 ent["psf_satisfied_cnt"] += 1
-            ent["labour_amt"] += float(sr["invoiced_labour"] or 0.0)
-            ent["parts_amt"] += float(sr["invoiced_parts"] or 0.0)
+                ent["labour_amt"] += float(sr["invoiced_labour"] or 0.0)
+                ent["parts_amt"] += float(sr["invoiced_parts"] or 0.0)
 
-        psf_rows = conn.execute(
-            """
-            SELECT technician_name
-            FROM psf_cards
-            WHERE COALESCE(NULLIF(TRIM(delivery_date), ''), NULLIF(TRIM(psf_date), ''), TRIM(jc_date), '') >= ?
-            """,
-            (month_start,),
-        ).fetchall()
-        for pr in psf_rows:
-            tn = str(pr["technician_name"] or "").strip()
-            if tn and tn.lower() in board:
-                board[tn.lower()]["psf_dissat_cnt"] += 1
+            for pr in psf_all_t:
+                edt = normalize_date_iso(pr["eff_dt"])
+                if not edt or not (start_d <= edt <= end_d):
+                    continue
+                tn = _canon_staff_name(pr["technician_name"], tech_canon_map, fallback="")
+                if tn and tn.lower() in board:
+                    board[tn.lower()]["psf_dissat_cnt"] += 1
 
-        cce_comp_rows = conn.execute(
-            """
-            SELECT prev_service_technician, customer_complaints, complaint_responsibility, complaint_datetime
-            FROM customers
-            WHERE TRIM(COALESCE(customer_complaints, '')) != ''
-              AND SUBSTR(COALESCE(complaint_datetime, updated_at, ''), 1, 10) >= ?
-            """,
-            (month_start,),
-        ).fetchall()
-        for cr in cce_comp_rows:
-            tn = str(cr["prev_service_technician"] or "").strip()
-            if not tn or tn.lower() not in board:
-                continue
-            resp = _infer_complaint_responsibility(cr["complaint_responsibility"], cr["customer_complaints"])
-            if resp in ("Technician", "Both"):
-                board[tn.lower()]["cce_tech_dissat_cnt"] += 1
+            for cr in cce_comp_t:
+                cdt = normalize_date_iso(cr["complaint_datetime"] or cr["updated_at"])
+                if not cdt or not (start_d <= cdt <= end_d):
+                    continue
+                tn = _canon_staff_name(cr["prev_service_technician"], tech_canon_map, fallback="")
+                if not tn or tn.lower() not in board:
+                    continue
+                resp = _infer_complaint_responsibility(cr["complaint_responsibility"], cr["customer_complaints"])
+                if resp in ("Technician", "Both"):
+                    board[tn.lower()]["cce_tech_dissat_cnt"] += 1
 
-    items = list(board.values())
-    for x in items:
-        x["labour_amt"] = round(x["labour_amt"], 0)
-        x["parts_amt"] = round(x["parts_amt"], 0)
-        x["weighted_rev"] = round((x["labour_amt"] * 0.70) + (x["parts_amt"] * 0.30), 0)
-        x["psf_satisfied_cnt"] = max(0, x["psf_satisfied_cnt"] - x["psf_dissat_cnt"])
-        x["raw_svc_pts"] = (x["free_jc_count"] * 2.0) + (x["paid_jc_count"] * 3.0) + (x["total_service_count"] * 1.0)
+            items = list(board.values())
+            for x in items:
+                x["labour_amt"] = round(x["labour_amt"], 0)
+                x["parts_amt"] = round(x["parts_amt"], 0)
+                x["weighted_rev"] = round((x["labour_amt"] * 0.70) + (x["parts_amt"] * 0.30), 0)
+                x["psf_satisfied_cnt"] = max(0, x["psf_satisfied_cnt"] - x["psf_dissat_cnt"])
+                other_svc = max(0, x["total_service_count"] - x["free_jc_count"] - x["paid_jc_count"] - x["accident_jc_count"])
+                x["raw_svc_pts"] = (
+                    (x["free_jc_count"] * 2.0)
+                    + (x["paid_jc_count"] * 3.0)
+                    + (x["accident_jc_count"] * 4.0)
+                    + (other_svc * 1.5)
+                    + (x["total_service_count"] * 1.0)
+                )
 
-    max_svc_pts = max([x["raw_svc_pts"] for x in items] or [1.0]) or 1.0
-    max_w_rev = max([x["weighted_rev"] for x in items] or [1.0]) or 1.0
-    max_psf_sat = max([x["psf_satisfied_cnt"] for x in items] or [1]) or 1
+            max_svc_pts = max([x["raw_svc_pts"] for x in items] or [1.0]) or 1.0
+            max_w_rev = max([x["weighted_rev"] for x in items] or [1.0]) or 1.0
+            max_psf_sat = max([x["psf_satisfied_cnt"] for x in items] or [1]) or 1
 
-    for x in items:
-        if x["total_service_count"] == 0:
-            x["plus_pts"] = 0.0
-            x["minus_pts"] = 0.0
-            x["score"] = 0.0
-            continue
-        p_svc = (x["raw_svc_pts"] / float(max_svc_pts)) * 35.0
-        p_rev = (x["weighted_rev"] / float(max_w_rev)) * 35.0
-        p_psf = (x["psf_satisfied_cnt"] / float(max_psf_sat)) * 30.0
-        plus_pts = p_svc + p_rev + p_psf
-        minus_pts = (x["psf_dissat_cnt"] * 5.0) + (x["cce_tech_dissat_cnt"] * 5.0)
-        x["plus_pts"] = round(plus_pts, 1)
-        x["minus_pts"] = round(minus_pts, 1)
-        x["score"] = round(min(100.0, max(0.0, plus_pts - minus_pts)), 1)
+            for x in items:
+                minus_pts = (x["psf_dissat_cnt"] * 5.0) + (x["cce_tech_dissat_cnt"] * 5.0)
+                if x["total_service_count"] == 0:
+                    x["plus_pts"] = 0.0
+                    x["minus_pts"] = round(minus_pts, 1)
+                    x["score"] = 0.0
+                    continue
+                p_svc = (x["raw_svc_pts"] / float(max_svc_pts)) * 35.0
+                p_rev = (x["weighted_rev"] / float(max_w_rev)) * 35.0
+                p_psf = (x["psf_satisfied_cnt"] / float(max_psf_sat)) * 30.0
+                plus_pts = p_svc + p_rev + p_psf
+                x["plus_pts"] = round(plus_pts, 1)
+                x["minus_pts"] = round(minus_pts, 1)
+                x["score"] = round(min(100.0, max(0.0, plus_pts - minus_pts)), 1)
 
-    items.sort(key=lambda r: (-r["score"], -r["total_service_count"], r["psf_dissat_cnt"]))
-    top_score = items[0]["score"] if items else 0.0
-    for idx, x in enumerate(items, 1):
-        x["rank"] = idx
-        x["gap_to_first"] = round(max(0.0, top_score - x["score"]), 1)
+            items.sort(key=lambda r: (-r["score"], -r["total_service_count"], r["psf_dissat_cnt"]))
+            top_score = items[0]["score"] if items else 0.0
+            for idx, x in enumerate(items, 1):
+                x["rank"] = idx
+                x["gap_to_first"] = round(max(0.0, top_score - x["score"]), 1)
+            return items
+
+        main_start = month_start if scope == "month" else target_date
+        items = _compute_tech_board(main_start, target_date)
+        as_on_items = items if scope == "month" else _compute_tech_board(month_start, target_date)
 
     return jsonify({
         "status": "success",
-        "month_start": month_start,
+        "scope": scope,
+        "month_start": main_start,
         "target_date": target_date,
         "ranking": items,
-        "today_winner": items[0] if items else None,
+        "as_on_date_top2": as_on_items[:2],
+        "today_winner": items[0] if (items and items[0]["score"] > 0) else (items[0] if items else None),
     })
 
 
@@ -9450,7 +9724,7 @@ def api_ack_cce_overtake_alert():
 
 @followup_bp.route("/api/portal/alerts_and_warnings", methods=["GET"])
 def api_portal_alerts_and_warnings():
-    """Return role-specific live warnings, 10AM hourly S604 alerts, uploader praise/late, and P1 acks."""
+    """Return role-specific live warnings, Advisor Stock/Job-Completed delivery alerts, 10AM S604 alerts, uploader feedback, and P1 acks."""
     role = str(request.args.get("role") or "").strip().lower()
     user_name = str(request.args.get("user_name") or "").strip()
     sess_role = str(session.get("user_role") or "").strip().lower()
@@ -9465,6 +9739,11 @@ def api_portal_alerts_and_warnings():
         "status": "success",
         "cce_followup_warning": "",
         "advisor_psf_warning": "",
+        "advisor_stock_warning": "",
+        "advisor_stock_count": 0,
+        "advisor_job_completed_count": 0,
+        "advisor_stock_minus_pts": 0.0,
+        "advisor_stock_items": [],
         "s604_hourly_alert": "",
         "uploader_upload_feedback": "",
         "priority_ack_items": [],
@@ -9495,36 +9774,44 @@ def api_portal_alerts_and_warnings():
 
         # 2. CCE pending follow-up timing warning
         if role == "cce" and user_name:
-            due_cnt = conn.execute(
-                """
-                SELECT COUNT(*) AS cnt FROM customers
-                WHERE LOWER(TRIM(COALESCE(cce_name, ''))) = LOWER(?)
-                  AND (
-                      (TRIM(COALESCE(cb1_date, '')) != '' AND substr(TRIM(cb1_date), 1, 10) <= ? AND TRIM(COALESCE(cb1_actual, '')) = '')
-                      OR (TRIM(COALESCE(cb2_date, '')) != '' AND substr(TRIM(cb2_date), 1, 10) <= ? AND TRIM(COALESCE(cb2_actual, '')) = '')
-                      OR (TRIM(COALESCE(cb3_date, '')) != '' AND substr(TRIM(cb3_date), 1, 10) <= ? AND TRIM(COALESCE(cb3_actual, '')) = '')
-                  )
-                  AND LOWER(COALESCE(current_status, '')) NOT LIKE '%service done%'
-                  AND LOWER(COALESCE(current_status, '')) NOT LIKE '%appointment%'
-                  AND LOWER(COALESCE(current_status, '')) NOT LIKE '%blacklisted%'
-                """,
-                (user_name, today_iso, today_iso, today_iso),
-            ).fetchone()["cnt"]
+            cce_cmap, _ = _build_staff_canon_map(conn, "cces")
+            ov_map = _count_cce_overdue_pending_map(conn, today_iso, cce_cmap)
+            cn_key = _canon_staff_name(user_name, cce_cmap, fallback=user_name).lower()
+            due_cnt = ov_map.get(cn_key, 0)
             if due_cnt > 0:
-                res["cce_followup_warning"] = "ஃபாலோ-அப் நேரம் முடியப் போகிறது! குறித்த நேரத்திற்குள் ஃபாலோ-அப் செய்யவில்லை என்றால் உங்கள் மதிப்பெண் குறையும்."
+                res["cce_followup_warning"] = f"ஃபாலோ-அப் நேரம் முடியப் போகிறது! உங்களுக்கு {due_cnt} வண்டிகள் நிலுவையில் உள்ளன — குறித்த நேரத்திற்குள் ஃபாலோ-அப் செய்யவில்லை என்றால் மதிப்பெண் குறையும்."
 
-        # 3. Advisor PSF / Dissatisfied pending warning
+        # 3. Advisor PSF / Dissatisfied & Morning Open Stock / Job Completed Undelivered warning
         if role == "advisor" and user_name:
             psf_cnt = conn.execute(
                 """
                 SELECT COUNT(*) AS cnt FROM psf_cards
                 WHERE LOWER(TRIM(COALESCE(advisor_name, ''))) = LOWER(?)
-                  AND LOWER(COALESCE(status, 'pending')) NOT IN ('closed', 'resolved')
+                  AND LOWER(COALESCE(status, 'pending')) NOT LIKE 'closed%'
+                  AND LOWER(COALESCE(status, 'pending')) NOT LIKE '%resolved%'
                 """,
                 (user_name,),
             ).fetchone()["cnt"]
             if psf_cnt > 0:
                 res["advisor_psf_warning"] = "வாடிக்கையாளரிடம் விரைவாகப் பேசி வாகனத்தை ஒர்க்ஷாப்பிற்கு வரவழைத்து புகாரைச் சரிசெய்து கொடுக்கவும். தவறும் பட்சத்தில் உங்கள் இன்சென்டிவ் குறையும்."
+
+            stk_data = _get_advisor_pending_delivery_data(conn, today_iso, advisor_filter=user_name)
+            res["advisor_stock_count"] = stk_data["open_stock_count"]
+            res["advisor_job_completed_count"] = stk_data["job_completed_count"]
+            res["advisor_stock_minus_pts"] = stk_data["stock_minus_pts"]
+            res["advisor_stock_items"] = stk_data["open_stock_items"]
+            if stk_data["open_stock_count"] > 0:
+                if stk_data["job_completed_count"] > 0:
+                    res["advisor_stock_warning"] = (
+                        f"இன்று உங்கள் கணக்கில் {stk_data['open_stock_count']} வண்டிகள் ஸ்டாக் உள்ளன "
+                        f"(இதில் {stk_data['job_completed_count']} வண்டிகள் Job Completed முடிந்து டெலிவரி ஆகாமல் உள்ளன)! "
+                        f"முடிந்த வண்டிகளை உடனே டெலிவரி கொடுக்கவில்லை என்றால் Ranking-ல் -{stk_data['stock_minus_pts']} மைனஸ் பாயிண்ட் ஆகும்."
+                    )
+                else:
+                    res["advisor_stock_warning"] = (
+                        f"இன்று உங்கள் கணக்கில் {stk_data['open_stock_count']} வண்டிகள் Open Stock-ல் உள்ளன "
+                        f"(Ranking-ல் -{stk_data['stock_minus_pts']} மைனஸ் பாயிண்ட்). விரைந்து வேலை முடித்து டெலிவரி கொடுக்கவும்."
+                    )
 
         # 4. Priority Acknowledge items for Uploader & Admin (CCE Change Request / 1st Free Service Drop)
         if role in ("uploader", "admin", "super_admin"):
@@ -9547,6 +9834,157 @@ def api_portal_alerts_and_warnings():
             res["priority_ack_items"] = [dict(r) for r in p_rows]
 
     return jsonify(res)
+
+
+@followup_bp.route("/api/advisor/pending_delivery_stock", methods=["GET"])
+def api_advisor_pending_delivery_stock():
+    """Return Advisor's Job Completed (ready for delivery) and all Open Stock vehicles."""
+    sess_role = str(session.get("user_role") or "").strip().lower()
+    sess_user = str(session.get("user_name") or "").strip()
+    target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
+    advisor_filter = sess_user if (sess_role == "advisor" and sess_user) else str(request.args.get("advisor") or "").strip()
+    init_db()
+    with db_session() as conn:
+        adv_cmap, _ = _build_staff_canon_map(conn, "advisors")
+        adv_names = sorted({v for v in adv_cmap.values()})
+        data = _get_advisor_pending_delivery_data(conn, target_date, advisor_filter=advisor_filter)
+    return jsonify({"status": "success", "advisors": adv_names, **data})
+
+
+@followup_bp.route("/api/reports/cce_appt_effectiveness", methods=["GET"])
+def api_reports_cce_appt_effectiveness():
+    """CCE Exact-Date & Reschedule-Date Appointment Conversion Effectiveness Report."""
+    from_date = normalize_date_iso(str(request.args.get("from_date") or "").strip())
+    to_date = normalize_date_iso(str(request.args.get("to_date") or "").strip())
+    staff_filter = str(request.args.get("staff_name") or "").strip().lower()
+    branch_filter = normalize_branch_label(str(request.args.get("branch") or "").strip()) if request.args.get("branch") else ""
+    today_iso = datetime.now().strftime("%Y-%m-%d")
+    if not from_date and not to_date:
+        from_date = f"{today_iso[:7]}-01"
+        to_date = today_iso
+
+    init_db()
+    with db_session() as conn:
+        cce_cmap, cce_info = _build_staff_canon_map(conn, "cces")
+        by_cce = {}
+        for k_low, ci in cce_info.items():
+            by_cce[ci["name"]] = {
+                "cce_name": ci["name"],
+                "branch": ci["branch"],
+                "scheduled_due": 0,
+                "exact_first_arrived": 0,
+                "exact_resched_arrived": 0,
+                "exact_total": 0,
+                "shifted_arrived": 0,
+                "followup_only_arrived": 0,
+                "missed_past_due": 0,
+                "exact_hit_pct": 0.0,
+                "overall_conv_pct": 0.0,
+                "weighted_score": 0.0,
+            }
+
+        cust_rows = conn.execute(
+            """
+            SELECT id, reg_no, customer_name, mobile_1, model, branch, cce_name,
+                   current_status, f1_date, appointment_date, first_appointment_date,
+                   resched_1_date, resched_2_date, reentry_due_date, actual_service_date
+            FROM customers
+            """
+        ).fetchall()
+
+        detail_rows = []
+        for cr in cust_rows:
+            br_c = normalize_branch_label(cr["branch"] or "") if cr["branch"] else ""
+            if branch_filter and br_c.lower() != branch_filter.lower():
+                continue
+            cn = _canon_staff_name(cr["cce_name"], cce_cmap, fallback="")
+            if not cn or cn.lower() in ("unassigned", "system", "cce"):
+                continue
+            if staff_filter and staff_filter not in cn.lower():
+                continue
+
+            row_stat = by_cce.setdefault(cn, {
+                "cce_name": cn, "branch": br_c,
+                "scheduled_due": 0, "exact_first_arrived": 0, "exact_resched_arrived": 0,
+                "exact_total": 0, "shifted_arrived": 0, "followup_only_arrived": 0,
+                "missed_past_due": 0, "exact_hit_pct": 0.0, "overall_conv_pct": 0.0, "weighted_score": 0.0,
+            })
+
+            conv_kind, target_d, act_d = _classify_cce_service_conversion(cr)
+            rs2_d = normalize_date_iso(cr["resched_2_date"])
+            rs1_d = normalize_date_iso(cr["resched_1_date"])
+            re_d = normalize_date_iso(cr["reentry_due_date"])
+            curr_d = normalize_date_iso(cr["appointment_date"])
+            first_d = normalize_date_iso(cr["first_appointment_date"])
+            sched_d = rs2_d or rs1_d or re_d or curr_d or first_d
+
+            sched_in_rng = bool(sched_d and (not from_date or sched_d >= from_date) and (not to_date or sched_d <= to_date))
+            act_in_rng = bool(act_d and (not from_date or act_d >= from_date) and (not to_date or act_d <= to_date))
+
+            if sched_in_rng:
+                row_stat["scheduled_due"] += 1
+                if not conv_kind and sched_d <= today_iso:
+                    st_low = str(cr["current_status"] or "").lower()
+                    if "service done" not in st_low:
+                        row_stat["missed_past_due"] += 1
+                        detail_rows.append({
+                            "reg_no": cr["reg_no"] or "",
+                            "customer_name": cr["customer_name"] or "",
+                            "cce_name": cn,
+                            "branch": br_c,
+                            "scheduled_date": sched_d,
+                            "actual_date": "-",
+                            "match_type": "Missed / Not Arrived",
+                            "status": cr["current_status"] or "",
+                        })
+
+            if conv_kind and (sched_in_rng or act_in_rng):
+                lbl = "Follow-up Only (No Appt)"
+                if conv_kind == "exact_first":
+                    row_stat["exact_first_arrived"] += 1
+                    row_stat["exact_total"] += 1
+                    lbl = "Exact Appt Date"
+                elif conv_kind == "exact_resched":
+                    row_stat["exact_resched_arrived"] += 1
+                    row_stat["exact_total"] += 1
+                    lbl = "Exact Reschedule Date"
+                elif conv_kind == "shifted_appt":
+                    row_stat["shifted_arrived"] += 1
+                    lbl = "Shifted Date (Early/Late)"
+                else:
+                    row_stat["followup_only_arrived"] += 1
+                detail_rows.append({
+                    "reg_no": cr["reg_no"] or "",
+                    "customer_name": cr["customer_name"] or "",
+                    "cce_name": cn,
+                    "branch": br_c,
+                    "scheduled_date": sched_d or "-",
+                    "actual_date": act_d,
+                    "match_type": lbl,
+                    "status": cr["current_status"] or "",
+                })
+
+        rows_out = []
+        for s in by_cce.values():
+            sd_cnt = s["scheduled_due"]
+            s["exact_hit_pct"] = round((s["exact_total"] * 100.0 / sd_cnt), 1) if sd_cnt else 0.0
+            s["overall_conv_pct"] = round(((s["exact_total"] + s["shifted_arrived"]) * 100.0 / sd_cnt), 1) if sd_cnt else 0.0
+            s["weighted_score"] = round(
+                (s["exact_total"] * 3.0) + (s["shifted_arrived"] * 1.5) + (s["followup_only_arrived"] * 1.0), 1
+            )
+            if sd_cnt > 0 or s["exact_total"] > 0 or s["shifted_arrived"] > 0 or s["followup_only_arrived"] > 0:
+                rows_out.append(s)
+
+        rows_out.sort(key=lambda r: (-r["exact_hit_pct"], -r["exact_total"], -r["weighted_score"], r["cce_name"].lower()))
+        detail_rows.sort(key=lambda d: (d["match_type"], d["scheduled_date"] or d["actual_date"]), reverse=False)
+
+    return jsonify({
+        "status": "success",
+        "from_date": from_date,
+        "to_date": to_date,
+        "rows": rows_out,
+        "details": detail_rows[:300],
+    })
 
 
 @followup_bp.route("/api/portal/ack_priority_alert", methods=["POST"])
