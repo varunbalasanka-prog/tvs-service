@@ -4464,6 +4464,7 @@ def audit_and_reverse_same_day_misuse(conn, apply_fix=False):
     rows = conn.execute("SELECT * FROM customers ORDER BY id ASC").fetchall()
     items = []
     counts = {"fu_misuse": 0, "cb_misuse": 0, "resched_misuse": 0, "skipped_already_done": 0}
+    by_cce = {}
     reversed_count = 0
 
     for cr in rows:
@@ -4646,21 +4647,35 @@ def audit_and_reverse_same_day_misuse(conn, apply_fix=False):
             )
             reversed_count += 1
 
+        cce_nm = str(r.get("cce_name") or "Unassigned").strip() or "Unassigned"
+        ent = by_cce.setdefault(cce_nm, {"cce_name": cce_nm, "total": 0, "fu_misuse": 0, "cb_misuse": 0, "resched_misuse": 0, "vehicles": []})
+        ent["total"] += 1
+        if f2_bad or f3_bad:
+            ent["fu_misuse"] += 1
+        elif cb2_bad or cb3_bad:
+            ent["cb_misuse"] += 1
+        elif resched_bad:
+            ent["resched_misuse"] += 1
+        if r.get("reg_no"):
+            ent["vehicles"].append(str(r.get("reg_no")))
+
         items.append({
             "id": r["id"],
             "reg_no": r.get("reg_no") or "-",
             "frame_no": r.get("frame_no") or "-",
             "customer_name": r.get("customer_name") or "-",
-            "cce_name": r.get("cce_name") or "-",
+            "cce_name": cce_nm,
             "current_status": st or "-",
             "misuse_type": ", ".join(misuse_types),
             "detail": " | ".join(details),
             "reversed_to": reversed_to,
         })
 
+    by_cce_list = sorted(by_cce.values(), key=lambda x: (-x["total"], x["cce_name"].lower()))
     return {
         "total_misused_active": len(items),
         "counts": counts,
+        "by_cce": by_cce_list,
         "reversed_count": reversed_count,
         "items": items,
     }
