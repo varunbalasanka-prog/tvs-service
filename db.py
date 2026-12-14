@@ -1170,6 +1170,23 @@ CREATE TABLE IF NOT EXISTS cce_overtake_alerts (
     ack_by TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_coa_cce_status ON cce_overtake_alerts(cce_name, status);
+
+CREATE TABLE IF NOT EXISTS misuse_audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_timestamp TEXT NOT NULL,
+    event_date TEXT NOT NULL,
+    actor_name TEXT DEFAULT '',
+    actor_role TEXT DEFAULT '',
+    action_endpoint TEXT DEFAULT '',
+    misuse_category TEXT DEFAULT '',
+    customer_id INTEGER DEFAULT NULL,
+    reg_no TEXT DEFAULT '',
+    customer_name TEXT DEFAULT '',
+    details TEXT DEFAULT '',
+    was_blocked INTEGER DEFAULT 1,
+    created_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_misuse_event_date ON misuse_audit_logs(event_date, actor_name);
 """
 
 
@@ -3867,6 +3884,95 @@ def log_security_tamper(user_name, actual_role, attempted_role, endpoint, ip_add
             )
     except Exception:
         pass
+
+
+def log_misuse_event(
+    conn=None,
+    actor_name="",
+    actor_role="",
+    action_endpoint="",
+    misuse_category="",
+    cust_row=None,
+    customer_id=None,
+    reg_no="",
+    customer_name="",
+    details="",
+    was_blocked=1,
+):
+    """Persist blocked or detected staff misuse attempts into misuse_audit_logs for Super Admin oversight."""
+    try:
+        from flask import has_request_context, request, session
+
+        eff_actor = str(actor_name or "").strip()
+        eff_role = str(actor_role or "").strip().lower()
+        eff_ep = str(action_endpoint or "").strip()
+        if has_request_context():
+            if not eff_actor:
+                eff_actor = str(session.get("user_name") or "").strip()
+            if not eff_role:
+                eff_role = str(session.get("user_role") or "").strip().lower()
+            if not eff_ep:
+                eff_ep = str(request.path or "").strip()
+
+        cid = customer_id
+        r_no = str(reg_no or "").strip()
+        c_nm = str(customer_name or "").strip()
+        if cust_row is not None:
+            rdict = dict(cust_row) if not isinstance(cust_row, dict) else cust_row
+            if cid is None and rdict.get("id") is not None:
+                cid = int(rdict.get("id"))
+            if not r_no:
+                r_no = str(rdict.get("reg_no") or rdict.get("frame_no") or "").strip()
+            if not c_nm:
+                c_nm = str(rdict.get("customer_name") or "").strip()
+            if not eff_actor:
+                eff_actor = str(rdict.get("temp_assigned_cce") or rdict.get("cce_name") or "").strip()
+
+        now_dt = datetime.now()
+        now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+        today_iso = now_dt.strftime("%Y-%m-%d")
+        params = (
+            now_str,
+            today_iso,
+            eff_actor or "Unknown",
+            eff_role or "unknown",
+            eff_ep,
+            str(misuse_category or "Validation Block").strip(),
+            int(cid) if cid is not None else None,
+            r_no,
+            c_nm,
+            str(details or "").strip(),
+            1 if was_blocked else 0,
+        )
+        sql = """
+            INSERT INTO misuse_audit_logs (
+                event_timestamp, event_date, actor_name, actor_role, action_endpoint,
+                misuse_category, customer_id, reg_no, customer_name, details, was_blocked
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        if conn is not None:
+            conn.execute(sql, params)
+        else:
+            with db_session() as own_conn:
+                own_conn.execute(sql, params)
+    except Exception:
+        pass
+
+
+def reject_with_misuse_log(message, category, status_code=400, conn=None, cust_row=None, customer_id=None, endpoint=""):
+    """Record a blocked misuse attempt into misuse_audit_logs and return a Flask JSON error response."""
+    from flask import jsonify
+
+    log_misuse_event(
+        conn=conn,
+        action_endpoint=endpoint,
+        misuse_category=category,
+        cust_row=cust_row,
+        customer_id=customer_id,
+        details=message,
+        was_blocked=1,
+    )
+    return jsonify({"status": "error", "message": message}), status_code
 
 
 def backup_database(dest_path):

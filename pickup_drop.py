@@ -20,6 +20,7 @@ from db import (
     is_valid_location_link,
     log_followup_transition,
     pick_next_advisor_round_robin,
+    reject_with_misuse_log,
     round_charge_clean,
     round_km_half_up,
     sync_pickup_drop_row,
@@ -295,10 +296,10 @@ def update_pickup_drop_record():
             if reschedule_dt:
                 ok_bd, err_bd = validate_not_backdated(reschedule_dt, "Reschedule Date")
                 if not ok_bd:
-                    return jsonify({"status": "error", "message": err_bd}), 400
+                    return reject_with_misuse_log(err_bd, "Backdated Entry Blocked", conn=conn, cust_row=cust_row)
                 ok_fh, err_fh = validate_future_horizon(reschedule_dt, "Reschedule Date", max_days=30)
                 if not ok_fh:
-                    return jsonify({"status": "error", "message": err_fh}), 400
+                    return reject_with_misuse_log(err_fh, "Far-Future Date Blocked", conn=conn, cust_row=cust_row)
                 full_resched_str = f"{reschedule_dt} {reschedule_slot}".strip()
                 has_r1 = bool(str(cust_row["resched_1_date"] or "").strip())
                 cust_updates["appointment_date"] = full_resched_str
@@ -365,7 +366,7 @@ def update_pickup_drop_record():
                     pd_updates["allow_revised"] = allow_revised
                 sess_role_pd = str(session.get("user_role") or "").strip().lower()
                 if (pickup_status.lower() in ("done", "completed") or drop_status.lower() in ("done", "completed")) and not otp_action and sess_role_pd not in ("super_admin", "admin"):
-                    return jsonify({"status": "error", "message": "OTP சரிபார்ப்பு இல்லாமல் Pickup/Drop Status-ஐ Done என மாற்ற முடியாது!"}), 403
+                    return reject_with_misuse_log("OTP சரிபார்ப்பு இல்லாமல் Pickup/Drop Status-ஐ Done என மாற்ற முடியாது!", "P&D Delivery Without OTP Blocked", status_code=403, conn=conn, cust_row=cust_row)
                 if pickup_status:
                     pd_updates["pickup_status"] = pickup_status
                 if drop_status:
@@ -432,10 +433,10 @@ def update_pickup_drop_record():
                 elif otp_action == "verify_pickup":
                     rl_key_p = f"pd_pickup_otp:{row_index}"
                     if otp_limiter.is_blocked(rl_key_p):
-                        return jsonify({"status": "error", "message": "Too many wrong Pickup OTP attempts! Wait 15 minutes."}), 429
+                        return reject_with_misuse_log("Too many wrong Pickup OTP attempts! Wait 15 minutes.", "P&D OTP Brute-Force Rate Limit", status_code=429, conn=conn, cust_row=cust_row)
                     if not entered_otp or not out_p_otp or entered_otp != out_p_otp:
                         otp_limiter.hit(rl_key_p)
-                        return jsonify({"status": "error", "message": "Invalid Pickup OTP! Please check and try again."}), 400
+                        return reject_with_misuse_log("Invalid Pickup OTP! Please check and try again.", "Invalid P&D OTP Attempt", conn=conn, cust_row=cust_row)
                     otp_limiter.reset(rl_key_p)
                     otp_verified_flag = True
                     post_updates["pickup_otp_status"] = "Verified"
@@ -478,13 +479,13 @@ def update_pickup_drop_record():
                         p_ver_chk = str(pd_saved.get("pickup_otp_status") or "").strip().lower()
                         p_st_chk = str(pd_saved.get("pickup_status") or "").strip().lower()
                         if p_ver_chk != "verified" and "done" not in p_st_chk and "complete" not in p_st_chk:
-                            return jsonify({"status": "error", "message": "Pickup OTP சரிபார்க்கப்பட்ட பிறகே Dropping OTP சரிபார்க்க முடியும்!"}), 400
+                            return reject_with_misuse_log("Pickup OTP சரிபார்க்கப்பட்ட பிறகே Dropping OTP சரிபார்க்க முடியும்!", "P&D Drop OTP Before Pickup Blocked", conn=conn, cust_row=cust_row)
                     rl_key_d = f"pd_drop_otp:{row_index}"
                     if otp_limiter.is_blocked(rl_key_d):
-                        return jsonify({"status": "error", "message": "Too many wrong Dropping OTP attempts! Wait 15 minutes."}), 429
+                        return reject_with_misuse_log("Too many wrong Dropping OTP attempts! Wait 15 minutes.", "P&D OTP Brute-Force Rate Limit", status_code=429, conn=conn, cust_row=cust_row)
                     if not entered_otp or not out_d_otp or entered_otp != out_d_otp:
                         otp_limiter.hit(rl_key_d)
-                        return jsonify({"status": "error", "message": "Invalid Dropping OTP! Please check and try again."}), 400
+                        return reject_with_misuse_log("Invalid Dropping OTP! Please check and try again.", "Invalid P&D OTP Attempt", conn=conn, cust_row=cust_row)
                     otp_limiter.reset(rl_key_d)
                     otp_verified_flag = True
                     post_updates["drop_otp_status"] = "Verified"

@@ -167,7 +167,11 @@
         if (logoutTriggered || currentOvertakeId !== null) return;
         const role = (localStorage.getItem('userRole') || '').trim().toLowerCase();
         const cceName = (localStorage.getItem('userName') || '').trim();
-        if (role !== 'cce' || !cceName) return;
+        if (role !== 'cce' || !cceName) {
+            const ovModal = document.getElementById(OVERTAKE_ID);
+            if (ovModal) ovModal.style.display = 'none';
+            return;
+        }
         try {
             const res = await fetch(`/api/cce/overtake_alerts?role=cce&cce_name=${encodeURIComponent(cceName)}`);
             if (!res.ok) return;

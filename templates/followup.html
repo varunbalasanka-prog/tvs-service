@@ -568,6 +568,7 @@
                 </button>
                 <a href="/guide" target="_blank" class="top-btn" id="portalGuideBtn" style="background:#0f766e;" title="Open Visual Sample Guide &amp; SOP">📖 Portal Guide / SOP</a>
                 <button type="button" class="top-btn" id="topSelfCheckBtn" style="background:#475569; display:none;" onclick="openSelfCheckModal()" title="Self Error Check (Card View &amp; Stock Difference)">🛠️ Self Check</button>
+                <button type="button" class="top-btn" id="topMisuseLogBtn" style="background:#7f1d1d; display:none;" onclick="openSuperAdminMisuseLogModal()" title="Super Admin Only: Misuse Attempts &amp; Security Audit Log">🕵️ Misuse Log</button>
                 <a href="/dashboard" class="top-btn" id="superAdminDashboardBtn" style="display: none;" title="Open Master & Uploads Dashboard">Master Dashboard</a>
             </div>
 
@@ -2786,6 +2787,10 @@
                 topMsgBtn.style.display = canSeeMsg ? 'inline-flex' : 'none';
             }
 
+            const scBtnAll = document.getElementById('topSelfCheckBtn');
+            const mlBtnAll = document.getElementById('topMisuseLogBtn');
+            if (mlBtnAll) mlBtnAll.style.display = (role === 'super_admin') ? 'inline-flex' : 'none';
+
             if (role === 'advisor') {
                 document.getElementById('superAdminDashboardBtn').style.display = 'none';
                 document.getElementById('adminCceFilterGroup').style.display = 'none';
@@ -2793,8 +2798,16 @@
                 document.getElementById('topWrongNumBtn').style.display = 'none';
                 const vhTop = document.getElementById('topVehicleHistoryBtn');
                 if (vhTop) vhTop.style.display = 'none';
+                const apptListBtn = document.getElementById('topApptListBtn');
+                if (apptListBtn) apptListBtn.style.display = 'none';
+                const inbApptBtn = document.getElementById('topInboundApptBtn');
+                if (inbApptBtn) inbApptBtn.style.display = 'none';
                 const mqNav = document.getElementById('nav-morning_queue');
                 if (mqNav) mqNav.style.display = 'none';
+                const twRow = document.getElementById('todayWorksNavRow');
+                if (twRow) twRow.style.display = 'none';
+                const twSub = document.getElementById('todayWorksSubNavGroup');
+                if (twSub) twSub.style.display = 'none';
                 const nqTop = document.getElementById('topNewEnquiryBtn');
                 const nqNav = document.getElementById('nav-new_enquiry');
                 if (nqTop) nqTop.style.display = 'none';
@@ -2807,9 +2820,15 @@
                 document.getElementById('nav-reentry').style.display = 'none';
                 document.getElementById('nav-closed').style.display = 'none';
                 document.getElementById('nav-dropped').style.display = 'none';
+                const skipNav = document.getElementById('nav-service_skipped');
+                if (skipNav) skipNav.style.display = 'none';
+                const sdApptNav = document.getElementById('nav-sd_with_appt');
+                if (sdApptNav) sdApptNav.style.display = 'none';
                 document.getElementById('nav-sd_no_appt').style.display = 'none';
                 document.getElementById('nav-sd_no_fu').style.display = 'none';
                 document.getElementById('nav-wrong_number').style.display = 'none';
+                const fhNav = document.getElementById('nav-followup_history');
+                if (fhNav) fhNav.style.display = 'none';
                 document.getElementById('nav-dissatisfied').style.display = 'flex';
             } else if (role === 'super_admin') {
                 document.getElementById('superAdminDashboardBtn').style.display = 'inline-block';
@@ -7405,26 +7424,32 @@
         function getActiveNotificationsList() {
             const role = getCurrentRole();
             if (role === 'super_admin') return [];
+            const myName = (localStorage.getItem('userName') || '').trim().toLowerCase();
             const todayIso = getTodayIsoLocal();
             const items = [];
 
             currentCustomersData.forEach(c => {
                 const sec = classifyCustomerSection(c);
+                // Dissatisfied notifications strictly for assigned Advisor (or Admin oversight)
                 if (sec === 'dissatisfied') {
-                    const key = `dissat_${c.row_index}`;
-                    if (!dismissedNotifsSet.has(key)) {
-                        items.push({
-                            key,
-                            type: 'Dissatisfied Complaint',
-                            color: '#b91c1c',
-                            title: `${c.customer_name || 'Customer'} (${c.vehicle_id || '-'}) — Dissatisfied Complaint`,
-                            row_index: c.row_index,
-                            action: () => { closeModal('notificationsModal'); selectPipelineSection('dissatisfied'); openInlinePageModal(`/complaint/${c.row_index}`, `Customer Complaint - ${c.customer_name}`); }
-                        });
+                    const isMyAdvComplaint = (role === 'advisor' && (!myName || String(c.prev_advisor || '').trim().toLowerCase() === myName));
+                    if (isMyAdvComplaint || role === 'admin') {
+                        const key = `dissat_${c.row_index}`;
+                        if (!dismissedNotifsSet.has(key)) {
+                            items.push({
+                                key,
+                                type: 'Dissatisfied Complaint',
+                                color: '#b91c1c',
+                                title: `${c.customer_name || 'Customer'} (${c.vehicle_id || '-'}) — Dissatisfied Complaint`,
+                                row_index: c.row_index,
+                                action: () => { closeModal('notificationsModal'); selectPipelineSection('dissatisfied'); openInlinePageModal(`/complaint/${c.row_index}`, `Customer Complaint - ${c.customer_name}`); }
+                            });
+                        }
                     }
                 }
+                // Call Back Due & Appointment Due notifications STRICTLY ONLY for CCE (NEVER Advisor / Admin / Uploader)
                 const mq = getMorningQueueReason(c, todayIso);
-                if (role !== 'admin' && mq && (mq.includes('Call Back') || mq.includes('Appointment'))) {
+                if (role === 'cce' && mq && (mq.includes('Call Back') || mq.includes('Appointment'))) {
                     const key = `due_${c.row_index}_${todayIso}`;
                     if (!dismissedNotifsSet.has(key)) {
                         items.push({
@@ -7437,9 +7462,9 @@
                         });
                     }
                 }
-                if (isPickupDropCustomer(c)) {
+                if (isPickupDropCustomer(c) && (role === 'cce' || role === 'admin')) {
                     // 1) Admin Alert when P&D booking exists or Online Booking is Confirmed by CCE
-                    if (isAdminUser() && !matchesPdCategory(c, 'completed')) {
+                    if (role === 'admin' && !matchesPdCategory(c, 'completed')) {
                         const confSt = (c.pd_booking_confirmation_status || 'Pending');
                         const viaTxt = (c.pd_created_by || '').trim();
                         const pdKey = `pd_admin_${c.row_index}_${confSt}`;
@@ -7455,7 +7480,7 @@
                             });
                         }
                     }
-                    // 2) 1-Hour Prior Delivery Reminder for CCE/Admin before pd_drop_req
+                    // 2) 1-Hour Prior Delivery Reminder strictly for CCE / Admin (NEVER Advisor)
                     const dReq = String(c.pd_drop_req || '').trim();
                     const dSt = String(c.pd_drop_status || 'Pending').trim().toLowerCase();
                     if (dReq && !['done', 'dropped / delivered', 'dropped / cancelled'].includes(dSt) && dReq.slice(0, 10) === todayIso) {
@@ -9103,6 +9128,10 @@
         let _apptListChipFilter = 'all';
 
         function openAppointmentListModal() {
+            if (getCurrentRole() === 'advisor') {
+                alert('Appointment List is restricted to CCE / Admin.');
+                return;
+            }
             const dateInp = document.getElementById('apptListDateInput');
             if (!dateInp.value) dateInp.value = getTodayIsoLocal();
             const cceSel = document.getElementById('apptListCceSelect');
@@ -10193,20 +10222,20 @@
                 const bar = document.getElementById('portalLiveAlertsBar');
                 if (!bar) return;
                 let html = '';
-                if (d.cce_followup_warning) {
+                if (role === 'cce' && d.cce_followup_warning) {
                     html += `<div style="background:#fef2f2; border:2px solid #dc2626; color:#991b1b; padding:10px 14px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 12px rgba(0,0,0,0.15);">⚠️ ${d.cce_followup_warning}</div>`;
                 }
-                if (d.s604_hourly_alert) {
+                if (role === 'cce' && d.s604_hourly_alert) {
                     html += `<div style="background:#fffbeb; border:2px solid #d97706; color:#92400e; padding:10px 14px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 12px rgba(0,0,0,0.15);">⏰ ${d.s604_hourly_alert}</div>`;
                 }
-                if (d.uploader_upload_feedback) {
+                if (role === 'uploader' && d.uploader_upload_feedback) {
                     const isGood = d.uploader_upload_feedback.includes('சிறப்பு');
                     html += `<div style="background:${isGood ? '#f0fdf4' : '#fffbeb'}; border:2px solid ${isGood ? '#16a34a' : '#d97706'}; color:${isGood ? '#166534' : '#92400e'}; padding:10px 14px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 12px rgba(0,0,0,0.15);">${isGood ? '🎉' : '⏰'} ${d.uploader_upload_feedback}</div>`;
                 }
-                if (d.advisor_psf_warning && !advisorWarningAccepted) {
+                if (role === 'advisor' && d.advisor_psf_warning && !advisorWarningAccepted) {
                     html += `<div style="background:#fef2f2; border:2px solid #dc2626; color:#991b1b; padding:12px 14px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 16px rgba(0,0,0,0.2);">🚨 ${d.advisor_psf_warning}<div style="margin-top:8px; text-align:right;"><button type="button" onclick="advisorWarningAccepted=true; pollPortalWarningsAndAlerts();" style="background:#dc2626; color:#fff; border:none; padding:5px 12px; border-radius:5px; font-weight:700; cursor:pointer;">Accept / சரி</button></div></div>`;
                 }
-                if (Array.isArray(d.priority_ack_items) && d.priority_ack_items.length > 0) {
+                if (['uploader', 'admin', 'super_admin'].includes(role) && Array.isArray(d.priority_ack_items) && d.priority_ack_items.length > 0) {
                     d.priority_ack_items.slice(0, 3).forEach(it => {
                         html += `<div style="background:#eff6ff; border:2px solid #2563eb; color:#1e3a8a; padding:10px 14px; border-radius:8px; font-size:12px; font-weight:700; box-shadow:0 4px 12px rgba(0,0,0,0.15);">🔔 First Priority: ${it.reg_no || ''} (${it.cce_name || ''}) — ${it.current_status || ''}<div style="margin-top:6px; text-align:right;"><button type="button" onclick="ackPriorityAlert(${it.id})" style="background:#2563eb; color:#fff; border:none; padding:4px 10px; border-radius:4px; font-size:11px; font-weight:700; cursor:pointer;">Acknowledge</button></div></div>`;
                     });
@@ -10387,6 +10416,255 @@
             });
             const d = await res.json();
             if (res.ok) { alert(`Saved: Max Age = ${d.age_limit_years} Years`); loadAdvisorPsfRefollowup(); }
+        }
+    </script>
+
+    <!-- 🕵️ SUPER ADMIN ONLY: MISUSE & TAMPER AUDIT LOG MODAL -->
+    <div id="superAdminMisuseLogModal" class="modal" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.65); z-index:9999; align-items:center; justify-content:center; padding:14px;">
+        <div style="background:#fff; border-radius:12px; max-width:1100px; width:100%; max-height:90vh; overflow-y:auto; padding:18px 20px; box-shadow:0 20px 50px rgba(0,0,0,0.35); border-top:6px solid #7f1d1d;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; border-bottom:1px solid #e2e8f0; padding-bottom:10px; margin-bottom:12px;">
+                <div>
+                    <h3 style="margin:0; font-size:16.5px; color:#7f1d1d;">🕵️ Super Admin Exclusive — Portal Misuse &amp; Security Audit Log</h3>
+                    <div style="font-size:11.5px; color:#64748b; margin-top:2px;">Live Unfixed Misuse + Real-time Blocked Misuse Attempts + Reversed History + Role Tamper Attempts (Super Admin Only)</div>
+                </div>
+                <div style="display:flex; gap:8px; align-items:center;">
+                    <button type="button" class="top-btn" style="background:#1d4ed8;" onclick="loadSuperAdminMisuseLogs()">↻ Refresh</button>
+                    <button type="button" onclick="document.getElementById('superAdminMisuseLogModal').style.display='none'" style="background:#ef4444; color:#fff; border:none; border-radius:8px; padding:6px 12px; font-weight:700; cursor:pointer;">✖ Close</button>
+                </div>
+            </div>
+
+            <div id="misuseLogKpiGrid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:8px; margin-bottom:12px;"></div>
+
+            <div id="misuseLogStaffBox" style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:10px 12px; margin-bottom:12px;"></div>
+
+            <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; margin-bottom:10px;">
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    <button type="button" id="mlTabBlocked" class="top-btn" style="background:#7f1d1d;" onclick="switchMisuseLogTab('blocked')">🚫 Blocked Attempts (<span id="mlCntBlocked">0</span>)</button>
+                    <button type="button" id="mlTabLive" class="top-btn" style="background:#64748b;" onclick="switchMisuseLogTab('live')">⚠️ Live Unfixed (<span id="mlCntLive">0</span>)</button>
+                    <button type="button" id="mlTabReversed" class="top-btn" style="background:#64748b;" onclick="switchMisuseLogTab('reversed')">⏪ Reversed History (<span id="mlCntReversed">0</span>)</button>
+                    <button type="button" id="mlTabTamper" class="top-btn" style="background:#64748b;" onclick="switchMisuseLogTab('tamper')">🔐 Security Tampers (<span id="mlCntTamper">0</span>)</button>
+                </div>
+                <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                    <select id="misuseLogStaffFilter" class="form-input" style="min-width:150px;" onchange="renderSuperAdminMisuseLogs()">
+                        <option value="">-- All Staff --</option>
+                    </select>
+                    <input type="text" id="misuseLogSearchInp" class="form-input" style="min-width:190px;" placeholder="Search Regn / Reason / Staff..." oninput="renderSuperAdminMisuseLogs()">
+                </div>
+            </div>
+
+            <div id="misuseLogLiveActionWrap" style="display:none; background:#fff7ed; border:1px solid #fdba74; border-radius:8px; padding:8px 12px; margin-bottom:10px; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span style="font-size:12px; font-weight:700; color:#9a3412;">Active same-day / before-due / far-future misuse records currently sitting unfixed in database:</span>
+                <button type="button" class="top-btn" style="background:#c2410c;" onclick="reverseActiveMisuseFromLog()">🔄 Reverse All Active Misuse Now</button>
+            </div>
+
+            <div class="rk-table-wrap" style="max-height:48vh; overflow:auto; border:1px solid #e2e8f0; border-radius:8px;">
+                <table class="rk-table" style="width:100%; border-collapse:collapse;">
+                    <thead id="misuseLogTableHead"></thead>
+                    <tbody id="misuseLogTableBody"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let _misuseLogPayload = null;
+        let _activeMisuseLogTab = 'blocked';
+
+        function openSuperAdminMisuseLogModal() {
+            if (getCurrentRole() !== 'super_admin') {
+                alert('Restricted: Only Super Admin can view the Misuse Audit Log.');
+                return;
+            }
+            const modal = document.getElementById('superAdminMisuseLogModal');
+            if (!modal) return;
+            modal.style.display = 'flex';
+            loadSuperAdminMisuseLogs();
+        }
+
+        function switchMisuseLogTab(tab) {
+            _activeMisuseLogTab = tab || 'blocked';
+            const btns = {
+                blocked: document.getElementById('mlTabBlocked'),
+                live: document.getElementById('mlTabLive'),
+                reversed: document.getElementById('mlTabReversed'),
+                tamper: document.getElementById('mlTabTamper'),
+            };
+            Object.entries(btns).forEach(([k, el]) => {
+                if (el) el.style.background = (k === _activeMisuseLogTab) ? '#7f1d1d' : '#64748b';
+            });
+            renderSuperAdminMisuseLogs();
+        }
+
+        async function loadSuperAdminMisuseLogs() {
+            if (getCurrentRole() !== 'super_admin') return;
+            const bodyEl = document.getElementById('misuseLogTableBody');
+            if (bodyEl) bodyEl.innerHTML = '<tr><td colspan="6" style="padding:16px; text-align:center;">Loading Misuse Audit Log...</td></tr>';
+            try {
+                const role = getCurrentRole();
+                const uname = localStorage.getItem('userName') || '';
+                const res = await fetch(`/api/super_admin/misuse_logs?role=${encodeURIComponent(role)}&user_name=${encodeURIComponent(uname)}`);
+                const d = await res.json();
+                if (!res.ok || d.status !== 'success') {
+                    if (bodyEl) bodyEl.innerHTML = `<tr><td colspan="6" style="padding:16px; text-align:center; color:#b91c1c; font-weight:700;">${d.message || 'Access denied'}</td></tr>`;
+                    return;
+                }
+                _misuseLogPayload = d;
+                const staffSel = document.getElementById('misuseLogStaffFilter');
+                if (staffSel) {
+                    const curVal = staffSel.value || '';
+                    const names = (d.staff_summary || []).map(x => x.staff_name).filter(Boolean);
+                    staffSel.innerHTML = '<option value="">-- All Staff --</option>' + names.map(n => `<option value="${n}">${n}</option>`).join('');
+                    staffSel.value = curVal;
+                }
+                renderSuperAdminMisuseLogs();
+            } catch (e) {
+                if (bodyEl) bodyEl.innerHTML = '<tr><td colspan="6" style="padding:16px; text-align:center; color:#b91c1c;">Failed to load misuse logs.</td></tr>';
+            }
+        }
+
+        async function reverseActiveMisuseFromLog() {
+            if (getCurrentRole() !== 'super_admin') return;
+            if (!confirm('Reverse all active unfixed same-day / before-due / far-future misuse records back to their previous valid stage?')) return;
+            try {
+                const res = await fetch('/api/admin/self_check/same_day_misuse', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ auto_fix: true })
+                });
+                const d = await res.json();
+                alert(`Reversed ${d.reversed_count || 0} record(s) back to previous stage.`);
+                await loadSuperAdminMisuseLogs();
+                if (typeof refreshSingleCardWithoutFullReload === 'function') loadCustomersForSource('', document.getElementById('cceSelect')?.value || '', true);
+            } catch (e) {
+                alert('Error running misuse reversal.');
+            }
+        }
+
+        function _escHtml(v) {
+            return String(v || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
+
+        function renderSuperAdminMisuseLogs() {
+            const d = _misuseLogPayload;
+            if (!d) return;
+            const liveItems = (d.live_scan && d.live_scan.items) || [];
+            const blockedLogs = d.blocked_logs || [];
+            const reversedLogs = d.reversed_logs || [];
+            const tamperLogs = d.security_tamper_logs || [];
+            const staffSummary = d.staff_summary || [];
+
+            const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.innerText = val; };
+            setTxt('mlCntBlocked', blockedLogs.length);
+            setTxt('mlCntLive', liveItems.length);
+            setTxt('mlCntReversed', reversedLogs.length);
+            setTxt('mlCntTamper', tamperLogs.length);
+
+            const kpiBox = document.getElementById('misuseLogKpiGrid');
+            if (kpiBox) {
+                kpiBox.innerHTML = `
+                    <div style="background:#fef2f2; border:1px solid #fca5a5; border-radius:8px; padding:8px 10px;">
+                        <div style="font-size:11px; color:#991b1b; font-weight:700;">🚫 Blocked Attempts</div>
+                        <div style="font-size:20px; font-weight:800; color:#7f1d1d;">${blockedLogs.length}</div>
+                    </div>
+                    <div style="background:#fff7ed; border:1px solid #fdba74; border-radius:8px; padding:8px 10px;">
+                        <div style="font-size:11px; color:#9a3412; font-weight:700;">⚠️ Live Unfixed Misuse</div>
+                        <div style="font-size:20px; font-weight:800; color:#c2410c;">${liveItems.length}</div>
+                    </div>
+                    <div style="background:#eff6ff; border:1px solid #93c5fd; border-radius:8px; padding:8px 10px;">
+                        <div style="font-size:11px; color:#1e40af; font-weight:700;">⏪ Reversed Records</div>
+                        <div style="font-size:20px; font-weight:800; color:#1d4ed8;">${reversedLogs.length}</div>
+                    </div>
+                    <div style="background:#fdf2f8; border:1px solid #f472b6; border-radius:8px; padding:8px 10px;">
+                        <div style="font-size:11px; color:#9d174d; font-weight:700;">🔐 Security Tampers</div>
+                        <div style="font-size:20px; font-weight:800; color:#831843;">${tamperLogs.length}</div>
+                    </div>
+                `;
+            }
+
+            const staffBox = document.getElementById('misuseLogStaffBox');
+            if (staffBox) {
+                staffBox.innerHTML = staffSummary.length
+                    ? `<div style="font-size:12px; font-weight:800; color:#0f172a; margin-bottom:6px;">👥 Staff-wise Misuse / Incident Summary:</div>
+                       <div style="display:flex; flex-wrap:wrap; gap:6px;">
+                           ${staffSummary.map(s => `<span style="background:#fff; border:1px solid #cbd5e1; border-radius:16px; padding:4px 10px; font-size:11.5px;"><b>${_escHtml(s.staff_name)}</b> <small style="color:#64748b;">(${_escHtml(s.role)})</small>: <b style="color:#b91c1c;">${s.total}</b> <small style="color:#475569;">[Blocked:${s.blocked_attempts} | Active:${s.active_unfixed} | Reversed:${s.reversed_history}${s.security_tampers ? ` | Tamper:${s.security_tampers}` : ''}]</small></span>`).join('')}
+                       </div>`
+                    : `<div style="font-size:12px; color:#15803d; font-weight:700;">✅ Zero misuse incidents recorded across all staff.</div>`;
+            }
+
+            const actWrap = document.getElementById('misuseLogLiveActionWrap');
+            if (actWrap) actWrap.style.display = (_activeMisuseLogTab === 'live' && liveItems.length > 0) ? 'flex' : 'none';
+
+            const sf = (document.getElementById('misuseLogStaffFilter')?.value || '').trim().toLowerCase();
+            const q = (document.getElementById('misuseLogSearchInp')?.value || '').trim().toLowerCase();
+            const head = document.getElementById('misuseLogTableHead');
+            const body = document.getElementById('misuseLogTableBody');
+            if (!head || !body) return;
+
+            if (_activeMisuseLogTab === 'blocked') {
+                head.innerHTML = '<tr><th>Time</th><th>Staff (Role)</th><th>Category</th><th>Vehicle / Customer</th><th>Endpoint</th><th>Blocked Reason</th></tr>';
+                const rows = blockedLogs.filter(r => {
+                    if (sf && String(r.actor_name || '').trim().toLowerCase() !== sf) return false;
+                    if (q && !`${r.actor_name} ${r.misuse_category} ${r.reg_no} ${r.customer_name} ${r.details}`.toLowerCase().includes(q)) return false;
+                    return true;
+                });
+                body.innerHTML = rows.length ? rows.map(r => `
+                    <tr>
+                        <td style="white-space:nowrap;">${_escHtml(r.event_timestamp)}</td>
+                        <td><b>${_escHtml(r.actor_name)}</b><br><small style="color:#64748b;">${_escHtml(r.actor_role)}</small></td>
+                        <td><span style="background:#fee2e2; color:#991b1b; padding:2px 6px; border-radius:4px; font-size:11px; font-weight:700;">${_escHtml(r.misuse_category)}</span></td>
+                        <td><b>${_escHtml(r.reg_no || '-')}</b><br><small>${_escHtml(r.customer_name || '')}</small></td>
+                        <td><small>${_escHtml(r.action_endpoint || '-')}</small></td>
+                        <td>${_escHtml(r.details)}</td>
+                    </tr>`).join('') : '<tr><td colspan="6" style="padding:14px; text-align:center; color:#64748b;">No blocked misuse attempts recorded yet.</td></tr>';
+            } else if (_activeMisuseLogTab === 'live') {
+                head.innerHTML = '<tr><th>CCE</th><th>Vehicle / Customer</th><th>Misuse Type(s)</th><th>Current Status</th><th>Target Reversal</th><th>Details</th></tr>';
+                const rows = liveItems.filter(r => {
+                    if (sf && String(r.cce_name || '').trim().toLowerCase() !== sf) return false;
+                    if (q && !`${r.cce_name} ${r.reg_no} ${r.customer_name} ${r.misuse_type} ${r.details}`.toLowerCase().includes(q)) return false;
+                    return true;
+                });
+                body.innerHTML = rows.length ? rows.map(r => `
+                    <tr>
+                        <td><b>${_escHtml(r.cce_name)}</b></td>
+                        <td><b>${_escHtml(r.reg_no || '-')}</b><br><small>${_escHtml(r.customer_name || '')}</small></td>
+                        <td><span style="background:#fff7ed; color:#c2410c; padding:2px 6px; border-radius:4px; font-size:11px; font-weight:700;">${_escHtml(r.misuse_type)}</span></td>
+                        <td>${_escHtml(r.current_status)}</td>
+                        <td style="color:#15803d; font-weight:700;">${_escHtml(r.reversed_to)}</td>
+                        <td>${_escHtml(r.details)}</td>
+                    </tr>`).join('') : '<tr><td colspan="6" style="padding:14px; text-align:center; color:#15803d; font-weight:700;">✅ Zero active unfixed misuse records in DB!</td></tr>';
+            } else if (_activeMisuseLogTab === 'reversed') {
+                head.innerHTML = '<tr><th>Time</th><th>CCE</th><th>Vehicle / Customer</th><th>From Stage</th><th>Reversed To</th><th>Details</th></tr>';
+                const rows = reversedLogs.filter(r => {
+                    const nm = String(r.cce_name || r.actor_name || '').trim().toLowerCase();
+                    if (sf && nm !== sf) return false;
+                    if (q && !`${r.cce_name} ${r.reg_no} ${r.customer_name} ${r.from_stage} ${r.to_stage} ${r.remarks}`.toLowerCase().includes(q)) return false;
+                    return true;
+                });
+                body.innerHTML = rows.length ? rows.map(r => `
+                    <tr>
+                        <td style="white-space:nowrap;">${_escHtml(r.event_timestamp)}</td>
+                        <td><b>${_escHtml(r.cce_name || r.actor_name)}</b></td>
+                        <td><b>${_escHtml(r.reg_no || '-')}</b><br><small>${_escHtml(r.customer_name || '')}</small></td>
+                        <td>${_escHtml(r.from_stage)}</td>
+                        <td style="color:#1d4ed8; font-weight:700;">${_escHtml(r.to_stage)}</td>
+                        <td>${_escHtml(r.remarks)}</td>
+                    </tr>`).join('') : '<tr><td colspan="6" style="padding:14px; text-align:center; color:#64748b;">No reversed history records yet.</td></tr>';
+            } else {
+                head.innerHTML = '<tr><th>Time</th><th>User</th><th>Actual Role</th><th>Attempted Role</th><th>Endpoint / IP</th><th>Details</th></tr>';
+                const rows = tamperLogs.filter(r => {
+                    if (sf && String(r.user_name || '').trim().toLowerCase() !== sf) return false;
+                    if (q && !`${r.user_name} ${r.actual_role} ${r.attempted_role} ${r.endpoint} ${r.details}`.toLowerCase().includes(q)) return false;
+                    return true;
+                });
+                body.innerHTML = rows.length ? rows.map(r => `
+                    <tr>
+                        <td style="white-space:nowrap;">${_escHtml(r.created_at)}</td>
+                        <td><b>${_escHtml(r.user_name)}</b></td>
+                        <td>${_escHtml(r.actual_role)}</td>
+                        <td style="color:#b91c1c; font-weight:700;">${_escHtml(r.attempted_role)}</td>
+                        <td><small>${_escHtml(r.endpoint)}<br>${_escHtml(r.ip_address || '')}</small></td>
+                        <td>${_escHtml(r.details)}</td>
+                    </tr>`).join('') : '<tr><td colspan="6" style="padding:14px; text-align:center; color:#64748b;">No security tamper attempts recorded yet.</td></tr>';
+            }
         }
     </script>
 <script src="/static/broadcast_popup.js"></script>

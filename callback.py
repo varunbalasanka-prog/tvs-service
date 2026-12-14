@@ -26,6 +26,7 @@ from db import (
     validate_not_backdated,
     check_card_mutable,
     check_cce_card_ownership,
+    reject_with_misuse_log,
 )
 
 callback_bp = Blueprint("callback_bp", __name__)
@@ -106,12 +107,12 @@ def save_callback_status():
                 if not pickup_date or not pickup_time:
                     return jsonify({"status": "error", "message": "Please select Pickup Date and Slot!"}), 400
                 if not is_valid_location_link(pickup_location):
-                    return jsonify({"status": "error", "message": "முதலில் Choose Location (Map) மூலம் Pickup Location தேர்வு செய்யவும்."}), 400
+                    return reject_with_misuse_log("முதலில் Choose Location (Map) மூலம் Pickup Location தேர்வு செய்யவும்.", "Missing Map Location Link Blocked", customer_id=row_index)
             if type_of_request in ["Drop Only", "Pickup & Drop"]:
                 if not drop_date or not drop_time:
                     return jsonify({"status": "error", "message": "Please select Dropping Date and Slot!"}), 400
                 if not is_valid_location_link(dropping_location or pickup_location):
-                    return jsonify({"status": "error", "message": "முதலில் Choose Location (Map) மூலம் Dropping Location தேர்வு செய்யவும்."}), 400
+                    return reject_with_misuse_log("முதலில் Choose Location (Map) மூலம் Dropping Location தேர்வு செய்யவும்.", "Missing Map Location Link Blocked", customer_id=row_index)
             if type_of_request == "Drop Only" and not sub_date:
                 return jsonify({"status": "error", "message": "Please select Appointment Date & Time!"}), 400
         else:
@@ -123,15 +124,15 @@ def save_callback_status():
         if chk_val:
             ok_bd, err_bd = validate_not_backdated(chk_val, chk_lbl)
             if not ok_bd:
-                return jsonify({"status": "error", "message": err_bd}), 400
+                return reject_with_misuse_log(err_bd, "Backdated Entry Blocked", customer_id=row_index)
             max_cb_days = 45 if "out of station" in cb_status.lower() else 30
             ok_fh, err_fh = validate_future_horizon(chk_val, chk_lbl, max_days=max_cb_days)
             if not ok_fh:
-                return jsonify({"status": "error", "message": err_fh}), 400
+                return reject_with_misuse_log(err_fh, "Far-Future Date Blocked", customer_id=row_index)
     if cb_status == "Local Service" and str(data.get("next_service_willing") or "Yes").strip().lower() == "no" and len(remarks) < 3:
-        return jsonify({"status": "error", "message": "Remarks / Reason details are compulsory when Customer is Not Interested!"}), 400
+        return reject_with_misuse_log("Remarks / Reason details are compulsory when Customer is Not Interested!", "Empty Mandatory Remarks Blocked", customer_id=row_index)
     if cb_status in ("Wrong Number", "Vehicle Sold", "Customer Not Available", "Shifting to") and len(remarks) < 3:
-        return jsonify({"status": "error", "message": f"Remarks / Reason details are compulsory for {cb_status}!"}), 400
+        return reject_with_misuse_log(f"Remarks / Reason details are compulsory for {cb_status}!", "Empty Mandatory Remarks Blocked", customer_id=row_index)
 
     init_db()
     try:
@@ -141,13 +142,13 @@ def save_callback_status():
                 return jsonify({"status": "error", "message": "Customer not found!"}), 404
             ok_own, err_own = check_cce_card_ownership(cust_row)
             if not ok_own:
-                return jsonify({"status": "error", "message": err_own}), 403
+                return reject_with_misuse_log(err_own, "Cross-CCE Ownership Blocked", status_code=403, conn=conn, cust_row=cust_row)
             ok_mut, err_mut = check_card_mutable(cust_row)
             if not ok_mut:
-                return jsonify({"status": "error", "message": err_mut}), 400
+                return reject_with_misuse_log(err_mut, "Terminal Card Overwrite Blocked", status_code=400, conn=conn, cust_row=cust_row)
             cur_st_cb_l = str(cust_row["current_status"] or "").strip().lower()
             if not (str(cust_row["cb1_date"] or "").strip() or "call back" in cur_st_cb_l or "out of station" in cur_st_cb_l):
-                return jsonify({"status": "error", "message": f"இந்த கார்டு Call Back நிலையில் இல்லை ({cust_row['current_status'] or 'Follow-up Not Started'})!"}), 400
+                return reject_with_misuse_log(f"இந்த கார்டு Call Back நிலையில் இல்லை ({cust_row['current_status'] or 'Follow-up Not Started'})!", "Invalid Stage Call Back Blocked", conn=conn, cust_row=cust_row)
 
             now_dt = datetime.now()
             today_iso = now_dt.strftime("%Y-%m-%d")
@@ -164,20 +165,26 @@ def save_callback_status():
                 prev_cb_iso = normalize_date_iso(prev_cb_str)
                 prev_cb_dt = parse_dt_flexible(prev_cb_str)
                 if prev_cb_stat.lower() == "appointment fixed":
-                    return jsonify({
-                        "status": "error",
-                        "message": f"Appointment already fixed in Call Back #{active_cb - 1}! Cannot log Call Back #{active_cb}.",
-                    }), 400
+                    return reject_with_misuse_log(
+                        f"Appointment already fixed in Call Back #{active_cb - 1}! Cannot log Call Back #{active_cb}.",
+                        "Post-Appt Call Back Blocked",
+                        conn=conn,
+                        cust_row=cust_row,
+                    )
                 if prev_cb_dt and abs((now_dt - prev_cb_dt).total_seconds()) < 120:
-                    return jsonify({
-                        "status": "error",
-                        "message": "Duplicate / rapid save blocked! Please wait at least 2 minutes before updating Call Back.",
-                    }), 400
+                    return reject_with_misuse_log(
+                        "Duplicate / rapid save blocked! Please wait at least 2 minutes before updating Call Back.",
+                        "Rapid Duplicate Call Back (<2m) Blocked",
+                        conn=conn,
+                        cust_row=cust_row,
+                    )
                 if cb_status != "Appointment Fixed" and prev_cb_iso and prev_cb_iso == today_iso:
-                    return jsonify({
-                        "status": "error",
-                        "message": f"ஒரே நாளில் Call Back #{active_cb - 1} மற்றும் Call Back #{active_cb}-ஐ '{cb_status}' செய்ய முடியாது! அடுத்த Call Back தேதியில் முயற்சிக்கவும்.",
-                    }), 400
+                    return reject_with_misuse_log(
+                        f"ஒரே நாளில் Call Back #{active_cb - 1} மற்றும் Call Back #{active_cb}-ஐ '{cb_status}' செய்ய முடியாது! அடுத்த Call Back தேதியில் முயற்சிக்கவும்.",
+                        "Same-Day Call Back Blocked",
+                        conn=conn,
+                        cust_row=cust_row,
+                    )
 
             non_contact_or_drop_cb = cb_status in (
                 "Not Contactable", "Not Reachable", "Switch Off", "Ringing Not Response", "Cut the Call", "Dropped / Cancelled"
@@ -186,10 +193,12 @@ def save_callback_status():
                 cb_due_col = "cb1_date" if active_cb == 1 else ("cb2_date" if active_cb == 2 else "cb3_date")
                 cb_due_iso = normalize_date_iso(cust_row[cb_due_col])
                 if cb_due_iso and today_iso < cb_due_iso:
-                    return jsonify({
-                        "status": "error",
-                        "message": f"Call Back #{active_cb} தேதி ({cb_due_iso}) இன்னும் வரவில்லை! அந்தத் தேதியிலோ அதற்குப் பிறகோ மட்டுமே '{cb_status}' பதிய முடியும்.",
-                    }), 400
+                    return reject_with_misuse_log(
+                        f"Call Back #{active_cb} தேதி ({cb_due_iso}) இன்னும் வரவில்லை! அந்தத் தேதியிலோ அதற்குப் பிறகோ மட்டுமே '{cb_status}' பதிய முடியும்.",
+                        "Before-Due Call Back Blocked",
+                        conn=conn,
+                        cust_row=cust_row,
+                    )
 
             generated_p_otp = ""
             generated_d_otp = ""

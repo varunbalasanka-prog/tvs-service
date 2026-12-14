@@ -59,11 +59,14 @@ from db import (
     is_not_contactable_token,
     is_valid_location_link,
     log_followup_transition,
+    log_misuse_event,
+    log_security_tamper,
     log_sync_event,
     normalize_branch_label,
     normalize_date_iso,
     normalize_master_vehicle_model,
     parse_date_obj,
+    reject_with_misuse_log,
     resolve_branch_by_jc_or_staff,
     resolve_branch_from_jc_no,
     resolve_staff_branch,
@@ -1539,6 +1542,11 @@ def get_followup_customers():
         role_filter = "cce"
         user_name_filter = sess_name
         cce_filter = sess_name
+    elif sess_role == "advisor" and sess_name:
+        role_filter = "advisor"
+        user_name_filter = sess_name
+        cce_filter = ""
+        source_filter = ""
     search_q = str(request.args.get("search", "")).strip().lower()
     raw_page = request.args.get("page")
     raw_limit = request.args.get("limit")
@@ -1679,6 +1687,19 @@ def get_followup_customers():
                     """,
                     (user_name_filter, user_name_filter),
                 ).fetchall()
+            elif role_filter == "advisor":
+                hold_90d_count = 0
+                cust_rows = conn.execute(
+                    """
+                    SELECT * FROM customers
+                    WHERE LOWER(TRIM(COALESCE(current_status, ''))) != 'deferred - within 90 days'
+                      AND (
+                          LOWER(COALESCE(current_status, '')) LIKE '%dissatisfied%'
+                          OR LOWER(COALESCE(current_status, '')) LIKE '%complaint%'
+                      )
+                    ORDER BY id ASC
+                    """
+                ).fetchall()
             else:
                 cust_rows = conn.execute(
                     "SELECT * FROM customers WHERE LOWER(TRIM(COALESCE(current_status, ''))) != 'deferred - within 90 days' ORDER BY id ASC"
@@ -1768,16 +1789,23 @@ def get_followup_customers():
                 )
                 is_sd_without_appt = ("service done" in st_low) and (not has_appt_flag) and (not is_sd_without_fu)
 
-                if is_sd_without_fu:
-                    sd_without_fu_count += 1
-                if is_sd_without_appt:
-                    sd_without_appt_count += 1
+                if role_filter != "advisor":
+                    if is_sd_without_fu:
+                        sd_without_fu_count += 1
+                    if is_sd_without_appt:
+                        sd_without_appt_count += 1
 
                 if role_filter == "cce" and user_name_filter:
                     if cce_name.lower() != user_name_filter:
                         continue
-                elif role_filter == "advisor" and user_name_filter:
-                    if prev_adv.lower() != user_name_filter:
+                elif role_filter == "advisor":
+                    comp_st_low = str(r["complaint_status"] or "").strip().lower()
+                    is_active_dissat = ("dissatisfied" in st_low or "complaint" in st_low) and not (
+                        comp_st_low == "satisfied" and ("appointment" in st_low or "call back" in st_low)
+                    )
+                    if not is_active_dissat:
+                        continue
+                    if user_name_filter and prev_adv.lower() != user_name_filter:
                         continue
 
                 src = str(r["source"] or "").strip()
@@ -1991,7 +2019,7 @@ def get_followup_customers():
                 })
 
             # Ensure standalone PSF Free P&D items (not attached to an active customer card) still appear in CCE P&D queue
-            for p_item in psf_pd_list:
+            for p_item in ([] if role_filter == "advisor" else psf_pd_list):
                 if p_item["pd_id"] in seen_pd_ids:
                     continue
                 src_p = str(p_item.get("pd_source") or "")
@@ -2435,9 +2463,13 @@ def _query_appointment_activity_rows(conn, target_date, cce_filter=""):
 
 @followup_bp.route("/api/followup/appointment_list", methods=["GET"])
 def api_get_appointment_list():
+    sess_role = str(session.get("user_role") or "").strip().lower()
+    req_role = str(request.args.get("role") or "").strip().lower()
+    if sess_role == "advisor" or req_role == "advisor":
+        return jsonify({"status": "error", "message": "Appointment List is restricted to CCE / Admin roles."}), 403
     target_date = request.args.get("date") or datetime.now().strftime("%Y-%m-%d")
     cce_filter = str(request.args.get("cce") or "").strip()
-    if str(session.get("user_role") or "").strip().lower() == "cce" and session.get("user_name"):
+    if sess_role == "cce" and session.get("user_name"):
         cce_filter = str(session.get("user_name") or "").strip()
     try:
         with db_session() as conn:
@@ -2449,9 +2481,13 @@ def api_get_appointment_list():
 
 @followup_bp.route("/api/followup/appointment_list/export", methods=["GET"])
 def api_export_appointment_list():
+    sess_role = str(session.get("user_role") or "").strip().lower()
+    req_role = str(request.args.get("role") or "").strip().lower()
+    if sess_role == "advisor" or req_role == "advisor":
+        return jsonify({"status": "error", "message": "Appointment List export is restricted to CCE / Admin roles."}), 403
     target_date = request.args.get("date") or datetime.now().strftime("%Y-%m-%d")
     cce_filter = str(request.args.get("cce") or "").strip()
-    if str(session.get("user_role") or "").strip().lower() == "cce" and session.get("user_name"):
+    if sess_role == "cce" and session.get("user_name"):
         cce_filter = str(session.get("user_name") or "").strip()
     try:
         with db_session() as conn:
@@ -2760,10 +2796,10 @@ def service_done():
                 return jsonify({"status": "error", "message": "Customer not found!"}), 404
             ok_own, err_own = check_cce_card_ownership(cust_row)
             if not ok_own:
-                return jsonify({"status": "error", "message": err_own}), 403
+                return reject_with_misuse_log(err_own, "Cross-CCE Ownership Blocked", status_code=403, conn=conn, cust_row=cust_row)
             ok_mut, err_mut = check_card_mutable(cust_row)
             if not ok_mut:
-                return jsonify({"status": "error", "message": err_mut}), 400
+                return reject_with_misuse_log(err_mut, "Terminal Card Overwrite Blocked", status_code=400, conn=conn, cust_row=cust_row)
 
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             existing_rem = str(cust_row["remarks"] or "").strip()
@@ -2828,10 +2864,10 @@ def reschedule_appointment():
         if chk_val:
             ok_bd, err_bd = validate_not_backdated(chk_val, chk_lbl)
             if not ok_bd:
-                return jsonify({"status": "error", "message": err_bd}), 400
+                return reject_with_misuse_log(err_bd, "Backdated Entry Blocked", customer_id=row_index)
             ok_fh, err_fh = validate_future_horizon(chk_val, chk_lbl, max_days=30)
             if not ok_fh:
-                return jsonify({"status": "error", "message": err_fh}), 400
+                return reject_with_misuse_log(err_fh, "Far-Future Date Blocked", customer_id=row_index)
 
     init_db()
     try:
@@ -2841,10 +2877,10 @@ def reschedule_appointment():
                 return jsonify({"status": "error", "message": "Customer not found!"}), 404
             ok_own, err_own = check_cce_card_ownership(cust_row)
             if not ok_own:
-                return jsonify({"status": "error", "message": err_own}), 403
+                return reject_with_misuse_log(err_own, "Cross-CCE Ownership Blocked", status_code=403, conn=conn, cust_row=cust_row)
             ok_mut, err_mut = check_card_mutable(cust_row)
             if not ok_mut:
-                return jsonify({"status": "error", "message": err_mut}), 400
+                return reject_with_misuse_log(err_mut, "Terminal Card Overwrite Blocked", status_code=400, conn=conn, cust_row=cust_row)
 
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             existing_rem = str(cust_row["remarks"] or "").strip()
@@ -2861,16 +2897,31 @@ def reschedule_appointment():
             re_due = str(cust_row["reentry_due_date"] or "").strip()
             cur_st_low = str(cust_row["current_status"] or "").strip().lower()
             if r2 or re_due or "re-entry" in cur_st_low or "re entry" in cur_st_low:
-                return jsonify({"status": "error", "message": "After 2nd Reschedule or on Re-entry Appointment, further Reschedule is not allowed! Please mark Service Done or Not Done."}), 400
+                return reject_with_misuse_log(
+                    "After 2nd Reschedule or on Re-entry Appointment, further Reschedule is not allowed! Please mark Service Done or Not Done.",
+                    "Excess Reschedule Blocked",
+                    conn=conn,
+                    cust_row=cust_row,
+                )
             if r1:
                 today_iso_r = datetime.now().strftime("%Y-%m-%d")
                 r1_call_raw = str(cust_row["resched_1_calling_date"] or "").strip()
                 r1_call_dt = parse_dt_flexible(r1_call_raw)
                 r1_call_iso = normalize_date_iso(r1_call_raw)
                 if r1_call_dt and abs((datetime.now() - r1_call_dt).total_seconds()) < 120:
-                    return jsonify({"status": "error", "message": "1st Reschedule was just saved moments ago! Duplicate 2nd Reschedule blocked."}), 400
+                    return reject_with_misuse_log(
+                        "1st Reschedule was just saved moments ago! Duplicate 2nd Reschedule blocked.",
+                        "Rapid Duplicate Reschedule (<2m) Blocked",
+                        conn=conn,
+                        cust_row=cust_row,
+                    )
                 if r1_call_iso and r1_call_iso == today_iso_r:
-                    return jsonify({"status": "error", "message": "ஒரே நாளில் 1st Reschedule மற்றும் 2nd Reschedule இரண்டையும் செய்ய முடியாது! Reschedule தேதிக்குப் பிறகு முயற்சிக்கவும்."}), 400
+                    return reject_with_misuse_log(
+                        "ஒரே நாளில் 1st Reschedule மற்றும் 2nd Reschedule இரண்டையும் செய்ய முடியாது! Reschedule தேதிக்குப் பிறகு முயற்சிக்கவும்.",
+                        "Same-Day 2nd Reschedule Blocked",
+                        conn=conn,
+                        cust_row=cust_row,
+                    )
             is_pd_flag = pickup_required in ["Yes", "ஆம்"]
             eff_br = pd_branch or str(cust_row["branch"] or "").strip()
             if is_pd_flag:
@@ -2971,10 +3022,10 @@ def not_contactable():
                 return jsonify({"status": "error", "message": "Customer not found!"}), 404
             ok_own, err_own = check_cce_card_ownership(cust_row)
             if not ok_own:
-                return jsonify({"status": "error", "message": err_own}), 403
+                return reject_with_misuse_log(err_own, "Cross-CCE Ownership Blocked", status_code=403, conn=conn, cust_row=cust_row)
             ok_mut, err_mut = check_card_mutable(cust_row)
             if not ok_mut:
-                return jsonify({"status": "error", "message": err_mut}), 400
+                return reject_with_misuse_log(err_mut, "Terminal Card Overwrite Blocked", status_code=400, conn=conn, cust_row=cust_row)
 
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             next_day_9am = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d 09:00 AM")
@@ -2991,13 +3042,13 @@ def not_contactable():
                 r1_call_iso = normalize_date_iso(cust_row["resched_1_calling_date"])
                 r1_due_iso = normalize_date_iso(r1)
                 if r1_call_iso and r1_call_iso == today_iso_nc:
-                    return jsonify({"status": "error", "message": "ஒரே நாளில் 1st Reschedule செய்து உடனே Not Contactable போட முடியாது!"}), 400
+                    return reject_with_misuse_log("ஒரே நாளில் 1st Reschedule செய்து உடனே Not Contactable போட முடியாது!", "Same-Day Reschedule Not-Contactable Blocked", conn=conn, cust_row=cust_row)
                 if r1_due_iso and today_iso_nc < r1_due_iso:
-                    return jsonify({"status": "error", "message": f"Reschedule தேதி ({r1_due_iso}) இன்னும் வரவில்லை!"}), 400
+                    return reject_with_misuse_log(f"Reschedule தேதி ({r1_due_iso}) இன்னும் வரவில்லை!", "Before-Due Reschedule Not-Contactable Blocked", conn=conn, cust_row=cust_row)
             else:
                 appt_due_iso = normalize_date_iso(cust_row["appointment_date"])
                 if appt_due_iso and today_iso_nc < appt_due_iso:
-                    return jsonify({"status": "error", "message": f"Appointment தேதி ({appt_due_iso}) இன்னும் வரவில்லை!"}), 400
+                    return reject_with_misuse_log(f"Appointment தேதி ({appt_due_iso}) இன்னும் வரவில்லை!", "Before-Due Appointment Not-Contactable Blocked", conn=conn, cust_row=cust_row)
             if not str(cust_row["first_appointment_date"] or "").strip() and str(cust_row["appointment_date"] or "").strip():
                 updates["first_appointment_date"] = str(cust_row["appointment_date"]).strip()
             if not r1:
@@ -3049,15 +3100,15 @@ def dropped_appointment():
                 return jsonify({"status": "error", "message": "Customer not found!"}), 404
             ok_own, err_own = check_cce_card_ownership(cust_row)
             if not ok_own:
-                return jsonify({"status": "error", "message": err_own}), 403
+                return reject_with_misuse_log(err_own, "Cross-CCE Ownership Blocked", status_code=403, conn=conn, cust_row=cust_row)
             ok_mut, err_mut = check_card_mutable(cust_row)
             if not ok_mut:
-                return jsonify({"status": "error", "message": err_mut}), 400
+                return reject_with_misuse_log(err_mut, "Terminal Card Overwrite Blocked", status_code=400, conn=conn, cust_row=cust_row)
 
             if not is_reentry_close and str(cust_row["resched_1_date"] or "").strip():
                 r1_call_iso_drp = normalize_date_iso(cust_row["resched_1_calling_date"])
                 if r1_call_iso_drp and r1_call_iso_drp == datetime.now().strftime("%Y-%m-%d"):
-                    return jsonify({"status": "error", "message": "ஒரே நாளில் 1st Reschedule செய்து உடனே Dropped செய்ய முடியாது!"}), 400
+                    return reject_with_misuse_log("ஒரே நாளில் 1st Reschedule செய்து உடனே Dropped செய்ய முடியாது!", "Same-Day Reschedule Drop Blocked", conn=conn, cust_row=cust_row)
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             existing_rem = str(cust_row["remarks"] or "").strip()
             final_rem = existing_rem
@@ -8771,6 +8822,7 @@ def api_cherry_pick_audit():
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         today_iso = now_str[:10]
         with db_session() as conn:
+            cp_msg = f"Blocked opening {attempted_reg or 'New Card'} while {pending_count} Call Back / Due Follow-up(s) pending (e.g. {pending_sample})"
             conn.execute(
                 """
                 INSERT INTO followup_activity_logs (
@@ -8780,8 +8832,19 @@ def api_cherry_pick_audit():
                 """,
                 (
                     cid or None, cce_name, cce_name, now_str, today_iso,
-                    f"Blocked opening {attempted_reg or 'New Card'} while {pending_count} Call Back / Due Follow-up(s) pending (e.g. {pending_sample})",
+                    cp_msg,
                 ),
+            )
+            log_misuse_event(
+                conn=conn,
+                actor_name=cce_name,
+                actor_role="cce",
+                action_endpoint="/api/followup/cherry_pick_audit",
+                misuse_category="Cherry-Pick Attempt Blocked",
+                customer_id=cid or None,
+                reg_no=attempted_reg,
+                details=cp_msg,
+                was_blocked=1,
             )
         return jsonify({"status": "success"})
 
@@ -9185,6 +9248,14 @@ def api_get_cce_overtake_alerts():
     """Return pending mandatory overtake alerts (Online Booking, Pickup OTP Taken, Service Done after Follow-up) for a CCE."""
     cce_name = str(request.args.get("cce_name") or "").strip()
     role = str(request.args.get("role") or "").strip().lower()
+    sess_role = str(session.get("user_role") or "").strip().lower()
+    sess_name = str(session.get("user_name") or "").strip()
+    if sess_role:
+        if sess_role != "cce":
+            return jsonify({"status": "success", "alerts": []})
+        role = sess_role
+        if sess_name:
+            cce_name = sess_name
     if role != "cce" or not cce_name:
         return jsonify({"status": "success", "alerts": []})
     init_db()
@@ -9240,6 +9311,12 @@ def api_portal_alerts_and_warnings():
     """Return role-specific live warnings, 10AM hourly S604 alerts, uploader praise/late, and P1 acks."""
     role = str(request.args.get("role") or "").strip().lower()
     user_name = str(request.args.get("user_name") or "").strip()
+    sess_role = str(session.get("user_role") or "").strip().lower()
+    sess_name = str(session.get("user_name") or "").strip()
+    if sess_role:
+        role = sess_role
+        if sess_name:
+            user_name = sess_name
     now_dt = datetime.now()
     today_iso = now_dt.strftime("%Y-%m-%d")
     res = {
@@ -9958,5 +10035,139 @@ def api_reports_psf_refollowup():
         "batch_label": d.get("batch_label"),
         "rows": sorted(by_adv.values(), key=lambda x: x["total"], reverse=True),
         "cards": cards,
+    })
+
+
+@followup_bp.route("/api/super_admin/misuse_logs", methods=["GET"])
+def api_super_admin_misuse_logs():
+    """Super Admin ONLY: Consolidated Misuse Audit Log (blocked attempts, active scan, reversals, security tampers)."""
+    sess_role = str(session.get("user_role") or "").strip().lower()
+    sess_name = str(session.get("user_name") or "").strip()
+    req_role = str(request.args.get("role") or request.headers.get("X-User-Role") or "").strip().lower()
+    if sess_role != "super_admin":
+        log_security_tamper(
+            sess_name or str(request.args.get("user_name") or "Unknown"),
+            sess_role or req_role or "unauthenticated",
+            "super_admin",
+            "/api/super_admin/misuse_logs",
+            request.remote_addr or "",
+            "Unauthorized attempt to view Super Admin Misuse Log",
+        )
+        return jsonify({"status": "error", "message": "Super Admin access required!"}), 403
+
+    init_db()
+    with db_session() as conn:
+        live_scan = audit_and_reverse_same_day_misuse(conn, apply_fix=False)
+        blocked_rows = conn.execute(
+            """
+            SELECT id, event_timestamp, event_date, actor_name, actor_role, action_endpoint,
+                   misuse_category, customer_id, reg_no, customer_name, details, was_blocked
+            FROM misuse_audit_logs
+            ORDER BY id DESC
+            LIMIT 300
+            """
+        ).fetchall()
+        blocked_logs = [dict(r) for r in blocked_rows]
+
+        seen_cp = {
+            (str(b.get("actor_name") or "").lower(), str(b.get("event_timestamp") or ""))
+            for b in blocked_logs
+            if b.get("misuse_category") == "Cherry-Pick Attempt Blocked"
+        }
+        cp_rows = conn.execute(
+            """
+            SELECT l.id, l.event_timestamp, l.event_date, COALESCE(NULLIF(TRIM(l.actor_name), ''), l.cce_name) AS actor_name,
+                   l.actor_role, l.customer_id, l.remarks,
+                   COALESCE(c.reg_no, c.frame_no, '') AS reg_no,
+                   COALESCE(c.customer_name, '') AS customer_name
+            FROM followup_activity_logs l
+            LEFT JOIN customers c ON c.id = l.customer_id
+            WHERE LOWER(COALESCE(l.action_type, '')) = 'cherry_pick_blocked'
+            ORDER BY l.id DESC
+            LIMIT 100
+            """
+        ).fetchall()
+        for cp in cp_rows:
+            k = (str(cp["actor_name"] or "").lower(), str(cp["event_timestamp"] or ""))
+            if k in seen_cp:
+                continue
+            blocked_logs.append({
+                "id": f"cp_{cp['id']}",
+                "event_timestamp": str(cp["event_timestamp"] or ""),
+                "event_date": str(cp["event_date"] or ""),
+                "actor_name": str(cp["actor_name"] or "CCE"),
+                "actor_role": str(cp["actor_role"] or "cce"),
+                "action_endpoint": "/api/followup/cherry_pick_audit",
+                "misuse_category": "Cherry-Pick Attempt Blocked",
+                "customer_id": cp["customer_id"],
+                "reg_no": str(cp["reg_no"] or ""),
+                "customer_name": str(cp["customer_name"] or ""),
+                "details": str(cp["remarks"] or ""),
+                "was_blocked": 1,
+            })
+
+        blocked_logs.sort(key=lambda x: str(x.get("event_timestamp") or ""), reverse=True)
+
+        rev_rows = conn.execute(
+            """
+            SELECT l.id, l.customer_id, l.cce_name, l.actor_name, l.actor_role,
+                   l.from_stage, l.to_stage, l.event_timestamp, l.event_date, l.remarks,
+                   COALESCE(c.reg_no, c.frame_no, '') AS reg_no,
+                   COALESCE(c.customer_name, '') AS customer_name
+            FROM followup_activity_logs l
+            LEFT JOIN customers c ON c.id = l.customer_id
+            WHERE LOWER(COALESCE(l.action_type, '')) = 'misuse_reversal'
+            ORDER BY l.id DESC
+            LIMIT 300
+            """
+        ).fetchall()
+        reversed_logs = [dict(r) for r in rev_rows]
+
+        sec_rows = conn.execute(
+            """
+            SELECT id, user_name, actual_role, attempted_role, endpoint, ip_address, details, created_at
+            FROM security_audit_logs
+            ORDER BY id DESC
+            LIMIT 150
+            """
+        ).fetchall()
+        security_tamper_logs = [dict(r) for r in sec_rows]
+
+    staff_map = {}
+
+    def _bump(name, role_lbl, field):
+        nm = str(name or "").strip() or "Unknown"
+        key = nm.lower()
+        ent = staff_map.setdefault(key, {
+            "staff_name": nm,
+            "role": str(role_lbl or "").strip() or "-",
+            "active_unfixed": 0,
+            "blocked_attempts": 0,
+            "reversed_history": 0,
+            "security_tampers": 0,
+            "total": 0,
+        })
+        if ent["role"] == "-" and role_lbl:
+            ent["role"] = str(role_lbl).strip()
+        ent[field] += 1
+        ent["total"] += 1
+
+    for it in (live_scan.get("items") or []):
+        _bump(it.get("cce_name") or "Unassigned", "cce", "active_unfixed")
+    for b in blocked_logs:
+        _bump(b.get("actor_name") or "Unknown", b.get("actor_role") or "-", "blocked_attempts")
+    for rv in reversed_logs:
+        _bump(rv.get("cce_name") or rv.get("actor_name") or "Unassigned", "cce", "reversed_history")
+    for s in security_tamper_logs:
+        _bump(s.get("user_name") or "Unknown", s.get("actual_role") or "-", "security_tampers")
+
+    staff_summary = sorted(staff_map.values(), key=lambda x: (-x["total"], x["staff_name"].lower()))
+    return jsonify({
+        "status": "success",
+        "live_scan": live_scan,
+        "blocked_logs": blocked_logs,
+        "reversed_logs": reversed_logs,
+        "security_tamper_logs": security_tamper_logs,
+        "staff_summary": staff_summary,
     })
 

@@ -31,6 +31,7 @@ from db import (
     normalize_date_iso,
     parse_date_obj,
     parse_dt_flexible,
+    reject_with_misuse_log,
     validate_customer_booking_link,
     round_charge_clean,
     round_km_half_up,
@@ -722,51 +723,51 @@ def save_calling_status():
             if oos_type == "Temporary" and not sub_date:
                 return jsonify({"status": "error", "message": "1st Call Back Date & Time is required for Temporary Out of Station!"}), 400
             if oos_type == "Permanent" and not remarks:
-                return jsonify({"status": "error", "message": "Remarks / Reason details are compulsory for Permanent Out of Station (Blacklisted)!"}), 400
+                return reject_with_misuse_log("Remarks / Reason details are compulsory for Permanent Out of Station (Blacklisted)!", "Empty Mandatory Remarks Blocked", customer_id=row_index)
         if norm_c_status == "other dealer service" and str(data.get("next_service_willing") or "Yes").strip().lower() == "no" and not remarks:
-            return jsonify({"status": "error", "message": "Remarks / Reason details are compulsory for Other Dealer Service (Not Returning - Blacklisted)!"}), 400
+            return reject_with_misuse_log("Remarks / Reason details are compulsory for Other Dealer Service (Not Returning - Blacklisted)!", "Empty Mandatory Remarks Blocked", customer_id=row_index)
         if ("not available" in norm_c_status or "shift" in norm_c_status) and not remarks:
-            return jsonify({"status": "error", "message": f"Remarks / Reason details are compulsory for {contact_status} (Blacklisted)!"}), 400
+            return reject_with_misuse_log(f"Remarks / Reason details are compulsory for {contact_status} (Blacklisted)!", "Empty Mandatory Remarks Blocked", customer_id=row_index)
         if norm_c_status == "call back" and not sub_date:
             return jsonify({"status": "error", "message": "1st Call Back Date & Time is required!"}), 400
         if sub_date:
             ok_bd, err_bd = validate_not_backdated(sub_date, "Appointment / Call Back Date")
             if not ok_bd:
-                return jsonify({"status": "error", "message": err_bd}), 400
+                return reject_with_misuse_log(err_bd, "Backdated Entry Blocked", customer_id=row_index)
             max_h_days = 45 if norm_c_status == "out of station" else 30
             ok_fh, err_fh = validate_future_horizon(sub_date, "Appointment / Call Back Date", max_days=max_h_days)
             if not ok_fh:
-                return jsonify({"status": "error", "message": err_fh}), 400
+                return reject_with_misuse_log(err_fh, "Far-Future Date Blocked", customer_id=row_index)
         if (norm_c_status in ("wrong number",) or "sold" in norm_c_status) and len(remarks) < 3:
-            return jsonify({"status": "error", "message": f"Remarks / Reason details are compulsory for {contact_status}!"}), 400
+            return reject_with_misuse_log(f"Remarks / Reason details are compulsory for {contact_status}!", "Empty Mandatory Remarks Blocked", customer_id=row_index)
         if norm_c_status == "local service" and str(data.get("next_service_willing") or "Yes").strip().lower() == "no" and len(remarks) < 3:
-            return jsonify({"status": "error", "message": "Remarks / Reason details are compulsory when Customer is Not Interested!"}), 400
+            return reject_with_misuse_log("Remarks / Reason details are compulsory when Customer is Not Interested!", "Empty Mandatory Remarks Blocked", customer_id=row_index)
         if norm_c_status == "appointment fixed":
             if selected_branch not in ["Rathinam Nagar", "Palanichettipatti"]:
                 return jsonify({"status": "error", "message": "கிளையைத் (Rathinam Nagar / Palanichettipatti) தேர்ந்தெடுக்கவும்."}), 400
             if pickup_required in ["Yes", "ஆம்"]:
                 if not is_valid_location_link(pickup_location):
-                    return jsonify({"status": "error", "message": "CCE புக்கிங்கில் Pickup Location Link கட்டாயம்! Map மூலம் தேர்வு செய்யவும்."}), 400
+                    return reject_with_misuse_log("CCE புக்கிங்கில் Pickup Location Link கட்டாயம்! Map மூலம் தேர்வு செய்யவும்.", "Missing Map Location Link Blocked", customer_id=row_index)
                 if type_of_request == "Pickup & Drop" and not is_valid_location_link(dropping_location):
-                    return jsonify({"status": "error", "message": "CCE புக்கிங்கில் Dropping Location Link கட்டாயம்! Map மூலம் தேர்வு செய்யவும்."}), 400
+                    return reject_with_misuse_log("CCE புக்கிங்கில் Dropping Location Link கட்டாயம்! Map மூலம் தேர்வு செய்யவும்.", "Missing Map Location Link Blocked", customer_id=row_index)
                 if type_of_request in ["Pickup Only", "Pickup & Drop"] and (not pickup_date or not pickup_time):
                     return jsonify({"status": "error", "message": "Pickup Date & Time is required!"}), 400
                 if pickup_date:
                     ok_bd, err_bd = validate_not_backdated(pickup_date, "Pickup Date")
                     if not ok_bd:
-                        return jsonify({"status": "error", "message": err_bd}), 400
+                        return reject_with_misuse_log(err_bd, "Backdated Entry Blocked", customer_id=row_index)
                     ok_fh, err_fh = validate_future_horizon(pickup_date, "Pickup Date", max_days=30)
                     if not ok_fh:
-                        return jsonify({"status": "error", "message": err_fh}), 400
+                        return reject_with_misuse_log(err_fh, "Far-Future Date Blocked", customer_id=row_index)
                 if type_of_request in ["Drop Only", "Pickup & Drop"] and (not drop_date or not drop_time):
                     return jsonify({"status": "error", "message": "Dropping Date & Time is required!"}), 400
                 if drop_date:
                     ok_bd, err_bd = validate_not_backdated(drop_date, "Dropping Date")
                     if not ok_bd:
-                        return jsonify({"status": "error", "message": err_bd}), 400
+                        return reject_with_misuse_log(err_bd, "Backdated Entry Blocked", customer_id=row_index)
                     ok_fh, err_fh = validate_future_horizon(drop_date, "Dropping Date", max_days=35)
                     if not ok_fh:
-                        return jsonify({"status": "error", "message": err_fh}), 400
+                        return reject_with_misuse_log(err_fh, "Far-Future Date Blocked", customer_id=row_index)
                 if type_of_request == "Drop Only" and not sub_date:
                     return jsonify({"status": "error", "message": "Appointment Date & Time is required for Drop Only!"}), 400
             elif not sub_date:
@@ -780,10 +781,10 @@ def save_calling_status():
                 return jsonify({"status": "error", "message": "Customer not found!"}), 404
             ok_own, err_own = check_cce_card_ownership(cust_row)
             if not ok_own:
-                return jsonify({"status": "error", "message": err_own}), 403
+                return reject_with_misuse_log(err_own, "Cross-CCE Ownership Blocked", status_code=403, conn=conn, cust_row=cust_row)
             ok_mut, err_mut = check_card_mutable(cust_row)
             if not ok_mut:
-                return jsonify({"status": "error", "message": err_mut}), 400
+                return reject_with_misuse_log(err_mut, "Terminal Card Overwrite Blocked", status_code=400, conn=conn, cust_row=cust_row)
 
             # Determine active follow-up round (1, 2, or 3)
             f1_date = str(cust_row["f1_date"] or "").strip()
@@ -816,26 +817,34 @@ def save_calling_status():
                 cur_due_iso = normalize_date_iso(cur_due_str)
                 prev_dt = parse_dt_flexible(prev_actual_str)
                 if prev_stat_str.lower() == "contacted":
-                    return jsonify({
-                        "status": "error",
-                        "message": f"Follow-up Round {active_round - 1} already Contacted! Use Call Back / Reschedule instead of advancing Follow-up rounds.",
-                    }), 400
+                    return reject_with_misuse_log(
+                        f"Follow-up Round {active_round - 1} already Contacted! Use Call Back / Reschedule instead of advancing Follow-up rounds.",
+                        "Post-Contact Follow-up Overwrite Blocked",
+                        conn=conn,
+                        cust_row=cust_row,
+                    )
                 if prev_dt and abs((now_dt - prev_dt).total_seconds()) < 120:
-                    return jsonify({
-                        "status": "error",
-                        "message": "Duplicate / rapid save blocked! Please wait at least 2 minutes before updating again.",
-                    }), 400
+                    return reject_with_misuse_log(
+                        "Duplicate / rapid save blocked! Please wait at least 2 minutes before updating again.",
+                        "Rapid Duplicate Follow-up (<2m) Blocked",
+                        conn=conn,
+                        cust_row=cust_row,
+                    )
                 if f1_status != "Contacted":
                     if prev_actual_iso and prev_actual_iso == today_iso:
-                        return jsonify({
-                            "status": "error",
-                            "message": f"ஒரே நாளில் Follow-up Round {active_round - 1} மற்றும் Round {active_round}-ஐ '{f1_status}' போட்டு க்ளோஸ்/நகர்த்த முடியாது! அடுத்த நாள் ({cur_due_iso or 'நாளை'}) மட்டுமே முயற்சிக்க முடியும்.",
-                        }), 400
+                        return reject_with_misuse_log(
+                            f"ஒரே நாளில் Follow-up Round {active_round - 1} மற்றும் Round {active_round}-ஐ '{f1_status}' போட்டு க்ளோஸ்/நகர்த்த முடியாது! அடுத்த நாள் ({cur_due_iso or 'நாளை'}) மட்டுமே முயற்சிக்க முடியும்.",
+                            "Same-Day Follow-up Blocked",
+                            conn=conn,
+                            cust_row=cust_row,
+                        )
                     if cur_due_iso and today_iso < cur_due_iso:
-                        return jsonify({
-                            "status": "error",
-                            "message": f"Round {active_round} Follow-up தேதி ({cur_due_iso}) இன்னும் வரவில்லை! அந்தத் தேதியிலோ அதற்குப் பிறகோ மட்டுமே '{f1_status}' பதிய முடியும்.",
-                        }), 400
+                        return reject_with_misuse_log(
+                            f"Round {active_round} Follow-up தேதி ({cur_due_iso}) இன்னும் வரவில்லை! அந்தத் தேதியிலோ அதற்குப் பிறகோ மட்டுமே '{f1_status}' பதிய முடியும்.",
+                            "Before-Due Follow-up Blocked",
+                            conn=conn,
+                            cust_row=cust_row,
+                        )
 
             updates = {"updated_at": current_time_str}
             if active_round == 1:
