@@ -1440,6 +1440,10 @@ def _init_db_impl():
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sv_jc_closed ON service_vehicles(has_s604, has_s605, job_card_date)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_fal_date_cce ON followup_activity_logs(event_date, cce_name COLLATE NOCASE)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_psf_del_date ON psf_cards(delivery_date, status)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_customers_status_cce ON customers(current_status, cce_name)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sv_jc_date_id ON service_vehicles(job_card_date, id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_customers_actual_svc_dt ON customers(actual_service_date)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_pd_cust_status ON pickup_drop(customer_id, pickup_status, drop_status)")
 
         # Seed default Service Schedule Master (insert any missing model_keyword)
         default_scheds = [
@@ -3095,18 +3099,29 @@ _SV_MAP_CACHE = {"key": None, "ts": 0.0, "map": None}
 _SV_MAP_LOCK = threading.Lock()
 _SV_MAP_MAX_AGE = 120.0
 
+_SV_DET_CACHE = {"key": None, "ts": 0.0, "by_reg": None, "by_frame": None}
+_SV_DET_LOCK = threading.Lock()
+
+
+def invalidate_sv_caches():
+    """Clear cached service_vehicles lookup maps after uploads or edits."""
+    with _SV_MAP_LOCK:
+        _SV_MAP_CACHE.update(key=None, ts=0.0, map=None)
+    with _SV_DET_LOCK:
+        _SV_DET_CACHE.update(key=None, ts=0.0, by_reg=None, by_frame=None)
+
+
+def _sv_light_fingerprint(conn):
+    return tuple(conn.execute(
+        "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(uploaded_at), '') FROM service_vehicles"
+    ).fetchone())
+
 
 def build_sv_latest_date_map(conn):
-    """Cached wrapper: the full rebuild scans every service row (seconds), and it was done
-    2x on every follow-up list load. Rebuild only when service_vehicles changes (or after 2 min)."""
+    """Cached wrapper: rebuild only when service_vehicles changes (or after 2 min)."""
     import time as _time
 
-    fp = tuple(conn.execute(
-        "SELECT COUNT(*), COALESCE(MAX(id), 0), "
-        "COALESCE(SUM(LENGTH(COALESCE(job_card_date,'')) + LENGTH(COALESCE(reg_no,'')) + LENGTH(COALESCE(frame_no,'')) "
-        "+ LENGTH(COALESCE(service_type,'')) + LENGTH(COALESCE(jc_status,'')) + COALESCE(is_pdi,0)), 0) "
-        "FROM service_vehicles"
-    ).fetchone())
+    fp = _sv_light_fingerprint(conn)
     key = (DB_PATH, fp)
     now = _time.time()
     with _SV_MAP_LOCK:
@@ -3229,13 +3244,16 @@ def is_customer_within_90d_hold(cust_row, sv_latest_map=None, today_date=None, h
     return (False, eff_dt, None)
 
 
-def sync_existing_90d_holds(conn=None):
+def sync_existing_90d_holds(conn=None, target_keys=None):
     """
-    Non-destructively re-evaluate all existing SQLite customers against the 90-day
+    Non-destructively re-evaluate existing customers against the 90-day
     Last Service Date (plus service_vehicles Job Card dates) and place < 90 day records
     into `Deferred - Within 90 Days` (3-Month Hold) without deleting any row.
+    When `target_keys` is provided, only evaluates customers matching those normalized reg/frame keys.
     """
     def _run(c):
+        if target_keys is not None and len(target_keys) == 0:
+            return {"held_count": 0, "checked_count": 0}
         today = datetime.now().date()
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         sv_latest = build_sv_latest_date_map(c)
@@ -3249,7 +3267,28 @@ def sync_existing_90d_holds(conn=None):
                 if k:
                     pd_reg_set.add(k)
 
-        rows = c.execute("SELECT * FROM customers ORDER BY id ASC").fetchall()
+        if target_keys is not None:
+            keys_list = sorted({str(k).strip().lower() for k in target_keys if str(k).strip()})
+            rows = []
+            for idx_k in range(0, len(keys_list), 250):
+                chunk = keys_list[idx_k:idx_k + 250]
+                ph = ",".join("?" for _ in chunk)
+                rows.extend(
+                    c.execute(
+                        f"""
+                        SELECT * FROM customers
+                        WHERE LOWER(TRIM(COALESCE(current_status, ''))) != 'deferred - within 90 days'
+                          AND (
+                              REPLACE(LOWER(COALESCE(reg_no, '')), ' ', '') IN ({ph})
+                              OR REPLACE(LOWER(COALESCE(frame_no, '')), ' ', '') IN ({ph})
+                          )
+                        ORDER BY id ASC
+                        """,
+                        chunk + chunk,
+                    ).fetchall()
+                )
+        else:
+            rows = c.execute("SELECT * FROM customers WHERE LOWER(TRIM(COALESCE(current_status, ''))) != 'deferred - within 90 days' ORDER BY id ASC").fetchall()
         held_count = 0
         for r in rows:
             st_low = str(r["current_status"] or "").strip().lower()
@@ -3496,22 +3535,25 @@ def resolve_branch_by_jc_or_staff(conn, jc_no, staff_role, staff_name, target_da
     return resolve_staff_branch(conn, staff_role, staff_name, target_date_str, fallback_branch=fallback_branch)
 
 
-_STAFF_BRANCH_CACHE = weakref.WeakKeyDictionary() if hasattr(weakref, "WeakKeyDictionary") else {}
+_STAFF_BRANCH_GLOBAL = {"key": None, "ts": 0.0, "data": None}
+_STAFF_BRANCH_LOCK = threading.Lock()
 
 
 def _staff_branch_lookup(conn):
-    """Load staff_branch_history + advisor/technician branches once per connection.
+    """Load staff_branch_history + advisor/technician branches with a 60s TTL cache.
 
-    resolve_staff_branch() is called once per report row; it used to issue 1-2 queries each time
-    (~2,000 per report, slow over a network database). The cache is keyed on conn.total_changes,
-    so any write on this connection invalidates it and results are unchanged."""
-    changes = getattr(conn, "total_changes", None)
-    try:
-        hit = _STAFF_BRANCH_CACHE.get(conn)
-    except TypeError:
-        hit = None
-    if hit and hit[0] == changes:
-        return hit[1]
+    During bulk uploads, service_vehicles/customers writes do not modify staff tables,
+    so caching with a short TTL avoids 3,000+ redundant queries per Excel file."""
+    import time as _time
+
+    now = _time.monotonic()
+    with _STAFF_BRANCH_LOCK:
+        if (
+            _STAFF_BRANCH_GLOBAL["key"] == DB_PATH
+            and _STAFF_BRANCH_GLOBAL["data"] is not None
+            and (now - _STAFF_BRANCH_GLOBAL["ts"]) < 60.0
+        ):
+            return _STAFF_BRANCH_GLOBAL["data"]
     history = {}
     for r in conn.execute(
         "SELECT staff_role, staff_name, branch, effective_from, effective_to FROM staff_branch_history "
@@ -3528,10 +3570,8 @@ def _staff_branch_lookup(conn):
                 mp[k] = r["branch"]
         masters[role] = mp
     data = {"history": history, **masters}
-    try:
-        _STAFF_BRANCH_CACHE[conn] = (changes, data)
-    except TypeError:
-        pass
+    with _STAFF_BRANCH_LOCK:
+        _STAFF_BRANCH_GLOBAL.update(key=DB_PATH, ts=now, data=data)
     return data
 
 
@@ -4074,7 +4114,16 @@ def create_cce_overtake_alert(conn, cce_name, alert_type, cust_row=None, title="
 
 
 def build_sv_latest_details_map(conn):
-    """Build reg/frame maps of latest service_vehicles details (date, type, km, advisor, technician)."""
+    """Build reg/frame maps of latest service_vehicles details (cached 120s by light fingerprint)."""
+    import time as _time
+
+    fp = _sv_light_fingerprint(conn)
+    key = (DB_PATH, fp)
+    now = _time.time()
+    with _SV_DET_LOCK:
+        if _SV_DET_CACHE["key"] == key and now - _SV_DET_CACHE["ts"] < _SV_MAP_MAX_AGE:
+            return dict(_SV_DET_CACHE["by_reg"]), dict(_SV_DET_CACHE["by_frame"])
+
     by_reg = {}
     by_frame = {}
     rows = conn.execute(
@@ -4120,7 +4169,9 @@ def build_sv_latest_details_map(conn):
                     cur["prev_service_advisor"] = adv_val
                 if not cur["prev_service_technician"] and tech_val:
                     cur["prev_service_technician"] = tech_val
-    return by_reg, by_frame
+    with _SV_DET_LOCK:
+        _SV_DET_CACHE.update(key=key, ts=now, by_reg=by_reg, by_frame=by_frame)
+    return dict(by_reg), dict(by_frame)
 
 
 def backfill_missing_customer_service_details(conn):
@@ -4194,15 +4245,15 @@ def _restore_previous_followup_status(row_dict):
     return "Follow-up Not Started"
 
 
-def run_auto_portal_cleanup(conn):
+def run_auto_portal_cleanup(conn, skip_full_backfill=False):
     """
     Automatic portal-wide cleanup (runs on every S604/S605 upload & Self Check):
-    1. Backfill missing service details from service_vehicles.
+    1. Backfill missing service details from service_vehicles (unless skipped during fast upload).
     2. Clear false follow-up fields on ANY CCE's untouched Not-Started cards.
     3. Auto-reverse expired 'Appointment Done - Awaiting S604' (> 3 days) with no S604/S605 JC.
     4. Auto-reverse old manual CCE 'service_done' entries with no S604/S605 JC.
     """
-    updated_sv = backfill_missing_customer_service_details(conn)
+    updated_sv = 0 if skip_full_backfill else backfill_missing_customer_service_details(conn)
 
     # 2. Clear false follow-up fields on ANY CCE's untouched Not-Started cards
     cur_false = conn.execute(

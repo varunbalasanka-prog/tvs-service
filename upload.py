@@ -27,6 +27,7 @@ from db import (
     get_service_category,
     has_followup_started,
     init_db,
+    invalidate_sv_caches,
     is_blocked_customer_dict,
     is_on_or_after_psf_cutoff,
     log_followup_transition,
@@ -573,23 +574,53 @@ def promote_due_90d_customers(conn=None):
         return _run(own_c)
 
 
-def sync_service_vehicles_to_followup(conn=None):
+def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cleanup=False):
     """
     Sync completed Free Service and Paid Service entries from `service_vehicles`
     against `customers` within ±90 days using the latest Job Card date.
     PSF, Rework, Running Repair, Accident Work, and PDI never trigger immediate Service Done.
+    When `target_keys` is provided, only inspects matching vehicles/customers for fast uploads.
     """
     def _run(c):
-        sv_rows = c.execute(
-            """
-            SELECT id, reg_no, frame_no, customer_name, mobile, mobile_1, mobile_2,
-                   customer_mobile_1, customer_mobile_2, customer_mobile_3, customer_mobile_4,
-                   job_card_date, service_type, km, uploaded_at, branch, resolved_branch,
-                   advisor_name, technician_name, jc_status, is_pdi, sheet_type, sale_date
-            FROM service_vehicles
-            ORDER BY job_card_date DESC, id DESC
-            """
-        ).fetchall()
+        sv_cols = (
+            "id, reg_no, frame_no, customer_name, mobile, mobile_1, mobile_2, "
+            "customer_mobile_1, customer_mobile_2, customer_mobile_3, customer_mobile_4, "
+            "job_card_date, service_type, km, uploaded_at, branch, resolved_branch, "
+            "advisor_name, technician_name, jc_status, is_pdi, sheet_type, sale_date"
+        )
+        norm_keys = sorted({str(k).strip().lower() for k in (target_keys or ()) if str(k).strip()}) if target_keys is not None else None
+        if norm_keys is not None:
+            if not norm_keys:
+                return {
+                    "matched_count": 0,
+                    "checked_count": 0,
+                    "breakdown": {"service_done": 0, "sd_without_appt": 0, "sd_without_fu": 0, "wrong_no_fixed": 0, "blacklist_serviced": 0},
+                    "hold_90d_synced": 0,
+                }
+            sv_rows = []
+            for idx_k in range(0, len(norm_keys), 250):
+                chunk = norm_keys[idx_k:idx_k + 250]
+                ph = ",".join("?" for _ in chunk)
+                sv_rows.extend(
+                    c.execute(
+                        f"""
+                        SELECT {sv_cols}
+                        FROM service_vehicles
+                        WHERE REPLACE(LOWER(COALESCE(reg_no, '')), ' ', '') IN ({ph})
+                           OR REPLACE(LOWER(COALESCE(frame_no, '')), ' ', '') IN ({ph})
+                        ORDER BY job_card_date DESC, id DESC
+                        """,
+                        chunk + chunk,
+                    ).fetchall()
+                )
+        else:
+            sv_rows = c.execute(
+                f"""
+                SELECT {sv_cols}
+                FROM service_vehicles
+                ORDER BY job_card_date DESC, id DESC
+                """
+            ).fetchall()
 
         service_entries = []
         for rv in sv_rows:
@@ -664,19 +695,43 @@ def sync_service_vehicles_to_followup(conn=None):
             for m in sv["mobs"]:
                 sv_by_mob.setdefault(m, []).append(sv)
 
-        cust_rows = c.execute(
-            """
-            SELECT id, reg_no, frame_no, customer_name, mobile_1, mobile_2, mobile_3, mobile_4,
-                   uploaded_at, service_due_date, created_at, current_status, actual_service_date,
-                   last_service_type, last_service_date, last_service_km, sale_date, cce_name, branch,
-                   f1_date, f1_status, f2_actual, f2_status, f3_actual, f3_status,
-                   cb1_actual, cb1_status, cb2_actual, cb2_status, cb3_actual, cb3_status,
-                   contacted_status, blacklist_status, dropped_reason, remarks,
-                   appointment_date, appointment_through, reentry_due_date, resched_1_date,
-                   updated_at
-            FROM customers
-            """
-        ).fetchall()
+        cust_cols = (
+            "id, reg_no, frame_no, customer_name, mobile_1, mobile_2, mobile_3, mobile_4, "
+            "uploaded_at, service_due_date, created_at, current_status, actual_service_date, "
+            "last_service_type, last_service_date, last_service_km, sale_date, cce_name, branch, "
+            "f1_date, f1_status, f2_actual, f2_status, f3_actual, f3_status, "
+            "cb1_actual, cb1_status, cb2_actual, cb2_status, cb3_actual, cb3_status, "
+            "contacted_status, blacklist_status, dropped_reason, remarks, "
+            "appointment_date, appointment_through, reentry_due_date, resched_1_date, "
+            "updated_at"
+        )
+        if norm_keys is not None:
+            cust_by_id = {}
+            for idx_k in range(0, len(norm_keys), 250):
+                chunk = norm_keys[idx_k:idx_k + 250]
+                ph = ",".join("?" for _ in chunk)
+                for cr in c.execute(
+                    f"""
+                    SELECT {cust_cols}
+                    FROM customers
+                    WHERE REPLACE(LOWER(COALESCE(reg_no, '')), ' ', '') IN ({ph})
+                       OR REPLACE(LOWER(COALESCE(frame_no, '')), ' ', '') IN ({ph})
+                    """,
+                    chunk + chunk,
+                ).fetchall():
+                    cust_by_id[cr["id"]] = cr
+            mob_keys = sorted(sv_by_mob.keys())
+            for idx_m in range(0, len(mob_keys), 250):
+                mchunk = mob_keys[idx_m:idx_m + 250]
+                phm = ",".join("?" for _ in mchunk)
+                for cr in c.execute(
+                    f"SELECT {cust_cols} FROM customers WHERE mobile_1 IN ({phm})",
+                    mchunk,
+                ).fetchall():
+                    cust_by_id[cr["id"]] = cr
+            cust_rows = list(cust_by_id.values())
+        else:
+            cust_rows = c.execute(f"SELECT {cust_cols} FROM customers").fetchall()
 
         matched_count = 0
         breakdown = {
@@ -1014,8 +1069,8 @@ def sync_service_vehicles_to_followup(conn=None):
             matched_count += 1
 
         from db import run_auto_portal_cleanup
-        run_auto_portal_cleanup(c)
-        hold_res = sync_existing_90d_holds(conn=c)
+        run_auto_portal_cleanup(c, skip_full_backfill=skip_full_cleanup)
+        hold_res = sync_existing_90d_holds(conn=c, target_keys=norm_keys)
         log_sync_event(
             c,
             action_type="sync_service_done",
@@ -3010,26 +3065,26 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
     c_br = _col_by_norms(df, "Branch Name", "Branch")
 
     existing_rows = conn.execute(
-        "SELECT id, jc_no, reg_no, frame_no, mobile_1, job_card_date, has_s604 FROM service_vehicles"
+        "SELECT id, jc_no, reg_no, frame_no, mobile_1, job_card_date, has_s604, advisor_name FROM service_vehicles ORDER BY job_card_date DESC, id DESC"
     ).fetchall()
     by_jcno = {}
     by_veh_dt = {}
+    sv_adv_fallback = {}
     for er in existing_rows:
         jcn = str(er["jc_no"] or "").strip()
-        if jcn:
+        if jcn and jcn not in by_jcno:
             by_jcno[jcn] = er
         vid = (clean_vehicle_id(er["reg_no"]) or clean_vehicle_id(er["frame_no"]) or clean_mobile_str(er["mobile_1"])).lower()
         jdt = format_date_iso(parse_date_obj(er["job_card_date"])) or str(er["job_card_date"] or "").strip()
-        if vid and jdt:
+        if vid and jdt and f"{vid}|{jdt}" not in by_veh_dt:
             by_veh_dt[f"{vid}|{jdt}"] = er
+        anm = str(er["advisor_name"] or "").strip()
+        if anm:
+            for ak in (clean_vehicle_id(er["reg_no"]).lower(), clean_vehicle_id(er["frame_no"]).lower()):
+                if ak and ak not in sv_adv_fallback:
+                    sv_adv_fallback[ak] = anm
 
-    sv_adv_fallback = {}
-    for ar in conn.execute("SELECT reg_no, frame_no, advisor_name FROM service_vehicles WHERE TRIM(COALESCE(advisor_name,'')) != '' ORDER BY job_card_date DESC, id DESC").fetchall():
-        anm = str(ar["advisor_name"] or "").strip()
-        for ak in (clean_vehicle_id(ar["reg_no"]).lower(), clean_vehicle_id(ar["frame_no"]).lower()):
-            if ak and ak not in sv_adv_fallback:
-                sv_adv_fallback[ak] = anm
-
+    rejected_batch = []
     added = dup = excl = merged = 0
     for _, row in df.iterrows():
         jtype_raw = _cell_str(row, c_jctype)
@@ -3050,12 +3105,12 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                     (jc_no,),
                 )
             reason_604 = "PDI Job Excluded" if _is_pdi_job(jtype_raw) else f"Cancelled Job Card ({jstat_raw})"
-            _log_rejected_record(conn, batch_id, "S604", fname_raw, r_no, f_no, cust_raw_604, jc_no, jc_iso, reason_604)
+            rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), reason_604))
             continue
         cls_info = classify_service_vehicle_entry(jtype_raw, fname_raw)
         if cls_info is None:
             excl += 1
-            _log_rejected_record(conn, batch_id, "S604", fname_raw, r_no, f_no, cust_raw_604, jc_no, jc_iso, f"Excluded Job Type ({jtype_raw or 'Unknown'})")
+            rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), f"Excluded Job Type ({jtype_raw or 'Unknown'})"))
             continue
 
         tx_d = parse_date_obj(_cell_str(row, c_tx)) or jc_d
@@ -3065,7 +3120,7 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         veh_id = r_no or f_no or m1
         if not veh_id:
             excl += 1
-            _log_rejected_record(conn, batch_id, "S604", fname_raw, r_no, f_no, cust_raw_604, jc_no, jc_iso, "Missing Reg/Frame/Mobile")
+            rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), "Missing Reg/Frame/Mobile"))
             continue
         adv_name_604 = _cell_str(row, c_adv)
         if not adv_name_604:
@@ -3092,7 +3147,7 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                         (jstat_raw, jc_closed_604, del_604_val, del_604_val, existing_row["id"]),
                     )
                 dup += 1
-                _log_rejected_record(conn, batch_id, "S604", fname_raw, r_no, f_no, cust_raw_604, jc_no, jc_iso, "Duplicate S604 (Already Exists)")
+                rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), "Duplicate S604 (Already Exists)"))
                 continue
             conn.execute(
                 """
@@ -3138,6 +3193,18 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         by_veh_dt[veh_dt_key] = new_ref
         next_sno_ref[0] += 1
         added += 1
+    if rejected_batch:
+        try:
+            conn.executemany(
+                """
+                INSERT INTO upload_rejected_records (
+                    batch_id, sheet_type, source_file, reg_no, frame_no, customer_name, jc_no, jc_date, reason
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rejected_batch,
+            )
+        except Exception:
+            pass
     return added, dup, excl, merged
 
 
@@ -3771,29 +3838,40 @@ def _process_smart_service_files(files):
     followup_routed_files = []
     totals = {"s604_added": 0, "s605_added": 0, "s605_updated": 0, "s702_added": 0, "followup_added": 0, "skipped_dup": 0, "excluded_pdi_cancel": 0}
 
-    with db_session() as conn:
-        max_sno_row = conn.execute("SELECT COALESCE(MAX(s_no), 0) AS mx FROM service_vehicles").fetchone()
-        next_sno_ref = [int(max_sno_row["mx"] or 0) + 1]
+    touched_keys = set()
 
-        for f in files:
-            fname_raw = f.filename
-            fpath = _unique_upload_path(fname_raw)
-            f.save(fpath)
-            try:
-                df = read_excel_dynamic_header(fpath, max_scan_rows=20)
-                stype = detect_service_sheet_type(df)
-                if not stype and _is_followup_sheet_df(df):
-                    try:
-                        f.stream.seek(0)
-                    except Exception:
-                        pass
-                    followup_routed_files.append(f)
-                    continue
-                if not stype:
-                    unmatched_files.append(fname_raw)
-                    file_errors.append(f"{fname_raw}: Unrecognized sheet headers (expected S604, S605, S702, or Follow-up)")
-                    continue
+    for f in files:
+        fname_raw = f.filename
+        fpath = _unique_upload_path(fname_raw)
+        f.save(fpath)
+        try:
+            df = read_excel_dynamic_header(fpath, max_scan_rows=20)
+            stype = detect_service_sheet_type(df)
+            if not stype and _is_followup_sheet_df(df):
+                try:
+                    f.stream.seek(0)
+                except Exception:
+                    pass
+                followup_routed_files.append(f)
+                continue
+            if not stype:
+                unmatched_files.append(fname_raw)
+                file_errors.append(f"{fname_raw}: Unrecognized sheet headers (expected S604, S605, S702, or Follow-up)")
+                continue
 
+            if df is not None and not df.empty:
+                c_reg_tk = _find_reg_col(df)
+                c_frm_tk = _find_frame_col(df)
+                for col_tk in (c_reg_tk, c_frm_tk):
+                    if col_tk and col_tk in df.columns:
+                        for v_tk in df[col_tk].dropna().tolist():
+                            k_tk = clean_vehicle_id(v_tk).lower()
+                            if k_tk:
+                                touched_keys.add(k_tk)
+
+            with db_session() as conn:
+                max_sno_row = conn.execute("SELECT COALESCE(MAX(s_no), 0) AS mx FROM service_vehicles").fetchone()
+                next_sno_ref = [int(max_sno_row["mx"] or 0) + 1]
                 cur_batch = conn.execute(
                     """
                     INSERT INTO upload_batches (batch_type, filename, uploaded_by, uploader_role, uploaded_at, status)
@@ -3875,31 +3953,41 @@ def _process_smart_service_files(files):
                         "psf_cards_added": added, "dup": dup, "excluded": excl,
                         "relieved_psf_split": rel_split, "relieved_advisors": rel_advs,
                     })
-            except Exception as ex:
-                unmatched_files.append(fname_raw)
-                file_errors.append(f"{fname_raw}: {ex}")
-            finally:
-                if os.path.exists(fpath):
-                    try:
-                        os.remove(fpath)
-                    except Exception:
-                        pass
-        # (each file is removed in its own finally-block; never wipe the shared folder)
+        except Exception as ex:
+            unmatched_files.append(fname_raw)
+            file_errors.append(f"{fname_raw}: {ex}")
+        finally:
+            if os.path.exists(fpath):
+                try:
+                    os.remove(fpath)
+                except Exception:
+                    pass
+    # (each file is removed in its own finally-block; never wipe the shared folder)
 
-        sync_res = sync_service_vehicles_to_followup(conn=conn)
+    with db_session() as conn:
+        sync_res = sync_service_vehicles_to_followup(
+            conn=conn,
+            target_keys=touched_keys if touched_keys else None,
+            skip_full_cleanup=True,
+        )
+    with db_session() as conn:
         sync_psf_rework_jcs(conn)
         backfill_res = backfill_latest_service_branch_and_reroute_unstarted(conn)
-        try:
-            from followup import invalidate_analytics_cache
-            invalidate_analytics_cache()
-        except Exception:
-            pass
+    invalidate_sv_caches()
+    try:
+        from followup import invalidate_analytics_cache
+        invalidate_analytics_cache()
+    except Exception:
+        pass
+    with db_session() as conn:
         pull_90d_res = pull_serviced_vehicles_90d_to_followup(conn=conn)
+    with db_session() as conn:
         pull_30d_res = pull_30d_not_followup_return(conn=conn)
-        totals["pulled_90d"] = int((pull_90d_res or {}).get("added_count", 0))
-        totals["pulled_30d"] = int((pull_30d_res or {}).get("added_count", 0))
+    totals["pulled_90d"] = int((pull_90d_res or {}).get("added_count", 0))
+    totals["pulled_30d"] = int((pull_30d_res or {}).get("added_count", 0))
 
-        s605_alert = None
+    s605_alert = None
+    with db_session() as conn:
         if any(pf.get("type") == "S605" for pf in per_file_results) and batch_ids:
             try:
                 from followup import _scan_zero_billing_and_short30

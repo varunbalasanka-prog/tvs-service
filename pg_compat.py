@@ -346,9 +346,38 @@ class PgConnection:
         return PgCursor(rows, desc, rc_count, lastrowid)
 
     def executemany(self, sql, seq_of_params):
+        params_list = [tuple(p) for p in seq_of_params]
+        if not params_list:
+            return PgCursor()
+        kind, pg_sql = translate_sql(sql, _id_tables(self._raw))
+        if kind == "noop":
+            return PgCursor()
+        if kind == "sql" and not re.search(r"\bRETURNING\b", pg_sql, re.I):
+            try:
+                if self._sp_open:
+                    with ClientCursor(self._raw) as c0:
+                        c0.execute("RELEASE SAVEPOINT _q")
+                    self._sp_open = False
+                with ClientCursor(self._raw) as c_sp:
+                    c_sp.execute("SAVEPOINT _q")
+                self._sp_open = True
+                cur = ClientCursor(self._raw)
+                cur.executemany(pg_sql, params_list)
+                rc_count = cur.rowcount if (cur.rowcount and cur.rowcount > 0) else len(params_list)
+                if re.match(r"^\s*(INSERT|UPDATE|DELETE)\b", pg_sql, re.I):
+                    self.total_changes += rc_count
+                cur.close()
+                return PgCursor([], None, rc_count, None)
+            except psycopg.Error:
+                try:
+                    with ClientCursor(self._raw) as c2:
+                        c2.execute("ROLLBACK TO SAVEPOINT _q")
+                except psycopg.Error:
+                    self._raw.rollback()
+                    self._sp_open = False
         last = PgCursor()
         total = 0
-        for p in seq_of_params:
+        for p in params_list:
             last = self.execute(sql, p)
             total += max(0, last.rowcount or 0)
         last.rowcount = total
