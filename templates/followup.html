@@ -8899,10 +8899,13 @@
             const p = d.portal || {};
             const rsn = (d.reasons || []).map(x => `<li>${x}</li>`).join('');
             const fix = (d.fixed_actions || []).map(x => `<li style="color:#15803d;">✅ ${x}</li>`).join('');
+            const openVehs = Array.isArray(d.portal_open_vehicles) ? d.portal_open_vehicles : [];
+            const vehTable = openVehs.length ? `<details style="margin-top:8px;" open><summary style="cursor:pointer; font-weight:700; color:#1e3a8a;">📋 Portal Open Stock Vehicles (${openVehs.length})</summary><div style="max-height:190px; overflow:auto; margin-top:4px;"><table class="boxed-report-table"><thead><tr style="background:#1e3a8a; color:#fff;"><th>JC No</th><th>Regn No</th><th>JC Date</th><th>Job Type</th><th>JC Status</th><th>Advisor</th></tr></thead><tbody>${openVehs.map(v => `<tr><td><b>${v.jc_no}</b></td><td>${v.reg_no}</td><td>${v.jc_date}</td><td>${v.job_type}</td><td>${v.jc_status}</td><td>${v.advisor}</td></tr>`).join('')}</tbody></table></div></details>` : '';
             out.innerHTML = `<div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:8px;">
                 <div><b>${d.branch} (${d.as_on}):</b> Portal Opening=<b>${p.open}</b> | In=<b>${p.in}</b> | Del=<b>${p.del}</b> | Closing=<b>${p.close}</b></div>
                 ${rsn ? `<ul style="margin:6px 0 0 18px;">${rsn}</ul>` : '<div style="color:#15803d; font-weight:700; margin-top:4px;">✅ Stock numbers verified.</div>'}
                 ${fix ? `<ul style="margin:6px 0 0 18px;">${fix}</ul>` : ''}
+                ${vehTable}
             </div>`;
         }
     </script>

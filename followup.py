@@ -1295,27 +1295,42 @@ def api_self_check_stock():
     with db_session() as conn:
         fixed_actions = []
         if auto_fix:
-            # Reconcile S604 Closed rows missing delivery_date (never touching Job Completed without S605)
-            upd = conn.execute(
+            # Reconcile S604 Closed rows missing delivery_date (any date format; never touching Job Completed without S605)
+            upd = 0
+            for sr_cl in conn.execute(
                 """
-                UPDATE service_vehicles
-                SET delivery_date = SUBSTR(jc_closed_time, 1, 10)
+                SELECT id, jc_closed_time FROM service_vehicles
                 WHERE LOWER(TRIM(COALESCE(jc_status, ''))) = 'closed'
                   AND TRIM(COALESCE(jc_closed_time, '')) != ''
                   AND TRIM(COALESCE(delivery_date, '')) = ''
-                  AND jc_closed_time LIKE '____-__-__%'
                 """
-            ).rowcount
+            ).fetchall():
+                d_iso_cl = normalize_date_iso(sr_cl["jc_closed_time"])
+                if d_iso_cl:
+                    conn.execute("UPDATE service_vehicles SET delivery_date = ? WHERE id = ?", (d_iso_cl, sr_cl["id"]))
+                    upd += 1
             if upd:
                 conn.commit()
                 fixed_actions.append(f"Synced delivery_date on {upd} S604 Closed row(s).")
 
-        ws_rows, _, today_iso = _compute_workshop_stock_data(conn, branch_filter=branch)
+        ws_rows, ws_details, today_iso = _compute_workshop_stock_data(conn, branch_filter=branch)
         grand = next((x for x in ws_rows if x.get("is_grand")), {})
         portal_open = int(grand.get("open_total") or 0)
         portal_in = int(grand.get("today_in") or 0)
         portal_del = int(grand.get("del_total") or 0)
         portal_close = int(grand.get("close_total") or 0)
+        open_veh_list = [
+            {
+                "jc_no": d.get("jc_no") or "-",
+                "reg_no": d.get("reg_no") or "-",
+                "jc_date": d.get("jc_date") or "-",
+                "jc_status": d.get("jc_status") or "-",
+                "advisor": d.get("advisor") or "-",
+                "job_type": d.get("job_type") or "-",
+            }
+            for d in (ws_details or [])
+            if any(str(b or "").startswith("open_") for b in (d.get("buckets") or []))
+        ]
 
         br_clause = "AND LOWER(COALESCE(resolved_branch, branch, '')) LIKE ?" if branch else ""
         br_args = [f"%{branch.lower().split()[0]}%"] if branch else []
@@ -1349,6 +1364,7 @@ def api_self_check_stock():
             "close_diff": close_diff,
             "reasons": reasons,
             "fixed_actions": fixed_actions,
+            "portal_open_vehicles": open_veh_list,
         })
 
 
@@ -8226,14 +8242,21 @@ def _parse_dms_verify_file(file_storage):
         reader = csv.DictReader(lines[hdr_idx:], delimiter=delim)
         df = pd.DataFrame(list(reader))
     else:
-        raw_df = pd.read_excel(io.BytesIO(raw_bytes), header=None)
-        hdr_idx = 0
-        for i in range(min(20, len(raw_df))):
-            row_txt = " ".join(str(x).lower() for x in raw_df.iloc[i].tolist() if pd.notna(x))
-            if ("jc no" in row_txt or "job card no" in row_txt) and ("regn" in row_txt or "frame" in row_txt):
-                hdr_idx = i
-                break
-        df = pd.read_excel(io.BytesIO(raw_bytes), header=hdr_idx)
+        import tempfile
+        from upload import read_excel_dynamic_header
+        ext = os.path.splitext(fname)[1] or ".xls"
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tf:
+                tf.write(raw_bytes)
+                tmp_path = tf.name
+            df = read_excel_dynamic_header(tmp_path)
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
 
     norm_cols = {re.sub(r"[^a-z0-9]+", "", str(c or "").strip().lower()): c for c in df.columns}
     def _col(*cands):
