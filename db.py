@@ -4453,6 +4453,219 @@ def ensure_psf_refollowup_table(conn):
     return max(1, min(15, age_lim))
 
 
+def audit_and_reverse_same_day_misuse(conn, apply_fix=False):
+    """Detect (and optionally reverse to previous stage) same-day / before-due Follow-up,
+    Call Back, and Reschedule rapid-close misuse records without altering completed/90D records."""
+    now_dt = datetime.now()
+    now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    nc_toks = ("not reachable", "switch off", "ringing not response", "not contactable", "cut the call")
+    cb_bad_toks = nc_toks + ("dropped", "cancelled")
+
+    rows = conn.execute("SELECT * FROM customers ORDER BY id ASC").fetchall()
+    items = []
+    counts = {"fu_misuse": 0, "cb_misuse": 0, "resched_misuse": 0, "skipped_already_done": 0}
+    reversed_count = 0
+
+    for cr in rows:
+        r = dict(cr)
+        st = str(r.get("current_status") or "").strip()
+        st_low = st.lower()
+
+        f1_d = normalize_date_iso(r.get("f1_date"))
+        f2_d = normalize_date_iso(r.get("f2_actual"))
+        f3_d = normalize_date_iso(r.get("f3_actual"))
+        f2_due_d = normalize_date_iso(r.get("f2_due"))
+        f3_due_d = normalize_date_iso(r.get("f3_due"))
+        f2_st_l = str(r.get("f2_status") or "").strip().lower()
+        f3_st_l = str(r.get("f3_status") or "").strip().lower()
+
+        cb1_d = normalize_date_iso(r.get("cb1_actual"))
+        cb2_d = normalize_date_iso(r.get("cb2_actual"))
+        cb3_d = normalize_date_iso(r.get("cb3_actual"))
+        cb2_due_d = normalize_date_iso(r.get("cb2_date"))
+        cb3_due_d = normalize_date_iso(r.get("cb3_date"))
+        cb2_st_l = str(r.get("cb2_status") or "").strip().lower()
+        cb3_st_l = str(r.get("cb3_status") or "").strip().lower()
+
+        r1_cd = normalize_date_iso(r.get("resched_1_calling_date"))
+        r2_cd = normalize_date_iso(r.get("resched_2_calling_date"))
+
+        f3_bad = bool(f3_d and any(t in f3_st_l for t in nc_toks) and ((f2_d and f3_d == f2_d) or (f3_due_d and f3_d < f3_due_d)))
+        f2_bad = bool(f2_d and any(t in f2_st_l for t in nc_toks) and ((f1_d and f2_d == f1_d) or (f2_due_d and f2_d < f2_due_d)))
+
+        cb3_bad = bool(
+            cb3_d
+            and ("appointment fixed" not in cb3_st_l)
+            and ((cb2_d and cb3_d == cb2_d) or (cb3_due_d and cb3_d < cb3_due_d))
+        )
+        cb2_dt = parse_dt_flexible(r.get("cb2_actual"))
+        cb1_dt = parse_dt_flexible(r.get("cb1_actual"))
+        cb_rapid_dup = bool(cb1_dt and cb2_dt and abs((cb2_dt - cb1_dt).total_seconds()) < 120 and ("appointment fixed" not in cb2_st_l))
+        cb2_bad = bool(
+            cb2_d
+            and ("appointment fixed" not in cb2_st_l)
+            and (
+                (cb1_d and cb2_d == cb1_d and (any(t in cb2_st_l for t in cb_bad_toks) or cb_rapid_dup or "dropped" in st_low))
+                or (cb2_due_d and cb2_d < cb2_due_d and any(t in cb2_st_l for t in cb_bad_toks))
+            )
+        )
+
+        resched_bad = bool(
+            r1_cd
+            and r2_cd
+            and r1_cd == r2_cd
+            and (not cb1_d or r1_cd >= cb1_d)
+        )
+
+        if not (f3_bad or f2_bad or cb3_bad or cb2_bad or resched_bad):
+            continue
+
+        if ("service done" in st_low) or (st_low == "deferred - within 90 days") or ("appointment fixed" in st_low):
+            counts["skipped_already_done"] += 1
+            continue
+
+        updates = {}
+        misuse_types = []
+        details = []
+        reversed_to = ""
+
+        if f2_bad or f3_bad:
+            counts["fu_misuse"] += 1
+            misuse_types.append("Follow-up Same-Day / Before-Due")
+            if f2_bad and (f3_d and not f3_bad):
+                details.append(f"F1 ({r.get('f1_date')}) -> F2 ({r.get('f2_actual')} {r.get('f2_status')}) same day; demoted F3 -> F2")
+                f3_dt_obj = parse_dt_flexible(r.get("f3_actual")) or now_dt
+                new_f3_due = compute_next_working_day_10am(f3_dt_obj)
+                updates.update({
+                    "f2_actual": str(r.get("f3_actual") or "").strip(),
+                    "f2_status": str(r.get("f3_status") or "").strip(),
+                    "f3_due": new_f3_due,
+                    "f3_actual": "",
+                    "f3_status": "",
+                    "dropped_reason": "",
+                    "current_status": f"3rd Follow-up Due ({new_f3_due}) - {r.get('f3_status')}",
+                })
+            elif f2_bad and not f3_d:
+                details.append(f"F1 ({r.get('f1_date')}) -> F2 ({r.get('f2_actual')} {r.get('f2_status')}) same day")
+                f1_dt_obj = parse_dt_flexible(r.get("f1_date")) or now_dt
+                f2_due_val = str(r.get("f2_due") or "").strip() or compute_next_working_day_10am(f1_dt_obj)
+                updates.update({
+                    "f2_due": f2_due_val,
+                    "f2_actual": "",
+                    "f2_status": "",
+                    "dropped_reason": "",
+                    "current_status": f"2nd Follow-up Due ({f2_due_val}) - {r.get('f1_status') or 'Pending'}",
+                })
+            elif f2_bad and f3_bad:
+                details.append(f"F1 ({r.get('f1_date')}) -> F2 ({r.get('f2_actual')}) -> F3 ({r.get('f3_actual')}) prematurely dropped")
+                f1_dt_obj = parse_dt_flexible(r.get("f1_date")) or now_dt
+                f2_due_val = str(r.get("f2_due") or "").strip() or compute_next_working_day_10am(f1_dt_obj)
+                updates.update({
+                    "f2_due": f2_due_val,
+                    "f2_actual": "",
+                    "f2_status": "",
+                    "f3_due": "",
+                    "f3_actual": "",
+                    "f3_status": "",
+                    "dropped_reason": "",
+                    "current_status": f"2nd Follow-up Due ({f2_due_val}) - {r.get('f1_status') or 'Pending'}",
+                })
+            else:
+                details.append(f"F2 ({r.get('f2_actual')} {r.get('f2_status')}) -> F3 ({r.get('f3_actual')} {r.get('f3_status')}) [F3 Due was {r.get('f3_due') or '-'}]")
+                f2_dt_obj = parse_dt_flexible(r.get("f2_actual")) or now_dt
+                f3_due_val = str(r.get("f3_due") or "").strip()
+                if not f3_due_val or (f2_d and normalize_date_iso(f3_due_val) <= f2_d):
+                    f3_due_val = compute_next_working_day_10am(f2_dt_obj)
+                updates.update({
+                    "f3_due": f3_due_val,
+                    "f3_actual": "",
+                    "f3_status": "",
+                    "dropped_reason": "",
+                    "current_status": f"3rd Follow-up Due ({f3_due_val}) - {r.get('f2_status') or 'Pending'}",
+                })
+            reversed_to = updates["current_status"]
+
+        elif cb2_bad or cb3_bad:
+            counts["cb_misuse"] += 1
+            misuse_types.append("Call Back Same-Day / Before-Due")
+            if cb2_bad and (cb3_bad or not cb3_d or "dropped" in st_low):
+                details.append(f"CB1 ({r.get('cb1_actual')}) -> CB2 ({r.get('cb2_actual')} {r.get('cb2_status')}) -> CB3 ({r.get('cb3_actual')} {r.get('cb3_status')})")
+                cb2_due_val = str(r.get("cb2_date") or "").strip() or compute_next_working_day_10am(parse_dt_flexible(r.get("cb1_actual")) or now_dt)
+                updates.update({
+                    "cb2_date": cb2_due_val,
+                    "cb2_actual": "",
+                    "cb2_status": "",
+                    "cb3_date": "",
+                    "cb3_actual": "",
+                    "cb3_status": "",
+                    "dropped_reason": "",
+                    "current_status": f"2nd Call Back ({cb2_due_val})",
+                })
+            else:
+                details.append(f"CB2 ({r.get('cb2_actual')} {r.get('cb2_status')}) -> CB3 ({r.get('cb3_actual')} {r.get('cb3_status')})")
+                cb3_due_val = str(r.get("cb3_date") or "").strip() or compute_next_working_day_10am(parse_dt_flexible(r.get("cb2_actual")) or now_dt)
+                updates.update({
+                    "cb3_date": cb3_due_val,
+                    "cb3_actual": "",
+                    "cb3_status": "",
+                    "dropped_reason": "",
+                    "current_status": f"3rd Call Back ({cb3_due_val})",
+                })
+            reversed_to = updates["current_status"]
+
+        elif resched_bad:
+            counts["resched_misuse"] += 1
+            misuse_types.append("Reschedule 1 & 2 Same Day")
+            details.append(f"R1 ({r.get('resched_1_calling_date')}) -> R2 ({r.get('resched_2_calling_date')})")
+            r1_dt_show = str(r.get("resched_1_date") or "").strip()
+            updates.update({
+                "resched_2_calling_date": "",
+                "resched_2_date": "",
+                "resched_1_status": "Pending",
+                "resched_1_not_done_reason": "",
+                "dropped_reason": "" if ("dropped" in st_low or "veda" in st_low) else str(r.get("dropped_reason") or ""),
+                "current_status": f"1st Reschedule ({r1_dt_show})",
+            })
+            reversed_to = updates["current_status"]
+
+        if apply_fix and updates:
+            updates["updated_at"] = now_str
+            set_sql = ", ".join(f"{k} = ?" for k in updates.keys())
+            conn.execute(
+                f"UPDATE customers SET {set_sql} WHERE id = ?",
+                list(updates.values()) + [r["id"]],
+            )
+            log_followup_transition(
+                conn,
+                cr,
+                action_type="misuse_reversal",
+                actor_name="System Audit",
+                actor_role="admin",
+                updates_applied=updates,
+                notes=f"Reversed {', '.join(misuse_types)}: {' | '.join(details)}",
+            )
+            reversed_count += 1
+
+        items.append({
+            "id": r["id"],
+            "reg_no": r.get("reg_no") or "-",
+            "frame_no": r.get("frame_no") or "-",
+            "customer_name": r.get("customer_name") or "-",
+            "cce_name": r.get("cce_name") or "-",
+            "current_status": st or "-",
+            "misuse_type": ", ".join(misuse_types),
+            "detail": " | ".join(details),
+            "reversed_to": reversed_to,
+        })
+
+    return {
+        "total_misused_active": len(items),
+        "counts": counts,
+        "reversed_count": reversed_count,
+        "items": items,
+    }
+
+
 if __name__ == "__main__":
     init_db()
     print("Initialized database: " + ("Supabase Postgres" if USE_POSTGRES else DB_PATH))

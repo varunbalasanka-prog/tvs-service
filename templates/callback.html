@@ -1169,6 +1169,8 @@
                 }
             }
 
+            if (window._savingCallbackStatus) return;
+            window._savingCallbackStatus = true;
             msgDiv.style.color = "#d69e2e";
             msgDiv.innerText = "Saving call back status...";
 
@@ -1221,6 +1223,8 @@
             } catch (e) {
                 msgDiv.style.color = "red";
                 msgDiv.innerText = "Connection error while saving!";
+            } finally {
+                window._savingCallbackStatus = false;
             }
         }
     </script>

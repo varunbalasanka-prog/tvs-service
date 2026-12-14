@@ -8842,6 +8842,14 @@
                 </div>
                 <div id="scSvcSyncResult" style="margin-top:8px; font-size:12px;"></div>
             </div>
+            <div style="border:1px solid #fca5a5; border-radius:8px; padding:12px; margin-top:12px; background:#fff7f7;">
+                <div style="font-weight:700; color:#991b1b; margin-bottom:6px;">4. Same-Day Follow-up / Call Back / Reschedule Misuse Audit &amp; Reversal</div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                    <button type="button" class="top-btn" style="background:#2563eb;" onclick="runSameDayMisuseCheck(false)">🔍 Scan Misused Cards</button>
+                    <button type="button" class="top-btn" style="background:#b91c1c;" onclick="runSameDayMisuseCheck(true)">↩️ Reverse All Misused to Previous Stage</button>
+                </div>
+                <div id="scMisuseResult" style="margin-top:8px; font-size:12px;"></div>
+            </div>
         </div>
     </div>
     <script>
@@ -8910,6 +8918,33 @@
                 ${fix ? `<ul style="margin:6px 0 0 18px;">${fix}</ul>` : ''}
                 ${vehTable}
             </div>`;
+        }
+        async function runSameDayMisuseCheck(autoFix) {
+            const out = document.getElementById('scMisuseResult');
+            if (!out) return;
+            if (autoFix && !confirm('ஒரே நாளில் / Due தேதிக்கு முன்பே தவறாக க்ளோஸ் / நகர்த்தப்பட்ட அனைத்து கார்டுகளையும் முந்தைய நிலைக்கு Reverse செய்யவா?')) return;
+            out.innerHTML = autoFix ? 'Reversing misused cards...' : 'Scanning for same-day misuse...';
+            try {
+                const res = await fetch('/api/admin/self_check/same_day_misuse', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ auto_fix: !!autoFix })
+                });
+                const d = await res.json().catch(() => ({}));
+                if (!res.ok) { out.innerHTML = `<span style="color:red;">${d.message || 'Scan failed'}</span>`; return; }
+                const c = d.counts || {};
+                const items = Array.isArray(d.items) ? d.items : [];
+                const tbl = items.length ? `<details style="margin-top:8px;" open><summary style="cursor:pointer; font-weight:700; color:#991b1b;">📋 Detected Misused Vehicles (${items.length})</summary><div style="max-height:210px; overflow:auto; margin-top:4px;"><table class="boxed-report-table"><thead><tr style="background:#991b1b; color:#fff;"><th>Regn No</th><th>Customer</th><th>CCE</th><th>Type</th><th>Current Status</th><th>Details</th><th>Reversed To</th></tr></thead><tbody>${items.map(it => `<tr><td><b>${it.reg_no}</b></td><td>${it.customer_name}</td><td>${it.cce_name}</td><td>${it.misuse_type}</td><td>${it.current_status}</td><td>${it.detail}</td><td style="color:#15803d;"><b>${it.reversed_to}</b></td></tr>`).join('')}</tbody></table></div></details>` : '';
+                out.innerHTML = `<div style="background:#fff; border:1px solid #fecaca; border-radius:6px; padding:8px;">
+                    <div><b>Active Misused Count:</b> <span style="color:#b91c1c; font-weight:700;">${d.total_misused_active || 0}</span> (Follow-up: <b>${c.fu_misuse || 0}</b> | Call Back: <b>${c.cb_misuse || 0}</b> | Reschedule R1&amp;R2: <b>${c.resched_misuse || 0}</b> | Already Serviced/Hold Skipped: <b>${c.skipped_already_done || 0}</b>)</div>
+                    ${autoFix ? `<div style="color:#15803d; font-weight:700; margin-top:4px;">✅ Reversed ${d.reversed_count || 0} vehicle(s) back to their previous active Follow-up / Call Back / Reschedule stage!</div>` : ''}
+                    ${tbl || '<div style="color:#15803d; font-weight:700; margin-top:4px;">✅ No active same-day misuse records found.</div>'}
+                </div>`;
+                if (autoFix && (d.reversed_count || 0) > 0 && typeof loadCustomersForSource === 'function') {
+                    loadCustomersForSource('', document.getElementById('cceSelect')?.value || '', true);
+                }
+            } catch (e) {
+                out.innerHTML = `<span style="color:red;">Error: ${e}</span>`;
+            }
         }
     </script>
 

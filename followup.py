@@ -20,6 +20,7 @@ from db import (
     PSF_COMPLAINT_CUTOFF_DATE,
     STOCK_CUTOFF_DATE,
     SUPER_ADMIN_WHATSAPP,
+    audit_and_reverse_same_day_misuse,
     auto_pick_technician_pair,
     auto_revert_expired_temp_cce,
     backfill_missing_customer_service_details,
@@ -1460,6 +1461,17 @@ def api_self_check_stock():
         })
 
 
+@followup_bp.route("/api/admin/self_check/same_day_misuse", methods=["POST"])
+def api_self_check_same_day_misuse():
+    """Scan (and optionally reverse) same-day / before-due Follow-up, Call Back & Reschedule misuse."""
+    data = request.get_json() or {}
+    auto_fix = bool(data.get("auto_fix", False))
+    init_db()
+    with db_session() as conn:
+        res = audit_and_reverse_same_day_misuse(conn, apply_fix=auto_fix)
+    return jsonify({"status": "success", **res})
+
+
 @followup_bp.route("/api/followup/sources", methods=["GET"])
 def get_followup_sources():
     init_db()
@@ -2829,6 +2841,15 @@ def reschedule_appointment():
             cur_st_low = str(cust_row["current_status"] or "").strip().lower()
             if r2 or re_due or "re-entry" in cur_st_low or "re entry" in cur_st_low:
                 return jsonify({"status": "error", "message": "After 2nd Reschedule or on Re-entry Appointment, further Reschedule is not allowed! Please mark Service Done or Not Done."}), 400
+            if r1:
+                today_iso_r = datetime.now().strftime("%Y-%m-%d")
+                r1_call_raw = str(cust_row["resched_1_calling_date"] or "").strip()
+                r1_call_dt = parse_dt_flexible(r1_call_raw)
+                r1_call_iso = normalize_date_iso(r1_call_raw)
+                if r1_call_dt and abs((datetime.now() - r1_call_dt).total_seconds()) < 120:
+                    return jsonify({"status": "error", "message": "1st Reschedule was just saved moments ago! Duplicate 2nd Reschedule blocked."}), 400
+                if r1_call_iso and r1_call_iso == today_iso_r:
+                    return jsonify({"status": "error", "message": "ஒரே நாளில் 1st Reschedule மற்றும் 2nd Reschedule இரண்டையும் செய்ய முடியாது! Reschedule தேதிக்குப் பிறகு முயற்சிக்கவும்."}), 400
             is_pd_flag = pickup_required in ["Yes", "ஆம்"]
             eff_br = pd_branch or str(cust_row["branch"] or "").strip()
             if is_pd_flag:
@@ -2938,6 +2959,18 @@ def not_contactable():
 
             updates = {"remarks": final_rem, "updated_at": now_str}
             r1 = str(cust_row["resched_1_date"] or "").strip()
+            today_iso_nc = datetime.now().strftime("%Y-%m-%d")
+            if r1:
+                r1_call_iso = normalize_date_iso(cust_row["resched_1_calling_date"])
+                r1_due_iso = normalize_date_iso(r1)
+                if r1_call_iso and r1_call_iso == today_iso_nc:
+                    return jsonify({"status": "error", "message": "ஒரே நாளில் 1st Reschedule செய்து உடனே Not Contactable போட முடியாது!"}), 400
+                if r1_due_iso and today_iso_nc < r1_due_iso:
+                    return jsonify({"status": "error", "message": f"Reschedule தேதி ({r1_due_iso}) இன்னும் வரவில்லை!"}), 400
+            else:
+                appt_due_iso = normalize_date_iso(cust_row["appointment_date"])
+                if appt_due_iso and today_iso_nc < appt_due_iso:
+                    return jsonify({"status": "error", "message": f"Appointment தேதி ({appt_due_iso}) இன்னும் வரவில்லை!"}), 400
             if not str(cust_row["first_appointment_date"] or "").strip() and str(cust_row["appointment_date"] or "").strip():
                 updates["first_appointment_date"] = str(cust_row["appointment_date"]).strip()
             if not r1:
@@ -2988,6 +3021,10 @@ def dropped_appointment():
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer not found!"}), 404
 
+            if not is_reentry_close and str(cust_row["resched_1_date"] or "").strip():
+                r1_call_iso_drp = normalize_date_iso(cust_row["resched_1_calling_date"])
+                if r1_call_iso_drp and r1_call_iso_drp == datetime.now().strftime("%Y-%m-%d"):
+                    return jsonify({"status": "error", "message": "ஒரே நாளில் 1st Reschedule செய்து உடனே Dropped செய்ய முடியாது!"}), 400
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             existing_rem = str(cust_row["remarks"] or "").strip()
             final_rem = existing_rem

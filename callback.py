@@ -18,6 +18,8 @@ from db import (
     init_db,
     is_valid_location_link,
     log_followup_transition,
+    normalize_date_iso,
+    parse_dt_flexible,
     sanitize_4digit_otp,
     sync_pickup_drop_row,
     validate_not_backdated,
@@ -127,11 +129,47 @@ def save_callback_status():
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer not found!"}), 404
 
+            now_dt = datetime.now()
+            today_iso = now_dt.strftime("%Y-%m-%d")
             cce_name = str(cust_row["cce_name"] or "").strip() or "CCE"
-            actual_calling_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            actual_calling_time = now_dt.strftime("%Y-%m-%d %H:%M:%S")
 
             cb1_status = str(cust_row["cb1_status"] or "").strip()
             cb2_status = str(cust_row["cb2_status"] or "").strip()
+            active_cb = 1 if (not cb1_status or cb1_status.lower() == "nan") else (2 if (not cb2_status or cb2_status.lower() == "nan") else 3)
+
+            if active_cb in (2, 3):
+                prev_cb_str = str(cust_row["cb2_actual"] if active_cb == 3 else cust_row["cb1_actual"] or "").strip()
+                prev_cb_stat = str(cb2_status if active_cb == 3 else cb1_status).strip()
+                prev_cb_iso = normalize_date_iso(prev_cb_str)
+                prev_cb_dt = parse_dt_flexible(prev_cb_str)
+                if prev_cb_stat.lower() == "appointment fixed":
+                    return jsonify({
+                        "status": "error",
+                        "message": f"Appointment already fixed in Call Back #{active_cb - 1}! Cannot log Call Back #{active_cb}.",
+                    }), 400
+                if prev_cb_dt and abs((now_dt - prev_cb_dt).total_seconds()) < 120:
+                    return jsonify({
+                        "status": "error",
+                        "message": "Duplicate / rapid save blocked! Please wait at least 2 minutes before updating Call Back.",
+                    }), 400
+                if cb_status != "Appointment Fixed" and prev_cb_iso and prev_cb_iso == today_iso:
+                    return jsonify({
+                        "status": "error",
+                        "message": f"ஒரே நாளில் Call Back #{active_cb - 1} மற்றும் Call Back #{active_cb}-ஐ '{cb_status}' செய்ய முடியாது! அடுத்த Call Back தேதியில் முயற்சிக்கவும்.",
+                    }), 400
+
+            non_contact_or_drop_cb = cb_status in (
+                "Not Contactable", "Not Reachable", "Switch Off", "Ringing Not Response", "Cut the Call", "Dropped / Cancelled"
+            )
+            if non_contact_or_drop_cb:
+                cb_due_col = "cb1_date" if active_cb == 1 else ("cb2_date" if active_cb == 2 else "cb3_date")
+                cb_due_iso = normalize_date_iso(cust_row[cb_due_col])
+                if cb_due_iso and today_iso < cb_due_iso:
+                    return jsonify({
+                        "status": "error",
+                        "message": f"Call Back #{active_cb} தேதி ({cb_due_iso}) இன்னும் வரவில்லை! அந்தத் தேதியிலோ அதற்குப் பிறகோ மட்டுமே '{cb_status}' பதிய முடியும்.",
+                    }), 400
 
             generated_p_otp = ""
             generated_d_otp = ""

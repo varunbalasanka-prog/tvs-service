@@ -1438,6 +1438,8 @@
             const otherDealerServiceDate = (document.getElementById('odsServiceDate') || {}).value || "";
             const localServiceDateVal = (document.getElementById('localServiceDateInput') || {}).value || "";
 
+            if (window._savingCallingStatus) return;
+            window._savingCallingStatus = true;
             msgDiv.style.color = "#d69e2e";
             msgDiv.innerText = "Saving follow-up status...";
 
@@ -1496,6 +1498,8 @@
             } catch (e) {
                 msgDiv.style.color = "red";
                 msgDiv.innerText = "Connection error while saving status!";
+            } finally {
+                window._savingCallingStatus = false;
             }
         }
     </script>

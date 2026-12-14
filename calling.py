@@ -780,9 +780,39 @@ def save_calling_status():
                 active_round = 1
 
             now_dt = datetime.now()
+            today_iso = now_dt.strftime("%Y-%m-%d")
             current_time_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
             next_day_due_str = compute_next_working_day_10am(now_dt)
             cce_name = str(cust_row["cce_name"] or "").strip() or "CCE"
+
+            if active_round in (2, 3):
+                prev_actual_str = f2_act if active_round == 3 else f1_date
+                prev_stat_str = f2_stat if active_round == 3 else f1_stat
+                cur_due_str = f3_due if active_round == 3 else f2_due
+                prev_actual_iso = normalize_date_iso(prev_actual_str)
+                cur_due_iso = normalize_date_iso(cur_due_str)
+                prev_dt = parse_dt_flexible(prev_actual_str)
+                if prev_stat_str.lower() == "contacted":
+                    return jsonify({
+                        "status": "error",
+                        "message": f"Follow-up Round {active_round - 1} already Contacted! Use Call Back / Reschedule instead of advancing Follow-up rounds.",
+                    }), 400
+                if prev_dt and abs((now_dt - prev_dt).total_seconds()) < 120:
+                    return jsonify({
+                        "status": "error",
+                        "message": "Duplicate / rapid save blocked! Please wait at least 2 minutes before updating again.",
+                    }), 400
+                if f1_status != "Contacted":
+                    if prev_actual_iso and prev_actual_iso == today_iso:
+                        return jsonify({
+                            "status": "error",
+                            "message": f"ஒரே நாளில் Follow-up Round {active_round - 1} மற்றும் Round {active_round}-ஐ '{f1_status}' போட்டு க்ளோஸ்/நகர்த்த முடியாது! அடுத்த நாள் ({cur_due_iso or 'நாளை'}) மட்டுமே முயற்சிக்க முடியும்.",
+                        }), 400
+                    if cur_due_iso and today_iso < cur_due_iso:
+                        return jsonify({
+                            "status": "error",
+                            "message": f"Round {active_round} Follow-up தேதி ({cur_due_iso}) இன்னும் வரவில்லை! அந்தத் தேதியிலோ அதற்குப் பிறகோ மட்டுமே '{f1_status}' பதிய முடியும்.",
+                        }), 400
 
             updates = {"updated_at": current_time_str}
             if active_round == 1:
