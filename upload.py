@@ -1013,8 +1013,8 @@ def sync_service_vehicles_to_followup(conn=None):
                 invalidate_customer_booking_links(c, crow["id"], reason="service_done")
             matched_count += 1
 
-        from db import backfill_missing_customer_service_details
-        backfill_missing_customer_service_details(c)
+        from db import run_auto_portal_cleanup
+        run_auto_portal_cleanup(c)
         hold_res = sync_existing_90d_holds(conn=c)
         log_sync_event(
             c,

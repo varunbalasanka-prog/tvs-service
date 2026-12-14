@@ -4164,6 +4164,157 @@ def backfill_missing_customer_service_details(conn):
     return updated
 
 
+def _restore_previous_followup_status(row_dict):
+    """Determine the exact previous follow-up status before manual Service Done / Awaiting S604."""
+    r2 = str(row_dict.get("resched_2_date") or "").strip()
+    if r2:
+        return f"2nd Reschedule ({r2})"
+    r1 = str(row_dict.get("resched_1_date") or "").strip()
+    if r1:
+        return f"1st Reschedule ({r1})"
+    re_dt = str(row_dict.get("reentry_due_date") or "").strip()
+    if re_dt:
+        return f"Re Entry Appointment Fixed ({re_dt})"
+    appt_dt = str(row_dict.get("appointment_date") or "").strip()
+    if appt_dt:
+        return f"Appointment Fixed ({appt_dt})"
+    cb3 = str(row_dict.get("cb3_date") or "").strip()
+    if cb3 and not str(row_dict.get("cb3_actual") or "").strip():
+        return f"3rd Call Back ({cb3})"
+    cb2 = str(row_dict.get("cb2_date") or "").strip()
+    if cb2 and not str(row_dict.get("cb2_actual") or "").strip():
+        return f"2nd Call Back ({cb2})"
+    cb1 = str(row_dict.get("cb1_date") or "").strip()
+    if cb1 and not str(row_dict.get("cb1_actual") or "").strip():
+        return f"1st Call Back ({cb1})"
+    return "Follow-up Not Started"
+
+
+def run_auto_portal_cleanup(conn):
+    """
+    Automatic portal-wide cleanup (runs on every S604/S605 upload & Self Check):
+    1. Backfill missing service details from service_vehicles.
+    2. Clear false follow-up fields on ANY CCE's untouched Not-Started cards.
+    3. Auto-reverse expired 'Appointment Done - Awaiting S604' (> 3 days) with no S604/S605 JC.
+    4. Auto-reverse old manual CCE 'service_done' entries with no S604/S605 JC.
+    """
+    updated_sv = backfill_missing_customer_service_details(conn)
+
+    # 2. Clear false follow-up fields on ANY CCE's untouched Not-Started cards
+    cur_false = conn.execute(
+        """
+        UPDATE customers
+        SET current_status = 'Follow-up Not Started',
+            f1_date = '', f1_status = '',
+            f2_due = '', f2_actual = '', f2_status = '',
+            f3_due = '', f3_actual = '', f3_status = '',
+            cb1_date = '', cb1_actual = '', cb1_status = '',
+            cb2_date = '', cb2_actual = '', cb2_status = '',
+            cb3_date = '', cb3_actual = '', cb3_status = '',
+            contacted_status = '',
+            appointment_date = '', appointment_through = ''
+        WHERE LOWER(TRIM(COALESCE(current_status, ''))) IN ('', 'follow-up not started')
+          AND (TRIM(COALESCE(f1_date, '')) != '' OR TRIM(COALESCE(f1_status, '')) != ''
+               OR TRIM(COALESCE(f2_due, '')) != '' OR TRIM(COALESCE(cb1_date, '')) != ''
+               OR TRIM(COALESCE(appointment_date, '')) != '' OR TRIM(COALESCE(contacted_status, '')) != '')
+          AND id NOT IN (SELECT DISTINCT customer_id FROM followup_activity_logs WHERE customer_id IS NOT NULL)
+        """
+    )
+    cleared_false = cur_false.rowcount or 0
+
+    # Build service_vehicles date lookup for S604/S605 verification
+    sv_dates_by_key = {}
+    for svr in conn.execute(
+        """
+        SELECT reg_no, frame_no, job_card_date FROM service_vehicles
+        WHERE LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+          AND COALESCE(is_pdi, 0) = 0
+          AND TRIM(COALESCE(job_card_date, '')) != ''
+        """
+    ).fetchall():
+        jc_d = parse_date_obj(svr["job_card_date"])
+        if not jc_d:
+            continue
+        for k in (clean_vehicle_id(svr["reg_no"]).lower(), clean_vehicle_id(svr["frame_no"]).lower()):
+            if k:
+                sv_dates_by_key.setdefault(k, []).append(jc_d)
+
+    def _has_sv_near(row_d, target_dt):
+        if not target_dt:
+            return False
+        rk = clean_vehicle_id(row_d.get("reg_no")).lower()
+        fk = clean_vehicle_id(row_d.get("frame_no")).lower()
+        dates = (sv_dates_by_key.get(rk, []) if rk else []) + (sv_dates_by_key.get(fk, []) if fk else [])
+        return any(abs((target_dt - d).days) <= 7 for d in dates)
+
+    today_d = datetime.now().date()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    reversed_awaiting = 0
+    reversed_manual_sd = 0
+
+    # 3. Auto-reverse expired 'Appointment Done - Awaiting S604' (> 3 days without S604/S605)
+    awaiting_rows = conn.execute(
+        """
+        SELECT * FROM customers
+        WHERE LOWER(COALESCE(current_status, '')) LIKE '%awaiting s604%'
+        """
+    ).fetchall()
+    for ar in awaiting_rows:
+        rd = dict(ar)
+        m = re.search(r"(\d{4}-\d{2}-\d{2})", str(rd.get("current_status") or ""))
+        marked_dt = parse_date_obj(m.group(1)) if m else parse_date_obj(rd.get("updated_at"))
+        if marked_dt and (today_d - marked_dt).days > 3 and not _has_sv_near(rd, marked_dt):
+            prev_st = _restore_previous_followup_status(rd)
+            conn.execute(
+                """
+                UPDATE customers
+                SET current_status = ?,
+                    appointment_status = CASE WHEN TRIM(COALESCE(appointment_date, '')) != '' THEN 'Pending' ELSE appointment_status END,
+                    resched_1_status = CASE WHEN TRIM(COALESCE(resched_1_date, '')) != '' THEN 'Pending' ELSE resched_1_status END,
+                    reentry_status = CASE WHEN TRIM(COALESCE(reentry_due_date, '')) != '' THEN 'Pending' ELSE reentry_status END,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (prev_st, now_str, rd["id"]),
+            )
+            reversed_awaiting += 1
+
+    # 4. Auto-reverse old manual CCE 'service_done' rows with no S604/S605 match
+    manual_sd_rows = conn.execute(
+        """
+        SELECT * FROM customers
+        WHERE LOWER(COALESCE(current_status, '')) LIKE '%service done%'
+          AND id IN (SELECT DISTINCT customer_id FROM followup_activity_logs WHERE action_type = 'service_done' AND customer_id IS NOT NULL)
+        """
+    ).fetchall()
+    for mr in manual_sd_rows:
+        rd = dict(mr)
+        act_dt = parse_date_obj(rd.get("actual_service_date")) or parse_date_obj(rd.get("updated_at"))
+        if not act_dt or not _has_sv_near(rd, act_dt):
+            prev_st = _restore_previous_followup_status(rd)
+            conn.execute(
+                """
+                UPDATE customers
+                SET current_status = ?,
+                    actual_service_date = '',
+                    appointment_status = CASE WHEN TRIM(COALESCE(appointment_date, '')) != '' THEN 'Pending' ELSE appointment_status END,
+                    resched_1_status = CASE WHEN TRIM(COALESCE(resched_1_date, '')) != '' THEN 'Pending' ELSE resched_1_status END,
+                    reentry_status = CASE WHEN TRIM(COALESCE(reentry_due_date, '')) != '' THEN 'Pending' ELSE reentry_status END,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (prev_st, now_str, rd["id"]),
+            )
+            reversed_manual_sd += 1
+
+    return {
+        "updated_service_details": updated_sv,
+        "cleared_false_followups": cleared_false,
+        "reversed_awaiting_s604": reversed_awaiting,
+        "reversed_manual_service_done": reversed_manual_sd,
+    }
+
+
 if __name__ == "__main__":
     init_db()
     print("Initialized database: " + ("Supabase Postgres" if USE_POSTGRES else DB_PATH))

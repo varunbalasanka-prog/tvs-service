@@ -70,6 +70,7 @@ from db import (
     parse_previous_history,
     pick_matching_cces,
     pick_next_advisor_round_robin,
+    run_auto_portal_cleanup,
     predict_next_available_slot,
     round_charge_clean,
     round_km_half_up,
@@ -2638,17 +2639,16 @@ def service_done():
                 final_rem = f"{existing_rem}, {remarks}" if existing_rem and existing_rem.lower() != "nan" else remarks
 
             updates = {
-                "actual_service_date": actual_date,
-                "current_status": f"Service Done ({actual_date})",
+                "current_status": f"Appointment Done - Awaiting S604 ({actual_date})",
                 "remarks": final_rem,
                 "updated_at": now_str,
             }
             if is_reentry:
-                updates["reentry_status"] = "Service Done"
+                updates["reentry_status"] = "Appointment Done (Awaiting S604)"
             elif str(cust_row["resched_1_date"] or "").strip():
-                updates["resched_1_status"] = "Service Done"
+                updates["resched_1_status"] = "Appointment Done (Awaiting S604)"
             else:
-                updates["appointment_status"] = "Service Done"
+                updates["appointment_status"] = "Appointment Done (Awaiting S604)"
 
             set_sql = ", ".join(f"{k} = ?" for k in updates.keys())
             conn.execute(
@@ -2658,12 +2658,12 @@ def service_done():
             log_followup_transition(
                 conn,
                 cust_row,
-                action_type="service_done",
+                action_type="appointment_done_awaiting_s604",
                 actor_role="cce",
                 updates_applied=updates,
-                notes=remarks or f"Service Done ({actual_date})",
+                notes=remarks or f"Appointment Done - Awaiting S604 ({actual_date})",
             )
-        return jsonify({"status": "success", "message": "Service marked as Done!"})
+        return jsonify({"status": "success", "message": "Appointment Done recorded (Awaiting S604 verification)."})
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
 
@@ -9134,33 +9134,17 @@ def api_ack_priority_alert():
 
 @followup_bp.route("/api/admin/fix_service_details_and_saranya", methods=["POST"])
 def api_fix_service_details_and_saranya():
-    """Backfill missing last_service_date/type/km/advisor/technician from service_vehicles & clear Saranya false follow-ups."""
+    """Run portal-wide cleanup: backfill service details, clear false follow-ups, reverse unverified Service Done."""
     init_db()
-    updated_sv = 0
-    cleared_saranya = 0
     with db_session() as conn:
-        updated_sv = backfill_missing_customer_service_details(conn)
-        cur_s = conn.execute(
-            """
-            UPDATE customers
-            SET current_status = 'Follow-up Not Started',
-                f1_date = '', f1_status = '',
-                f2_due = '', f2_actual = '', f2_status = '',
-                f3_due = '', f3_actual = '', f3_status = '',
-                cb1_date = '', cb1_actual = '', cb1_status = '',
-                cb2_date = '', cb2_actual = '', cb2_status = '',
-                cb3_date = '', cb3_actual = '', cb3_status = '',
-                contacted_status = '',
-                appointment_date = '', appointment_through = ''
-            WHERE LOWER(TRIM(COALESCE(cce_name, ''))) LIKE '%saranya%'
-              AND LOWER(TRIM(COALESCE(current_status, ''))) IN ('', 'follow-up not started')
-              AND (TRIM(COALESCE(f1_date, '')) != '' OR TRIM(COALESCE(f1_status, '')) != ''
-                   OR TRIM(COALESCE(f2_due, '')) != '' OR TRIM(COALESCE(cb1_date, '')) != ''
-                   OR TRIM(COALESCE(appointment_date, '')) != '' OR TRIM(COALESCE(contacted_status, '')) != '')
-            """
-        )
-        cleared_saranya = cur_s.rowcount or 0
-    return jsonify({"status": "success", "updated_service_details": updated_sv, "cleared_saranya_cards": cleared_saranya})
+        res = run_auto_portal_cleanup(conn)
+    return jsonify({
+        "status": "success",
+        "updated_service_details": res["updated_service_details"],
+        "cleared_saranya_cards": res["cleared_false_followups"],
+        "reversed_awaiting_s604": res["reversed_awaiting_s604"],
+        "reversed_manual_service_done": res["reversed_manual_service_done"],
+    })
 
 
 
