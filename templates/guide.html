@@ -298,6 +298,7 @@
                             <li>மறுபடியும் மாற்றினால் <b>2nd Reschedule</b> போடலாம் (மொத்தம் 2 முறை Reschedule வரை அனுமதி).</li>
                         </ul>
                     </li>
+                    <li><b>✅ Appointment Done (Awaiting S604) — Service Done கிடையாது:</b> Appointment போட்ட வண்டி சர்வீஸ்க்கு வந்துவிட்டால் CCE <i>"Service Done"</i> எனப் போடக் கூடாது/முடியாது; <b>Appointment Done (Awaiting S604)</b> என்று மட்டுமே கொடுக்க வேண்டும். <b>3 நாட்களுக்குள் S604 அப்லோடு ஆகவில்லை என்றால்</b> அது தானாகவே முந்தைய Appointment / Reschedule நிலைக்கே Re-Open ஆகிவிடும் (S604 வந்த பிறகே உண்மையான Service Done ஆகும்).</li>
                     <li><b>➕ Add New Enquiry (Walk-in / Inbound):</b> Top Bar-ல் <b>+ Add New Enquiry</b> மூலம் நேரிலோ அல்லது போன் மூலமாகவோ வரும் கஸ்டமருக்கு Appointment போடலாம். <i>(விதி: ஏற்கனவே வேறு CCE Follow-up தொடங்கிய வண்டிக்கு நேரடியாக Walk-in போட முடியாது — Cross-CCE Transfer அல்லது அந்த CCE மூலமே போட வேண்டும்).</i></li>
                     <li><b>🔁 CCE Change Request &amp; 1st Free Service Drop:</b> கஸ்டமரை வேறு CCE-க்கு மாற்ற <b>Transfer Request</b> அனுப்பலாம். இந்த Request மற்றும் <b>1st Free Service Drop</b> இரண்டும் Uploader &amp; Admin திரையில் <b>First Priority</b>-ஆகத் தோன்றும் — அவர்கள் Acknowledge &amp; Approve செய்தவுடன் மாற்றப்படும்.</li>
                 </ol>
@@ -431,6 +432,13 @@
                                 <li><b>🚫 No Manual Close:</b> புதிய <b>Job Card (JC)</b> போடாமல் Advisor-ஆல் PSF கார்டை Close செய்ய முடியாது! கஸ்டமர் வெளியூர் / வரமாட்டேன் (<i>Customer Not Available</i>) என்றால் <b>Admin Approval</b> மூலம் மட்டுமே Close ஆகும்.</li>
                             </ul>
                         </li>
+                        <li><span class="badge-num">5</span> <b>🎯 Advisor PSF Re-Follow-up (Head Office NPS — 10th &amp; 25th Cycle):</b>
+                            <ul>
+                                <li><b>எப்போது திறக்கும்?</b> மாதம் <b>10-ஆம் தேதி</b> (முந்தைய மாதம் 16–30/31 Delivery வண்டிகள்) மற்றும் மாதம் <b>25-ஆம் தேதி</b> (இதே மாதம் 1–15 Delivery வண்டிகள்) Delivery ஆன வண்டிகள் மட்டும் (PDI தவிர, 5 வருடத்திற்குள் உள்ளவை) <b>🎯 PSF Re-Follow-up (NPS)</b> டேப்பில் வரும்.</li>
+                                <li><b>கஸ்டமரிடம் என்ன பேச வேண்டும்?</b> <i>"வண்டி சர்வீஸ் பார்த்து எப்படி ஓடுகிறது, ஏதும் குறை உள்ளதா? ஹெட் ஆபீஸில் இருந்து கால் செய்து கேட்டால் எங்களுக்கு <b>Full Mark (10/10)</b> கொடுத்து உதவுங்கள்"</i> என அன்பாகக் கேட்டு உறுதி செய்யவும்.</li>
+                                <li><b>🚫 முக்கிய எச்சரிக்கை:</b> கஸ்டமர் <b>Dissatisfied</b> என்றோ <i>"Full Mark கொடுக்க மாட்டேன்"</i> என்றோ சொன்னால் <b>ஒருபோதும் Close செய்யக் கூடாது!</b> அவரை ஒர்க்ஷாப்பிற்கு வரவழைத்து / நேரில் தீர்வு கண்டு <b>Self-Check</b> செய்த பிறகே Close செய்ய வேண்டும். <b>NPS ஸ்கோர் குறைந்தால் உங்கள் Incentive நேரடியாகக் குறையும்!</b></li>
+                            </ul>
+                        </li>
                     </ol>
                     <div class="mockup">
                         <div class="mockup-title"><span>UI மாதிரி: Advisor Warning &amp; PSF Card</span><span>Advisor View</span></div>
@@ -484,7 +492,7 @@
                                 <li><b>Moped (TVS XL100):</b> Paid Service இடைவெளி = <b>90 நாட்கள்</b> அல்லது <b>3,000 KM</b> (30D-க்குள் / 90D-க்குள் சர்வீஸ் பார்த்தால் 90 நாட்கள் வரை Hold-ல் இருக்கும்).</li>
                                 <li><b>Scooter / Motorcycle (மற்ற மாடல்கள்):</b> Paid Service இடைவெளி = <b>120 நாட்கள்</b> அல்லது <b>6,000 KM</b>.</li>
                                 <li><b>Free Service Schedule:</b> ஒவ்வொரு மாடலுக்கும் உரிய 1st / 2nd / 3rd / 4th / 5th Free Service (மற்றும் S408 Override) நாட்கள் &amp; KM-க்கு <b>7 நாட்களுக்கு முன்பே</b> Follow-up திறக்கும்.</li>
-                                <li><b>Electric Vehicles (iQube / Orbiter):</b> EV வண்டிகளுக்கு Free Service கிடையாது (<b>EV Paid Service Only</b> — 1st = 6 மாதம் / 4,000 KM, அடுத்தடுத்து = 120 நாட்கள் / 4,000 KM).</li>
+                                <li><b>Electric Vehicles (iQube / Orbiter):</b> EV வண்டிகளுக்கு Free Service கிடையாது; 4-மாதக் கணக்கு நீக்கப்பட்டு <b>6 மாத (180 நாட்கள்) கம்பெனி ஷெட்யூல்</b> (6M, 12M, 18M, 24M — 2 வருடம் வரை, 4,000 KM) அடிப்படையில் மட்டுமே Follow-up வரும்.</li>
                             </ul>
                         </li>
                         <li><span class="badge-num">4</span> <b>🔁 30D Return / 90D Auto Return:</b> Follow-up Dropped ஆன அல்லது Other Dealer / Local Service-ல் <i>"வருவாங்க"</i> எனக் குறித்த வண்டிகள் 30 நாட்கள் / 90 நாட்கள் கழித்துத் தானாகவே Follow-up-க்குத் திரும்ப வரும்.</li>

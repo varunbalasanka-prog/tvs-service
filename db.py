@@ -4307,12 +4307,95 @@ def run_auto_portal_cleanup(conn):
             )
             reversed_manual_sd += 1
 
+    reversed_ev_6m = 0
+    # 5. Reverse EV (< 180 days from sale/last service) from 4-month follow-up back to Hold
+    ev_rows = conn.execute(
+        """
+        SELECT id, model, sale_date, last_service_date, current_status
+        FROM customers
+        WHERE (LOWER(COALESCE(model, '')) LIKE '%iqube%'
+               OR LOWER(COALESCE(model, '')) LIKE '%i-qube%'
+               OR LOWER(COALESCE(model, '')) LIKE '%orbiter%')
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%service done%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%appointment%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%blacklisted%'
+          AND LOWER(COALESCE(current_status, '')) != 'deferred - within 90 days'
+        """
+    ).fetchall()
+    for er in ev_rows:
+        eff_ev = parse_date_obj(er["last_service_date"]) or parse_date_obj(er["sale_date"])
+        if eff_ev and 0 <= (today_d - eff_ev).days < 180:
+            hold_until_ev = (eff_ev + timedelta(days=180)).strftime("%Y-%m-%d")
+            conn.execute(
+                """
+                UPDATE customers
+                SET current_status = 'Deferred - Within 90 Days',
+                    deferred_until = ?,
+                    excluded_90d_reason = 'EV 6-Month (180d) Schedule Hold',
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (hold_until_ev, now_str, er["id"]),
+            )
+            reversed_ev_6m += 1
+
+    # Ensure EV schedule master uses 180 days
+    try:
+        conn.execute(
+            """
+            UPDATE service_schedule_master
+            SET paid_days = 180
+            WHERE LOWER(COALESCE(model_name, '')) IN ('tvs iqube', 'tvs orbiter') AND COALESCE(paid_days, 0) < 180
+            """
+        )
+    except Exception:
+        pass
+
     return {
         "updated_service_details": updated_sv,
         "cleared_false_followups": cleared_false,
         "reversed_awaiting_s604": reversed_awaiting,
         "reversed_manual_service_done": reversed_manual_sd,
+        "reversed_ev_6m": reversed_ev_6m,
     }
+
+
+def ensure_psf_refollowup_table(conn):
+    """Create psf_refollowup_logs table if missing and return current age limit years (default 5)."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS psf_refollowup_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sv_id INTEGER NOT NULL UNIQUE,
+            reg_no TEXT DEFAULT '',
+            frame_no TEXT DEFAULT '',
+            customer_name TEXT DEFAULT '',
+            mobile TEXT DEFAULT '',
+            model TEXT DEFAULT '',
+            branch TEXT DEFAULT '',
+            advisor_name TEXT DEFAULT '',
+            technician_name TEXT DEFAULT '',
+            delivery_date TEXT DEFAULT '',
+            batch_key TEXT DEFAULT '',
+            call_status TEXT DEFAULT '',
+            nps_assurance TEXT DEFAULT '',
+            resolution_action TEXT DEFAULT '',
+            self_checked INTEGER DEFAULT 0,
+            remarks TEXT DEFAULT '',
+            status TEXT DEFAULT 'Pending',
+            attempts INTEGER DEFAULT 0,
+            updated_at TEXT DEFAULT ''
+        )
+        """
+    )
+    row = conn.execute(
+        "SELECT setting_value FROM portal_settings WHERE setting_key = 'psf_refollowup_age_limit_years'"
+    ).fetchone()
+    try:
+        age_lim = int(str(row["setting_value"]).strip()) if row and row["setting_value"] else 5
+    except Exception:
+        age_lim = 5
+    return max(1, min(15, age_lim))
 
 
 if __name__ == "__main__":

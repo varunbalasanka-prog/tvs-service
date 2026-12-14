@@ -205,14 +205,14 @@ MODEL_SCHEDULES = {
     "TVS iQube": {
         "category": "ev",
         "is_ev": True,
-        "paid_days": 120,
+        "paid_days": 180,
         "paid_km": 4000,
         "free_steps": [],
     },
     "TVS Orbiter": {
         "category": "ev",
         "is_ev": True,
-        "paid_days": 120,
+        "paid_days": 180,
         "paid_km": 4000,
         "free_steps": [],
     },

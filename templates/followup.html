@@ -502,6 +502,10 @@
                 <span>📋 Advisor PSF Cards</span>
             </button>
 
+            <button type="button" class="nav-item" id="nav-psf_refollowup" style="display:none; background:#fef3c7; border-color:#f59e0b; color:#92400e; font-weight:700;" onclick="selectPipelineSection('psf_refollowup')">
+                <span>🎯 PSF Re-Follow-up (NPS)</span>
+            </button>
+
             <button type="button" class="nav-item" id="nav-new_enquiry" style="background:#dcfce7; border-color:#16a34a; color:#14532d; font-weight:800;" onclick="openNewEnquiryModal()">
                 <span>+ Add New Enquiry</span>
             </button>
@@ -1083,6 +1087,31 @@
                 </div>
                 <div id="psfSlaBar" style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;"></div>
                 <div id="psfCardsGrid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:10px;"></div>
+            </div>
+
+            <!-- ADVISOR PSF RE-FOLLOWUP (HEAD OFFICE NPS 10th & 25th BATCH) -->
+            <div id="psfRefollowupPanel" class="tool-panel" style="display:none; background:#fff; border:1px solid #f59e0b; border-radius:10px; padding:14px; margin-bottom:14px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                    <div>
+                        <h2 style="margin:0; font-size:15px; color:#92400e;">🎯 Advisor PSF Re-Follow-up (Head Office NPS — 10th &amp; 25th Cycle)</h2>
+                        <div id="psfRefollowupBatchLabel" style="font-size:12px; color:#475569;">Delivered vehicles only (excludes PDI)</div>
+                    </div>
+                    <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                        <select id="psfRefollowupBatchSel" class="form-control-select" onchange="loadAdvisorPsfRefollowup()">
+                            <option value="auto">Auto (Current Batch)</option>
+                            <option value="10th">10th Batch (Prev 16 - End)</option>
+                            <option value="25th">25th Batch (1 - 15)</option>
+                        </select>
+                        <div id="psfRefollowupAgeLimitWrap" style="display:none; align-items:center; gap:4px; background:#fffbeb; border:1px solid #fcd34d; padding:3px 7px; border-radius:6px;">
+                            <span style="font-size:11px; font-weight:700; color:#92400e;">Max Age (Yrs):</span>
+                            <input type="number" id="psfRefollowupAgeInput" min="1" max="15" value="5" style="width:48px; padding:2px 4px; font-size:12px;">
+                            <button type="button" class="top-btn" style="background:#b45309; padding:3px 8px; font-size:11px;" onclick="savePsfRefollowupAgeLimit()">Save</button>
+                        </div>
+                        <button type="button" class="top-btn" style="background:#b45309;" onclick="loadAdvisorPsfRefollowup()">🔄 Refresh</button>
+                    </div>
+                </div>
+                <div id="psfRefollowupSummaryBar" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; font-size:12px;"></div>
+                <div id="psfRefollowupGrid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:10px;"></div>
             </div>
 
             <!-- 6-CARD PAGINATION BAR -->
@@ -3033,7 +3062,7 @@
 
         function selectPipelineSection(secKey) {
             const role = getCurrentRole();
-            if (role === 'advisor' && secKey !== 'psf_cards') secKey = 'dissatisfied';
+            if (role === 'advisor' && secKey !== 'psf_cards' && secKey !== 'psf_refollowup') secKey = 'dissatisfied';
             if (secKey === 'closed') secKey = 'blacklisted';
             if (secKey === 'admin_otp_list' && !(isSuperAdmin() || role === 'admin')) secKey = 'not_started';
             if (secKey === 'business_report' && role === 'admin' && !hasUserPerm('view_reports')) secKey = 'not_started';
@@ -3091,10 +3120,12 @@
             if (fhPanel) fhPanel.style.display = (secKey === 'followup_history') ? 'block' : 'none';
             const psfPanel = document.getElementById('psfCardsPanel');
             if (psfPanel) psfPanel.style.display = (secKey === 'psf_cards') ? 'block' : 'none';
+            const psfRePanel = document.getElementById('psfRefollowupPanel');
+            if (psfRePanel) psfRePanel.style.display = (secKey === 'psf_refollowup') ? 'block' : 'none';
             const inFuStrip = document.getElementById('inFollowupSourceStrip');
             if (inFuStrip) inFuStrip.style.display = (secKey === 'in_followup') ? 'flex' : 'none';
             const gapBar = document.getElementById('serviceGapFilterBar');
-            if (gapBar) gapBar.style.display = ['wrong_number', 'admin_otp_list', 'business_report', 'followup_history', 'psf_cards'].includes(secKey) ? 'none' : 'flex';
+            if (gapBar) gapBar.style.display = ['wrong_number', 'admin_otp_list', 'business_report', 'followup_history', 'psf_cards', 'psf_refollowup'].includes(secKey) ? 'none' : 'flex';
             syncApptBranchButtonsUI();
 
             if (secKey === 'admin_otp_list') {
@@ -3102,6 +3133,9 @@
             }
             if (secKey === 'psf_cards') {
                 loadAdvisorPsfCards();
+            }
+            if (secKey === 'psf_refollowup') {
+                loadAdvisorPsfRefollowup();
             }
             if (secKey === 'business_report') {
                 initAndLoadBusinessReport();
@@ -7920,7 +7954,8 @@
                 { id: 'core_6_discount', label: '6. Discount Report (Free / Paid / AMC & Non-AMC)', desc: 'Delivery-date based Labor Disc, Spares Disc, Header Disc & Total Disc across Free, Paid, AMC & Non-AMC.' },
                 { id: 'core_7_zero_billing', label: '7. Zero Billing Report (Free Parts=0 / Paid AMC vs Non-AMC / Accident)', desc: 'Excludes Running Repair & PSF. Click any count to view Excel details & export CSV.' },
                 { id: 'core_8_short_30m', label: '8. Short-Time Delivery (<= 30 Mins: Free / Paid / Accident)', desc: 'Creation vs Delivered within 30 minutes. Click any count to view Excel details & export CSV.' },
-                { id: 'core_9_free_due_vs_done', label: '9. Free Service Due vs Done (Sale Date + Sub-Dealer & Other Dealer)', desc: 'Date of Sale (vehicle_sales) 1st-5th Free Service Due vs S604 Done (Prev Month / This Month / Pending) + On-Time / Late / Advance / Sub-Dealer / Other Main Dealer. Click any count to open Vehicle List.' }
+                { id: 'core_9_free_due_vs_done', label: '9. Free Service Due vs Done (Own + Sub-Dealer + Other Dealer + EV 6M)', desc: 'All-Month Free Service Due vs Done across Own Sale, Sub-Dealer, Other Dealer (Prev Service) + EV 6M/12M/18M/24M. Click any count to view Vehicle List.' },
+                { id: 'core_10_free_simple', label: '10. Free Service Due vs Total S604 Done (Simple Sale Summary)', desc: 'Zero-confusion summary strictly based on Own Sales: This Month Due vs Total S604 Free Done. Click any count to view Vehicle List.' }
             ],
             cce: [
                 { id: 'cce_prod', label: 'CCE Productivity (Tried, Connected, Appt, P&D, Conversion & Rev)', desc: 'Compares calls attempted, connected, appointments created, P&D bookings & conversion rate per CCE.' },
@@ -7950,7 +7985,8 @@
                 { id: 'sfu_comp', label: 'Service Follow-up Complaints (Advisor & Technician)', desc: 'Tracks open, closed, and dropped Service Follow-up complaints by Advisor & Technician.' }
             ],
             psf_comp: [
-                { id: 'psf_comp', label: 'PSF Complaints S702 (Advisor & Technician)', desc: 'Tracks Post-Service Feedback (S702) dissatisfied complaints by Advisor & Technician.' }
+                { id: 'psf_comp', label: 'PSF Complaints S702 (Advisor & Technician)', desc: 'Tracks Post-Service Feedback (S702) dissatisfied complaints by Advisor & Technician.' },
+                { id: 'psf_refollowup_rpt', label: 'Advisor PSF Re-Follow-up (Head Office NPS 10th / 25th)', desc: 'Advisor-wise 10th & 25th NPS pre-call status: Total, Full Mark Assured, Dissatisfied Resolved, Not Contacted & Pending.' }
             ],
             discount: [
                 { id: 'disc_amc', label: 'Discount Report (AMC vs Non-AMC Labour & Spares)', desc: 'Compares billed amounts and discounts given for AMC vs Non-AMC customers.' },
@@ -8167,67 +8203,126 @@
                     const mkClk = (lKey, val, title, colStyle) => {
                         const n = Number(val || 0);
                         if (!n) return `<span style="color:#94a3b8;">0</span>`;
-                        return `<button type="button" onclick="openFreeDueDetailModal('${lKey}', '${title.replace(/'/g, '')}')" style="background:none; border:none; cursor:pointer; font-weight:800; text-decoration:underline; font-size:12.5px; ${colStyle || 'color:#1d4ed8;'}">${n}</button>`;
+                        return `<button type="button" onclick="openFreeDueDetailModal('${lKey}', '${title.replace(/'/g, '')}')" style="background:none; border:none; cursor:pointer; font-weight:800; text-decoration:underline; font-size:12px; ${colStyle || 'color:#1d4ed8;'}">${n}</button>`;
                     };
-                    const t1RowsHtml = (dFs.table1_due_vs_done || []).map(r => `
+                    const rRows = (dFs.rows || []).map(r => `
                         <tr>
                             <td><b>${r.service_type}</b></td>
-                            <td>${mkClk(`t1_${r.step_idx}_due`, r.due, `${r.service_type} — This Month Due`)}</td>
-                            <td>${mkClk(`t1_${r.step_idx}_done_prev`, r.done_prev, `${r.service_type} — Done Previous Month`, 'color:#0f766e;')}</td>
-                            <td>${mkClk(`t1_${r.step_idx}_done_curr`, r.done_curr, `${r.service_type} — Done This Month`, 'color:#15803d;')}</td>
-                            <td>${mkClk(`t1_${r.step_idx}_total_done`, r.total_done, `${r.service_type} — Total Done (Actual)`, 'color:#15803d;')}</td>
-                            <td>${mkClk(`t1_${r.step_idx}_pending`, r.pending, `${r.service_type} — Pending`, 'color:#dc2626;')}</td>
+                            <td>${mkClk(`own_${r.step_idx}_due`, r.own_due, `${r.service_type} Own Due`)}</td>
+                            <td>${mkClk(`own_${r.step_idx}_done`, r.own_done, `${r.service_type} Own Done`, 'color:#15803d;')}</td>
+                            <td>${mkClk(`own_${r.step_idx}_pend`, r.own_pend, `${r.service_type} Own Pending`, 'color:#dc2626;')}</td>
+                            <td>${mkClk(`sub_${r.step_idx}_due`, r.sub_due, `${r.service_type} Sub-Dealer Due`)}</td>
+                            <td>${mkClk(`sub_${r.step_idx}_done`, r.sub_done, `${r.service_type} Sub-Dealer Done`, 'color:#15803d;')}</td>
+                            <td>${mkClk(`sub_${r.step_idx}_pend`, r.sub_pend, `${r.service_type} Sub-Dealer Pending`, 'color:#dc2626;')}</td>
+                            <td>${mkClk(`oth_${r.step_idx}_due`, r.oth_due, `${r.service_type} Other Dealer Due`)}</td>
+                            <td>${mkClk(`oth_${r.step_idx}_done`, r.oth_done, `${r.service_type} Other Dealer Done`, 'color:#15803d;')}</td>
+                            <td>${mkClk(`oth_${r.step_idx}_pend`, r.oth_pend, `${r.service_type} Other Dealer Pending`, 'color:#dc2626;')}</td>
+                            <td style="background:#eff6ff;">${mkClk(`tot_${r.step_idx}_due`, r.tot_due, `${r.service_type} Total Due`)}</td>
+                            <td style="background:#f0fdf4;">${mkClk(`tot_${r.step_idx}_done`, r.tot_done, `${r.service_type} Total Done`, 'color:#15803d;')}</td>
+                            <td style="background:#fef2f2;">${mkClk(`tot_${r.step_idx}_pend`, r.tot_pend, `${r.service_type} Total Pending`, 'color:#dc2626;')}</td>
                             <td><b>${r.done_pct}%</b></td>
                         </tr>
                     `).join('');
-                    const t1Tot = dFs.table1_total || {};
-                    const t2RowsHtml = (dFs.table2_s604_breakdown || []).map(r => `
+                    const tt = dFs.total || {};
+                    const evRows = (dFs.ev_rows || []).map(e => `
                         <tr>
-                            <td><b>${r.service_type}</b></td>
-                            <td>${mkClk(`t2_${r.step_idx}_on_time`, r.on_time, `${r.service_type} — This Month Due (On-Time)`, 'color:#15803d;')}</td>
-                            <td>${mkClk(`t2_${r.step_idx}_late_prev`, r.late_prev, `${r.service_type} — Prev Month Due (Pending Done)`, 'color:#b45309;')}</td>
-                            <td>${mkClk(`t2_${r.step_idx}_advance_next`, r.advance_next, `${r.service_type} — Next Month Due (Advance Done)`, 'color:#2563eb;')}</td>
-                            <td>${mkClk(`t2_${r.step_idx}_sub_dealer`, r.sub_dealer, `${r.service_type} — Sub-Dealer Service`, 'color:#7c3aed;')}</td>
-                            <td>${mkClk(`t2_${r.step_idx}_other_dealer`, r.other_dealer, `${r.service_type} — Other Main Dealer Service`, 'color:#9f1239;')}</td>
-                            <td>${mkClk(`t2_${r.step_idx}_total_done`, r.total_done, `${r.service_type} — Total S604 Free Done`, 'color:#0f172a;')}</td>
+                            <td><b>${e.label}</b></td>
+                            <td>${mkClk(`ev_${e.months}_due`, e.due, `${e.label} Due`)}</td>
+                            <td>${mkClk(`ev_${e.months}_done`, e.done, `${e.label} Done`, 'color:#15803d;')}</td>
+                            <td>${mkClk(`ev_${e.months}_pend`, e.pend, `${e.label} Pending`, 'color:#dc2626;')}</td>
+                            <td><b>${e.done_pct}%</b></td>
                         </tr>
                     `).join('');
-                    const t2Tot = dFs.table2_total || {};
+                    const evt = dFs.ev_total || {};
                     box.innerHTML = `
-                        <div style="margin-bottom:10px; font-size:12px; color:#1e3a8a; font-weight:700;">📅 Month: ${dFs.month} | Branch: ${dFs.branch} (Click any number to open Vehicle Details &amp; CSV)</div>
-                        <h4 style="margin:6px 0; color:#1e3a8a;">1. Free Service Due vs Done (Own Sale — vehicle_sales Date of Sale Based)</h4>
-                        <table class="boxed-report-table" style="margin-bottom:16px;">
-                            <thead><tr style="background:#1e3a8a; color:#fff;"><th>Service</th><th>This Month Due</th><th>Done Previous Month</th><th>Done This Month</th><th>Total Done (Actual)</th><th>Pending</th><th>Done %</th></tr></thead>
+                        <div style="margin-bottom:8px; font-size:12px; color:#1e3a8a; font-weight:700;">📅 Month: ${dFs.month} | Branch: ${dFs.branch} (Click any number to open Vehicle Details &amp; CSV)</div>
+                        <div style="overflow-x:auto; margin-bottom:16px;">
+                        <table class="boxed-report-table">
+                            <thead>
+                                <tr style="background:#1e3a8a; color:#fff;">
+                                    <th rowspan="2">Service</th>
+                                    <th colspan="3">Own Sale (Murugesan)</th>
+                                    <th colspan="3">Sub-Dealer</th>
+                                    <th colspan="3">Other Dealer (Prev Svc)</th>
+                                    <th colspan="4">Total (Own + Sub + Other)</th>
+                                </tr>
+                                <tr style="background:#334155; color:#fff;">
+                                    <th>Due</th><th>Done</th><th>Pend</th>
+                                    <th>Due</th><th>Done</th><th>Pend</th>
+                                    <th>Due</th><th>Done</th><th>Pend</th>
+                                    <th>Due</th><th>Done</th><th>Pend</th><th>%</th>
+                                </tr>
+                            </thead>
                             <tbody>
-                                ${t1RowsHtml}
+                                ${rRows}
                                 <tr style="background:#dbeafe; font-weight:800;">
                                     <td>Total</td>
-                                    <td>${mkClk('t1_all_due', t1Tot.due, 'All — This Month Due')}</td>
-                                    <td>${mkClk('t1_all_done_prev', t1Tot.done_prev, 'All — Done Previous Month', 'color:#0f766e;')}</td>
-                                    <td>${mkClk('t1_all_done_curr', t1Tot.done_curr, 'All — Done This Month', 'color:#15803d;')}</td>
-                                    <td>${mkClk('t1_all_total_done', t1Tot.total_done, 'All — Total Done (Actual)', 'color:#15803d;')}</td>
-                                    <td>${mkClk('t1_all_pending', t1Tot.pending, 'All — Pending', 'color:#dc2626;')}</td>
-                                    <td>${t1Tot.done_pct || 0}%</td>
+                                    <td>${mkClk('own_all_due', tt.own_due, 'Total Own Due')}</td>
+                                    <td>${mkClk('own_all_done', tt.own_done, 'Total Own Done', 'color:#15803d;')}</td>
+                                    <td>${mkClk('own_all_pend', tt.own_pend, 'Total Own Pending', 'color:#dc2626;')}</td>
+                                    <td>${mkClk('sub_all_due', tt.sub_due, 'Total Sub Due')}</td>
+                                    <td>${mkClk('sub_all_done', tt.sub_done, 'Total Sub Done', 'color:#15803d;')}</td>
+                                    <td>${mkClk('sub_all_pend', tt.sub_pend, 'Total Sub Pending', 'color:#dc2626;')}</td>
+                                    <td>${mkClk('oth_all_due', tt.oth_due, 'Total Other Due')}</td>
+                                    <td>${mkClk('oth_all_done', tt.oth_done, 'Total Other Done', 'color:#15803d;')}</td>
+                                    <td>${mkClk('oth_all_pend', tt.oth_pend, 'Total Other Pending', 'color:#dc2626;')}</td>
+                                    <td>${mkClk('tot_all_due', tt.tot_due, 'Grand Total Due')}</td>
+                                    <td>${mkClk('tot_all_done', tt.tot_done, 'Grand Total Done', 'color:#15803d;')}</td>
+                                    <td>${mkClk('tot_all_pend', tt.tot_pend, 'Grand Total Pending', 'color:#dc2626;')}</td>
+                                    <td>${tt.done_pct || 0}%</td>
                                 </tr>
                             </tbody>
                         </table>
-                        <h4 style="margin:6px 0; color:#0f766e;">2. S604 Free Services Done in ${dFs.month} (On-Time / Prev Pending / Advance / Sub-Dealer / Other Main Dealer)</h4>
+                        </div>
+                        <h4 style="margin:6px 0; color:#0f766e;">⚡ EV Periodic Service Due vs Done (Jan 2025+ Sale | 6-Month Company Schedule up to 2 Years)</h4>
                         <table class="boxed-report-table">
-                            <thead><tr style="background:#0f766e; color:#fff;"><th>Service</th><th>This Month Due (On-Time)</th><th>Prev Month Due (Pending Done)</th><th>Next Month Due (Advance Done)</th><th>Sub-Dealer Service</th><th>Other Main Dealer Service</th><th>Total S604 Free Done</th></tr></thead>
+                            <thead><tr style="background:#0f766e; color:#fff;"><th>Cycle</th><th>Due</th><th>Done</th><th>Pending / Skipped</th><th>Done %</th></tr></thead>
                             <tbody>
-                                ${t2RowsHtml}
+                                ${evRows}
                                 <tr style="background:#ccfbf1; font-weight:800;">
-                                    <td>Total</td>
-                                    <td>${mkClk('t2_all_on_time', t2Tot.on_time, 'All — This Month Due (On-Time)', 'color:#15803d;')}</td>
-                                    <td>${mkClk('t2_all_late_prev', t2Tot.late_prev, 'All — Prev Month Due (Pending Done)', 'color:#b45309;')}</td>
-                                    <td>${mkClk('t2_all_advance_next', t2Tot.advance_next, 'All — Next Month Due (Advance Done)', 'color:#2563eb;')}</td>
-                                    <td>${mkClk('t2_all_sub_dealer', t2Tot.sub_dealer, 'All — Sub-Dealer Service', 'color:#7c3aed;')}</td>
-                                    <td>${mkClk('t2_all_other_dealer', t2Tot.other_dealer, 'All — Other Main Dealer Service', 'color:#9f1239;')}</td>
-                                    <td>${mkClk('t2_all_total_done', t2Tot.total_done, 'All — Total S604 Free Done', 'color:#0f172a;')}</td>
+                                    <td>Total EV</td>
+                                    <td>${mkClk('ev_all_due', evt.due, 'Total EV Due')}</td>
+                                    <td>${mkClk('ev_all_done', evt.done, 'Total EV Done', 'color:#15803d;')}</td>
+                                    <td>${mkClk('ev_all_pend', evt.pend, 'Total EV Pending', 'color:#dc2626;')}</td>
+                                    <td>${evt.done_pct || 0}%</td>
                                 </tr>
                             </tbody>
                         </table>
                     `;
+                    return;
+                }
+                if (rType === 'core_10_free_simple') {
+                    const monthVal = (f && f.length >= 7) ? f.slice(0, 7) : ((t && t.length >= 7) ? t.slice(0, 7) : new Date().toISOString().slice(0, 7));
+                    const resSm = await fetch(`/api/reports/free_service_simple_summary?month=${encodeURIComponent(monthVal)}&branch=${encodeURIComponent(br)}`);
+                    const dSm = await resSm.json();
+                    if (!resSm.ok || dSm.status !== 'success') { box.innerHTML = `<span style="color:red;">${dSm.message || 'Error'}</span>`; return; }
+                    window._freeDueListsCache = dSm.lists || {};
+                    const mkClkS = (lKey, val, title, colStyle) => {
+                        const n = Number(val || 0);
+                        if (!n) return `<span style="color:#94a3b8;">0</span>`;
+                        return `<button type="button" onclick="openFreeDueDetailModal('${lKey}', '${title.replace(/'/g, '')}')" style="background:none; border:none; cursor:pointer; font-weight:800; text-decoration:underline; font-size:12.5px; ${colStyle || 'color:#1d4ed8;'}">${n}</button>`;
+                    };
+                    const sRows = (dSm.rows || []).map(r => `<tr><td><b>${r.service_type}</b></td><td>${mkClkS(`s_due_${r.step_idx}`, r.due, `${r.service_type} Due`)}</td><td>${mkClkS(`s_done_${r.step_idx}`, r.done, `${r.service_type} Total S604 Done`, 'color:#15803d;')}</td><td><b>${r.pct}%</b></td></tr>`).join('');
+                    const st = dSm.total || {};
+                    box.innerHTML = `
+                        <div style="margin-bottom:8px; font-size:12px; color:#1e3a8a; font-weight:700;">📅 Month: ${dSm.month} | Branch: ${dSm.branch} — Own Sale Free Due vs Total S604 Free Done</div>
+                        <table class="boxed-report-table">
+                            <thead><tr style="background:#1e3a8a; color:#fff;"><th>Service Type</th><th>This Month Due (Own Sales)</th><th>Total Free Service Done (S604)</th><th>Achievement %</th></tr></thead>
+                            <tbody>${sRows}<tr style="background:#dbeafe; font-weight:800;"><td>Total</td><td>${mkClkS('s_due_all', st.due, 'Total Due')}</td><td>${mkClkS('s_done_all', st.done, 'Total Done', 'color:#15803d;')}</td><td>${st.pct || 0}%</td></tr></tbody>
+                        </table>`;
+                    return;
+                }
+                if (rType === 'psf_refollowup_rpt') {
+                    const resPr = await fetch(`/api/reports/psf_refollowup?advisor=${encodeURIComponent(staff)}`);
+                    const dPr = await resPr.json();
+                    if (!resPr.ok || dPr.status !== 'success') { box.innerHTML = `<span style="color:red;">${dPr.message || 'Error'}</span>`; return; }
+                    const pRows = (dPr.rows || []).map(r => `<tr><td><b>${r.advisor}</b></td><td>${r.total}</td><td style="color:#15803d; font-weight:700;">${r.full_mark}</td><td style="color:#0f766e; font-weight:700;">${r.dissat_resolved}</td><td style="color:#b45309; font-weight:700;">${r.not_contacted}</td><td style="color:#dc2626; font-weight:700;">${r.pending}</td></tr>`).join('');
+                    box.innerHTML = `
+                        <div style="margin-bottom:8px; font-size:12px; color:#92400e; font-weight:700;">🎯 ${dPr.batch_label || ''}</div>
+                        <table class="boxed-report-table">
+                            <thead><tr style="background:#92400e; color:#fff;"><th>Advisor</th><th>Total</th><th>Full Mark Assured</th><th>Dissatisfied Resolved</th><th>Not Contacted</th><th>Pending</th></tr></thead>
+                            <tbody>${pRows || '<tr><td colspan="6">No records in this batch.</td></tr>'}</tbody>
+                        </table>`;
                     return;
                 }
                 if (rType.startsWith('core_')) {
@@ -8640,6 +8735,10 @@
             const psfBtn = document.getElementById('nav-psf_cards');
             if (psfBtn && ['advisor', 'admin', 'super_admin'].includes(role)) {
                 psfBtn.style.display = 'flex';
+            }
+            const psfReBtn = document.getElementById('nav-psf_refollowup');
+            if (psfReBtn && ['advisor', 'admin', 'super_admin'].includes(role)) {
+                psfReBtn.style.display = 'flex';
             }
             const auditBtn = document.getElementById('topVedaAuditBtn');
             if (auditBtn && ['uploader', 'admin', 'super_admin'].includes(role)) {
@@ -10047,6 +10146,139 @@
         }
         setTimeout(pollPortalWarningsAndAlerts, 3000);
         setInterval(pollPortalWarningsAndAlerts, 60000);
+    </script>
+    <div id="psfRefollowupModal" class="modal" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.55); z-index:9999; align-items:center; justify-content:center;">
+        <div style="background:#fff; border-radius:10px; max-width:520px; width:95%; padding:18px; box-shadow:0 12px 32px rgba(0,0,0,0.25);">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <h3 style="margin:0; font-size:15px; color:#92400e;">🎯 PSF Re-Follow-up (NPS Pre-Call Update)</h3>
+                <button type="button" onclick="document.getElementById('psfRefollowupModal').style.display='none'" style="border:none; background:none; font-size:18px; cursor:pointer;">✖</button>
+            </div>
+            <div id="psfReModalInfo" style="background:#fffbeb; border:1px solid #fcd34d; border-radius:6px; padding:8px 10px; font-size:12px; margin-bottom:10px;"></div>
+            <input type="hidden" id="psfReSvId"><input type="hidden" id="psfReBatchKey">
+            <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">Call Status:</label>
+            <select id="psfReCallStatus" class="form-input" style="margin-bottom:8px;" onchange="togglePsfReContacted()">
+                <option value="">-- Select Status --</option>
+                <option value="Contacted">Contacted</option>
+                <option value="Switch Off">Switch Off</option>
+                <option value="Not Reachable">Not Reachable</option>
+                <option value="Ringing Not Response">Ringing Not Response</option>
+                <option value="Cut the Call">Cut the Call</option>
+            </select>
+            <div id="psfReContactedWrap" style="display:none;">
+                <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">Customer NPS Assurance (Head Office Call):</label>
+                <select id="psfReNpsAssurance" class="form-input" style="margin-bottom:8px;" onchange="togglePsfReDissat()">
+                    <option value="Will Give Full Mark (Satisfied)">✅ Will Give Full Mark (10/10 Satisfied)</option>
+                    <option value="Dissatisfied / Issue">⚠️ Dissatisfied / Complaint (Not Giving Full Mark)</option>
+                </select>
+                <div id="psfReDissatWrap" style="display:none; background:#fef2f2; border:1px solid #fca5a5; padding:8px; border-radius:6px; margin-bottom:8px;">
+                    <label style="display:block; font-size:12px; font-weight:700; color:#991b1b; margin-bottom:4px;">Advisor Action / Resolution:</label>
+                    <select id="psfReResAction" class="form-input" style="margin-bottom:6px;">
+                        <option value="">-- Select Action --</option>
+                        <option value="Customer Coming to Workshop">Customer Coming to Workshop (Check &amp; Rectify)</option>
+                        <option value="Visit & Resolved">Advisor Visited / Resolved Issue</option>
+                        <option value="Explained & Satisfied">Explained &amp; Customer Satisfied</option>
+                    </select>
+                    <label style="display:flex; align-items:center; gap:6px; font-size:12px; font-weight:700; color:#991b1b; cursor:pointer;">
+                        <input type="checkbox" id="psfReSelfCheck"> Self-Check: புகாரை முழுமையாகச் சரிசெய்து கஸ்டமர் இப்போது Full Mark கொடுப்பார் என உறுதி செய்கிறேன்
+                    </label>
+                </div>
+            </div>
+            <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">Remarks:</label>
+            <textarea id="psfReRemarks" class="form-input" rows="2" placeholder="கஸ்டமர் பேசிய விவரம்..."></textarea>
+            <div style="margin-top:10px; display:flex; justify-content:flex-end; gap:8px;">
+                <button type="button" class="top-btn" style="background:#b45309;" onclick="submitPsfRefollowup()">💾 Save Re-Follow-up</button>
+            </div>
+        </div>
+    </div>
+    <script>
+        let _psfReCardsCache = [];
+        async function loadAdvisorPsfRefollowup() {
+            const role = getCurrentRole();
+            const uname = localStorage.getItem('userName') || '';
+            const batch = document.getElementById('psfRefollowupBatchSel')?.value || 'auto';
+            const advParam = (role === 'advisor') ? uname : '';
+            const ageWrap = document.getElementById('psfRefollowupAgeLimitWrap');
+            if (ageWrap) ageWrap.style.display = ['admin', 'super_admin'].includes(role) ? 'flex' : 'none';
+            const grid = document.getElementById('psfRefollowupGrid');
+            if (grid) grid.innerHTML = 'Loading PSF Re-Follow-up cards...';
+            const res = await fetch(`/api/advisor/psf_refollowup_cards?advisor=${encodeURIComponent(advParam)}&batch=${encodeURIComponent(batch)}`);
+            const d = await res.json();
+            if (!res.ok || d.status !== 'success') { if (grid) grid.innerHTML = 'Error loading.'; return; }
+            _psfReCardsCache = d.cards || [];
+            const lbl = document.getElementById('psfRefollowupBatchLabel');
+            if (lbl) lbl.innerText = `${d.batch_label} | Max Vehicle Age: ${d.age_limit_years} Years | Delivered Vehicles Only`;
+            const ageInp = document.getElementById('psfRefollowupAgeInput');
+            if (ageInp && d.age_limit_years) ageInp.value = d.age_limit_years;
+            const tot = _psfReCardsCache.length;
+            const comp = _psfReCardsCache.filter(c => c.refollowup_status.includes('Completed') || c.refollowup_status.includes('Resolved')).length;
+            const pend = tot - comp;
+            const sumBar = document.getElementById('psfRefollowupSummaryBar');
+            if (sumBar) sumBar.innerHTML = `<span class="badge" style="background:#dbeafe; color:#1e40af;">Total: ${tot}</span> <span class="badge" style="background:#dcfce7; color:#166534;">Completed: ${comp}</span> <span class="badge" style="background:#fee2e2; color:#991b1b;">Pending: ${pend}</span>`;
+            if (!grid) return;
+            grid.innerHTML = _psfReCardsCache.length ? _psfReCardsCache.map(c => {
+                const isDone = c.refollowup_status.includes('Completed') || c.refollowup_status.includes('Resolved');
+                const psfTag = c.psf_done ? `PSF: <b>${c.psf_status}</b> (Mark: <b>${c.psf_rating}</b> | ${c.psf_date})` : 'PSF: <b>Not Done Yet</b>';
+                const resTag = c.psf_status.toLowerCase().includes('dissat') ? `<br><span style="color:${c.complaint_resolved ? '#15803d' : '#dc2626'}; font-weight:700;">Complaint Resolved: ${c.complaint_resolved ? 'Yes ✅' : 'No ⚠️'}</span>` : '';
+                return `<div class="customer-card" style="border-left:4px solid ${isDone ? '#16a34a' : '#f59e0b'}; cursor:pointer;" onclick="openPsfRefollowupModal(${c.sv_id})">
+                    <div class="card-header"><span class="service-badge">${c.service_type || 'Service'}</span><span class="cce-badge">Adv: ${c.advisor_name || '-'}</span></div>
+                    <div style="font-size:11px; font-weight:700; margin-bottom:4px; color:${isDone ? '#15803d' : '#b45309'};">${c.refollowup_status}</div>
+                    <div class="card-body">
+                        <p>Customer: <span>${c.customer_name || '-'}</span></p>
+                        <p>Regn / Model: <span>${c.reg_no || c.frame_no} (${c.model || '-'})</span></p>
+                        <p>Delivery: <span>${c.delivery_date}</span> | Mechanic: <span>${c.technician_name || '-'}</span></p>
+                        <p>Mobile: <span>${c.mobile || '-'}</span></p>
+                        <p style="background:#fffbeb; padding:4px 6px; border-radius:4px;">${psfTag}${resTag}</p>
+                    </div>
+                </div>`;
+            }).join('') : '<div style="color:#475569; padding:12px;">No delivered vehicles found in this batch.</div>';
+        }
+        function openPsfRefollowupModal(svId) {
+            const c = _psfReCardsCache.find(x => x.sv_id === svId);
+            if (!c) return;
+            document.getElementById('psfReSvId').value = c.sv_id;
+            document.getElementById('psfReBatchKey').value = c.batch_key;
+            document.getElementById('psfReModalInfo').innerHTML = `<b>${c.customer_name}</b> | <b>${c.reg_no || c.frame_no}</b> (${c.model})<br>Delivery: ${c.delivery_date} | Mechanic: ${c.technician_name || '-'} | Mobile: <a href="tel:${c.mobile}">${c.mobile}</a><br>PSF: ${c.psf_status} (Mark: ${c.psf_rating})`;
+            document.getElementById('psfReCallStatus').value = c.call_status || '';
+            document.getElementById('psfReRemarks').value = c.remarks || '';
+            document.getElementById('psfReSelfCheck').checked = !!c.self_checked;
+            togglePsfReContacted();
+            document.getElementById('psfRefollowupModal').style.display = 'flex';
+        }
+        function togglePsfReContacted() {
+            const st = document.getElementById('psfReCallStatus').value;
+            document.getElementById('psfReContactedWrap').style.display = (st === 'Contacted') ? 'block' : 'none';
+            togglePsfReDissat();
+        }
+        function togglePsfReDissat() {
+            const nps = document.getElementById('psfReNpsAssurance').value;
+            document.getElementById('psfReDissatWrap').style.display = nps.includes('Dissatisfied') ? 'block' : 'none';
+        }
+        async function submitPsfRefollowup() {
+            const payload = {
+                sv_id: document.getElementById('psfReSvId').value,
+                batch_key: document.getElementById('psfReBatchKey').value,
+                call_status: document.getElementById('psfReCallStatus').value,
+                nps_assurance: document.getElementById('psfReNpsAssurance').value,
+                resolution_action: document.getElementById('psfReResAction').value,
+                self_checked: document.getElementById('psfReSelfCheck').checked,
+                remarks: document.getElementById('psfReRemarks').value.trim(),
+            };
+            const res = await fetch('/api/advisor/psf_refollowup_update', {
+                method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+            });
+            const d = await res.json();
+            if (!res.ok) { alert(d.message || 'Error'); return; }
+            document.getElementById('psfRefollowupModal').style.display = 'none';
+            loadAdvisorPsfRefollowup();
+        }
+        async function savePsfRefollowupAgeLimit() {
+            const yrs = Number(document.getElementById('psfRefollowupAgeInput')?.value || 5);
+            const res = await fetch('/api/admin/psf_refollowup_settings', {
+                method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ age_limit_years: yrs })
+            });
+            const d = await res.json();
+            if (res.ok) { alert(`Saved: Max Age = ${d.age_limit_years} Years`); loadAdvisorPsfRefollowup(); }
+        }
     </script>
 <script src="/static/broadcast_popup.js"></script>
 </body>
