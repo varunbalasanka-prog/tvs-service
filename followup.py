@@ -9078,6 +9078,10 @@ def api_portal_alerts_and_warnings():
 
         # 4. Priority Acknowledge items for Uploader & Admin (CCE Change Request / 1st Free Service Drop)
         if role in ("uploader", "admin", "super_admin"):
+            try:
+                conn.execute("ALTER TABLE customers ADD COLUMN priority_ack_done INTEGER DEFAULT 0")
+            except Exception:
+                pass
             p_rows = conn.execute(
                 """
                 SELECT id, reg_no, customer_name, cce_name, current_status, updated_at
