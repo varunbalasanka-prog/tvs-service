@@ -1997,6 +1997,7 @@ def pull_serviced_vehicles_90d_to_followup(conn=None):
             ref_dt = (
                 parse_date_obj(rv["actual_service_date"])
                 or parse_date_obj(rv["last_service_date"])
+                or parse_date_obj(rv.get("appointment_date") if isinstance(rv, dict) else "")
             )
             if ref_dt:
                 for k in keys:

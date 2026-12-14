@@ -1560,6 +1560,19 @@ def get_followup_customers():
                 ).fetchall()
             sv_latest_map = build_sv_latest_date_map(conn)
             sv_det_by_reg, sv_det_by_frame = build_sv_latest_details_map(conn)
+            recent_done_cutoff = (datetime.now().date() - timedelta(days=90)).isoformat()
+            recent_done_keys = set()
+            for dr in conn.execute(
+                """
+                SELECT reg_no, frame_no FROM customers
+                WHERE LOWER(COALESCE(current_status, '')) LIKE '%service done%'
+                  AND TRIM(COALESCE(actual_service_date, '')) >= ?
+                """,
+                (recent_done_cutoff,),
+            ).fetchall():
+                for k in (clean_vehicle_id(dr["reg_no"]).lower(), clean_vehicle_id(dr["frame_no"]).lower()):
+                    if k:
+                        recent_done_keys.add(k)
             km_sig_r = conn.execute("SELECT COALESCE(MAX(id), 0), COUNT(*) FROM service_vehicles WHERE TRIM(COALESCE(km, '')) != ''").fetchone()
             km_sig = (int(km_sig_r[0] or 0), int(km_sig_r[1] or 0)) if km_sig_r else (0, 0)
             if _SV_KM_HIST_CACHE["sig"] == km_sig and _SV_KM_HIST_CACHE["data"]:
@@ -1599,6 +1612,9 @@ def get_followup_customers():
                         continue
                 rk_det = clean_vehicle_id(r["reg_no"]).lower()
                 fk_det = clean_vehicle_id(r["frame_no"]).lower()
+                if st_init_low in ("", "follow-up not started") and ((rk_det and rk_det in recent_done_keys) or (fk_det and fk_det in recent_done_keys)):
+                    hold_90d_count += 1
+                    continue
                 sv_det = (sv_det_by_reg.get(rk_det) if rk_det else None) or (sv_det_by_frame.get(fk_det) if fk_det else None) or {}
                 prev_adv = str(r["prev_service_advisor"] or "").strip() or str(sv_det.get("prev_service_advisor") or "").strip()
                 prev_tech = str(r["prev_service_technician"] or "").strip() or str(sv_det.get("prev_service_technician") or "").strip()
