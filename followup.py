@@ -6879,8 +6879,49 @@ def _count_cce_overdue_pending_map(conn, ref_date_iso, cce_canon_map):
     return counts
 
 
+def _evaluate_advisor_open_stock_penalty(entry, ref_date):
+    """Evaluate Advisor stock penalty with job-type grace windows before minus points apply:
+    - Accident Work: grace 15 days from JC Date (minus applies only after > 15 days).
+    - Free Service: same day only (minus starts next day if undelivered).
+    - Paid / Running / PSF / Other: 48 hours from Veh-In Time, valid till night of expiry day (minus starts next day).
+    Overdue Job Completed undelivered = -3.0 pts; Overdue Open (Allocated/Unallocated) = -1.0 pt."""
+    jc_dt = parse_date_obj(entry.get("jc_iso")) or ref_date
+    aging_d = max(0, (ref_date - jc_dt).days)
+    svc_low = str(entry.get("service_type") or "").strip().lower()
+    jt_low = str(entry.get("job_type") or "").strip().lower()
+    is_jc_comp = "job completed" in str(entry.get("jc_status") or "").strip().lower()
+
+    if any(tok in jt_low or tok in svc_low for tok in ("accident", "acc", "body", "insurance")):
+        grace_end_dt = jc_dt + timedelta(days=15)
+        rule_lbl = "Accident (15d Grace)"
+    elif "free" in jt_low or "free" in svc_low:
+        grace_end_dt = jc_dt
+        rule_lbl = "Free Service (Same-Day)"
+    else:
+        in_dt = _parse_any_dt_safe(entry.get("veh_in_time")) or datetime.combine(jc_dt, datetime.min.time().replace(hour=9))
+        grace_end_dt = (in_dt + timedelta(hours=48)).date()
+        rule_lbl = "Paid Service (48h + EOD)"
+
+    is_overdue = ref_date > grace_end_dt
+    pen_pts = (3.0 if is_jc_comp else 1.0) if is_overdue else 0.0
+    grace_status = (
+        f"Penalty Active ({rule_lbl} expired {grace_end_dt.isoformat()})"
+        if is_overdue
+        else f"Within Validity (till {grace_end_dt.isoformat()} Night)"
+    )
+    return {
+        "aging_days": aging_d,
+        "is_job_completed": is_jc_comp,
+        "is_penalty_due": is_overdue,
+        "grace_end_date": grace_end_dt.isoformat(),
+        "rule_label": rule_lbl,
+        "grace_status": grace_status,
+        "penalty_pts": pen_pts,
+    }
+
+
 def _get_advisor_pending_delivery_data(conn, target_date_iso, advisor_filter=""):
-    """Build Advisor Open Stock & Job Completed (ready for delivery) list with exact penalty impact."""
+    """Build Advisor Open Stock & Job Completed (ready for delivery) list with validity-aware penalty impact."""
     adv_cmap, _ = _build_staff_canon_map(conn, "advisors")
     filt_canon = _canon_staff_name(advisor_filter, adv_cmap, fallback="") if advisor_filter else ""
     entries, _, ref_end = _iter_canonical_stock_entries(
@@ -6893,15 +6934,26 @@ def _get_advisor_pending_delivery_data(conn, target_date_iso, advisor_filter="")
 
     job_completed_items = []
     open_stock_items = []
+    overdue_cnt = 0
+    overdue_jc_cnt = 0
+    grace_cnt = 0
+    total_minus_pts = 0.0
+
     for e in entries:
         if not e["is_closing_open"]:
             continue
         if filt_canon and e["adv_stock_key"].lower() != filt_canon.lower():
             continue
-        jc_dt = parse_date_obj(e["jc_iso"]) or ref_dt
-        aging_d = max(0, (ref_dt - jc_dt).days)
+        ev = _evaluate_advisor_open_stock_penalty(e, ref_dt)
         st_raw = str(e["jc_status"] or "").strip() or "Open"
-        is_jc_comp = "job completed" in st_raw.lower()
+        if ev["is_penalty_due"]:
+            overdue_cnt += 1
+            if ev["is_job_completed"]:
+                overdue_jc_cnt += 1
+        else:
+            grace_cnt += 1
+        total_minus_pts += ev["penalty_pts"]
+
         item = {
             "sv_id": e["sv_id"],
             "jc_no": e["jc_no"],
@@ -6911,31 +6963,35 @@ def _get_advisor_pending_delivery_data(conn, target_date_iso, advisor_filter="")
             "mobile": mob_by_sv.get(int(e["sv_id"]), ""),
             "model": e["model"],
             "service_type": e["service_type"],
+            "job_type": e["job_type"],
             "advisor_name": e["adv_stock_key"],
             "branch": e["eff_br"],
             "jc_date": e["jc_iso"],
-            "aging_days": aging_d,
+            "aging_days": ev["aging_days"],
             "jc_status": st_raw,
-            "is_job_completed": is_jc_comp,
-            "penalty_pts": 3.0 if is_jc_comp else 1.0,
+            "is_job_completed": ev["is_job_completed"],
+            "is_penalty_due": ev["is_penalty_due"],
+            "grace_end_date": ev["grace_end_date"],
+            "rule_label": ev["rule_label"],
+            "grace_status": ev["grace_status"],
+            "penalty_pts": ev["penalty_pts"],
         }
         open_stock_items.append(item)
-        if is_jc_comp:
+        if ev["is_job_completed"]:
             job_completed_items.append(item)
 
-    open_stock_items.sort(key=lambda x: (0 if x["is_job_completed"] else 1, -x["aging_days"], x["jc_date"]))
-    job_completed_items.sort(key=lambda x: (-x["aging_days"], x["jc_date"]))
-    jc_cnt = len(job_completed_items)
-    tot_cnt = len(open_stock_items)
-    non_jc_cnt = max(0, tot_cnt - jc_cnt)
-    minus_pts = round((non_jc_cnt * 1.0) + (jc_cnt * 3.0), 1)
+    open_stock_items.sort(key=lambda x: (0 if x["is_penalty_due"] else 1, 0 if x["is_job_completed"] else 1, -x["aging_days"], x["jc_date"]))
+    job_completed_items.sort(key=lambda x: (0 if x["is_penalty_due"] else 1, -x["aging_days"], x["jc_date"]))
     return {
         "target_date": ref_end,
         "advisor": filt_canon or advisor_filter,
-        "open_stock_count": tot_cnt,
-        "job_completed_count": jc_cnt,
-        "non_jc_open_count": non_jc_cnt,
-        "stock_minus_pts": minus_pts,
+        "open_stock_count": len(open_stock_items),
+        "job_completed_count": len(job_completed_items),
+        "overdue_stock_count": overdue_cnt,
+        "overdue_job_completed_count": overdue_jc_cnt,
+        "grace_stock_count": grace_cnt,
+        "non_jc_open_count": max(0, len(open_stock_items) - len(job_completed_items)),
+        "stock_minus_pts": round(total_minus_pts, 1),
         "job_completed_items": job_completed_items,
         "open_stock_items": open_stock_items,
     }
@@ -9326,6 +9382,7 @@ def api_advisor_psf_ranking():
             entries, _, _ = _iter_canonical_stock_entries(
                 conn, ref_start=start_d, ref_end=end_d, include_s605_only_deliveries=True
             )
+            ref_dt_rank = parse_date_obj(end_d) or datetime.now().date()
             for e in entries:
                 adv = e["adv_stock_key"]
                 if not adv or adv.lower() == "unassigned":
@@ -9336,7 +9393,8 @@ def api_advisor_psf_ranking():
                     ent = {
                         "advisor_name": adv, "mobile": "", "branch": e["eff_br"],
                         "opening_stock": 0, "today_inflow": 0, "old_stock_cleared": 0,
-                        "total_del": 0, "closing_stock": 0, "job_completed_undelivered": 0,
+                        "total_del": 0, "closing_stock": 0, "overdue_stock_cnt": 0,
+                        "grace_stock_cnt": 0, "job_completed_undelivered": 0,
                         "stock_minus_pts": 0.0, "free_jc_count": 0, "paid_jc_count": 0,
                         "accident_jc_count": 0, "labour_amt": 0.0, "parts_amt": 0.0,
                         "same_day_del": 0, "same_day_pct": 0.0, "psf_satisfied_cnt": 0,
@@ -9370,8 +9428,14 @@ def api_advisor_psf_ranking():
                     ent["parts_amt"] += prt_v
                 if e["is_closing_open"]:
                     ent["closing_stock"] += 1
-                    if "job completed" in str(e["jc_status"] or "").lower():
+                    pen = _evaluate_advisor_open_stock_penalty(e, ref_dt_rank)
+                    if pen["is_job_completed"]:
                         ent["job_completed_undelivered"] += 1
+                    if pen["is_penalty_due"]:
+                        ent["overdue_stock_cnt"] = ent.get("overdue_stock_cnt", 0) + 1
+                    else:
+                        ent["grace_stock_cnt"] = ent.get("grace_stock_cnt", 0) + 1
+                    ent["stock_minus_pts"] = round(ent["stock_minus_pts"] + pen["penalty_pts"], 1)
 
             for pr in psf_all_rows:
                 edt = normalize_date_iso(pr["eff_dt"])
@@ -9434,8 +9498,6 @@ def api_advisor_psf_ranking():
                 x["psf_satisfied_cnt"] = max(0, x["total_del"] - x["dissat_cnt"])
                 x["raw_jc_pts"] = (x["free_jc_count"] * 2.0) + (x["paid_jc_count"] * 3.0) + (x["accident_jc_count"] * 4.0) + (max(0, x["total_del"] - x["free_jc_count"] - x["paid_jc_count"] - x["accident_jc_count"]) * 1.5)
                 x["raw_psf_pts"] = (x["psf_satisfied_cnt"] * 1.0) + (x["closed_1d"] * 6.0) + (x["closed_2d"] * 4.0) + (x["closed_3d"] * 2.0)
-                non_jc_open = max(0, x["closing_stock"] - x["job_completed_undelivered"])
-                x["stock_minus_pts"] = round((non_jc_open * 1.0) + (x["job_completed_undelivered"] * 3.0), 1)
 
             max_jc_pts = max([x["raw_jc_pts"] for x in items] or [1.0]) or 1.0
             max_w_rev = max([x["weighted_rev"] for x in items] or [1.0]) or 1.0
@@ -9798,19 +9860,21 @@ def api_portal_alerts_and_warnings():
             stk_data = _get_advisor_pending_delivery_data(conn, today_iso, advisor_filter=user_name)
             res["advisor_stock_count"] = stk_data["open_stock_count"]
             res["advisor_job_completed_count"] = stk_data["job_completed_count"]
+            res["advisor_overdue_stock_count"] = stk_data["overdue_stock_count"]
+            res["advisor_grace_stock_count"] = stk_data["grace_stock_count"]
             res["advisor_stock_minus_pts"] = stk_data["stock_minus_pts"]
             res["advisor_stock_items"] = stk_data["open_stock_items"]
             if stk_data["open_stock_count"] > 0:
-                if stk_data["job_completed_count"] > 0:
+                if stk_data["stock_minus_pts"] > 0:
                     res["advisor_stock_warning"] = (
-                        f"இன்று உங்கள் கணக்கில் {stk_data['open_stock_count']} வண்டிகள் ஸ்டாக் உள்ளன "
-                        f"(இதில் {stk_data['job_completed_count']} வண்டிகள் Job Completed முடிந்து டெலிவரி ஆகாமல் உள்ளன)! "
-                        f"முடிந்த வண்டிகளை உடனே டெலிவரி கொடுக்கவில்லை என்றால் Ranking-ல் -{stk_data['stock_minus_pts']} மைனஸ் பாயிண்ட் ஆகும்."
+                        f"உங்கள் கணக்கில் {stk_data['open_stock_count']} வண்டிகள் ஸ்டாக் உள்ளன "
+                        f"(இதில் {stk_data['overdue_stock_count']} வண்டிகள் காலக்கெடு தாண்டியவை & {stk_data['job_completed_count']} Job Completed முடிந்தவை)! "
+                        f"உடனே டெலிவரி கொடுக்கவில்லை என்றால் Ranking-ல் -{stk_data['stock_minus_pts']} மைனஸ் பாயிண்ட் ஆகும்."
                     )
                 else:
                     res["advisor_stock_warning"] = (
-                        f"இன்று உங்கள் கணக்கில் {stk_data['open_stock_count']} வண்டிகள் Open Stock-ல் உள்ளன "
-                        f"(Ranking-ல் -{stk_data['stock_minus_pts']} மைனஸ் பாயிண்ட்). விரைந்து வேலை முடித்து டெலிவரி கொடுக்கவும்."
+                        f"உங்கள் கணக்கில் {stk_data['open_stock_count']} வண்டிகள் Open Stock-ல் உள்ளன "
+                        f"(இதில் {stk_data['job_completed_count']} Job Completed முடிந்தவை). தற்போது காலக்கெடுவுக்குள் உள்ளதால் 0 மைனஸ்; விரைந்து டெலிவரி கொடுக்கவும்."
                     )
 
         # 4. Priority Acknowledge items for Uploader & Admin (CCE Change Request / 1st Free Service Drop)

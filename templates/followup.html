@@ -10258,8 +10258,8 @@
                             <td class="rk-num">₹${Math.round((a.labour_amt||0) + (a.parts_amt||0)).toLocaleString()}<div class="rk-sub">L:₹${Math.round(a.labour_amt||0).toLocaleString()} P:₹${Math.round(a.parts_amt||0).toLocaleString()}</div></td>
                             <td class="rk-num"><b>${a.same_day_pct}%</b><div class="rk-sub">${a.same_day_del}/${a.today_inflow||0} Inflow</div></td>
                             <td class="rk-num">
-                                Open: <b>${a.closing_stock||0}</b> ${a.job_completed_undelivered > 0 ? `(<span style="color:#dc2626; font-weight:800;">JC Done:${a.job_completed_undelivered}</span>)` : ''}
-                                <div class="rk-sub">${a.stock_minus_pts > 0 ? `<span style="color:#b91c1c; font-weight:700;">-${a.stock_minus_pts} pts</span>` : '0 pts'}</div>
+                                Open: <b>${a.closing_stock||0}</b> <small>(Due:${a.overdue_stock_cnt||0} | Grace:${a.grace_stock_cnt||0})</small>${a.job_completed_undelivered > 0 ? `<div class="rk-sub" style="color:#dc2626; font-weight:800;">JC Done: ${a.job_completed_undelivered}</div>` : ''}
+                                <div class="rk-sub">${a.stock_minus_pts > 0 ? `<span style="color:#b91c1c; font-weight:700;">-${a.stock_minus_pts} pts</span>` : '<span style="color:#15803d;">0 pts</span>'}</div>
                             </td>
                             <td class="rk-num"><span style="color:#15803d;">+${a.psf_satisfied_cnt||0}</span> / <span style="color:#b91c1c;">-${a.dissat_cnt||0}</span></td>
                             <td class="rk-num">1d:${a.closed_1d||0} 2d:${a.closed_2d||0} 3d:${a.closed_3d||0}${a.psf_over3d_days > 0 ? `<div class="rk-gap-neg">&gt;3d: -${a.psf_over3d_days * 5}</div>` : ''}</td>
@@ -10399,7 +10399,7 @@
             <div id="rkPane_advisor" style="display:none;">
                 <div id="rkAdvWishBar"></div>
                 <p style="font-size:11.5px; color:#475569; margin:0 0 10px 0; background:#f8fafc; padding:8px 12px; border-radius:8px; border:1px solid #e2e8f0;">
-                    Marks (100): <b>Delivered (25)</b> + <b>Labour 70% / Spares 30% (25)</b> + <b>Same-Day / Inflow % (20)</b> + <b>PSF Sat &amp; SLA (20)</b> + <b>CCE Recov (10)</b> − <b>Open Stock (-1/v)</b> − <b>Job Completed Undelivered (-3/v)</b> − PSF/CCE Penalties
+                    Marks (100): <b>Delivered (25)</b> + <b>Labour 70% / Spares 30% (25)</b> + <b>Same-Day / Inflow % (20)</b> + <b>PSF Sat &amp; SLA (20)</b> + <b>CCE Recov (10)</b> − <b>Overdue Stock</b> (Free: Next Day+ | Paid: After 48h+Night | Accident: &gt;15 Days ⇒ <i>Open -1/v, JC Done -3/v</i>) − PSF/CCE Penalties
                 </p>
                 <div class="rk-table-wrap">
                     <table class="rk-table">
@@ -10584,7 +10584,7 @@
             <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0; padding-bottom:10px; margin-bottom:12px;">
                 <div>
                     <h3 style="margin:0; font-size:16px; color:#9a3412;">🚗 Advisor Open Stock &amp; Job Completed (Ready for Delivery)</h3>
-                    <div style="font-size:11.5px; color:#475569;">Job Completed Undelivered: <b style="color:#b91c1c;">-3.0 pts / vehicle</b> | Open Stock (Unallocated/Allocated): <b>-1.0 pt / vehicle</b></div>
+                    <div style="font-size:11.5px; color:#475569;">Validity: <b>Free: Same-Day</b> | <b>Paid: 48h + EOD</b> | <b>Accident: 15 Days</b> • Overdue Penalty: <b style="color:#b91c1c;">JC Done -3 pts</b> | <b>Open -1 pt</b></div>
                 </div>
                 <button type="button" onclick="document.getElementById('advisorStockModal').style.display='none'" style="background:#ef4444; color:#fff; border:none; border-radius:6px; padding:5px 12px; cursor:pointer; font-weight:700;">✕ Close</button>
             </div>
@@ -10634,19 +10634,23 @@
                 if (topBadge) topBadge.innerText = String(d.open_stock_count || 0);
                 if (sumBar) {
                     sumBar.innerHTML = `
-                        <span class="badge" style="background:#fee2e2; color:#991b1b;">🔧 Job Completed Pending: ${d.job_completed_count || 0}</span>
-                        <span class="badge" style="background:#fef3c7; color:#92400e;">📦 Total Open Stock: ${d.open_stock_count || 0}</span>
-                        <span class="badge" style="background:#7f1d1d; color:#fff;">⚠️ Stock Penalty: -${d.stock_minus_pts || 0} pts</span>
+                        <span class="badge" style="background:#fee2e2; color:#991b1b;">🔧 Job Completed: ${d.job_completed_count || 0}</span>
+                        <span class="badge" style="background:#fef3c7; color:#92400e;">📦 Total Open: ${d.open_stock_count || 0}</span>
+                        <span class="badge" style="background:#dcfce7; color:#15803d;">🟢 Within Validity (0 pts): ${d.grace_stock_count || 0}</span>
+                        <span class="badge" style="background:#7f1d1d; color:#fff;">🔴 Overdue (${d.overdue_stock_count || 0}): -${d.stock_minus_pts || 0} pts</span>
                     `;
                 }
                 const mkRows = (arr) => arr.length ? arr.map(x => `
-                    <tr style="${x.is_job_completed ? 'background:#fff1f2;' : ''}">
+                    <tr style="${x.is_penalty_due ? (x.is_job_completed ? 'background:#fff1f2;' : 'background:#fffbeb;') : ''}">
                         <td><b>${x.reg_no || x.frame_no}</b><br><small>${x.model || '-'}</small></td>
                         <td><b>${x.customer_name || '-'}</b>${x.mobile ? `<br><a href="tel:${x.mobile}" style="color:#0f766e; font-weight:700; text-decoration:none;">📞 ${x.mobile}</a>` : ''}</td>
                         <td><b>${x.jc_no || '-'}</b><br><small>${x.service_type || '-'}</small></td>
                         <td>${x.jc_date || '-'}<br><small><b>${x.aging_days}d</b> old</small></td>
                         <td>${x.advisor_name || '-'}<br><small>${x.branch || '-'}</small></td>
-                        <td><span style="background:${x.is_job_completed ? '#dc2626' : '#d97706'}; color:#fff; padding:2px 7px; border-radius:4px; font-size:11px; font-weight:700;">${x.jc_status}</span><br><small style="color:#991b1b; font-weight:700;">-${x.penalty_pts} pt</small></td>
+                        <td>
+                            <span style="background:${x.is_job_completed ? '#dc2626' : '#d97706'}; color:#fff; padding:2px 7px; border-radius:4px; font-size:11px; font-weight:700;">${x.jc_status}</span>
+                            <div style="font-size:10.5px; margin-top:3px; font-weight:700; color:${x.is_penalty_due ? '#991b1b' : '#15803d'};">${x.is_penalty_due ? `🔴 -${x.penalty_pts} pts` : '🟢 0 pts'} • ${x.grace_status || ''}</div>
+                        </td>
                     </tr>
                 `).join('') : '<tr><td colspan="6" style="text-align:center; padding:12px; color:#15803d; font-weight:700;">🎉 No pending vehicles here!</td></tr>';
                 const jcList = d.job_completed_items || [];

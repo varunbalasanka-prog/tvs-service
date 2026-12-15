@@ -641,10 +641,17 @@
                 </div>
                 <div class="grid-2">
                     <ol class="steps">
-                        <li><span class="badge-num">1</span> <b>காலை Open Stock &amp; Job Completed (`🚗 Delivery Stock`) விதி:</b>
+                        <li><span class="badge-num">1</span> <b>காலை Open Stock &amp; Job Completed (`🚗 Delivery Stock`) காலக்கெடு விதிகள்:</b>
                             <ul>
-                                <li>நீங்கள் உள்நுழைந்ததும், உங்கள் கணக்கில் இன்னும் டெலிவரி ஆகாமல் உள்ள <b>Open Stock (-1 pt / வாகனம்)</b> மற்றும் வேலை முடிந்தும் டெலிவரி ஆகாமல் உள்ள <b>Job Completed (-3 pts / வாகனம்)</b> வாகனங்களின் எண்ணிக்கை &amp; மைனஸ் புள்ளி எச்சரிக்கையாகத் தோன்றும்.</li>
-                                <li>உடனே <b>📋 முடிந்த வண்டிகள் லிஸ்ட்</b> (அல்லது Top Bar-ல் <b>🚗 Delivery Stock</b>) திறந்து, <b>Job Completed</b> வாகனங்களை முதலில் பில்லிங் செய்து டெலிவரி கொடுத்து உங்கள் மைனஸ் புள்ளியைக் குறைக்கவும்.</li>
+                                <li>நீங்கள் உள்நுழைந்ததும், உங்கள் கணக்கில் உள்ள Open Stock &amp; வேலை முடிந்து டெலிவரி ஆகாமல் உள்ள <b>Job Completed</b> வாகனங்களின் எண்ணிக்கை &amp; மைனஸ் புள்ளி எச்சரிக்கையாகத் தோன்றும்.</li>
+                                <li><b>வாகன வகை வாரியான காலக்கெடு (Grace / Validity Window):</b>
+                                    <ul>
+                                        <li><b>Free Service:</b> அன்றைய நாள் (Same-Day) வரை 0 மைனஸ்; அன்று டெலிவரி ஆகவில்லை எனில் <b>அடுத்த நாள் முதல்</b> மைனஸ் புள்ளி தொடங்கும்.</li>
+                                        <li><b>Paid Service / Running:</b> வாகனம் வந்த நேரத்திலிருந்து <b>48 மணி நேரம்</b> கால அவகாசம் (அந்த 48 மணி நேரம் அன்று மதியம்/மாலையில் முடிந்தாலும் <b>அன்றைய இரவு வரை வேலிடிட்டி</b> உண்டு); டெலிவரி ஆகாமல் <b>அதற்கு அடுத்த நாள் முதல்</b> மைனஸ் புள்ளி தொடங்கும்.</li>
+                                        <li><b>Accident Work:</b> Job Card திறந்த தேதியிலிருந்து <b>15 நாட்கள் வரை</b> ஸ்டாக் மைனஸ் புள்ளி கிடையாது; <b>15 நாட்களுக்கு மேல்</b> ஸ்டாக்கில் இருந்தால் மட்டுமே மைனஸ் புள்ளி கணக்கிடப்படும்.</li>
+                                    </ul>
+                                </li>
+                                <li>காலக்கெடு தாண்டிய Open Stock-க்கு <b>-1 புள்ளி</b> &amp; வேலை முடிந்த <b>Job Completed</b> டெலிவரி ஆகாமல் இருந்தால் <b>-3 புள்ளிகள்</b> குறையும் — எனவே உடனே <b>📋 முடிந்த வண்டிகள் லிஸ்ட்</b> (அல்லது <b>🚗 Delivery Stock</b>) மூலம் டெலிவரி கொடுக்கவும்.</li>
                                 <li><b>Same-Day Delivery:</b> அன்று Job Card திறக்கப்பட்ட வாகனங்களை அதே நாளில் டெலிவரி செய்வது உங்கள் Ranking-ல் மிக முக்கியப் பங்கு வகிக்கிறது.</li>
                             </ul>
                         </li>
@@ -706,7 +713,7 @@
                 <table class="tbl">
                     <tr><th style="width:22%;">பிரிவு</th><th>மதிப்பெண் கணக்கிடும் முறை (100 புள்ளிகள்)</th></tr>
                     <tr><td><b>1. CCE Daily Ranking</b></td><td>• <b>Calls (20)</b> + <b>Appointments Created (20)</b> + <b>Conversion % (15)</b> + <b>Weighted Revenue (15)</b>.<br>• <b>Exact-Date Appt Effectiveness (25):</b> கஸ்டமர் முன்பதிவு செய்த அதே தேதியில் (அல்லது Reschedule செய்த அதே தேதியில்) வந்தால் <b>+12 Weightage</b>, முன்னே/பின்னே வேறு தேதியில் வந்தால் <b>+6</b>, Appt இன்றி Follow-up பிறகு வந்தால் <b>+3</b>.<br>• <b>Timely Adherence:</b> நிலுவை Overdue இல்லை எனில் <b>+5 Bonus</b>; Overdue நிலுவை இருந்தால் <b>-1.5 / வாகனம்</b> (அதிகபட்சம் -15).</td></tr>
-                    <tr><td><b>2. Advisor Daily Ranking</b></td><td>• <b>இன்றைய டெலிவரிகள் (25):</b> Same-Day + நேற்று/பழைய Stock-லிருந்து இன்று டெலிவரி செய்த Paid/Free/Accident வாகனங்கள்.<br>• <b>Labour 70% / Spares 30% (25)</b> + <b>Same-Day % (20) = (Same-Day Delivered ÷ Today Inflow × 100)</b>.<br>• <b>PSF Sat &amp; 72h SLA (20)</b> + <b>CCE Dissatisfied Recovery (10)</b>.<br>• <b>கழித்தல் (Minus):</b> <b>Open Stock (-1/வாகனம்)</b>, <b>Job Completed டெலிவரி ஆகாதது (-3/வாகனம்)</b>, PSF Dissat (-5), &gt;3d Late (-5/நாள்), CCE Pend (-5), Unfollowed (-8).</td></tr>
+                    <tr><td><b>2. Advisor Daily Ranking</b></td><td>• <b>இன்றைய டெலிவரிகள் (25):</b> Same-Day + நேற்று/பழைய Stock-லிருந்து இன்று டெலிவரி செய்த Paid/Free/Accident வாகனங்கள்.<br>• <b>Labour 70% / Spares 30% (25)</b> + <b>Same-Day % (20) = (Same-Day Delivered ÷ Today Inflow × 100)</b>.<br>• <b>PSF Sat &amp; 72h SLA (20)</b> + <b>CCE Dissatisfied Recovery (10)</b>.<br>• <b>கழித்தல் (Minus):</b> காலக்கெடு தாண்டிய ஸ்டாக் மட்டும் (<b>Free:</b> அடுத்த நாள் முதல் | <b>Paid:</b> 48 மணி நேரம் + அன்று இரவு வரை வேலிடிட்டி முடிந்து அடுத்த நாள் முதல் | <b>Accident:</b> 15 நாட்களுக்கு மேல்) — <b>Open Stock (-1/வாகனம்)</b>, <b>Job Completed டெலிவரி ஆகாதது (-3/வாகனம்)</b>, PSF Dissat (-5), &gt;3d Late (-5/நாள்), CCE Pend (-5), Unfollowed (-8).</td></tr>
                     <tr><td><b>3. Technician Daily Ranking</b></td><td>• அன்று <b>முடிந்து டெலிவரி ஆன</b> வாகனங்கள் மட்டுமே கணக்கில் கொள்ளப்படும் (நேற்று திறந்த JC இன்று டெலிவரி ஆனாலும் சேரும்): <b>Accident (+4), Paid (+3), Free (+2), Other (+1.5)</b> + <b>Labour 70% / Spares 30% (35)</b> + <b>PSF Satisfied (30)</b>.<br>• <b>கழித்தல்:</b> PSF Dissatisfied (-5), CCE Tech-tagged புகார் (-5; Advisor புகார்கள் கழிக்கப்படாது).</td></tr>
                     <tr><td><b>4. 🏆 #1 பாராட்டு (Wish)</b></td><td>• ஒவ்வொரு நாளின் #1 வெற்றியாளர்களுக்கும் Admin / Super Admin மூலம் <b>💬 Send #1 WhatsApp Wishes</b> வழியாக உடனடிப் பாராட்டுச் செய்தி அனுப்பப்படும்.</td></tr>
                 </table>
