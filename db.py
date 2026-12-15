@@ -1817,6 +1817,15 @@ TERMINAL_CARD_STATUS_TOKENS = (
     "complaint dropped",
 )
 
+CLOSED_OR_DONE_STATUS_TOKENS = (
+    "service done",
+    "service skipped",
+    "dropped",
+    "cancel",
+    "blacklisted",
+    "vehicle sold",
+)
+
 
 def check_card_mutable(cust_row):
     """Block staff overwrites on already finalized / terminal customer cards."""
@@ -3801,11 +3810,14 @@ def auto_revert_expired_temp_cce(conn, today_iso=""):
 
 def cleanup_duplicate_customers(conn):
     """
-    Merge and remove duplicate rows in `customers` (grouped by normalized reg_no, then frame_no).
-    Keeps the primary row (follow-up started / activity logs / appointment / earliest id),
-    merges missing fields from duplicates, re-points foreign keys, and deletes duplicate rows.
+    Merge and remove duplicate rows in `customers` (linked via Union-Find across
+    normalized `reg_no` and `frame_no`).
+    Prioritizes active Appointments / Reschedules / Re-entry (by progression depth),
+    then Dissatisfied, Call Back, In Follow-up, real Service Done / Terminal, and
+    never lets an untouched/auto-deferred row override real work or lose child records.
+    Also deduplicates redundant open `pickup_drop` rows linked to the survivor.
     """
-    rows = conn.execute("SELECT * FROM customers ORDER BY id ASC").fetchall()
+    rows = [dict(r) for r in conn.execute("SELECT * FROM customers ORDER BY id ASC").fetchall()]
     if not rows:
         return {"groups_cleaned": 0, "rows_deleted": 0}
 
@@ -3818,34 +3830,95 @@ def cleanup_duplicate_customers(conn):
         for r in conn.execute("SELECT DISTINCT customer_id FROM pickup_drop WHERE customer_id IS NOT NULL").fetchall()
     }
 
+    parent = list(range(len(rows)))
+
+    def _find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a, b):
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    rk_first = {}
+    fk_first = {}
+    for idx, r in enumerate(rows):
+        rk = clean_vehicle_id(r.get("reg_no")).lower()
+        fk = clean_vehicle_id(r.get("frame_no")).lower()
+        if rk:
+            if rk in rk_first:
+                _union(rk_first[rk], idx)
+            else:
+                rk_first[rk] = idx
+        if fk:
+            if fk in fk_first:
+                _union(fk_first[fk], idx)
+            else:
+                fk_first[fk] = idx
+
     groups = {}
-    for r in rows:
-        rk = clean_vehicle_id(r["reg_no"]).lower()
-        fk = clean_vehicle_id(r["frame_no"]).lower()
-        key = f"r:{rk}" if rk else (f"f:{fk}" if fk else "")
-        if key:
-            groups.setdefault(key, []).append(dict(r))
+    for idx, r in enumerate(rows):
+        groups.setdefault(_find(idx), []).append(r)
 
     merge_cols = [
         "frame_no", "reg_no", "model", "customer_name", "address", "landmark",
         "mobile_1", "mobile_2", "mobile_3", "mobile_4", "sale_date",
         "last_service_date", "last_service_type", "last_service_km",
-        "service_due_date", "branch",
+        "service_due_date", "branch", "prev_service_advisor", "prev_service_technician",
+        "amc_joining_date", "amc_valid_till", "amc_availed", "amc_pending",
     ]
+    child_fk_tables = (
+        "followup_activity_logs",
+        "pickup_drop",
+        "psf_cards",
+        "portal_messages",
+        "call_button_clicks",
+        "card_open_events",
+        "blacklisted_reentry_audit",
+        "transfer_requests",
+        "booking_links",
+        "cce_overtake_alerts",
+        "misuse_audit_logs",
+    )
     groups_cleaned = 0
     rows_deleted = 0
 
+    def _score(it):
+        cid = int(it["id"])
+        st = str(it.get("current_status") or "").strip().lower()
+        fu = 1 if (has_followup_started(it) or str(it.get("first_msg_sent_date") or "").strip()) else 0
+        has_ref = 1 if (cid in log_cids or cid in pd_cids) else 0
+        is_blank = st in {"", "pending", "not started", "follow-up not started", "deferred - within 90 days"}
+        is_term = any(tok in st for tok in CLOSED_OR_DONE_STATUS_TOKENS)
+        if is_blank and not fu:
+            tier, depth = 0, 0
+        elif not is_term and ("appointment" in st or "reschedule" in st or "re-entry" in st or "re entry" in st):
+            depth = sum(1 for k in ("appointment_date", "resched_1_date", "resched_2_date", "reentry_due_date") if str(it.get(k) or "").strip())
+            tier = 5
+        elif not is_term and ("dissatisfied" in st or "complaint" in st):
+            depth = sum(1 for k in ("advisor_calling_status", "advisor_retry_1_status", "advisor_retry_2_status", "complaint_status") if str(it.get(k) or "").strip())
+            tier = 4
+        elif not is_term and (fu or not is_blank):
+            depth = sum(1 for k in ("cb3_date", "cb2_date", "cb1_date", "f3_actual", "f2_actual", "f1_date") if str(it.get(k) or "").strip())
+            tier = 3
+        elif "service done" in st and ("without" not in st):
+            depth = sum(1 for k in ("appointment_date", "resched_1_date", "resched_2_date", "f1_date") if str(it.get(k) or "").strip())
+            tier = 2
+        elif "service done" in st or "blacklisted" in st or "dropped" in st or "skipped" in st:
+            depth = 1
+            tier = 1
+        else:
+            depth = 0
+            tier = 0
+        return (tier, depth, fu, has_ref, -cid)
+
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     for _, items in groups.items():
         if len(items) < 2:
             continue
-
-        def _score(it):
-            cid = int(it["id"])
-            fu = 1 if has_followup_started(it) else 0
-            has_ref = 1 if (cid in log_cids or cid in pd_cids) else 0
-            st = str(it.get("current_status") or "").strip().lower()
-            has_st = 1 if (st and st not in {"pending", "not started", "follow-up not started"}) else 0
-            return (fu, has_ref, has_st, -cid)
 
         items_sorted = sorted(items, key=_score, reverse=True)
         primary = items_sorted[0]
@@ -3860,7 +3933,7 @@ def cleanup_duplicate_customers(conn):
                         updates[col] = dv
                         primary[col] = dv
                         break
-        # Keep the latest valid last_service_date across primary & dups
+
         best_lsd = parse_date_obj(primary.get("last_service_date"))
         for d in dups:
             dl = parse_date_obj(d.get("last_service_date"))
@@ -3868,20 +3941,108 @@ def cleanup_duplicate_customers(conn):
                 best_lsd = dl
                 updates["last_service_date"] = dl.strftime("%Y-%m-%d")
 
+        merged_notes = []
+        for d in dups:
+            dst = str(d.get("current_status") or "").strip()
+            dcce = str(d.get("cce_name") or "").strip()
+            drem = str(d.get("remarks") or "").strip()
+            if dst or drem:
+                snippet = f"[Merged dup #{d['id']} ({dst or 'Not Started'}, CCE: {dcce or '-'})"
+                if drem and drem.lower() != "nan":
+                    snippet += f": {drem[:140]}"
+                snippet += "]"
+                if snippet not in str(primary.get("remarks") or ""):
+                    merged_notes.append(snippet)
+        if merged_notes:
+            old_p_rem = str(primary.get("remarks") or "").strip()
+            comb = f"{old_p_rem} | {' | '.join(merged_notes)}".strip(" |") if old_p_rem and old_p_rem.lower() != "nan" else " | ".join(merged_notes)
+            updates["remarks"] = comb[:3500]
+            updates["updated_at"] = now_str
+
         if updates:
             set_sql = ", ".join(f"{k} = ?" for k in updates)
             conn.execute(f"UPDATE customers SET {set_sql} WHERE id = ?", list(updates.values()) + [primary["id"]])
 
         dup_ids = [int(d["id"]) for d in dups]
         for did in dup_ids:
-            conn.execute("UPDATE followup_activity_logs SET customer_id = ? WHERE customer_id = ?", (primary["id"], did))
-            conn.execute("UPDATE pickup_drop SET customer_id = ? WHERE customer_id = ?", (primary["id"], did))
-            conn.execute("UPDATE psf_cards SET customer_id = ? WHERE customer_id = ?", (primary["id"], did))
+            conn.execute("UPDATE customers SET parent_customer_id = ? WHERE parent_customer_id = ?", (primary["id"], did))
+            for tbl in child_fk_tables:
+                conn.execute(f"UPDATE {tbl} SET customer_id = ? WHERE customer_id = ?", (primary["id"], did))
             conn.execute("DELETE FROM customers WHERE id = ?", (did,))
             rows_deleted += 1
+
+        # Keep at most 1 open/active pickup_drop row on primary (avoid orphaned duplicate P&D cards)
+        pd_linked = [dict(x) for x in conn.execute("SELECT * FROM pickup_drop WHERE customer_id = ? ORDER BY id ASC", (primary["id"],)).fetchall()]
+        open_pds = [
+            x for x in pd_linked
+            if not any(tok in (str(x.get("pickup_status") or "") + " " + str(x.get("drop_status") or "")).lower() for tok in ("drop", "cancel", "delivered", "completed"))
+        ]
+        if len(open_pds) > 1:
+            def _pd_rank(px):
+                alloc = 1 if str(px.get("allocated_technician") or "").strip() else 0
+                conf = 1 if str(px.get("booking_confirmation_status") or "").strip().lower() == "confirmed" else 0
+                otp_v = 1 if str(px.get("pickup_otp_status") or "").strip().lower() == "verified" else 0
+                return (otp_v, alloc, conf, int(px["id"]))
+            keep_pd = max(open_pds, key=_pd_rank)
+            for extra_pd in open_pds:
+                if int(extra_pd["id"]) != int(keep_pd["id"]):
+                    conn.execute("DELETE FROM pickup_drop WHERE id = ?", (extra_pd["id"],))
+
         groups_cleaned += 1
 
     return {"groups_cleaned": groups_cleaned, "rows_deleted": rows_deleted}
+
+
+def find_sibling_customer_with_active_appointment(conn, reg_no="", frame_no="", exclude_customer_id=None):
+    """
+    Return the first OTHER customer row matching `reg_no` or `frame_no` that already holds an
+    active (non-terminal) Appointment / Reschedule / Re-entry, preventing double bookings.
+    """
+    rk = clean_vehicle_id(reg_no).upper()
+    fk = clean_vehicle_id(frame_no).upper()
+    if not rk and not fk:
+        return None
+    excl = int(exclude_customer_id) if exclude_customer_id not in (None, "", 0, "0") else -1
+    rows = conn.execute(
+        """
+        SELECT id, reg_no, frame_no, customer_name, cce_name, current_status, appointment_date, resched_1_date, resched_2_date
+        FROM customers
+        WHERE id != ?
+          AND (
+              (? != '' AND REPLACE(UPPER(TRIM(COALESCE(reg_no, ''))), ' ', '') = ?)
+              OR (? != '' AND REPLACE(UPPER(TRIM(COALESCE(frame_no, ''))), ' ', '') = ?)
+          )
+        ORDER BY id ASC
+        """,
+        (excl, rk, rk, fk, fk),
+    ).fetchall()
+    for r in rows:
+        st_l = str(r["current_status"] or "").strip().lower()
+        if any(tok in st_l for tok in CLOSED_OR_DONE_STATUS_TOKENS):
+            continue
+        if ("appointment" in st_l or "reschedule" in st_l or "re-entry" in st_l or "re entry" in st_l or
+                str(r["appointment_date"] or "").strip() or str(r["resched_1_date"] or "").strip() or str(r["resched_2_date"] or "").strip()):
+            return dict(r)
+    return None
+
+
+_ONE_TIME_DEDUP_DONE = False
+
+
+def ensure_one_time_dup_cleanup(conn):
+    """Run Union-Find duplicate customer cleanup + heal once automatically across deployments."""
+    global _ONE_TIME_DEDUP_DONE
+    if _ONE_TIME_DEDUP_DONE:
+        return False
+    marker_key = "dedup_uf_v1"
+    if get_portal_setting(conn, marker_key, "") == "1":
+        _ONE_TIME_DEDUP_DONE = True
+        return False
+    cleanup_duplicate_customers(conn)
+    repair_corrupted_not_started_statuses(conn)
+    set_portal_setting(conn, marker_key, "1", actor="system_auto_dedup")
+    _ONE_TIME_DEDUP_DONE = True
+    return True
 
 
 def reapply_branch_tenure_for_staff(conn, staff_role, staff_name):
@@ -5002,6 +5163,7 @@ def run_auto_portal_cleanup(conn, skip_full_backfill=False):
     3. Auto-reverse expired 'Appointment Done - Awaiting S604' (> 3 days) with no S604/S605 JC.
     4. Auto-reverse old manual CCE 'service_done' entries with no S604/S605 JC.
     """
+    dup_res = cleanup_duplicate_customers(conn)
     updated_sv = 0 if skip_full_backfill else backfill_missing_customer_service_details(conn)
 
     # 2. Heal any corrupted Not-Started / wrongly-deferred cards (never destructively wipe history!)
@@ -5137,6 +5299,7 @@ def run_auto_portal_cleanup(conn, skip_full_backfill=False):
         pass
 
     return {
+        "duplicates_merged": int(dup_res.get("rows_deleted", 0)),
         "updated_service_details": updated_sv,
         "cleared_false_followups": cleared_false,
         "reversed_awaiting_s604": reversed_awaiting,

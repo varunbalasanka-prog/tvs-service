@@ -180,6 +180,44 @@
         const CLOSE_MIN = 20 * 60;
         const LEAD_MIN = 6 * 60;
 
+        function refreshStd12hSlots(dateId, timeId, hiddenId, onDone) {
+            const dEl = document.getElementById(dateId);
+            const tEl = document.getElementById(timeId);
+            const hEl = hiddenId ? document.getElementById(hiddenId) : null;
+            if (!dEl || !tEl) return;
+            const dVal = dEl.value || '';
+            const prev = tEl.value || '';
+            const now = new Date();
+            const todayIso = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+            const curMin = (dVal === todayIso) ? (now.getHours() * 60 + now.getMinutes()) : -1;
+            const isSun = dVal ? (new Date(dVal + 'T00:00:00').getDay() === 0) : false;
+            const allowed = slotList.filter(s => (!isSun || s.minutes <= 750) && s.minutes >= curMin);
+            tEl.innerHTML = '<option value="">-- Select Time Slot --</option>' +
+                allowed.map(s => `<option value="${s.label}" ${s.label === prev ? 'selected' : ''}>${s.label}</option>`).join('');
+            if (hEl) hEl.value = (dVal && tEl.value) ? `${dVal} ${tEl.value}` : '';
+            if (typeof onDone === 'function') onDone();
+        }
+
+        function syncStd12hHidden(dateId, timeId, hiddenId, onDone) {
+            const d = document.getElementById(dateId)?.value || '';
+            const t = document.getElementById(timeId)?.value || '';
+            const h = document.getElementById(hiddenId);
+            if (h) h.value = (d && t) ? `${d} ${t}` : '';
+            if (typeof onDone === 'function') onDone();
+        }
+
+        function formatSlotReadable(val) {
+            const s = String(val || '').trim();
+            if (!s) return '';
+            const m = s.match(/^(\d{4})-(\d{2})-(\d{2})[\sT]+(.+)$/);
+            if (m) {
+                const dt = new Date(`${m[1]}-${m[2]}-${m[3]}T00:00:00`);
+                const dTxt = dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+                return `${dTxt}, ${m[4]}`;
+            }
+            return s;
+        }
+
         window.onload = function() {
             loadCustomerDetails();
         }
@@ -761,7 +799,7 @@
             if (subVal === "Appointment Fixed") {
                 const now = new Date();
                 now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
-                const minDateTime = now.toISOString().slice(0, 16);
+                const todayApptIso = now.toISOString().slice(0, 10);
                 const minDateOnly = getTomorrowISO();
                 const existingAddr = customerData['Address'] || '';
                 const existingLand = customerData['Near By Land Mark'] || '';
@@ -786,8 +824,12 @@
                     </div>
 
                     <div id="callStandardApptRow" class="form-group">
-                        <label>Appointment Date & Time <span class="req-star">*</span>:</label>
-                        <input type="datetime-local" id="subDateTime" class="form-control" required min="${minDateTime}" onchange="updateWhatsAppPreview()">
+                        <label>Appointment Date &amp; Time Slot <span class="req-star">*</span>:</label>
+                        <div class="datetime-grid">
+                            <input type="date" id="callApptSlotDate" class="form-control" min="${todayApptIso}" value="${minDateOnly}" onchange="refreshStd12hSlots('callApptSlotDate','callApptSlotTime','subDateTime',updateWhatsAppPreview)">
+                            <select id="callApptSlotTime" class="form-control" onchange="syncStd12hHidden('callApptSlotDate','callApptSlotTime','subDateTime',updateWhatsAppPreview)"></select>
+                        </div>
+                        <input type="hidden" id="subDateTime" value="">
                     </div>
 
                     <div id="callPickupDetailsBox" class="pickup-box" style="display: none;">
@@ -885,21 +927,20 @@
                     </div>
                 `;
                 toggleCallPickupFields();
+                refreshStd12hSlots('callApptSlotDate', 'callApptSlotTime', 'subDateTime');
                 populateCallSlots('callPickupDate', 'callPickupTime');
                 populateCallDropSlots();
             } else if (subVal === "Call Back") {
-                const todayIso = new Date().toISOString().slice(0, 10);
-                const slotOpts = ['08:30 AM','09:00 AM','09:30 AM','10:00 AM','10:30 AM','11:00 AM','11:30 AM','12:00 PM','12:30 PM','01:00 PM','01:30 PM','02:00 PM','02:30 PM','03:00 PM','03:30 PM','04:00 PM','04:30 PM','05:00 PM','05:30 PM','06:00 PM','06:30 PM','07:00 PM']
-                    .map(s => `<option value="${s}">${s}</option>`).join('');
+                const nowCb = new Date();
+                nowCb.setMinutes(nowCb.getMinutes() - nowCb.getTimezoneOffset());
+                const todayIso = nowCb.toISOString().slice(0, 10);
 
                 subDiv.innerHTML = `
                     <div class="form-group">
                         <label>1st Call Back Date &amp; Time Slot <span class="req-star">*</span>:</label>
                         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-                            <input type="date" id="cbSlotDate" class="form-control" min="${todayIso}" value="${todayIso}" onchange="document.getElementById('subDateTime').value = this.value ? (this.value + ' ' + document.getElementById('cbSlotTime').value) : ''; updateCallbackWhatsAppPreview();">
-                            <select id="cbSlotTime" class="form-control" onchange="document.getElementById('subDateTime').value = document.getElementById('cbSlotDate').value ? (document.getElementById('cbSlotDate').value + ' ' + this.value) : ''; updateCallbackWhatsAppPreview();">
-                                <option value="">-- Select Time Slot --</option>${slotOpts}
-                            </select>
+                            <input type="date" id="cbSlotDate" class="form-control" min="${todayIso}" value="${todayIso}" onchange="refreshStd12hSlots('cbSlotDate','cbSlotTime','subDateTime',updateCallbackWhatsAppPreview)">
+                            <select id="cbSlotTime" class="form-control" onchange="syncStd12hHidden('cbSlotDate','cbSlotTime','subDateTime',updateCallbackWhatsAppPreview)"></select>
                         </div>
                         <input type="hidden" id="subDateTime" value="">
                     </div>
@@ -908,6 +949,7 @@
                         <div id="callbackWhatsappPreview" class="whatsapp-preview-box">Select 1st Call Back Date & Time above to generate message...</div>
                     </div>
                 `;
+                refreshStd12hSlots('cbSlotDate', 'cbSlotTime', 'subDateTime');
             }
         }
 
@@ -950,22 +992,21 @@
                     </div>
                 `;
             } else if (oosVal === "Temporary") {
-                const todayIso = new Date().toISOString().slice(0, 10);
-                const slotOpts = ['08:30 AM','09:00 AM','09:30 AM','10:00 AM','10:30 AM','11:00 AM','11:30 AM','12:00 PM','12:30 PM','01:00 PM','01:30 PM','02:00 PM','02:30 PM','03:00 PM','03:30 PM','04:00 PM','04:30 PM','05:00 PM','05:30 PM','06:00 PM','06:30 PM','07:00 PM']
-                    .map(s => `<option value="${s}">${s}</option>`).join('');
+                const nowOos = new Date();
+                nowOos.setMinutes(nowOos.getMinutes() - nowOos.getTimezoneOffset());
+                const todayIso = nowOos.toISOString().slice(0, 10);
 
                 oosSub.innerHTML = `
                     <div class="form-group">
                         <label>1st Call Back Date &amp; Time Slot (Temporary Out of Station) <span class="req-star">*</span>:</label>
                         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-                            <input type="date" id="oosSlotDate" class="form-control" min="${todayIso}" value="${todayIso}" onchange="document.getElementById('subDateTime').value = this.value ? (this.value + ' ' + document.getElementById('oosSlotTime').value) : '';">
-                            <select id="oosSlotTime" class="form-control" onchange="document.getElementById('subDateTime').value = document.getElementById('oosSlotDate').value ? (document.getElementById('oosSlotDate').value + ' ' + this.value) : '';">
-                                <option value="">-- Select Time Slot --</option>${slotOpts}
-                            </select>
+                            <input type="date" id="oosSlotDate" class="form-control" min="${todayIso}" value="${todayIso}" onchange="refreshStd12hSlots('oosSlotDate','oosSlotTime','subDateTime')">
+                            <select id="oosSlotTime" class="form-control" onchange="syncStd12hHidden('oosSlotDate','oosSlotTime','subDateTime')"></select>
                         </div>
                         <input type="hidden" id="subDateTime" value="">
                     </div>
                 `;
+                refreshStd12hSlots('oosSlotDate', 'oosSlotTime', 'subDateTime');
             }
         }
 
@@ -982,6 +1023,8 @@
             const subDtInput = document.getElementById('subDateTime');
             const subDiv = document.getElementById('subDynamicFields');
 
+            const callApptD = document.getElementById('callApptSlotDate');
+            const callApptT = document.getElementById('callApptSlotTime');
             if (pReq === "Yes") {
                 if (subDiv && pReqGroup && branchGroup) {
                     pReqGroup.insertAdjacentElement('afterend', branchGroup);
@@ -995,6 +1038,8 @@
                     stdRow.style.display = "none";
                     if (dropLocSec) dropLocSec.style.display = "none";
                     if (subDtInput) subDtInput.required = false;
+                    if (callApptD) callApptD.required = false;
+                    if (callApptT) callApptT.required = false;
                 } else {
                     condGroup.style.display = "block";
                     pRow.style.display = "block";
@@ -1002,13 +1047,17 @@
                     stdRow.style.display = "none";
                     if (dropLocSec) dropLocSec.style.display = "block";
                     if (subDtInput) subDtInput.required = false;
+                    if (callApptD) callApptD.required = false;
+                    if (callApptT) callApptT.required = false;
                     calculateCallDropOptions();
                 }
                 recalculatePdCharges();
             } else {
                 box.style.display = "none";
                 stdRow.style.display = "block";
-                if (subDtInput) subDtInput.required = true;
+                if (subDtInput) subDtInput.required = false;
+                if (callApptD) callApptD.required = true;
+                if (callApptT) callApptT.required = true;
                 if (subDiv && pReqGroup && branchGroup && stdRow) {
                     pReqGroup.insertAdjacentElement('afterend', branchGroup);
                     branchGroup.insertAdjacentElement('afterend', stdRow);
@@ -1250,7 +1299,7 @@
             } else {
                 const apptInput = document.getElementById('subDateTime');
                 if (!apptInput || !apptInput.value) return;
-                displayAppt = new Date(apptInput.value).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+                displayAppt = formatSlotReadable(apptInput.value);
             }
 
             if (!displayAppt) return;
@@ -1332,7 +1381,7 @@
                 const todayIso = new Date(Date.now() + (5.5 * 3600000)).toISOString().split('T')[0];
                 const subDtEl = document.getElementById('subDateTime');
                 if (subDtEl) subDate = subDtEl.value;
-                if (subDate && subDate.split('T')[0] < todayIso) {
+                if (subDate && subDate.split(/[T\s]/)[0] < todayIso) {
                     msgDiv.style.color = "red";
                     msgDiv.innerText = "பழைய தேதியில் (Backdate) பதிவு செய்ய முடியாது! இன்றோ அல்லது வரும் தேதியையோ தேர்ந்தெடுக்கவும்.";
                     return;

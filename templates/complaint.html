@@ -198,8 +198,12 @@
                             </select>
                         </div>
                         <div class="form-group" style="margin-bottom: 0;">
-                            <label>Date & Time:</label>
-                            <input type="datetime-local" id="nextFollowupDt" class="form-control">
+                            <label>Date &amp; Time Slot:</label>
+                            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                                <input type="date" id="nextFollowupDate" class="form-control" onchange="refreshComplaint12hSlots('nextFollowupDate','nextFollowupSlot','nextFollowupDt')">
+                                <select id="nextFollowupSlot" class="form-control" onchange="syncComplaint12hHidden('nextFollowupDate','nextFollowupSlot','nextFollowupDt')"></select>
+                            </div>
+                            <input type="hidden" id="nextFollowupDt" value="">
                         </div>
                     </div>
                 </div>
@@ -233,8 +237,12 @@
                     </select>
                 </div>
                 <div class="form-group" id="adminApptDtWrap" style="display:block;">
-                    <label>Appointment / Call Back Date &amp; Time:</label>
-                    <input type="datetime-local" id="adminApptDatetime" class="form-control">
+                    <label>Appointment / Call Back Date &amp; Time Slot:</label>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                        <input type="date" id="adminApptDate" class="form-control" onchange="refreshComplaint12hSlots('adminApptDate','adminApptSlot','adminApptDatetime')">
+                        <select id="adminApptSlot" class="form-control" onchange="syncComplaint12hHidden('adminApptDate','adminApptSlot','adminApptDatetime')"></select>
+                    </div>
+                    <input type="hidden" id="adminApptDatetime" value="">
                 </div>
             </div>
             <div class="form-group">
@@ -342,7 +350,53 @@
             histEl.innerHTML = lines.length > 0 ? lines.join('<br>') : 'No advisor follow-up recorded yet.';
         }
 
+        const complaint12hSlotList = [
+            { label: "08:00 AM", minutes: 480 }, { label: "08:30 AM", minutes: 510 },
+            { label: "09:00 AM", minutes: 540 }, { label: "09:30 AM", minutes: 570 },
+            { label: "10:00 AM", minutes: 600 }, { label: "10:30 AM", minutes: 630 },
+            { label: "11:00 AM", minutes: 660 }, { label: "11:30 AM", minutes: 690 },
+            { label: "12:00 PM", minutes: 720 }, { label: "12:30 PM", minutes: 750 },
+            { label: "01:00 PM", minutes: 780 }, { label: "01:30 PM", minutes: 810 },
+            { label: "02:00 PM", minutes: 840 }, { label: "02:30 PM", minutes: 870 },
+            { label: "03:00 PM", minutes: 900 }, { label: "03:30 PM", minutes: 930 },
+            { label: "04:00 PM", minutes: 960 }, { label: "04:30 PM", minutes: 990 },
+            { label: "05:00 PM", minutes: 1020 }, { label: "05:30 PM", minutes: 1050 },
+            { label: "06:00 PM", minutes: 1080 }, { label: "06:30 PM", minutes: 1110 },
+            { label: "07:00 PM", minutes: 1140 }, { label: "07:30 PM", minutes: 1170 },
+            { label: "08:00 PM", minutes: 1200 }
+        ];
+
+        function syncComplaint12hHidden(dId, tId, hId) {
+            const d = document.getElementById(dId)?.value || '';
+            const t = document.getElementById(tId)?.value || '';
+            const h = document.getElementById(hId);
+            if (h) h.value = (d && t) ? `${d} ${t}` : '';
+        }
+
+        function refreshComplaint12hSlots(dId, tId, hId) {
+            const dEl = document.getElementById(dId);
+            const tEl = document.getElementById(tId);
+            if (!dEl || !tEl) return;
+            const now = new Date();
+            const todayIso = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+            if (!dEl.min) dEl.min = todayIso;
+            if (!dEl.value) {
+                const tmrw = new Date(now.getTime() - now.getTimezoneOffset() * 60000 + 86400000).toISOString().slice(0, 10);
+                dEl.value = tmrw;
+            }
+            const dVal = dEl.value;
+            const prev = tEl.value || '';
+            const curMin = (dVal === todayIso) ? (now.getHours() * 60 + now.getMinutes()) : -1;
+            const isSun = new Date(dVal + 'T00:00:00').getDay() === 0;
+            const allowed = complaint12hSlotList.filter(s => (!isSun || s.minutes <= 750) && s.minutes >= curMin);
+            tEl.innerHTML = '<option value="">-- Select Time Slot --</option>' +
+                allowed.map(s => `<option value="${s.label}" ${s.label === prev ? 'selected' : ''}>${s.label}</option>`).join('');
+            syncComplaint12hHidden(dId, tId, hId);
+        }
+
         window.onload = function() {
+            refreshComplaint12hSlots('nextFollowupDate', 'nextFollowupSlot', 'nextFollowupDt');
+            refreshComplaint12hSlots('adminApptDate', 'adminApptSlot', 'adminApptDatetime');
             const role = (localStorage.getItem('userRole') || '').toLowerCase();
             const cceSection = document.getElementById('cceComplaintEntrySection');
 

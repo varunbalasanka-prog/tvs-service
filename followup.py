@@ -38,12 +38,14 @@ from db import (
     db_session,
     derive_customer_stage,
     detect_request_device_type,
+    ensure_one_time_dup_cleanup,
     ensure_psf_refollowup_table,
     estimate_pd_trip_minutes,
     evaluate_call_timing_and_classify,
     extract_coords_from_location,
     extract_customer_mobiles,
     extract_date_and_slot_12h,
+    find_sibling_customer_with_active_appointment,
     format_commitment_window,
     format_time_12h,
     generate_4digit_otp,
@@ -1686,6 +1688,7 @@ def get_followup_customers():
     try:
         _maybe_promote_due_90d(0 if str(request.args.get("refresh") or "") == "1" else 300)
         with db_session() as conn:
+            ensure_one_time_dup_cleanup(conn)
             auto_revert_expired_temp_cce(conn)
             cce_mapping = get_cce_mobile_mapping(conn)
             adv_mob_map = get_advisor_mobile_mapping(conn)
@@ -4170,6 +4173,21 @@ def api_enquiry_quick_walkin():
             cust_row = get_customer_by_ref(conn, row_index)
             if not cust_row:
                 return jsonify({"status": "error", "message": "Existing customer record not found!"}), 404
+            cur_st_qw = str(cust_row["current_status"] or "").strip().lower()
+            if ("service done" not in cur_st_qw and "dropped" not in cur_st_qw and "cancel" not in cur_st_qw
+                    and ("appointment" in cur_st_qw or "reschedule" in cur_st_qw or "re-entry" in cur_st_qw)):
+                return jsonify({
+                    "status": "error",
+                    "message": f"இந்த வாகனத்திற்கு (#{cust_row['id']}, {cust_row['cce_name'] or 'CCE'}) ஏற்கனவே Active Appointment ({cust_row['current_status']}) உள்ளது! இரண்டாவது Appointment உருவாக்க முடியாது.",
+                }), 409
+            sib = find_sibling_customer_with_active_appointment(
+                conn, cust_row["reg_no"], cust_row["frame_no"], exclude_customer_id=cust_row["id"]
+            )
+            if sib:
+                return jsonify({
+                    "status": "error",
+                    "message": f"இந்த வாகனத்திற்கு (#{sib['id']}, {sib.get('cce_name') or 'CCE'}) ஏற்கனவே Active Appointment ({sib.get('current_status')}) உள்ளது! Duplicate Appointment அனுமதிக்கப்படாது.",
+                }), 409
             orig_cce = str(cust_row["cce_name"] or "").strip()
             fu_started = has_followup_started(cust_row)
             cce_map = get_cce_mobile_mapping(conn)
@@ -9435,13 +9453,33 @@ def api_inbound_lookup():
             (f"%{q_clean}%", f"%{q_clean}%", q_digits, f"%{q_digits}%", f"%{q_digits}%", f"%{q_digits}%", f"%{q_digits}%"),
         ).fetchall()
         out = []
-        for r in rows:
-            d = dict(r)
+        seen_veh_keys = set()
+        # Fetch full matches & prioritize active/booked rows ahead of untouched duplicates
+        row_dicts = [dict(r) for r in rows]
+        row_dicts.sort(key=lambda d: (
+            1 if ("appointment" in str(d.get("current_status") or "").lower() or "reschedule" in str(d.get("current_status") or "").lower()) else 0,
+            1 if str(d.get("current_status") or "").strip() else 0,
+            -int(d["id"]),
+        ), reverse=True)
+        for d in row_dicts:
+            vk = clean_vehicle_id(d.get("reg_no")).upper() or clean_vehicle_id(d.get("frame_no")).upper()
+            if vk and vk in seen_veh_keys:
+                continue
+            if vk:
+                seen_veh_keys.add(vk)
             st_low = str(d.get("current_status") or "").lower()
-            has_appt = ("appointment" in st_low) or ("reschedule" in st_low)
+            has_appt = ("appointment" in st_low) or ("reschedule" in st_low) or ("re-entry" in st_low)
+            sib = None if has_appt else find_sibling_customer_with_active_appointment(
+                conn, d.get("reg_no", ""), d.get("frame_no", ""), exclude_customer_id=d["id"]
+            )
+            if sib:
+                has_appt = True
+                block_msg = f"Already has Appointment under {sib.get('cce_name') or 'CCE'} (#{sib['id']} - {sib.get('current_status')})"
+            else:
+                block_msg = f"Already has Appointment under {d.get('cce_name') or 'CCE'}" if has_appt else ""
             d["all_mobiles"] = extract_customer_mobiles(d)
             d["can_book"] = not has_appt
-            d["block_reason"] = f"Already has Appointment under {d.get('cce_name') or 'CCE'}" if has_appt else ""
+            d["block_reason"] = block_msg
             out.append(d)
     return jsonify({"status": "success", "data": out})
 
@@ -9466,8 +9504,11 @@ def api_inbound_book_appointment():
             return jsonify({"status": "error", "message": "Customer not found"}), 404
         r = dict(row)
         st_low = str(r.get("current_status") or "").lower()
-        if "appointment" in st_low or "reschedule" in st_low:
+        if "appointment" in st_low or "reschedule" in st_low or "re-entry" in st_low:
             return jsonify({"status": "error", "message": f"Appointment already exists under {r.get('cce_name')}!"}), 400
+        sib = find_sibling_customer_with_active_appointment(conn, r.get("reg_no", ""), r.get("frame_no", ""), exclude_customer_id=int(cid))
+        if sib:
+            return jsonify({"status": "error", "message": f"Appointment already exists for this vehicle on #{sib['id']} under {sib.get('cce_name') or 'CCE'}!"}), 400
         old_cce = str(r.get("cce_name") or "").strip()
         is_cross_cce = bool(old_cce and old_cce.lower() != booking_cce.lower())
         note = f"Inbound Appt by {booking_cce} (Pending Uploader/Admin Transfer Approval from {old_cce})" if is_cross_cce else "Booked on Inbound Call"
@@ -10657,6 +10698,7 @@ def api_fix_service_details_and_saranya():
         res = run_auto_portal_cleanup(conn)
     return jsonify({
         "status": "success",
+        "duplicates_merged": res.get("duplicates_merged", 0),
         "updated_service_details": res["updated_service_details"],
         "cleared_saranya_cards": res["cleared_false_followups"],
         "reversed_awaiting_s604": res["reversed_awaiting_s604"],

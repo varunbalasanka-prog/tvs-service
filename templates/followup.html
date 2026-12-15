@@ -1661,7 +1661,7 @@
             <input type="hidden" id="saOvRowIndex" value="">
             <div style="margin-bottom:10px;">
                 <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Select Target Status (Dropdown Only):</label>
-                <select id="saOverrideTargetSelect" class="form-input">
+                <select id="saOverrideTargetSelect" class="form-input" onchange="toggleSaOverrideDateRow()">
                     <option value="Follow-up Not Started">Follow-up Not Started (Clean Reset — Clears Complaints &amp; Old Follow-up)</option>
                     <option value="Pending">Pending</option>
                     <option value="1st Call Back">1st Call Back</option>
@@ -1670,6 +1670,14 @@
                     <option value="Appointment Fixed">Appointment Fixed</option>
                     <option value="Dropped / Cancelled">Dropped / Cancelled</option>
                 </select>
+            </div>
+            <div id="saOverrideDateWrap" style="display:none; margin-bottom:10px;">
+                <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Schedule Date &amp; Time Slot:</label>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                    <input type="date" id="saOverrideDate" class="form-input" onchange="refresh12hSlotsForPair('saOverrideDate','saOverrideSlot','saOverrideHiddenDt')">
+                    <select id="saOverrideSlot" class="form-input" onchange="sync12hSlotsForPair('saOverrideDate','saOverrideSlot','saOverrideHiddenDt')"></select>
+                </div>
+                <input type="hidden" id="saOverrideHiddenDt" value="">
             </div>
             <div style="margin-bottom:12px;">
                 <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Remarks (Mandatory):</label>
@@ -1822,8 +1830,12 @@
                 </div>
 
                 <div style="margin-bottom: 10px;">
-                    <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">Reschedule Date & Time (if rescheduled):</label>
-                    <input type="datetime-local" id="pdRescheduleDtInput" class="form-input">
+                    <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">Reschedule Date &amp; Time Slot (if rescheduled):</label>
+                    <div class="profile-grid-2">
+                        <input type="date" id="pdRescheduleDateOnly" class="form-input" onchange="refresh12hSlotsForPair('pdRescheduleDateOnly','pdRescheduleSlotOnly','pdRescheduleDtInput')">
+                        <select id="pdRescheduleSlotOnly" class="form-input" onchange="sync12hSlotsForPair('pdRescheduleDateOnly','pdRescheduleSlotOnly','pdRescheduleDtInput')"></select>
+                    </div>
+                    <input type="hidden" id="pdRescheduleDtInput" value="">
                 </div>
 
                 <div style="margin-bottom: 10px;">
@@ -1976,6 +1988,48 @@
             "06:00 PM", "06:30 PM", "07:00 PM", "07:30 PM",
             "08:00 PM"
         ];
+
+        function _slot12hMinutes(lbl) {
+            const m = String(lbl || '').match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+            if (!m) return -1;
+            let hr = parseInt(m[1], 10);
+            const mn = parseInt(m[2], 10);
+            const ap = m[3].toUpperCase();
+            if (ap === 'PM' && hr < 12) hr += 12;
+            if (ap === 'AM' && hr === 12) hr = 0;
+            return hr * 60 + mn;
+        }
+
+        function sync12hSlotsForPair(dateId, slotId, hiddenId) {
+            const d = document.getElementById(dateId)?.value || '';
+            const t = document.getElementById(slotId)?.value || '';
+            const h = hiddenId ? document.getElementById(hiddenId) : null;
+            if (h) h.value = (d && t) ? `${d} ${t}` : '';
+        }
+
+        function refresh12hSlotsForPair(dateId, slotId, hiddenId) {
+            const dEl = document.getElementById(dateId);
+            const sEl = document.getElementById(slotId);
+            if (!dEl || !sEl) return;
+            const dVal = dEl.value || '';
+            const prev = sEl.value || '';
+            const todayIso = getTodayIsoLocal();
+            let curMin = -1;
+            if (dVal === todayIso) {
+                const now = new Date();
+                curMin = now.getHours() * 60 + now.getMinutes();
+            }
+            const isSun = dVal ? (new Date(dVal + 'T00:00:00').getDay() === 0) : false;
+            const allowed = reschedSlotList.filter(lbl => {
+                const mins = _slot12hMinutes(lbl);
+                if (isSun && mins > 750) return false;
+                if (curMin >= 0 && mins < curMin) return false;
+                return true;
+            });
+            sEl.innerHTML = '<option value="">-- Select Time Slot --</option>' +
+                allowed.map(s => `<option value="${s}" ${s === prev ? 'selected' : ''}>${s}</option>`).join('');
+            sync12hSlotsForPair(dateId, slotId, hiddenId);
+        }
 
         const baseSectionLabels = {
             morning_queue: "☀️ Today Works",
@@ -4752,13 +4806,18 @@
             return new Date(`${dIso}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:00`).getTime();
         }
 
+        function _cleanApptDtVal(v) {
+            const s = String(v || '').trim();
+            return (s && s.toLowerCase() !== 'n/a' && s !== '-') ? s : '';
+        }
+
         function getOverdue3HrAppointments() {
             const nowMs = Date.now();
             return (currentCustomersData || []).filter(c => {
                 const st = String(c.current_status || '').toLowerCase();
                 if (!st.includes('appointment fixed') && !st.includes('reschedule')) return false;
                 if (st.includes('service done') || st.includes('dropped') || st.includes('cancel') || st.includes('awaiting s604') || st.includes('appointment done')) return false;
-                const rawAppt = String(c['Re Entry Appointment Due Date'] || c['2nd Reschedule Date'] || c['1st Reschedule Date'] || c['Appointment Date'] || '').trim();
+                const rawAppt = _cleanApptDtVal(c['Re Entry Appointment Due Date']) || _cleanApptDtVal(c['2nd Reschedule Date']) || _cleanApptDtVal(c['1st Reschedule Date']) || _cleanApptDtVal(c['Appointment Date']) || '';
                 const parsedMs = _parseApptDateTimeMs(rawAppt);
                 if (isNaN(parsedMs)) return false;
                 return (nowMs - parsedMs) >= (3 * 3600 * 1000);
@@ -4805,7 +4864,8 @@
                 const overdueList = getOverdue3HrAppointments();
                 if (overdueList.length > 0 && overdueList[0].row_index !== cust.row_index) {
                     const ov = overdueList[0];
-                    alert(`⏰ 3-Hour Appointment Checkpoint!\n\n${ov.customer_name} (${ov.vehicle_id}) Appointment (${ov['Appointment Date']}) முடிந்து 3 மணி நேரம் ஆகிவிட்டது.\nமுதலில் அந்த கார்டுக்கு Action (Service In / Reschedule / Reason) எடுத்த பிறகே மற்ற வண்டிகளைத் திறக்க முடியும்.`);
+                    const ovDtDisp = _cleanApptDtVal(ov['Re Entry Appointment Due Date']) || _cleanApptDtVal(ov['2nd Reschedule Date']) || _cleanApptDtVal(ov['1st Reschedule Date']) || _cleanApptDtVal(ov['Appointment Date']) || '';
+                    alert(`⏰ 3-Hour Appointment Checkpoint!\n\n${ov.customer_name} (${ov.vehicle_id}) Appointment (${ovDtDisp}) முடிந்து 3 மணி நேரம் ஆகிவிட்டது.\nமுதலில் அந்த கார்டுக்கு Action (Service In / Reschedule / Reason) எடுத்த பிறகே மற்ற வண்டிகளைத் திறக்க முடியும்.`);
                     const ovIdx = currentCustomersData.indexOf(ov);
                     if (ovIdx >= 0) return handleCardClick(ovIdx);
                 }
@@ -5315,11 +5375,14 @@
             document.getElementById('pdAllowRevisedSelect').value = (cust.pd_allow_revised || 'Yes').toLowerCase() === 'no' ? 'No' : 'Yes';
             document.getElementById('pdPickupStatusSelect').value = cust.pd_pickup_status || 'Pending';
             document.getElementById('pdDropStatusSelect').value = cust.pd_drop_status || 'Pending';
+            const pdResDateEl = document.getElementById('pdRescheduleDateOnly');
             const pdResEl = document.getElementById('pdRescheduleDtInput');
-            if (pdResEl) {
-                pdResEl.min = `${getTodayIsoLocal()}T00:00`;
-                pdResEl.value = '';
+            if (pdResDateEl) {
+                pdResDateEl.min = getTodayIsoLocal();
+                pdResDateEl.value = '';
+                refresh12hSlotsForPair('pdRescheduleDateOnly', 'pdRescheduleSlotOnly', 'pdRescheduleDtInput');
             }
+            if (pdResEl) pdResEl.value = '';
             document.getElementById('pdRemarksInput').value = '';
             document.getElementById('pdManageMsg').innerText = '';
             document.getElementById('pdAdvisorCustomerMsgsBox').innerHTML = '';
@@ -5435,7 +5498,7 @@
             const dLoc = isPickupOnly ? '' : (document.getElementById('pdDropLocInput').value.trim() || pLoc);
             const resDtVal = document.getElementById('pdRescheduleDtInput').value.trim();
             const todayIso = getTodayIsoLocal();
-            if (resDtVal && resDtVal.split('T')[0] < todayIso) {
+            if (resDtVal && resDtVal.split(/[T\s]/)[0] < todayIso) {
                 msgEl.style.color = 'red';
                 msgEl.innerText = 'பழைய தேதியில் (Backdate) Reschedule செய்ய முடியாது!';
                 return;
@@ -7027,6 +7090,23 @@
             }
         }
 
+        function toggleSaOverrideDateRow() {
+            const tgt = (document.getElementById('saOverrideTargetSelect')?.value || '').toLowerCase();
+            const wrap = document.getElementById('saOverrideDateWrap');
+            if (!wrap) return;
+            const needsDt = ['1st call back', '2nd call back', '3rd call back', 'appointment fixed'].includes(tgt);
+            wrap.style.display = needsDt ? 'block' : 'none';
+            if (needsDt) {
+                const dEl = document.getElementById('saOverrideDate');
+                if (dEl) {
+                    const tIso = getTodayIsoLocal();
+                    dEl.min = tIso;
+                    if (!dEl.value) dEl.value = getTomorrowDateISO();
+                }
+                refresh12hSlotsForPair('saOverrideDate', 'saOverrideSlot', 'saOverrideHiddenDt');
+            }
+        }
+
         function openSuperAdminStatusModal(rowIndex, currentStatus) {
             if (getCurrentRole() !== 'super_admin' || !rowIndex) return;
             document.getElementById('saOvRowIndex').value = rowIndex;
@@ -7034,6 +7114,7 @@
             document.getElementById('saOvCurrentStatus').innerText = currentStatus || 'Follow-up Not Started';
             document.getElementById('saOverrideTargetSelect').value = 'Follow-up Not Started';
             document.getElementById('saOverrideRemarksInput').value = '';
+            toggleSaOverrideDateRow();
             document.getElementById('saStatusOverrideModal').style.display = 'flex';
         }
 
@@ -7041,6 +7122,7 @@
             if (getCurrentRole() !== 'super_admin') return;
             const rowIndex = document.getElementById('saOvRowIndex').value;
             const target_status = document.getElementById('saOverrideTargetSelect').value;
+            const target_date = (document.getElementById('saOverrideHiddenDt')?.value || '').trim();
             const reason = (document.getElementById('saOverrideRemarksInput').value || '').trim();
             if (!reason) { alert('Remarks / Reason is mandatory!'); return; }
             const res = await fetch('/api/super_admin/override_status', {
@@ -7051,6 +7133,7 @@
                     actor_name: localStorage.getItem('userName') || 'Super Admin',
                     row_index: rowIndex,
                     target_status,
+                    target_date,
                     reason
                 })
             });
@@ -7429,7 +7512,7 @@
             const mp = window._pdMpData || {};
             const dt = document.getElementById('pdCmdDate')?.value || mp.next_day_iso || getTodayIsoLocal();
             const br = document.getElementById('pdCmdBranch')?.value || '';
-            const afterTime = prompt(`${staffName}-ஐ இன்று (${dt}) மட்டும் தற்காலிகமாக நீக்கவா?\nDropping-க்கு நேரம் (எ.கா. 14:00) பிறகு மாற்று நபர் வேண்டுமானால் நேரத்தை உள்ளிடவும் (Full Day என்றால் காலியாக விடவும்):`, '');
+            const afterTime = prompt(`${staffName}-ஐ இன்று (${dt}) மட்டும் தற்காலிகமாக நீக்கவா?\nDropping-க்கு நேரம் (எ.கா. 02:00 PM) பிறகு மாற்று நபர் வேண்டுமானால் நேரத்தை உள்ளிடவும் (Full Day என்றால் காலியாக விடவும்):`, '');
             if (afterTime === null) return;
             const res = await fetch('/api/pickup_drop/save_day_manpower', {
                 method: 'POST',
@@ -10601,6 +10684,8 @@
             const d = await res.json();
             const rows = d.data || [];
             if (!rows.length) { box.innerHTML = '<div style="color:#64748b; font-size:12px;">No matching active vehicles found.</div>'; return; }
+            const todayInbIso = getTodayIsoLocal();
+            const tmrwInbIso = getTomorrowDateISO();
             box.innerHTML = rows.map(r => `
                 <div style="border:1px solid #cbd5e1; border-radius:8px; padding:10px; font-size:12px; background:#f8fafc;">
                     <div style="display:flex; justify-content:space-between; gap:8px; margin-bottom:4px;">
@@ -10610,13 +10695,18 @@
                     <div style="color:#475569; margin-bottom:6px;">Model: ${r.model || '-'} · Mobile(s): ${(r.all_mobiles || []).join(', ') || '-'} · Status: <b>${r.current_status || 'Follow-up Not Started'}</b></div>
                     ${r.can_book ? `
                         <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-                            <input type="datetime-local" id="inbDt_${r.id}" class="form-input" style="padding:4px 6px;">
+                            <input type="date" id="inbDate_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" min="${todayInbIso}" value="${tmrwInbIso}" onchange="refresh12hSlotsForPair('inbDate_${r.id}','inbTime_${r.id}','inbDt_${r.id}')">
+                            <select id="inbTime_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" onchange="sync12hSlotsForPair('inbDate_${r.id}','inbTime_${r.id}','inbDt_${r.id}')"></select>
+                            <input type="hidden" id="inbDt_${r.id}" value="">
                             <input type="text" id="inbRem_${r.id}" class="form-input" placeholder="Remarks (optional)" style="padding:4px 6px; flex:1;">
                             <button type="button" onclick="submitInboundApptBooking(${r.id})" style="background:#15803d; color:#fff; border:none; border-radius:4px; padding:5px 10px; font-weight:700; cursor:pointer;">✅ Book Appointment</button>
                         </div>
                     ` : `<div style="color:#b91c1c; font-weight:700;">⛔ ${r.block_reason}</div>`}
                 </div>
             `).join('');
+            rows.forEach(r => {
+                if (r.can_book) refresh12hSlotsForPair(`inbDate_${r.id}`, `inbTime_${r.id}`, `inbDt_${r.id}`);
+            });
         }
         async function submitInboundApptBooking(cid) {
             const dt = document.getElementById(`inbDt_${cid}`)?.value || '';
@@ -10695,19 +10785,30 @@
                     <div class="whatsapp-preview-box"><b>Customer Not Contacted Preview:</b><br>${(c.cust_not_contacted_msg || '').replace(/\n/g, '<br>')}${mkWaSms(c.cust_not_contacted_msg || '')}</div>
                 `;
             } else if (act === 'callback') {
+                const todayPsfIso = getTodayIsoLocal();
                 box.innerHTML = `
-                    <label style="font-weight:700;">Call Back Date &amp; Time:</label>
-                    <input type="datetime-local" id="psfCbDt" class="form-input" style="width:100%; margin:4px 0 6px;">
+                    <label style="font-weight:700;">Call Back Date &amp; Time Slot:</label>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin:4px 0 6px;">
+                        <input type="date" id="psfCbDate" class="form-input" min="${todayPsfIso}" value="${todayPsfIso}" onchange="refresh12hSlotsForPair('psfCbDate','psfCbSlot','psfCbDt')">
+                        <select id="psfCbSlot" class="form-input" onchange="sync12hSlotsForPair('psfCbDate','psfCbSlot','psfCbDt')"></select>
+                    </div>
+                    <input type="hidden" id="psfCbDt" value="">
                     <input type="text" id="psfCbRem" class="form-input" placeholder="Remarks" style="width:100%; margin-bottom:6px;">
                     <div class="whatsapp-preview-box"><b>Free P&amp;D Link Preview:</b><br>${(c.cust_callback_msg || '').replace(/\n/g, '<br>')}${mkWaSms(c.cust_callback_msg || '')}</div>
                 `;
+                refresh12hSlotsForPair('psfCbDate', 'psfCbSlot', 'psfCbDt');
             } else if (act === 'psf_appointment') {
                 const br = c.branch || 'Rathinam Nagar';
                 const slotOpts = reschedSlotList.map(s => `<option value="${s}">${s}</option>`).join('');
+                const todayPsfIso = getTodayIsoLocal();
                 const tmrw = getTomorrowDateISO();
                 box.innerHTML = `
-                    <label style="font-weight:700;">PSF Appointment Date &amp; Time:</label>
-                    <input type="datetime-local" id="psfApptDt" class="form-input" style="width:100%; margin:4px 0 6px;">
+                    <label style="font-weight:700;">PSF Appointment Date &amp; Time Slot:</label>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin:4px 0 6px;">
+                        <input type="date" id="psfApptDate" class="form-input" min="${todayPsfIso}" value="${tmrw}" onchange="refresh12hSlotsForPair('psfApptDate','psfApptSlot','psfApptDt')">
+                        <select id="psfApptSlot" class="form-input" onchange="sync12hSlotsForPair('psfApptDate','psfApptSlot','psfApptDt')"></select>
+                    </div>
+                    <input type="hidden" id="psfApptDt" value="">
                     <label style="font-weight:700;">Branch:</label>
                     <select id="psfApptBr" class="form-input" style="width:100%; margin-bottom:6px;">
                         <option value="Rathinam Nagar" ${br==='Rathinam Nagar'?'selected':''}>Rathinam Nagar</option>
@@ -10732,6 +10833,7 @@
                     <input type="text" id="psfApptRem" class="form-input" placeholder="Remarks" style="width:100%; margin-bottom:6px;">
                     <div class="whatsapp-preview-box"><b>Customer PSF Appointment Preview:</b><br>${(c.cust_appt_msg || '').replace(/\n/g, '<br>')}${mkWaSms(c.cust_appt_msg || '')}</div>
                 `;
+                refresh12hSlotsForPair('psfApptDate', 'psfApptSlot', 'psfApptDt');
             } else if (act === 'request_rare_close') {
                 box.innerHTML = `
                     <label style="font-weight:700;">Rare-Case Reason (Admin Approval Mandatory):</label>

@@ -11,6 +11,7 @@ from db import (
     evaluate_call_timing_and_classify,
     extract_customer_mobiles,
     extract_date_and_slot_12h,
+    find_sibling_customer_with_active_appointment,
     format_commitment_window,
     generate_4digit_otp,
     get_booked_slots_for_date,
@@ -158,6 +159,17 @@ def save_callback_status():
             ok_mut, err_mut = check_card_mutable(cust_row)
             if not ok_mut:
                 return reject_with_misuse_log(err_mut, "Terminal Card Overwrite Blocked", status_code=400, conn=conn, cust_row=cust_row)
+            if cb_status == "Appointment Fixed":
+                sib_appt = find_sibling_customer_with_active_appointment(
+                    conn, cust_row["reg_no"], cust_row["frame_no"], exclude_customer_id=cust_row["id"]
+                )
+                if sib_appt:
+                    return reject_with_misuse_log(
+                        f"இந்த வாகனத்திற்கு (#{sib_appt['id']}, {sib_appt.get('cce_name') or 'CCE'}) ஏற்கனவே Active Appointment உள்ளது! இரண்டாவது Appointment போட முடியாது.",
+                        "Duplicate Vehicle Appointment Blocked",
+                        conn=conn,
+                        cust_row=cust_row,
+                    )
             cur_st_cb_l = str(cust_row["current_status"] or "").strip().lower()
             if not (str(cust_row["cb1_date"] or "").strip() or "call back" in cur_st_cb_l or "out of station" in cur_st_cb_l):
                 return reject_with_misuse_log(f"இந்த கார்டு Call Back நிலையில் இல்லை ({cust_row['current_status'] or 'Follow-up Not Started'})!", "Invalid Stage Call Back Blocked", conn=conn, cust_row=cust_row)

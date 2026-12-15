@@ -21,6 +21,7 @@ from db import (
     classify_service_vehicle_entry,
     clean_mobile_str,
     clean_vehicle_id,
+    cleanup_duplicate_customers,
     db_session,
     format_date_iso,
     format_exact_service_type,
@@ -1360,8 +1361,10 @@ def _find_duplicate_existing_row(existing_rows, incoming_stype, incoming_due_dt,
         ex_st = str(ex["service_type"] or "").strip().lower()
         ex_due = format_date_iso(parse_date_obj(ex["service_due_date"])) or str(ex["service_due_date"] or "").strip()
         ex_last = format_date_iso(parse_date_obj(ex["last_service_date"])) or str(ex["last_service_date"] or "").strip()
+        ex_act = format_date_iso(parse_date_obj(ex.get("actual_service_date"))) or str(ex.get("actual_service_date") or "").strip()
+        max_ex_svc = max([d for d in (ex_last, ex_act) if d], default="")
 
-        if in_last and ex_last and in_last == ex_last:
+        if in_last and max_ex_svc and in_last <= max_ex_svc:
             return ex
         if ex_st == in_st:
             due_matches = (not in_due and not ex_due) or (in_due and ex_due and in_due == ex_due)
@@ -2141,7 +2144,7 @@ def pull_serviced_vehicles_90d_to_followup(conn=None):
             fk = item["f_no"].lower()
             keys = [k for k in (rk, fk) if k]
 
-            if any(k in blocked_keys or k in open_followup_keys for k in keys):
+            if any(k in blocked_keys or k in open_followup_keys for k in keys) or _has_open_customer_row(c, rk, fk):
                 continue
 
             # Skip if a follow-up already recorded a service >= this job card date (excluding un-serviced older records)
@@ -2507,8 +2510,8 @@ def _has_open_customer_row(conn, reg_no="", frame_no=""):
     rows = conn.execute(
         """
         SELECT current_status FROM customers
-        WHERE (? != '' AND UPPER(TRIM(reg_no)) = ?)
-           OR (? != '' AND UPPER(TRIM(frame_no)) = ?)
+        WHERE (? != '' AND REPLACE(UPPER(TRIM(COALESCE(reg_no, ''))), ' ', '') = ?)
+           OR (? != '' AND REPLACE(UPPER(TRIM(COALESCE(frame_no, ''))), ' ', '') = ?)
         """,
         (rk, rk, fk, fk),
     ).fetchall()
@@ -2520,90 +2523,9 @@ def _has_open_customer_row(conn, reg_no="", frame_no=""):
 
 
 def deduplicate_open_customers(conn):
-    """
-    Merge & remove duplicate open customer rows per vehicle (by frame_no / reg_no).
-    Priority to KEEP:
-      1) Follow-up already started (has_followup_started or first_msg_sent_date)
-      2) Original S408 / manual entry (not '3 Months Completed' / 'V301 Own Sales')
-      3) Earliest id
-    """
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    rows = conn.execute("SELECT * FROM customers ORDER BY id ASC").fetchall()
-    open_rows = []
-    for r in rows:
-        st_low = str(r["current_status"] or "").strip().lower()
-        if any(tok in st_low for tok in CLOSED_OR_DONE_STATUS_TOKENS):
-            continue
-        open_rows.append(dict(r))
-
-    # Union-find / grouping by normalized frame_no and reg_no
-    parent = {r["id"]: r["id"] for r in open_rows}
-
-    def find(x):
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def union(a, b):
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[rb] = ra
-
-    by_frame = {}
-    by_reg = {}
-    for r in open_rows:
-        fk = clean_vehicle_id(r.get("frame_no")).upper()
-        rk = clean_vehicle_id(r.get("reg_no")).upper()
-        if fk:
-            if fk in by_frame:
-                union(by_frame[fk], r["id"])
-            else:
-                by_frame[fk] = r["id"]
-        if rk:
-            if rk in by_reg:
-                union(by_reg[rk], r["id"])
-            else:
-                by_reg[rk] = r["id"]
-
-    groups = {}
-    for r in open_rows:
-        groups.setdefault(find(r["id"]), []).append(r)
-
-    removed_count = 0
-    for _, grp in groups.items():
-        if len(grp) <= 1:
-            continue
-
-        def _rank(row):
-            started = 0 if (has_followup_started(row) or str(row.get("first_msg_sent_date") or "").strip()) else 1
-            src = str(row.get("source") or "").strip()
-            is_auto = 1 if src in (THREE_MONTHS_SOURCE_LABEL, "V301 Own Sales", THIRTY_DAYS_RETURN_SOURCE_LABEL) else 0
-            return (started, is_auto, row["id"])
-
-        grp_sorted = sorted(grp, key=_rank)
-        keeper = grp_sorted[0]
-        dups = grp_sorted[1:]
-
-        # Enrich any blank fields on keeper from dups
-        enrich = {}
-        for fld in ("reg_no", "frame_no", "sale_date", "model", "mobile_1", "mobile_2", "mobile_3", "mobile_4", "address", "last_service_date", "last_service_type"):
-            if not str(keeper.get(fld) or "").strip():
-                for d in dups:
-                    val = str(d.get(fld) or "").strip()
-                    if val:
-                        enrich[fld] = val
-                        keeper[fld] = val
-                        break
-        if enrich:
-            set_sql = ", ".join(f"{k} = ?" for k in enrich) + ", updated_at = ?"
-            conn.execute(f"UPDATE customers SET {set_sql} WHERE id = ?", list(enrich.values()) + [now_str, keeper["id"]])
-
-        for d in dups:
-            conn.execute("DELETE FROM customers WHERE id = ?", (d["id"],))
-            removed_count += 1
-
-    return removed_count
+    """Merge & remove duplicate customer rows cleanly using Union-Find across reg_no + frame_no."""
+    res = cleanup_duplicate_customers(conn)
+    return int(res.get("rows_deleted", 0))
 
 
 def _is_ad_restricted_vehicle(conn, frame_no, reg_no=""):

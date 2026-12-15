@@ -17,6 +17,7 @@ from db import (
     detect_request_device_type,
     evaluate_call_timing_and_classify,
     extract_customer_mobiles,
+    find_sibling_customer_with_active_appointment,
     format_commitment_window,
     format_date_iso,
     format_time_12h,
@@ -797,6 +798,17 @@ def save_calling_status():
             ok_mut, err_mut = check_card_mutable(cust_row)
             if not ok_mut:
                 return reject_with_misuse_log(err_mut, "Terminal Card Overwrite Blocked", status_code=400, conn=conn, cust_row=cust_row)
+            if norm_c_status == "appointment fixed":
+                sib_appt = find_sibling_customer_with_active_appointment(
+                    conn, cust_row["reg_no"], cust_row["frame_no"], exclude_customer_id=cust_row["id"]
+                )
+                if sib_appt:
+                    return reject_with_misuse_log(
+                        f"இந்த வாகனத்திற்கு (#{sib_appt['id']}, {sib_appt.get('cce_name') or 'CCE'}) ஏற்கனவே Active Appointment உள்ளது! இரண்டாவது Appointment போட முடியாது.",
+                        "Duplicate Vehicle Appointment Blocked",
+                        conn=conn,
+                        cust_row=cust_row,
+                    )
 
             # Determine active follow-up round (1, 2, or 3)
             f1_date = str(cust_row["f1_date"] or "").strip()
