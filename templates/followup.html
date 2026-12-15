@@ -7191,9 +7191,28 @@
             };
             const badgeStyle = tagColors[s.trend_tag] || tagColors.Regular;
 
-            const svRowsHtml = (data.service_visits || []).map(sv => `
+            const svRowsHtml = (data.service_visits || []).map(sv => {
+                const intakeLbl = sv.intake_datetime || (sv.job_card_date ? formatReadableDate(sv.job_card_date) : '-');
+                const delLbl = sv.delivery_datetime || (sv.delivery_date ? formatReadableDate(sv.delivery_date) : (sv.is_delivered ? '-' : 'Open in Workshop'));
+                const daysTxt = (typeof sv.days_since_visit === 'number')
+                    ? (sv.days_since_visit === 0 ? 'Today (0d)' : `${sv.days_since_visit} நாட்கள் (${sv.days_since_visit}d ago)`)
+                    : '-';
+                const tatBadge = sv.workshop_tat_label
+                    ? `<span style="background:${sv.is_delivered ? '#e0f2fe' : '#fef3c7'}; color:${sv.is_delivered ? '#0369a1' : '#92400e'}; padding:1px 6px; border-radius:4px; font-size:10px; font-weight:700;">⏱️ ${sv.workshop_tat_label}</span>`
+                    : '';
+                return `
                 <tr style="border-bottom:1px solid #e2e8f0;">
-                    <td style="padding:5px; font-weight:700;">${sv.job_card_date || '-'}</td>
+                    <td style="padding:5px; white-space:nowrap;">
+                        <div style="font-weight:700; color:#0f172a;">${intakeLbl}</div>
+                        <small style="color:#64748b;">${sv.jc_no ? `JC #${sv.jc_no}` : ''}${sv.jc_status ? ` (${sv.jc_status})` : ''}</small>
+                    </td>
+                    <td style="padding:5px; white-space:nowrap;">
+                        <div style="font-weight:700; color:${sv.is_delivered ? '#0f766e' : '#b45309'};">${delLbl}</div>
+                        <div style="display:flex; gap:4px; align-items:center; flex-wrap:wrap; margin-top:2px;">
+                            <span style="background:#f1f5f9; color:#334155; padding:1px 6px; border-radius:4px; font-size:10px; font-weight:700;">${daysTxt}</span>
+                            ${tatBadge}
+                        </div>
+                    </td>
                     <td style="padding:5px;">${sv.service_type || '-'}${sv.service_mode ? `<br><small style="color:#64748b;">${sv.service_mode}</small>` : ''}</td>
                     <td style="padding:5px;">${sv.km || '-'} km</td>
                     <td style="padding:5px;">${sv.advisor_name || '-'}</td>
@@ -7203,7 +7222,8 @@
                     <td style="padding:5px;">${sv.total_bill ? `₹${Math.round(sv.total_bill)} <small>(P:₹${Math.round(sv.invoiced_parts||0)} L:₹${Math.round(sv.invoiced_labour||0)})</small>` : '-'}</td>
                     <td style="padding:5px;">${sv.psf_status ? `<b>${sv.psf_status}</b>${sv.psf_rating ? ` (${sv.psf_rating}★)` : ''}${sv.psf_remarks ? `<br><small>${sv.psf_remarks}</small>` : ''}` : '-'}</td>
                 </tr>
-            `).join('') || '<tr><td colspan="9" style="padding:8px; text-align:center;">No Service_Vehicles visits recorded.</td></tr>';
+            `;
+            }).join('') || '<tr><td colspan="10" style="padding:8px; text-align:center;">No Service_Vehicles visits recorded.</td></tr>';
 
             const fuRowsHtml = (data.followup_history || []).map(fh => {
                 const rounds = [];
@@ -7234,6 +7254,14 @@
                 </div>
             `).join('') || '<div style="font-size:11px; color:#64748b;">No detailed stage transition logs.</div>';
 
+            const lastSvcDisp = s.last_service_date ? formatReadableDate(s.last_service_date) : '-';
+            const intakeDisp = s.last_intake_datetime || (s.last_intake_date ? formatReadableDate(s.last_intake_date) : '-');
+            const delDisp = s.last_delivery_datetime || (s.last_delivery_date ? formatReadableDate(s.last_delivery_date) : '-');
+            const daysVal = (typeof s.days_since_delivery === 'number') ? s.days_since_delivery : s.days_since_last;
+            const daysBadgeText = (typeof daysVal === 'number')
+                ? (daysVal === 0 ? 'இன்று (0 நாட்கள்)' : `${daysVal} நாட்கள் ஆயிருக்கு`)
+                : '-';
+
             return `
                 <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:12px; margin-bottom:10px;">
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
@@ -7247,9 +7275,14 @@
                         </span>
                     </div>
                     <div style="margin-top:6px; font-size:11.5px; color:#475569;">${s.trend_reason || ''}</div>
-                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; margin-top:10px;">
-                        <div>Date of Sale: <b>${v.sale_date || s.sale_date || '-'}</b></div>
-                        <div>Last Service: <b>${s.last_service_date || '-'}</b> (${s.last_service_km || '-'} km)</div>
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(175px, 1fr)); gap:8px; margin-top:10px; background:#ffffff; border:1px solid #bfdbfe; border-radius:7px; padding:8px 10px;">
+                        <div>📅 Last Service Date:<br><b style="color:#0f172a;">${lastSvcDisp}</b> <small>(${s.last_service_km || '-'} km)</small></div>
+                        <div>📥 Intake Date &amp; Time:<br><b style="color:#1e3a8a;">${intakeDisp}</b></div>
+                        <div>📤 Delivery Date &amp; Time:<br><b style="color:#0f766e;">${delDisp}</b>${s.last_workshop_tat ? ` <small style="color:#0369a1;">(${s.last_workshop_tat})</small>` : ''}</div>
+                        <div>⏳ சர்வீஸ் முடிந்து:<br><b style="color:#b45309;">${daysBadgeText}</b></div>
+                    </div>
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; margin-top:8px;">
+                        <div>Date of Sale: <b>${v.sale_date ? formatReadableDate(v.sale_date) : (s.sale_date ? formatReadableDate(s.sale_date) : '-')}</b></div>
                         <div>Total All-Time Visits: <b>${s.total_visits ?? 0}</b> (1Y: ${s.visits_1y ?? 0})</div>
                         <div>Follow-up Cycles / Attempts: <b>${s.followup_cycles_count ?? 0} / ${s.total_followup_attempts ?? 0}</b></div>
                         <div>Previous CCE(s): <b>${(s.previous_cces || []).join(', ') || 'None'}</b></div>
@@ -7258,7 +7291,7 @@
                 <h4 style="margin:8px 0 4px; color:#0f766e;">Workshop Service History (All Historical Visits)</h4>
                 <div style="overflow-x:auto;">
                     <table style="width:100%; border-collapse:collapse; font-size:11.5px; margin-bottom:10px;">
-                        <thead><tr style="background:#0f766e; color:#fff;"><th style="padding:5px; text-align:left;">Date</th><th style="padding:5px; text-align:left;">Service Type</th><th style="padding:5px; text-align:left;">KM</th><th style="padding:5px; text-align:left;">Advisor Name</th><th style="padding:5px; text-align:left;">Follow-up CCE</th><th style="padding:5px; text-align:left;">Technician</th><th style="padding:5px; text-align:left;">Branch</th><th style="padding:5px; text-align:left;">Spares / Labour / Total</th><th style="padding:5px; text-align:left;">PSF / Remarks</th></tr></thead>
+                        <thead><tr style="background:#0f766e; color:#fff;"><th style="padding:5px; text-align:left;">Intake Date &amp; Time / JC</th><th style="padding:5px; text-align:left;">Delivery Date &amp; Time / Days Ago</th><th style="padding:5px; text-align:left;">Service Type</th><th style="padding:5px; text-align:left;">KM</th><th style="padding:5px; text-align:left;">Advisor Name</th><th style="padding:5px; text-align:left;">Follow-up CCE</th><th style="padding:5px; text-align:left;">Technician</th><th style="padding:5px; text-align:left;">Branch</th><th style="padding:5px; text-align:left;">Spares / Labour / Total</th><th style="padding:5px; text-align:left;">PSF / Remarks</th></tr></thead>
                         <tbody>${svRowsHtml}</tbody>
                     </table>
                 </div>

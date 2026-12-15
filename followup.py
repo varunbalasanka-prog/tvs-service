@@ -5201,12 +5201,53 @@ def api_manage_pd_manpower():
 
 
 
+def _format_vh_dt_parts(raw_val, fallback_date_iso=""):
+    """Format a DMS datetime or ISO date cleanly for Vehicle History display."""
+    s = re.sub(r"\s+", " ", str(raw_val or "").strip())
+    has_time = bool(s and ":" in s)
+    dt_obj = _parse_any_dt_safe(s) if s else None
+    d_iso = dt_obj.strftime("%Y-%m-%d") if dt_obj else (normalize_date_iso(fallback_date_iso) or "")
+    if not d_iso and dt_obj is None:
+        return {"date_iso": "", "date_dmy": "", "time_str": "", "display": "", "dt_obj": None}
+    if dt_obj is None:
+        d_only = parse_date_obj(d_iso)
+        dt_obj = datetime(d_only.year, d_only.month, d_only.day) if d_only else None
+    d_dmy = dt_obj.strftime("%d-%m-%Y") if dt_obj else d_iso
+    if has_time and dt_obj is not None:
+        t_str = dt_obj.strftime("%I:%M %p").lstrip("0")
+        return {"date_iso": d_iso, "date_dmy": d_dmy, "time_str": t_str, "display": f"{d_dmy} {t_str}", "dt_obj": dt_obj}
+    return {"date_iso": d_iso, "date_dmy": d_dmy, "time_str": "", "display": d_dmy, "dt_obj": None}
+
+
+def _format_workshop_tat_label(in_parts, del_parts, is_delivered, today_date):
+    """Return human-readable service duration (hours/days) between Intake and Delivery."""
+    in_d = parse_date_obj(in_parts.get("date_iso"))
+    if not is_delivered:
+        if in_d:
+            open_days = max(0, (today_date - in_d).days)
+            return f"Open in Workshop ({open_days}d)"
+        return "Open in Workshop"
+    del_d = parse_date_obj(del_parts.get("date_iso"))
+    if in_parts.get("dt_obj") and del_parts.get("dt_obj") and del_parts["dt_obj"] >= in_parts["dt_obj"]:
+        mins = int((del_parts["dt_obj"] - in_parts["dt_obj"]).total_seconds() // 60)
+        hrs, rem_m = divmod(mins, 60)
+        if hrs < 24:
+            return f"{hrs}h {rem_m}m" if hrs > 0 else f"{rem_m}m"
+        d_cnt, rem_h = divmod(hrs, 24)
+        return f"{d_cnt}d {rem_h}h"
+    if in_d and del_d and del_d >= in_d:
+        dd = (del_d - in_d).days
+        return "Same Day" if dd == 0 else f"{dd} Days"
+    return ""
+
+
 @followup_bp.route("/api/vehicle/history", methods=["GET"])
 def api_vehicle_history():
-    """Return 1-year service history, visit count, previous CCEs & Hot/Prompt/Late trend tag."""
+    """Return 1-year service history, visit count, intake/delivery timestamps & trend tag."""
     q = str(request.args.get("q") or "").strip()
     cid = request.args.get("customer_id")
     init_db()
+    today_date_ref = datetime.now().date()
     try:
         with db_session() as conn:
             reg_q = ""
@@ -5255,14 +5296,48 @@ def api_vehicle_history():
                     or (mobs_q and (sm & mobs_q))
                 ):
                     sv_jc_dt = normalize_date_iso(sv["job_card_date"]) or str(sv["job_card_date"] or "")
-                    sv_del_dt = normalize_date_iso(sv["jc_closed_time"] or sv["delivery_date"] or sv["veh_out_time"])
+                    sv_inflow_iso = normalize_date_iso(sv["inflow_date"]) or sv_jc_dt
+                    sv_jc_st = str(sv["jc_status"] or "").strip()
+                    sv_jc_st_low = sv_jc_st.lower()
+                    is_del_visit = (
+                        bool(sv["has_s605"])
+                        or sv_jc_st_low in ("closed", "jc closed", "job card closed")
+                        or (
+                            bool(str(sv["delivery_date"] or "").strip())
+                            and "job completed" not in sv_jc_st_low
+                            and "allocated" not in sv_jc_st_low
+                        )
+                    )
+                    intake_raw = str(sv["veh_in_time"] or "").strip() or str(sv["inflow_date"] or "").strip() or sv_jc_dt
+                    in_parts = _format_vh_dt_parts(intake_raw, fallback_date_iso=sv_inflow_iso or sv_jc_dt)
+                    is_open_current_stock = bool(sv_jc_dt and sv_jc_dt >= STOCK_CUTOFF_DATE)
+                    if is_del_visit:
+                        del_raw = str(sv["jc_closed_time"] or sv["veh_out_time"] or sv["delivery_date"] or "").strip()
+                        del_fallback = str(sv["delivery_date"] or "").strip() or (sv_jc_dt if sv["has_s605"] else "")
+                        del_parts = _format_vh_dt_parts(del_raw, fallback_date_iso=del_fallback)
+                    else:
+                        del_parts = {"date_iso": "", "date_dmy": "", "time_str": "", "display": "", "dt_obj": None}
+                    sv_del_dt = del_parts["date_iso"]
+                    ref_visit_dt = parse_date_obj(sv_del_dt or sv_jc_dt)
+                    days_since_visit = max(0, (today_date_ref - ref_visit_dt).days) if ref_visit_dt else None
+                    tat_label = _format_workshop_tat_label(in_parts, del_parts, is_del_visit, today_date_ref) if (is_del_visit or is_open_current_stock) else "Old S604 Only"
                     sv_eff_br = resolve_staff_branch(
                         conn, "advisor", sv["advisor_name"], sv_jc_dt,
                         fallback_branch=sv["resolved_branch"] or sv["branch"] or "",
                     )
                     matched_sv.append({
+                        "jc_no": str(sv["jc_no"] or "").strip(),
+                        "jc_status": sv_jc_st,
+                        "is_delivered": is_del_visit,
                         "job_card_date": sv_jc_dt,
+                        "inflow_date": in_parts["date_iso"] or sv_inflow_iso,
+                        "intake_datetime": in_parts["display"],
+                        "intake_time": in_parts["time_str"],
                         "delivery_date": sv_del_dt,
+                        "delivery_datetime": del_parts["display"] if is_del_visit else ("Open in Workshop" if is_open_current_stock else "Pending / No S605"),
+                        "delivery_time": del_parts["time_str"],
+                        "days_since_visit": days_since_visit,
+                        "workshop_tat_label": tat_label,
                         "service_type": str(sv["service_type"] or ""),
                         "service_category": str(sv["service_category"] or ""),
                         "km": str(sv["km"] or "").split(".")[0].strip(),
@@ -5410,6 +5485,12 @@ def api_vehicle_history():
                 or normalize_date_iso(latest_cu.get("last_service_date"))
                 or ""
             )
+            last_intake_date = latest_sv.get("inflow_date") or latest_sv.get("job_card_date") or last_svc_date or ""
+            last_intake_dt = latest_sv.get("intake_datetime") or (_format_vh_dt_parts(last_intake_date).get("display") if last_intake_date else "")
+            last_del_date = latest_sv.get("delivery_date") or ""
+            last_del_dt = latest_sv.get("delivery_datetime") or ""
+            last_del_time = latest_sv.get("delivery_time") or ""
+            last_workshop_tat = latest_sv.get("workshop_tat_label") or ""
             last_svc_km = latest_sv.get("km") or str(latest_cu.get("last_service_km") or "").strip()
             last_svc_type = latest_sv.get("service_type") or str(latest_cu.get("last_service_type") or "").strip()
             eff_sale_date = normalize_date_iso(
@@ -5422,7 +5503,9 @@ def api_vehicle_history():
                     eff_sale_date = str(vs_r["invoice_date"]).strip()
 
             last_dt = parse_date_obj(last_svc_date)
-            days_since_last = (today - last_dt).days if last_dt else None
+            days_since_last = max(0, (today - last_dt).days) if last_dt else None
+            last_del_dt_obj = parse_date_obj(last_del_date)
+            days_since_delivery = max(0, (today - last_del_dt_obj).days) if last_del_dt_obj else days_since_last
 
             # Classify Customer Behavior Trend: Hot / Prompt / Late / Regular
             due_delays = []
@@ -5516,7 +5599,14 @@ def api_vehicle_history():
                     "last_service_date": last_svc_date,
                     "last_service_km": last_svc_km,
                     "last_service_type": last_svc_type,
+                    "last_intake_date": last_intake_date,
+                    "last_intake_datetime": last_intake_dt,
+                    "last_delivery_date": last_del_date,
+                    "last_delivery_datetime": last_del_dt,
+                    "last_delivery_time": last_del_time,
+                    "last_workshop_tat": last_workshop_tat,
                     "days_since_last": days_since_last,
+                    "days_since_delivery": days_since_delivery,
                     "avg_interval_days": avg_interval,
                     "previous_cces": prev_cces,
                 },
