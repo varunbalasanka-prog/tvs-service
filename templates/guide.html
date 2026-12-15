@@ -203,11 +203,56 @@
         .box-warn { background: #fffbeb; border: 1px solid #fcd34d; border-radius: 8px; padding: 11px 13px; margin-top: 10px; font-size: 12.5px; color: #92400e; line-height: 1.65; }
         .routine-box { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; font-size: 12.5px; line-height: 1.65; }
         .routine-box h4 { margin: 0 0 6px; color: #0f766e; font-size: 13.5px; }
+        .whats-new-card {
+            border: 2px solid #f59e0b;
+            background: linear-gradient(180deg, #fffbeb 0%, #ffffff 42%);
+        }
+        .whats-new-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 8px; }
+        .wn-item {
+            background: #ffffff;
+            border: 1px solid #fde68a;
+            border-left: 4px solid #d97706;
+            border-radius: 8px;
+            padding: 10px 12px;
+            font-size: 12.5px;
+            line-height: 1.6;
+            color: #1e293b;
+        }
+        .wn-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 5px; flex-wrap: wrap; }
+        .wn-badge { background: #fef3c7; color: #92400e; font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 12px; }
+        .wn-jump {
+            background: #1e3a8a;
+            color: #ffffff;
+            border: none;
+            border-radius: 5px;
+            padding: 3px 9px;
+            font-size: 11px;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        .wn-jump:hover { background: #1d4ed8; }
+        .updated-pill {
+            display: inline-block;
+            background: #f59e0b;
+            color: #ffffff;
+            font-size: 10.5px;
+            font-weight: 800;
+            padding: 2px 8px;
+            border-radius: 10px;
+            margin-left: 8px;
+            vertical-align: middle;
+        }
+        @keyframes secPulse {
+            0% { box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.55); border-color: #d97706; }
+            70% { box-shadow: 0 0 0 10px rgba(217, 119, 6, 0); border-color: #d97706; }
+            100% { box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05); }
+        }
+        .sec-highlight-pulse { animation: secPulse 2s ease-out 2; }
         #guideNoMatchMsg { display: none; text-align: center; background: #ffffff; border: 1px dashed #94a3b8; border-radius: 10px; padding: 24px; color: #475569; font-weight: 700; }
         @media (max-width: 960px) {
             .layout { flex-direction: column; }
             .toc { width: 100%; position: static; max-height: none; }
-            .grid-2, .grid-3, .do-dont { grid-template-columns: 1fr; }
+            .grid-2, .grid-3, .do-dont, .whats-new-list { grid-template-columns: 1fr; }
         }
     </style>
 </head>
@@ -217,7 +262,7 @@
             <h1>📖 Shri Murugesan Motor LLP — போர்ட்டல் செயல்பாட்டுப் பயிற்சி கையேடு (A-to-Z SOP)</h1>
             <div class="topbar-sub">புதிய மற்றும் தற்போதைய பணியாளர்களுக்கான முழுமையான தினசரி வழிகாட்டி</div>
         </div>
-        <a href="/followup">← போர்ட்டலுக்குத் திரும்பு</a>
+        <a href="/followup_dashboard" id="guideBackPortalBtn" onclick="return handleGuideBackToPortal(event)">← போர்ட்டலுக்குத் திரும்பு</a>
     </div>
 
     <div class="role-bar">
@@ -237,6 +282,7 @@
     <div class="layout">
         <nav class="toc">
             <div class="toc-title">பயிற்சிப் பிரிவுகள்</div>
+            <a href="#guide-whats-new" data-roles="all cce advisor tech admin" style="background:#fffbeb; color:#b45309; border:1px solid #fcd34d; font-weight:800;">🆕 சமீபத்திய அப்டேட்கள் (What's New)</a>
             <a href="#s-start" data-roles="all cce advisor tech admin" style="color:#0f766e; font-weight:800;">★ தொடக்க வழிகாட்டி: காலை நடைமுறை &amp; விரைவு அட்டவணை</a>
             <a href="#s0" data-roles="all cce advisor tech admin" style="color:#b91c1c; font-weight:800;">0. 🚨 பணி ஒழுங்கு &amp; போர்ட்டல் பாதுகாப்பு விதிகள்</a>
             <a href="#s1" data-roles="all cce advisor tech admin">1. உள்நுழைவு (Login), Security Code &amp; Session</a>
@@ -257,6 +303,59 @@
         </nav>
 
         <main class="content">
+            <!-- WHATS NEW / LATEST GUIDE UPDATES -->
+            <section class="sec-card whats-new-card" id="guide-whats-new" data-roles="all cce advisor tech admin">
+                <div class="sec-head" style="border-bottom-color:#fde68a;">
+                    <h2 style="color:#92400e;">🆕 சமீபத்திய வழிகாட்டி அப்டேட்கள் (Latest Updates — 15-12-2026)</h2>
+                    <span class="role-tag" style="background:#d97706; color:#ffffff;">Updated SOP Highlights</span>
+                </div>
+                <p style="font-size:13px; color:#1e293b; margin:0 0 8px; line-height:1.65;">
+                    போர்ட்டலில் சமீபத்தில் சேர்க்கப்பட்ட புதிய விதிகள் மற்றும் முக்கிய மாற்றங்கள் கீழே தொகுக்கப்பட்டுள்ளன. ஒவ்வொரு மாற்றத்தையும் கிளிக் செய்து தொடர்புடைய பிரிவில் முழுமையாகப் படிக்கவும்:
+                </p>
+                <div class="whats-new-list">
+                    <div class="wn-item">
+                        <div class="wn-head">
+                            <span class="wn-badge">🚗 Advisor Stock &amp; Penalty • #10</span>
+                            <button type="button" class="wn-jump" onclick="jumpToGuideSection('s10')">👉 பிரிவு 10 பார்க்க</button>
+                        </div>
+                        <b>Open Stock &amp; Job Completed காலக்கெடு விதிகள்:</b><br>
+                        • <b>Free Service:</b> Same-Day வரை 0 மைனஸ்; அடுத்த நாள் முதல் மைனஸ்.<br>
+                        • <b>Paid Service / Running:</b> 48 மணி நேரம் + அன்று இரவு வரை வேலிடிட்டி; அடுத்த நாள் முதல் மைனஸ்.<br>
+                        • <b>Accident Work:</b> 15 நாட்களுக்கு மேல் ஸ்டாக்கில் இருந்தால் மட்டுமே மைனஸ் (`Open -1`, `JC Done -3`).
+                    </div>
+                    <div class="wn-item">
+                        <div class="wn-head">
+                            <span class="wn-badge">🏆 Ranking &amp; CCE Appt Report • #11, #12</span>
+                            <button type="button" class="wn-jump" onclick="jumpToGuideSection('s11')">👉 பிரிவு 11 பார்க்க</button>
+                        </div>
+                        <b>தினசரி Ranking &amp; Exact-Date Effectiveness:</b><br>
+                        • <b>Today</b> vs <b>Month (1st to Date)</b> தனித்தனி Ranking கணக்கு.<br>
+                        • <b>CCE Appt Effectiveness (25 pts):</b> Exact Date / Reschedule Date (`+12`), Shifted (`+6`), FU-Only (`+3`).<br>
+                        • Technician Ranking-ல் அன்று டெலிவரி ஆன JC மட்டுமே சேரும்.
+                    </div>
+                    <div class="wn-item">
+                        <div class="wn-head">
+                            <span class="wn-badge">🎯 PSF NPS &amp; Dissatisfied • #10</span>
+                            <button type="button" class="wn-jump" onclick="jumpToGuideSection('s10')">👉 பிரிவு 10 பார்க்க</button>
+                        </div>
+                        <b>PSF Cards &amp; Dissatisfied புதிய நடைமுறை:</b><br>
+                        • <b>PSF Re-Follow-up:</b> மாதம் 10 &amp; 25-ஆம் தேதி Head Office NPS அழைப்பு.<br>
+                        • <b>💬 Apology WA / SMS:</b> Dissatisfied வாடிக்கையாளர்களுக்குப் பொறுப்புறுதி செய்தி.<br>
+                        • புகார் Resolved என்றால் கட்டாயம் <b>Appointment Fixed</b> அல்லது <b>Call Back</b> தேர்வு அவசியம்.
+                    </div>
+                    <div class="wn-item">
+                        <div class="wn-head">
+                            <span class="wn-badge">🚨 Anti-Misuse &amp; Cleanup • #0, #13</span>
+                            <button type="button" class="wn-jump" onclick="jumpToGuideSection('s0')">👉 பிரிவு 0 பார்க்க</button>
+                        </div>
+                        <b>பாதுகாப்பு &amp; Misuse Audit விதிகள்:</b><br>
+                        • ஒரே நாளில் <b>F1→F3 / CB1→CB3 / R1→R2</b> &amp; 30 நாட்களுக்கு மேல் தள்ளிப்போடுதல் தடை.<br>
+                        • CCE நேரடியாக <b>Service Done</b> போட இயலாது (<b>Appointment Done — Awaiting S604</b> மட்டும்).<br>
+                        • <b>Self Check Section 4:</b> CCE வாரியான Misuse ஆய்வு &amp; Reverse வசதி.
+                    </div>
+                </div>
+            </section>
+
             <!-- START GUIDE: MORNING ROUTINE & DECISION MATRIX -->
             <section class="sec-card" id="s-start" data-roles="all cce advisor tech admin" style="border:2px solid #0d9488; background:linear-gradient(180deg, #f0fdfa 0%, #ffffff 35%);">
                 <div class="sec-head" style="border-bottom-color:#99f6e4;">
@@ -840,6 +939,86 @@
             const emptyEl = document.getElementById('guideNoMatchMsg');
             if (emptyEl) emptyEl.style.display = shownCount === 0 ? 'block' : 'none';
         }
+
+        function jumpToGuideSection(secId) {
+            const target = document.getElementById(secId);
+            if (!target) return;
+            const searchInp = document.getElementById('guideSearchInput');
+            if (searchInp && searchInp.value) {
+                searchInp.value = '';
+            }
+            const allBtn = document.querySelector('.role-btn');
+            if (_activeGuideRole !== 'all') {
+                filterRole('all', allBtn);
+            } else {
+                applyGuideFilters();
+            }
+            target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            target.classList.remove('sec-highlight-pulse');
+            void target.offsetWidth;
+            target.classList.add('sec-highlight-pulse');
+        }
+
+        function handleGuideBackToPortal(ev) {
+            if (window.self !== window.top) {
+                if (ev) ev.preventDefault();
+                try { window.parent.postMessage('tvs_close_full_guide', '*'); } catch (e) {}
+                return false;
+            }
+            return true;
+        }
+
+        (function markUpdatedSections() {
+            const params = new URLSearchParams(window.location.search || '');
+            if (params.get('updated') === '1') {
+                ['s0', 's10', 's11', 's12'].forEach(id => {
+                    const h2 = document.querySelector(`#${id} .sec-head h2`);
+                    if (h2 && !h2.querySelector('.updated-pill')) {
+                        const pill = document.createElement('span');
+                        pill.className = 'updated-pill';
+                        pill.innerText = '🆕 அப்டேட்';
+                        h2.appendChild(pill);
+                    }
+                });
+            }
+            if (window.self !== window.top) {
+                const backBtn = document.getElementById('guideBackPortalBtn');
+                if (backBtn) backBtn.innerText = '✕ முழு கைடு மூடு';
+            }
+        })();
+    </script>
+    <script type="application/json" id="guideUpdateManifest">
+    {
+        "version": "2026-12-15.2",
+        "updated_at": "15-12-2026",
+        "title": "போர்ட்டல் வழிகாட்டி (Portal Guide) புதுப்பிக்கப்பட்டுள்ளது!",
+        "highlights": [
+            {
+                "section_id": "s10",
+                "roles": ["advisor", "admin", "super_admin", "all"],
+                "badge": "🚗 Advisor Stock & Penalty",
+                "summary": "Free Service (Same-Day வரை 0 மைனஸ்; அடுத்த நாள் முதல்), Paid Service (48 மணி நேரம் + அன்று இரவு வரை வேலிடிட்டி; அடுத்த நாள் முதல்), Accident Work (15 நாட்களுக்கு மேல் மட்டுமே Open -1 / JC Done -3 மைனஸ்)."
+            },
+            {
+                "section_id": "s11",
+                "roles": ["cce", "advisor", "technician", "admin", "super_admin", "all"],
+                "badge": "🏆 Ranking & CCE Appt",
+                "summary": "Today vs Month (As-On-Date) Ranking, CCE Exact-Date Appointment Effectiveness (+12 / +6 / +3), Technician-க்கு அன்று டெலிவரி ஆன JC மட்டுமே கணக்கு."
+            },
+            {
+                "section_id": "s10",
+                "roles": ["advisor", "cce", "admin", "super_admin", "all"],
+                "badge": "🎯 PSF NPS & Dissatisfied",
+                "summary": "PSF Re-Follow-up (மாதம் 10 & 25 NPS), Dissatisfied கார்டில் Apology WA/SMS மற்றும் Resolved என்றால் கட்டாயம் Appt / Call Back தேர்வு."
+            },
+            {
+                "section_id": "s0",
+                "roles": ["cce", "advisor", "technician", "admin", "super_admin", "uploader", "all"],
+                "badge": "🚨 Anti-Misuse & Safety",
+                "summary": "ஒரே நாளில் F1→F3 / CB1→CB3 / R1→R2 தடை, CCE Service Done தடை (S604 Sync மட்டும்), Self Check Section 4 Misuse Reversal."
+            }
+        ]
+    }
     </script>
 </body>
 </html>

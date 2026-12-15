@@ -98,6 +98,7 @@
                 </div>
             </div>
             <div class="header-actions">
+                <a href="/guide" target="_blank" class="btn-corp" style="background-color:#0f766e; color:#fff;" title="Open Visual Sample Guide &amp; SOP">📖 Portal Guide</a>
                 <button type="button" class="err-report-btn" title="Send Portal Error Report" onclick="openDashErrorReportModal()">🐞 Error Report</button>
                 <button type="button" class="profile-btn" title="Open My Profile" onclick="openProfileModal()">
                     <img id="dashHeaderAvatar" src="{{ url_for('static', filename='balasanka_logo.png') }}" alt="Profile" class="top-avatar">
@@ -4093,6 +4094,6 @@
             </div>
         </div>
     </div>
-<script src="/static/broadcast_popup.js"></script>
+<script src="/static/broadcast_popup.js?v={{ bp_ver }}"></script>
 </body>
 </html>

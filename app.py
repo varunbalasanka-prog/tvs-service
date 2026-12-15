@@ -1,4 +1,5 @@
 import gzip
+import hashlib
 import os
 import re
 import secrets
@@ -68,6 +69,23 @@ def _load_or_create_secret_key():
 
 app.config['SECRET_KEY'] = _load_or_create_secret_key()
 app.jinja_env.globals['link_sig'] = customer_link_sig
+
+
+def _compute_bp_asset_ver():
+    bp_path = os.path.join(BASE_DIR, 'public', 'static', 'broadcast_popup.js')
+    try:
+        with open(bp_path, 'rb') as f:
+            return hashlib.sha256(f.read()).hexdigest()[:10]
+    except OSError:
+        return '1'
+
+
+_BP_ASSET_VER = _compute_bp_asset_ver()
+
+
+@app.context_processor
+def inject_static_versions():
+    return {'bp_ver': _BP_ASSET_VER}
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 app.config['SESSION_COOKIE_SECURE'] = os.environ.get('SESSION_COOKIE_SECURE', '').strip() == '1'

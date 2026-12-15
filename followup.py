@@ -1,15 +1,17 @@
 import csv
 from datetime import datetime, timedelta
+import hashlib
 import io
 import json
-import time
-import threading
+import os
 import re
+import threading
 import time
 from urllib.parse import quote
 import openpyxl
 from openpyxl.styles import Alignment, Font, PatternFill
 from flask import Blueprint, Response, jsonify, render_template, request, session
+from paths import BASE_DIR
 from service_schedule import build_first_service_message, get_model_schedule
 
 from security import customer_link_sig
@@ -1141,9 +1143,131 @@ def api_master_vehicle_models():
     return jsonify({"status": "success", "models": MASTER_TVS_MODELS})
 
 
+_GUIDE_META_LOCK = threading.Lock()
+_GUIDE_META_CACHE = {}
+
+
+def _get_portal_guide_update_info():
+    """Read portal guide manifest and content hash from templates/guide.html, cached by file mtime/size."""
+    guide_path = os.path.join(BASE_DIR, "templates", "guide.html")
+    try:
+        st = os.stat(guide_path)
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return {
+            "guide_version": "unknown",
+            "updated_at": "",
+            "title": "போர்ட்டல் வழிகாட்டி (Portal Guide) புதுப்பிக்கப்பட்டுள்ளது!",
+            "highlights": [],
+        }
+    with _GUIDE_META_LOCK:
+        cached = _GUIDE_META_CACHE.get(guide_path)
+        if cached and cached[0] == sig:
+            return cached[1]
+    try:
+        with open(guide_path, "r", encoding="utf-8") as f:
+            raw = f.read()
+    except OSError:
+        raw = ""
+    sha10 = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:10]
+    manifest = {}
+    m = re.search(r'<script[^>]+id="guideUpdateManifest"[^>]*>(.*?)</script>', raw, flags=re.S | re.I)
+    if m:
+        try:
+            manifest = json.loads(m.group(1).strip()) or {}
+        except Exception:
+            manifest = {}
+    base_ver = str(manifest.get("version") or "v1").strip()
+    info = {
+        "guide_version": f"{base_ver}__{sha10}",
+        "updated_at": str(manifest.get("updated_at") or "").strip(),
+        "title": str(manifest.get("title") or "போர்ட்டல் வழிகாட்டி (Portal Guide) புதுப்பிக்கப்பட்டுள்ளது!").strip(),
+        "highlights": manifest.get("highlights") if isinstance(manifest.get("highlights"), list) else [],
+    }
+    with _GUIDE_META_LOCK:
+        _GUIDE_META_CACHE[guide_path] = (sig, info)
+    return info
+
+
+def _current_portal_user_key():
+    """Canonical staff key derived from active login session (or query/body fallback)."""
+    sess_role = str(session.get("user_role") or "").strip().lower()
+    sess_ident = str(session.get("login_id") or session.get("user_name") or "").strip().lower()
+    if sess_role and sess_ident:
+        return f"{sess_role}:{sess_ident}", sess_role
+    return "", sess_role
+
+
+def _ensure_portal_guide_acks_table(conn):
+    """Ensure portal_guide_acks exists even before cold init refresh."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS portal_guide_acks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_key TEXT NOT NULL,
+            guide_version TEXT NOT NULL,
+            acked_at TEXT DEFAULT (datetime('now', 'localtime')),
+            UNIQUE(user_key, guide_version)
+        )
+        """
+    )
+
+
 @followup_bp.route("/guide", methods=["GET"])
 def portal_visual_guide():
     return render_template("guide.html")
+
+
+@followup_bp.route("/api/portal/guide_update_status", methods=["GET"])
+def api_portal_guide_update_status():
+    """Return whether current logged-in staff has seen the latest Portal Guide version."""
+    user_key, sess_role = _current_portal_user_key()
+    info = _get_portal_guide_update_info()
+    if not user_key:
+        return jsonify({
+            "status": "success",
+            "has_update": False,
+            "seen": True,
+            **info,
+            "user_key": "",
+            "role": sess_role,
+        })
+    init_db()
+    with db_session() as conn:
+        _ensure_portal_guide_acks_table(conn)
+        row = conn.execute(
+            "SELECT 1 FROM portal_guide_acks WHERE user_key = ? AND guide_version = ? LIMIT 1",
+            (user_key, info["guide_version"]),
+        ).fetchone()
+    seen = bool(row)
+    return jsonify({
+        "status": "success",
+        "has_update": not seen,
+        "seen": seen,
+        **info,
+        "user_key": user_key,
+        "role": sess_role,
+    })
+
+
+@followup_bp.route("/api/portal/guide_update_ack", methods=["POST"])
+def api_portal_guide_update_ack():
+    """Record one-time acknowledgment after the staff clicks to view the updated Full Guide."""
+    user_key, _ = _current_portal_user_key()
+    if not user_key:
+        return jsonify({"status": "error", "message": "User session required"}), 401
+    data = request.get_json(silent=True) or {}
+    info = _get_portal_guide_update_info()
+    gv = str(data.get("guide_version") or info["guide_version"]).strip() or info["guide_version"]
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    init_db()
+    with db_session() as conn:
+        _ensure_portal_guide_acks_table(conn)
+        conn.execute(
+            "INSERT OR IGNORE INTO portal_guide_acks (user_key, guide_version, acked_at) VALUES (?, ?, ?)",
+            (user_key, gv, now_str),
+        )
+    return jsonify({"status": "success", "guide_version": gv, "user_key": user_key})
 
 
 @followup_bp.route("/api/admin/self_check/card", methods=["POST"])

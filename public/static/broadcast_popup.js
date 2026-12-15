@@ -167,7 +167,11 @@
         if (logoutTriggered || currentOvertakeId !== null) return;
         const role = (localStorage.getItem('userRole') || '').trim().toLowerCase();
         const cceName = (localStorage.getItem('userName') || '').trim();
-        if (role !== 'cce' || !cceName) return;
+        if (role !== 'cce' || !cceName) {
+            const ovModal = document.getElementById(OVERTAKE_ID);
+            if (ovModal) ovModal.style.display = 'none';
+            return;
+        }
         try {
             const res = await fetch(`/api/cce/overtake_alerts?role=cce&cce_name=${encodeURIComponent(cceName)}`);
             if (!res.ok) return;
@@ -284,10 +288,188 @@
         } catch (e) { /* ignore */ }
     }
 
+    const GUIDE_NOTICE_ID = 'portalGuideUpdateNoticeModal';
+    const FULL_GUIDE_ID = 'portalFullGuideViewerModal';
+    let currentGuideUpdateVersion = null;
+    let guideNoticeShownInTab = false;
+
+    function escGuideHtml(s) {
+        return String(s || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function ensureGuideNoticeModal() {
+        let el = document.getElementById(GUIDE_NOTICE_ID);
+        if (el) return el;
+        el = document.createElement('div');
+        el.id = GUIDE_NOTICE_ID;
+        el.style.cssText = [
+            'display:none', 'position:fixed', 'inset:0', 'z-index:999992',
+            'background:rgba(15, 23, 42, 0.78)', 'backdrop-filter:blur(3px)',
+            'align-items:center', 'justify-content:center', 'padding:16px'
+        ].join(';');
+        el.innerHTML = `
+            <div style="background:#ffffff; border-radius:14px; max-width:600px; width:100%; box-shadow:0 24px 60px rgba(0,0,0,0.42); border-top:7px solid #d97706; overflow:hidden; font-family:inherit;">
+                <div style="background:linear-gradient(135deg,#fffbeb 0%,#fef3c7 100%); padding:14px 18px; border-bottom:1px solid #fde68a; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+                    <span style="font-size:15.5px; font-weight:800; color:#92400e;">🆕 போர்ட்டல் வழிகாட்டி (Guide) அப்டேட் செய்யப்பட்டுள்ளது!</span>
+                    <span id="pgnUpdatedDate" style="background:#d97706; color:#fff; font-size:11px; font-weight:800; padding:3px 9px; border-radius:12px;"></span>
+                </div>
+                <div style="padding:16px 18px;">
+                    <div style="font-size:13px; color:#334155; line-height:1.55; margin-bottom:10px;">
+                        போர்ட்டலில் புதிய விதிகள் &amp; மாற்றங்கள் வழிகாட்டியில் சேர்க்கப்பட்டுள்ளன. கீழே உள்ள <b>சமீபத்திய அப்டேட்கள்</b> அனைத்தையும் முழுமையாகப் பார்க்க, கீழே உள்ள பொத்தானை கிளிக் செய்யவும் (ஒருமுறை மட்டும் காண்பிக்கப்படும்):
+                    </div>
+                    <div id="pgnHighlightsList" style="display:flex; flex-direction:column; gap:8px; max-height:44vh; overflow-y:auto; margin-bottom:14px;"></div>
+                    <div style="display:flex; justify-content:flex-end; align-items:center; gap:10px; border-top:1px solid #e2e8f0; padding-top:12px;">
+                        <button type="button" id="pgnOpenFullGuideBtn" style="background:linear-gradient(135deg,#0f766e 0%,#1e3a8a 100%); color:#ffffff; border:none; border-radius:8px; padding:11px 20px; font-size:13.5px; font-weight:800; cursor:pointer; box-shadow:0 4px 12px rgba(15,118,110,0.3); width:100%;">
+                            📖 அப்டேட் பாயிண்ட்ஸ் &amp; முழு கைடு வியூ திற (Open Full Guide)
+                        </button>
+                    </div>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(el);
+        return el;
+    }
+
+    function ensureFullGuideViewerModal() {
+        let el = document.getElementById(FULL_GUIDE_ID);
+        if (el) return el;
+        el = document.createElement('div');
+        el.id = FULL_GUIDE_ID;
+        el.style.cssText = [
+            'display:none', 'position:fixed', 'inset:0', 'z-index:999995',
+            'background:rgba(15, 23, 42, 0.88)', 'backdrop-filter:blur(4px)',
+            'align-items:center', 'justify-content:center', 'padding:12px'
+        ].join(';');
+        el.innerHTML = `
+            <div style="background:#ffffff; border-radius:12px; width:97vw; max-width:1440px; height:94vh; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 28px 64px rgba(0,0,0,0.5);">
+                <div style="background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 100%); color:#fff; padding:10px 16px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+                    <div style="display:flex; align-items:center; gap:8px;">
+                        <span style="font-size:15px; font-weight:800;">📖 போர்ட்டல் வழிகாட்டி — முழு வியூ &amp; புதிய அப்டேட்கள் (Full Guide)</span>
+                    </div>
+                    <div style="display:flex; align-items:center; gap:8px;">
+                        <a href="/guide?updated=1" target="_blank" style="background:#2563eb; color:#fff; text-decoration:none; padding:6px 12px; border-radius:6px; font-size:12px; font-weight:700;">↗️ புதிய Tab-ல் திற</a>
+                        <button type="button" id="pfgCloseBtn" style="background:#16a34a; color:#fff; border:none; border-radius:6px; padding:7px 16px; font-size:12.5px; font-weight:800; cursor:pointer;">✅ படித்துவிட்டேன் — போர்ட்டலுக்குத் திரும்பு</button>
+                    </div>
+                </div>
+                <iframe id="pfgIframe" src="about:blank" style="flex:1; width:100%; height:100%; border:0; background:#f1f5f9;"></iframe>
+            </div>
+        `;
+        document.body.appendChild(el);
+        document.getElementById('pfgCloseBtn').onclick = () => {
+            el.style.display = 'none';
+            const ifr = document.getElementById('pfgIframe');
+            if (ifr) ifr.src = 'about:blank';
+        };
+        return el;
+    }
+
+    async function acknowledgeAndOpenFullGuide(guideVersion, sectionId) {
+        const uk = getUserKey();
+        const noticeEl = document.getElementById(GUIDE_NOTICE_ID);
+        if (noticeEl) noticeEl.style.display = 'none';
+        if (uk && guideVersion) {
+            try { localStorage.setItem(`tvs_seen_guide_${uk}`, guideVersion); } catch (e) {}
+        }
+        try {
+            fetch('/api/portal/guide_update_ack', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ guide_version: guideVersion })
+            }).catch(() => {});
+        } catch (e) {}
+
+        const fullEl = ensureFullGuideViewerModal();
+        const ifr = document.getElementById('pfgIframe');
+        const hash = sectionId ? `#${encodeURIComponent(sectionId)}` : '#guide-whats-new';
+        if (ifr) {
+            ifr.src = `/guide?updated=1&t=${Date.now()}${hash}`;
+        }
+        fullEl.style.display = 'flex';
+    }
+
+    async function checkGuideUpdateNotice() {
+        const uk = getUserKey();
+        if (!uk || guideNoticeShownInTab) return;
+        try {
+            const res = await fetch('/api/portal/guide_update_status');
+            if (!res.ok) return;
+            const data = await res.json();
+            if (!data || data.status !== 'success' || !data.guide_version) return;
+            const gv = data.guide_version;
+            const seenKey = `tvs_seen_guide_${uk}`;
+            if (!data.has_update) {
+                try { localStorage.setItem(seenKey, gv); } catch (e) {}
+                return;
+            }
+            let localSeen = '';
+            try { localSeen = localStorage.getItem(seenKey) || ''; } catch (e) {}
+            if (localSeen === gv) {
+                fetch('/api/portal/guide_update_ack', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ guide_version: gv })
+                }).catch(() => {});
+                return;
+            }
+            guideNoticeShownInTab = true;
+            currentGuideUpdateVersion = gv;
+            const modal = ensureGuideNoticeModal();
+            const dtEl = document.getElementById('pgnUpdatedDate');
+            if (dtEl) dtEl.innerText = data.updated_at ? `Update: ${data.updated_at}` : 'New Update';
+            const listEl = document.getElementById('pgnHighlightsList');
+            const userRole = (data.role || localStorage.getItem('userRole') || '').trim().toLowerCase();
+            const highlights = Array.isArray(data.highlights) ? data.highlights : [];
+            if (listEl) {
+                if (highlights.length) {
+                    listEl.innerHTML = highlights.map(h => {
+                        const rolesArr = Array.isArray(h.roles) ? h.roles.map(r => String(r).toLowerCase()) : ['all'];
+                        const forMe = userRole && rolesArr.includes(userRole) && !rolesArr.every(r => r === 'all');
+                        const secId = escGuideHtml(h.section_id || '');
+                        return `
+                            <div class="pgn-hl-item" data-sec="${secId}" style="background:${forMe ? '#fffbeb' : '#f8fafc'}; border:1px solid ${forMe ? '#fcd34d' : '#cbd5e1'}; border-left:4px solid ${forMe ? '#d97706' : '#1d4ed8'}; border-radius:8px; padding:9px 11px; cursor:pointer;" title="கிளிக் செய்து முழு கைடு வியூவில் பார்க்கவும்">
+                                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:3px; flex-wrap:wrap;">
+                                    <span style="font-size:12px; font-weight:800; color:#0f172a;">${escGuideHtml(h.badge || 'Update')}</span>
+                                    ${forMe ? '<span style="background:#d97706; color:#fff; font-size:10px; font-weight:800; padding:1px 7px; border-radius:10px;">⭐ உங்கள் பணிக்குரியது</span>' : ''}
+                                </div>
+                                <div style="font-size:12px; color:#334155; line-height:1.45;">${escGuideHtml(h.summary || '')}</div>
+                            </div>
+                        `;
+                    }).join('');
+                    listEl.querySelectorAll('.pgn-hl-item').forEach(card => {
+                        card.onclick = () => acknowledgeAndOpenFullGuide(currentGuideUpdateVersion, card.getAttribute('data-sec') || 'guide-whats-new');
+                    });
+                } else {
+                    listEl.innerHTML = '<div style="font-size:12.5px; color:#475569; padding:8px; background:#f8fafc; border-radius:6px;">புதிய விதிகள் மற்றும் செயல்பாட்டு வழிகாட்டிகள் சேர்க்கப்பட்டுள்ளன.</div>';
+                }
+            }
+            const openBtn = document.getElementById('pgnOpenFullGuideBtn');
+            if (openBtn) {
+                openBtn.onclick = () => acknowledgeAndOpenFullGuide(currentGuideUpdateVersion, 'guide-whats-new');
+            }
+            modal.style.display = 'flex';
+            playAlertChime();
+        } catch (e) { /* ignore */ }
+    }
+
+    window.addEventListener('message', function (ev) {
+        if (ev && ev.data === 'tvs_close_full_guide') {
+            const fullEl = document.getElementById(FULL_GUIDE_ID);
+            if (fullEl) fullEl.style.display = 'none';
+            const ifr = document.getElementById('pfgIframe');
+            if (ifr) ifr.src = 'about:blank';
+        }
+    });
+
     window.addEventListener('DOMContentLoaded', function () {
         checkSessionHeartbeat();
         checkCceOvertakeAlerts();
         checkPendingBroadcast();
+        checkGuideUpdateNotice();
         setInterval(() => {
             checkSessionHeartbeat();
             checkCceOvertakeAlerts();

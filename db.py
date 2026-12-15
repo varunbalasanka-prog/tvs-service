@@ -1026,6 +1026,15 @@ CREATE TABLE IF NOT EXISTS portal_broadcast_acks (
     UNIQUE(broadcast_id, user_key)
 );
 
+CREATE TABLE IF NOT EXISTS portal_guide_acks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_key TEXT NOT NULL,
+    guide_version TEXT NOT NULL,
+    acked_at TEXT DEFAULT (datetime('now', 'localtime')),
+    UNIQUE(user_key, guide_version)
+);
+CREATE INDEX IF NOT EXISTS idx_guide_acks_user_ver ON portal_guide_acks(user_key, guide_version);
+
 CREATE TABLE IF NOT EXISTS technician_match_queue (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     incoming_name TEXT NOT NULL,
@@ -1456,7 +1465,6 @@ def _init_db_impl():
         conn.execute("CREATE INDEX IF NOT EXISTS idx_cust_status_nocase ON customers(current_status COLLATE NOCASE)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sv_jc_closed ON service_vehicles(has_s604, has_s605, job_card_date)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_fal_date_cce ON followup_activity_logs(event_date, cce_name COLLATE NOCASE)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_psf_del_date ON psf_cards(delivery_date, status)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_customers_status_cce ON customers(current_status, cce_name)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sv_jc_date_id ON service_vehicles(job_card_date, id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_customers_actual_svc_dt ON customers(actual_service_date)")
@@ -1669,6 +1677,8 @@ def _init_db_impl():
         ]:
             if pcol not in psf_cols:
                 conn.execute(f"ALTER TABLE psf_cards ADD COLUMN {pcol} {pdef}")
+        if "delivery_date" in psf_cols or "delivery_date" in {r["name"] for r in conn.execute("PRAGMA table_info(psf_cards)").fetchall()}:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_psf_del_date ON psf_cards(delivery_date, status)")
         pb_cols = {r[1] for r in conn.execute("PRAGMA table_info(portal_broadcasts)").fetchall()}
         if "target_roles" not in pb_cols:
             conn.execute("ALTER TABLE portal_broadcasts ADD COLUMN target_roles TEXT DEFAULT 'all'")
