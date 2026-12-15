@@ -172,24 +172,28 @@
         /* Top Executive KPI Row */
         .kpi-strip {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-            gap: 14px;
+            grid-template-columns: repeat(6, minmax(0, 1fr));
+            gap: 12px;
         }
         .kpi-tile {
             background: #ffffff;
             border: 1px solid var(--border-card);
             border-top: 4px solid var(--blue);
             border-radius: 12px;
-            padding: 14px 16px;
+            padding: 13px 14px;
             box-shadow: 0 3px 10px rgba(15, 23, 42, 0.04);
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            min-width: 0;
         }
         .kpi-tile.green { border-top-color: #059669; }
         .kpi-tile.amber { border-top-color: #d97706; }
         .kpi-tile.rose { border-top-color: #e11d48; }
         .kpi-tile.indigo { border-top-color: #4f46e5; }
-        .kpi-lbl { font-size: 11.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.45px; color: #64748b; }
-        .kpi-val { font-size: 28px; font-weight: 900; margin: 4px 0 3px; font-variant-numeric: tabular-nums; }
-        .kpi-sub { font-size: 12px; color: #475569; font-weight: 600; }
+        .kpi-lbl { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.4px; color: #64748b; }
+        .kpi-val { font-size: 26px; font-weight: 900; margin: 4px 0 4px; font-variant-numeric: tabular-nums; line-height: 1.15; }
+        .kpi-sub { font-size: 11.8px; color: #475569; font-weight: 600; line-height: 1.4; }
 
         /* Executive Section Card */
         .exec-card {
@@ -214,17 +218,68 @@
         .card-hdr.rose { background: linear-gradient(90deg, #881337, #be123c); }
         .card-hdr.teal { background: linear-gradient(90deg, #134e4a, #0f766e); }
         .card-hdr h2 { margin: 0; font-size: 15.5px; font-weight: 800; letter-spacing: 0.2px; }
-        .card-hdr .hdr-note { font-size: 11.5px; opacity: 0.9; font-weight: 600; }
+        .card-hdr .hdr-note { font-size: 11.5px; opacity: 0.95; font-weight: 600; }
+        .card-hdr .clk-num {
+            background: rgba(255, 255, 255, 0.2) !important;
+            color: #ffffff !important;
+            border: 1px solid rgba(255, 255, 255, 0.35);
+        }
+        .card-hdr .clk-num:hover {
+            background: #ffffff !important;
+            color: #0f172a !important;
+        }
+        .card-hdr .clk-num.zero {
+            background: transparent !important;
+            color: rgba(255, 255, 255, 0.72) !important;
+            border-color: transparent;
+        }
         .card-body { padding: 16px 18px; display: grid; gap: 16px; }
 
-        .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 16px; }
-        .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
+        .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+        .split-60-40 { display: grid; grid-template-columns: 1.4fr 1fr; gap: 16px; }
+        .mini-kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+        .mini-kpi-box {
+            background: #f8fafc;
+            border: 1px solid #dbe4f0;
+            border-radius: 10px;
+            padding: 11px 13px;
+        }
+        .mini-kpi-box .m-lbl { font-size: 11px; font-weight: 800; text-transform: uppercase; color: #64748b; letter-spacing: 0.3px; }
+        .mini-kpi-box .m-main { font-size: 20px; font-weight: 900; margin: 4px 0 3px; font-variant-numeric: tabular-nums; }
+        .mini-kpi-box .m-sub { font-size: 11.8px; color: #475569; font-weight: 600; line-height: 1.45; }
+        body.tv-mode .mini-kpi-box { background: #14223d; border-color: #293e66; }
+        body.tv-mode .mini-kpi-box .m-lbl, body.tv-mode .mini-kpi-box .m-sub { color: #cbd5e1; }
+
+        .acc-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 10px;
+        }
+        .acc-cell {
+            background: #ffffff;
+            border: 1px solid #fde68a;
+            border-radius: 8px;
+            padding: 9px 10px;
+            text-align: center;
+        }
+        .acc-cell-lbl { font-size: 10.8px; font-weight: 800; text-transform: uppercase; color: #92400e; margin-bottom: 4px; }
+        body.tv-mode .acc-cell { background: #182848; border-color: #b45309; }
+        body.tv-mode .acc-cell-lbl { color: #fcd34d; }
 
         .sub-panel {
             border: 1px solid #e2e8f0;
             border-radius: 10px;
             background: #f8fafc;
-            padding: 12px 14px;
+            padding: 13px 15px;
+            min-width: 0;
+        }
+        .sub-panel.amber-tint {
+            background: #fffbeb;
+            border-color: #fcd34d;
+        }
+        body.tv-mode .sub-panel.amber-tint {
+            background: #1c1917;
+            border-color: #b45309;
         }
         .sub-title {
             font-size: 13px;
@@ -235,15 +290,30 @@
             align-items: center;
             justify-content: space-between;
             gap: 8px;
+            flex-wrap: wrap;
+        }
+        .sub-badge {
+            font-size: 11px;
+            font-weight: 700;
+            color: #475569;
+            background: #e2e8f0;
+            padding: 2px 8px;
+            border-radius: 999px;
         }
         body.tv-mode .sub-title { color: #e2e8f0; }
+        body.tv-mode .sub-badge { background: #243656; color: #cbd5e1; }
 
+        .table-wrap { overflow-x: auto; }
         .corp-table {
             width: 100%;
             border-collapse: collapse;
             font-size: 12.8px;
             font-variant-numeric: tabular-nums;
+            background: #ffffff;
+            border-radius: 8px;
+            overflow: hidden;
         }
+        body.tv-mode .corp-table { background: #0f1a30; }
         .corp-table th, .corp-table td {
             padding: 8px 10px;
             border-bottom: 1px solid #e2e8f0;
@@ -253,11 +323,13 @@
         .corp-table th {
             background: #f1f5f9;
             color: #334155;
-            font-size: 11.5px;
+            font-size: 11px;
             font-weight: 800;
             text-transform: uppercase;
-            letter-spacing: 0.3px;
+            letter-spacing: 0.35px;
+            white-space: nowrap;
         }
+        .corp-table th small { display: block; font-size: 9.8px; font-weight: 700; text-transform: none; color: #64748b; margin-top: 1px; }
         .corp-table tr.row-total td {
             background: #eff6ff;
             font-weight: 900;
@@ -265,6 +337,10 @@
             border-bottom: none;
             color: #0f172a;
         }
+        .corp-table tr.row-section-break td {
+            border-top: 2px solid #cbd5e1;
+        }
+        body.tv-mode .corp-table tr.row-section-break td { border-top-color: #334c7a; }
 
         /* Clickable numeric pill */
         .clk-num {
@@ -296,14 +372,6 @@
         .clk-num.ok:hover { background: #059669; color: #ffffff; }
         .clk-num.zero { background: transparent; color: #94a3b8; cursor: default; font-weight: 600; }
         .clk-num.zero:hover { background: transparent; color: #94a3b8; transform: none; }
-
-        .tag-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-        .stat-chip {
-            display: inline-flex; align-items: center; gap: 6px;
-            background: #ffffff; border: 1px solid #cbd5e1;
-            border-radius: 8px; padding: 6px 10px; font-size: 12px; font-weight: 700; color: #334155;
-        }
-        body.tv-mode .stat-chip { background: #182848; border-color: #2f4675; color: #e2e8f0; }
 
         .bar-track {
             height: 8px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-top: 3px;
@@ -347,7 +415,7 @@
             background: #ffffff;
             color: #0f172a;
             width: 100%;
-            max-width: 1120px;
+            max-width: 1160px;
             max-height: 88vh;
             border-radius: 14px;
             display: flex;
@@ -373,10 +441,17 @@
             margin-bottom: 12px;
             font-size: 13px;
         }
-        @media (max-width: 780px) {
-            .grid-2, .grid-3 { grid-template-columns: 1fr; }
+        @media (max-width: 1280px) {
+            .kpi-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+            .mini-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (max-width: 1020px) {
+            .grid-2, .split-60-40 { grid-template-columns: 1fr; }
+        }
+        @media (max-width: 720px) {
+            .kpi-strip, .mini-kpi-grid { grid-template-columns: 1fr; }
             .corp-table { font-size: 11.5px; }
-            .corp-table th, .corp-table td { padding: 6px 4px; }
+            .corp-table th, .corp-table td { padding: 6px 5px; }
         }
     </style>
 </head>
@@ -405,8 +480,8 @@
             <button type="button" class="pill-btn" data-br="Palanichettipatti" onclick="setBranch('Palanichettipatti', this)">Palanichettipatti</button>
         </div>
         <div class="date-controls">
-            <button type="button" class="pill-btn" onclick="setPresetRange('today')">Today Only</button>
-            <button type="button" class="pill-btn active" id="presetMtdBtn" onclick="setPresetRange('mtd')">MTD (1st – Today)</button>
+            <button type="button" class="pill-btn preset-btn" id="presetTodayBtn" onclick="setPresetRange('today', this)">Today Only</button>
+            <button type="button" class="pill-btn preset-btn active" id="presetMtdBtn" onclick="setPresetRange('mtd', this)">MTD (1st – Today)</button>
             <span>From:</span><input type="date" id="mdFromDate">
             <span>To:</span><input type="date" id="mdToDate">
             <button type="button" class="apply-btn" onclick="loadMdDashboard(true)">Apply</button>
@@ -475,11 +550,13 @@
             setInterval(update, 1000);
         }
 
-        function setPresetRange(mode) {
+        function setPresetRange(mode, btn) {
             const nowIst = new Date(Date.now() + 5.5 * 3600000);
             const todayIso = nowIst.toISOString().slice(0, 10);
             const fromEl = document.getElementById('mdFromDate');
             const toEl = document.getElementById('mdToDate');
+            document.querySelectorAll('.preset-btn').forEach(b => b.classList.remove('active'));
+            if (btn) btn.classList.add('active');
             if (mode === 'today') {
                 fromEl.value = todayIso;
                 toEl.value = todayIso;
@@ -540,7 +617,7 @@
             }
             const sample = rows[0];
             if ('jc_no' in sample) {
-                thead.innerHTML = '<tr><th>#</th><th>Reg No</th><th>JC No</th><th>Customer</th><th>Mobile</th><th>Model</th><th>Cat / Service</th><th>Branch</th><th>Advisor</th><th>Tech</th><th>JC Date</th><th>Age</th><th>Status</th></tr>';
+                thead.innerHTML = '<tr><th>#</th><th>Reg No</th><th>JC No</th><th>Customer</th><th>Mobile</th><th>Model</th><th>Cat / Service</th><th>Branch</th><th>Advisor</th><th>Tech</th><th>JC Date</th><th>Del Date</th><th>Age</th><th>Status</th></tr>';
                 tbody.innerHTML = rows.map((r, i) => `<tr>
                     <td>${i + 1}</td>
                     <td><b>${esc(r.reg_no)}</b></td>
@@ -553,6 +630,7 @@
                     <td>${esc(r.advisor)}</td>
                     <td>${esc(r.technician)}</td>
                     <td>${esc(r.jc_date)}</td>
+                    <td>${esc(r.delivery_date || '-')}</td>
                     <td><b>${esc(r.aging_days)}d</b></td>
                     <td><b>${esc(r.status)}</b></td>
                 </tr>`).join('');
@@ -600,7 +678,15 @@
             } else {
                 titleEl.innerText = 'Shri Murugesan Motor LLP — Executive Live Screen';
             }
-            subEl.innerText = `${data.branch} | Period: ${data.from_date} to ${data.to_date} | Updated: ${data.generated_at}`;
+            subEl.innerText = `${data.branch} | Period: ${data.from_date} to ${data.to_date} | Live Synced: ${data.generated_at}`;
+            const todayBtn = document.getElementById('presetTodayBtn');
+            const mtdBtn = document.getElementById('presetMtdBtn');
+            if (todayBtn && mtdBtn) {
+                const isToday = data.from_date === data.today_iso && data.to_date === data.today_iso;
+                const isMtd = data.from_date === (data.today_iso || '').slice(0, 7) + '-01' && data.to_date === data.today_iso;
+                todayBtn.classList.toggle('active', isToday);
+                mtdBtn.classList.toggle('active', isMtd);
+            }
             const tvBtn = document.getElementById('tvToggleBtn');
             if (tvBtn) tvBtn.style.display = v.tv_mode ? 'inline-flex' : 'none';
             const masterBack = document.getElementById('masterDashBackBtn');
@@ -614,68 +700,77 @@
 
             let html = '';
 
-            // 0. Top Executive KPI Strip
+            // 0. Top Executive KPI Strip (6 Clean Balanced Tiles)
             html += `<div class="kpi-strip">`;
             if (ws) {
+                const iceIn = ((ws.today_in || {}).ICE || {}).total_in || 0;
+                const evIn = ((ws.today_in || {}).EV || {}).total_in || 0;
+                const accIn = ((ws.today_in || {})['Accident Work'] || {}).total_in || 0;
+                const openPending = Math.max(0, (ws.opening_grand.total || 0) - (ws.opening_grand.delivered_today || 0));
                 html += `
                 <div class="kpi-tile">
-                    <div class="kpi-lbl">Opening Stock (Today Morning)</div>
+                    <div class="kpi-lbl">Today Opening Stock</div>
                     <div class="kpi-val">${numBtn(ws.opening_grand.total, 'open_all_total', 'Today Opening Stock')}</div>
-                    <div class="kpi-sub">Delivered Today: ${numBtn(ws.opening_grand.delivered_today, 'del_opening_today', 'Opening Stock Delivered Today', 'ok')}</div>
+                    <div class="kpi-sub">Delivered Today: ${numBtn(ws.opening_grand.delivered_today, 'del_opening_today', 'Opening Stock Delivered Today', 'ok')} · Still Open: <b>${openPending}</b></div>
                 </div>
                 <div class="kpi-tile indigo">
                     <div class="kpi-lbl">Today Workshop Inflow</div>
-                    <div class="kpi-val">${numBtn(ws.today_in_grand.total_in, 'in_all_total', 'Today Total Inflow')}</div>
-                    <div class="kpi-sub">Free: <b>${ws.inflow_job_types['Free Service'] || 0}</b> · Paid: <b>${ws.inflow_job_types['Paid Service'] || 0}</b> · EV: <b>${ws.inflow_job_types['EV'] || 0}</b> · Acc: <b>${ws.inflow_job_types['Accident Work'] || 0}</b></div>
+                    <div class="kpi-val">${numBtn(ws.today_in_grand.total_in, 'in_all_total_in', 'Today Total Inflow')}</div>
+                    <div class="kpi-sub">ICE: <b>${iceIn}</b> · EV: <b>${evIn}</b> · Accident: <b>${accIn}</b></div>
                 </div>
                 <div class="kpi-tile green">
-                    <div class="kpi-lbl">Today Delivery &amp; Same-Day %</div>
-                    <div class="kpi-val">${numBtn(ws.delivery.total_delivered_today, 'del_total_today', 'Today Total Delivered', 'ok')} <small style="font-size:15px; color:#059669;">(${ws.delivery.same_day_pct}%)</small></div>
+                    <div class="kpi-lbl">Today Delivered (Same-Day %)</div>
+                    <div class="kpi-val">${numBtn(ws.delivery.total_delivered_today, 'del_total_today', 'Today Total Delivered', 'ok')} <small style="font-size:14px; color:#059669;">(${ws.delivery.same_day_pct}%)</small></div>
                     <div class="kpi-sub">Same-Day: ${numBtn(ws.delivery.same_day_delivered_today, 'del_same_day_today', 'Today Same-Day Delivery', 'ok')} · MTD Del: ${numBtn(ws.delivery.mtd_delivered, 'del_mtd', 'MTD Total Delivered', 'ok')}</div>
                 </div>
                 <div class="kpi-tile amber">
-                    <div class="kpi-lbl">Job Completed Today / Closing Stock</div>
+                    <div class="kpi-lbl">Live Closing Stock</div>
                     <div class="kpi-val">${numBtn(ws.closing_grand.total, 'close_all_total', 'Current Closing Stock', 'warn')}</div>
-                    <div class="kpi-sub">Finished Ready: ${numBtn(ws.closing_grand.job_completed, 'close_all_job_completed', 'Finished / Ready for Delivery', 'ok')} · Moved Today: ${numBtn(ws.delivery.newly_job_completed_waiting_today, 'today_newly_job_completed', 'Job Completed Today (Waiting Delivery)', 'ok')}</div>
+                    <div class="kpi-sub">Finished Ready: ${numBtn(ws.closing_grand.job_completed, 'close_all_job_completed', 'Finished / Ready for Delivery', 'ok')} · Today JC Done: ${numBtn(ws.delivery.newly_job_completed_waiting_today, 'today_newly_job_completed', 'Job Completed Today (Waiting Delivery)', 'ok')}</div>
                 </div>`;
             }
             if (rev) {
                 html += `
                 <div class="kpi-tile green">
-                    <div class="kpi-lbl">Today Billing Grand Total (Net)</div>
-                    <div class="kpi-val" style="color:#047857; font-size:24px;">${fmtInr(rev.today.grand_total)}</div>
+                    <div class="kpi-lbl">Today Net Revenue</div>
+                    <div class="kpi-val" style="color:#047857; font-size:23px;">${fmtInr(rev.today.grand_total)}</div>
                     <div class="kpi-sub">As-on Date (MTD): <b>${fmtInr(rev.mtd.grand_total)}</b> (${rev.mtd.count} Bills)</div>
                 </div>`;
             }
             if (cmp) {
                 html += `
                 <div class="kpi-tile rose">
-                    <div class="kpi-lbl">PSF &amp; Dissatisfied Pending</div>
-                    <div class="kpi-val">${numBtn(cmp.psf.till.pending, 'psf_till_pending', 'PSF Till-Date Pending', 'danger')} <small style="font-size:13px; color:#64748b;">PSF</small> / ${numBtn(cmp.service_dissatisfied.till.open_not_started + cmp.service_dissatisfied.till.in_followup, 'sfu_till_total', 'Service Follow-up Dissatisfied', 'warn')} <small style="font-size:13px; color:#64748b;">SFU</small></div>
-                    <div class="kpi-sub">PSF Not Started: ${numBtn(cmp.psf.till.not_started, 'psf_till_not_started', 'PSF Not Started', 'danger')} · In Follow-up: ${numBtn(cmp.psf.till.in_followup, 'psf_till_in_followup', 'PSF In Follow-up', 'warn')}</div>
+                    <div class="kpi-lbl">Complaints (PSF / SFU Pending)</div>
+                    <div class="kpi-val">${numBtn(cmp.psf.till.pending, 'psf_till_pending', 'PSF Till-Date Pending', 'danger')} <small style="font-size:12px; color:#64748b;">PSF</small> / ${numBtn(cmp.service_dissatisfied.till.open_not_started + cmp.service_dissatisfied.till.in_followup, 'sfu_till_total', 'Service Follow-up Dissatisfied', 'warn')} <small style="font-size:12px; color:#64748b;">SFU</small></div>
+                    <div class="kpi-sub">PSF Untouched: ${numBtn(cmp.psf.till.not_started, 'psf_till_not_started', 'PSF Not Started', 'danger')} · In FU: ${numBtn(cmp.psf.till.in_followup, 'psf_till_in_followup', 'PSF In Follow-up', 'warn')}</div>
                 </div>`;
             }
             html += `</div>`;
 
-            // 1. Live Workshop Matrix (ICE + EV + Accident = Grand Total)
+            // 1. Live Workshop Matrix (Service Type Today vs As-on Date + Segment Opening / Inflow / Closing + Aging + Advisor)
             if (ws) {
                 const cats = ws.categories;
-                const renderCatTable = (title, mapObj, grandObj, colsSpec, prefix) => `
+                const renderCatTable = (title, badge, mapObj, grandObj, colsSpec, prefix) => `
                     <div class="sub-panel">
-                        <div class="sub-title"><span>${title}</span></div>
-                        <table class="corp-table">
-                            <thead><tr><th>Segment</th>${colsSpec.map(c => `<th>${c.lbl}</th>`).join('')}</tr></thead>
-                            <tbody>
-                                ${cats.map(cat => `<tr>
-                                    <td>${esc(cat)}</td>
-                                    ${colsSpec.map(c => `<td>${numBtn((mapObj[cat] || {})[c.key] || 0, `${prefix}_${cat}_${c.key}`, `${cat} — ${c.title}`, c.tone || '')}</td>`).join('')}
-                                </tr>`).join('')}
-                                <tr class="row-total">
-                                    <td>Grand Total</td>
-                                    ${colsSpec.map(c => `<td>${numBtn((grandObj || {})[c.key] || 0, `${prefix}_all_${c.key}`, `Total — ${c.title}`, c.tone || '')}</td>`).join('')}
-                                </tr>
-                            </tbody>
-                        </table>
+                        <div class="sub-title">
+                            <span>${title}</span>
+                            ${badge ? `<span class="sub-badge">${badge}</span>` : ''}
+                        </div>
+                        <div class="table-wrap">
+                            <table class="corp-table">
+                                <thead><tr><th>Segment</th>${colsSpec.map(c => `<th>${c.lbl}</th>`).join('')}</tr></thead>
+                                <tbody>
+                                    ${cats.map(cat => `<tr>
+                                        <td>${esc(cat)}</td>
+                                        ${colsSpec.map(c => `<td>${numBtn((mapObj[cat] || {})[c.key] || 0, `${prefix}_${cat}_${c.key}`, `${cat} — ${c.title}`, c.tone || '')}</td>`).join('')}
+                                    </tr>`).join('')}
+                                    <tr class="row-total">
+                                        <td>Grand Total</td>
+                                        ${colsSpec.map(c => `<td>${numBtn((grandObj || {})[c.key] || 0, `${prefix}_all_${c.key}`, `Total — ${c.title}`, c.tone || '')}</td>`).join('')}
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
                     </div>`;
 
                 const ageKeys = [
@@ -685,53 +780,134 @@
                 ];
                 const am = ws.aging_matrix;
                 const ab = ws.accident_box;
+                const svcRows = ws.service_rows || [];
+                const sg = ws.service_grand || {};
+                const advTotals = (ws.by_advisor || []).reduce((acc, a) => {
+                    acc.today_in += Number(a.today_in || 0);
+                    acc.today_del += Number(a.today_del || 0);
+                    acc.not_started += Number(a.not_started || 0);
+                    acc.in_process += Number(a.in_process || 0);
+                    acc.job_completed += Number(a.job_completed || 0);
+                    acc.closing += Number(a.closing || 0);
+                    return acc;
+                }, { today_in: 0, today_del: 0, not_started: 0, in_process: 0, job_completed: 0, closing: 0 });
 
                 html += `
                 <section class="exec-card">
                     <div class="card-hdr navy">
-                        <h2>🏭 Live Workshop Stock &amp; Inflow Position (ICE + EV + Accident = Grand Total)</h2>
-                        <span class="hdr-note">Zero Double-Count · Click any number to view full vehicle list</span>
+                        <h2>🏭 Live Workshop Stock &amp; Service Type Summary (ICE + EV + Accident = Grand Total)</h2>
+                        <span class="hdr-note">Synced Live with Workshop Stock Report · Click any number to view vehicle list</span>
                     </div>
                     <div class="card-body">
-                        <div class="tag-bar">
-                            <span class="stat-chip">Today Free Service: ${numBtn(ws.inflow_job_types['Free Service'], 'in_jt_free_service', 'Today Inflow: Free Service')}</span>
-                            <span class="stat-chip">Today Paid Service: ${numBtn(ws.inflow_job_types['Paid Service'], 'in_jt_paid_service', 'Today Inflow: Paid Service')}</span>
-                            <span class="stat-chip">Today RR / Rework: ${numBtn(ws.inflow_job_types['Running Repair / Rework'], 'in_jt_running_repair_rework', 'Today Inflow: RR / Rework')}</span>
-                            <span class="stat-chip">Today PSF: ${numBtn(ws.inflow_job_types['PSF'], 'in_jt_psf', 'Today Inflow: PSF')}</span>
-                            <span class="stat-chip">Today EV: ${numBtn(ws.inflow_job_types['EV'], 'in_jt_ev', 'Today Inflow: EV', 'ok')}</span>
-                            <span class="stat-chip" style="border-color:#f59e0b;">🚑 Accident Work — Open: ${numBtn(ab.opening, 'acc_opening', 'Accident Opening', 'warn')} | Today In: ${numBtn(ab.today_in, 'acc_today_in', 'Accident Today In', 'warn')} | Not Started: ${numBtn(ab.not_started, 'acc_not_started', 'Accident Not Started', 'danger')} | In Process: ${numBtn(ab.in_process, 'acc_in_process', 'Accident In Process', 'warn')} | Job Completed: ${numBtn(ab.job_completed, 'acc_job_completed', 'Accident Ready / Completed', 'ok')} | Delivered: ${numBtn(ab.delivered_today, 'acc_delivered_today', 'Accident Delivered Today', 'ok')} | Closing: ${numBtn(ab.closing_total, 'acc_closing_total', 'Accident Closing Total')}</span>
-                        </div>
+                        ${svcRows.length ? `
+                        <div class="sub-panel">
+                            <div class="sub-title">
+                                <span>📊 1A. Service Type Breakdown — Today (${esc(data.to_date)}) &amp; As-on Date (${esc(data.from_date)} to ${esc(data.to_date)})</span>
+                                <span class="sub-badge">Matches Workshop Stock Report 100%</span>
+                            </div>
+                            <div class="table-wrap">
+                                <table class="corp-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Service Type</th>
+                                            <th>Today Opening</th>
+                                            <th>Today In</th>
+                                            <th>Today Delivered</th>
+                                            <th>As-on Date In <small>(${esc(data.from_date)}..${esc(data.to_date)})</small></th>
+                                            <th>As-on Date Del <small>(${esc(data.from_date)}..${esc(data.to_date)})</small></th>
+                                            <th>Closing Stock <small>(Current Live)</small></th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        ${svcRows.map((r, idx) => `<tr class="${idx >= 4 ? 'row-section-break' : ''}">
+                                            <td>${esc(r.label)}</td>
+                                            <td>${numBtn(r.opening, `svc_${r.slug}_opening`, `${r.label} — Today Opening`)}</td>
+                                            <td>${numBtn(r.today_in, `svc_${r.slug}_today_in`, `${r.label} — Today In`)}</td>
+                                            <td>${numBtn(r.today_del, `svc_${r.slug}_today_del`, `${r.label} — Today Delivered`, 'ok')}</td>
+                                            <td>${numBtn(r.mtd_in, `svc_${r.slug}_mtd_in`, `${r.label} — As-on Date In (MTD)`)}</td>
+                                            <td>${numBtn(r.mtd_del, `svc_${r.slug}_mtd_del`, `${r.label} — As-on Date Delivered (MTD)`, 'ok')}</td>
+                                            <td>${numBtn(r.closing, `svc_${r.slug}_closing`, `${r.label} — Current Closing Stock`, r.key === 'Accident Work' ? 'warn' : '')}</td>
+                                        </tr>`).join('')}
+                                        <tr class="row-total">
+                                            <td>${esc(sg.label || 'Grand Total (ICE + EV + Accident)')}</td>
+                                            <td>${numBtn(sg.opening, 'svc_all_opening', 'Grand Total — Today Opening')}</td>
+                                            <td>${numBtn(sg.today_in, 'in_all_total_in', 'Grand Total — Today In')}</td>
+                                            <td>${numBtn(sg.today_del, 'del_total_today', 'Grand Total — Today Delivered', 'ok')}</td>
+                                            <td>${numBtn(sg.mtd_in, 'svc_all_mtd_in', 'Grand Total — As-on Date In (MTD)')}</td>
+                                            <td>${numBtn(sg.mtd_del, 'del_mtd', 'Grand Total — As-on Date Delivered (MTD)', 'ok')}</td>
+                                            <td>${numBtn(sg.closing, 'close_all_total', 'Grand Total — Current Closing Stock', 'warn')}</td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>` : ''}
 
-                        <div class="grid-3">
-                            ${renderCatTable('A. Today Opening Stock (Morning Carryover)', ws.opening, ws.opening_grand, [
-                                { key: 'not_started', lbl: 'Work Not Started', title: 'Opening Work Not Started', tone: 'danger' },
+                        <div class="grid-2">
+                            ${renderCatTable('1B. Today Opening Stock (Morning Carryover)', 'Before Today', ws.opening, ws.opening_grand, [
+                                { key: 'not_started', lbl: 'Not Started', title: 'Opening Work Not Started', tone: 'danger' },
                                 { key: 'in_process', lbl: 'In Process', title: 'Opening In Process', tone: 'warn' },
-                                { key: 'job_completed', lbl: 'Ready (JC Comp)', title: 'Opening Ready for Delivery', tone: 'ok' },
-                                { key: 'total', lbl: 'Opening Total', title: 'Opening Total' },
+                                { key: 'job_completed', lbl: 'Ready', title: 'Opening Ready for Delivery', tone: 'ok' },
+                                { key: 'total', lbl: 'Open Total', title: 'Opening Total' },
                                 { key: 'delivered_today', lbl: 'Del Today', title: 'Opening Stock Delivered Today', tone: 'ok' }
                             ], 'open')}
 
-                            ${renderCatTable('B. Today Inflow & Today Live Status', ws.today_in, ws.today_in_grand, [
+                            ${renderCatTable('1C. Today Inflow &amp; Live Stage', 'Arrived Today', ws.today_in, ws.today_in_grand, [
                                 { key: 'total_in', lbl: 'Today In', title: 'Today Total In' },
                                 { key: 'not_started', lbl: 'Not Started', title: 'Today Work Not Started', tone: 'danger' },
                                 { key: 'in_process', lbl: 'In Process', title: 'Today In Process', tone: 'warn' },
-                                { key: 'job_completed', lbl: 'Job Comp', title: 'Today Job Completed Waiting', tone: 'ok' },
+                                { key: 'job_completed', lbl: 'JC Comp', title: 'Today Job Completed Waiting', tone: 'ok' },
                                 { key: 'delivered_same_day', lbl: 'Same-Day Del', title: 'Today Same-Day Delivered', tone: 'ok' }
                             ], 'in')}
+                        </div>
 
-                            ${renderCatTable('C. Current Closing Stock Position (Live)', ws.closing, ws.closing_grand, [
-                                { key: 'not_started', lbl: 'Work Not Started', title: 'Closing Work Not Started', tone: 'danger' },
+                        <div class="split-60-40">
+                            ${renderCatTable('1D. Current Closing Stock Position (Live Unbilled)', 'Live Stock', ws.closing, ws.closing_grand, [
+                                { key: 'not_started', lbl: 'Not Started', title: 'Closing Work Not Started', tone: 'danger' },
                                 { key: 'in_process', lbl: 'In Process', title: 'Closing In Process', tone: 'warn' },
-                                { key: 'job_completed', lbl: 'Finished (Ready)', title: 'Closing Finished / Ready for Delivery', tone: 'ok' },
-                                { key: 'total', lbl: 'Closing Total', title: 'Closing Stock Total' }
+                                { key: 'job_completed', lbl: 'Finished Ready', title: 'Closing Finished / Ready for Delivery', tone: 'ok' },
+                                { key: 'total', lbl: 'Closing Total', title: 'Closing Stock Total', tone: 'warn' }
                             ], 'close')}
+
+                            <div class="sub-panel amber-tint">
+                                <div class="sub-title">
+                                    <span>🚑 Accident Work Live Summary</span>
+                                    <span>Closing: ${numBtn(ab.closing_total, 'acc_closing_total', 'Accident Closing Total', 'warn')}</span>
+                                </div>
+                                <div class="acc-grid">
+                                    <div class="acc-cell">
+                                        <div class="acc-cell-lbl">Opening</div>
+                                        ${numBtn(ab.opening, 'acc_opening', 'Accident Opening', 'warn')}
+                                    </div>
+                                    <div class="acc-cell">
+                                        <div class="acc-cell-lbl">Today In</div>
+                                        ${numBtn(ab.today_in, 'acc_today_in', 'Accident Today In', 'warn')}
+                                    </div>
+                                    <div class="acc-cell">
+                                        <div class="acc-cell-lbl">Delivered Today</div>
+                                        ${numBtn(ab.delivered_today, 'acc_delivered_today', 'Accident Delivered Today', 'ok')}
+                                    </div>
+                                    <div class="acc-cell">
+                                        <div class="acc-cell-lbl">Not Started</div>
+                                        ${numBtn(ab.not_started, 'acc_not_started', 'Accident Not Started', 'danger')}
+                                    </div>
+                                    <div class="acc-cell">
+                                        <div class="acc-cell-lbl">In Process</div>
+                                        ${numBtn(ab.in_process, 'acc_in_process', 'Accident In Process', 'warn')}
+                                    </div>
+                                    <div class="acc-cell">
+                                        <div class="acc-cell-lbl">Ready / JC Comp</div>
+                                        ${numBtn(ab.job_completed, 'acc_job_completed', 'Accident Ready / Completed', 'ok')}
+                                    </div>
+                                </div>
+                            </div>
                         </div>
 
                         <div class="sub-panel">
                             <div class="sub-title">
-                                <span>🌙 Night / Current Closing Stock Aging (Finished vs In Process vs Work Not Started)</span>
+                                <span>🌙 1E. Closing Stock Aging (Finished vs In Process vs Work Not Started)</span>
+                                <span class="sub-badge">Grand Closing: ${Number(am.total.total || 0)}</span>
                             </div>
-                            <div style="overflow-x:auto;">
+                            <div class="table-wrap">
                                 <table class="corp-table">
                                     <thead>
                                         <tr>
@@ -763,15 +939,18 @@
 
                         ${(ws.by_advisor && ws.by_advisor.length) ? `
                         <div class="sub-panel">
-                            <div class="sub-title"><span>🧑‍💼 Advisor-wise Today &amp; Closing Stock Position</span></div>
-                            <div style="max-height:260px; overflow-y:auto;">
+                            <div class="sub-title">
+                                <span>🧑‍💼 1F. Advisor-wise Today &amp; Live Closing Stock Position</span>
+                                <span class="sub-badge">${ws.by_advisor.length} Advisor(s) · Closing Total: ${advTotals.closing}</span>
+                            </div>
+                            <div style="max-height:280px; overflow-y:auto;" class="table-wrap">
                                 <table class="corp-table">
                                     <thead>
                                         <tr>
                                             <th>Advisor Name</th>
                                             <th>Today In</th>
                                             <th>Delivered Today</th>
-                                            <th>Work Not Started</th>
+                                            <th>Not Started</th>
                                             <th>In Process</th>
                                             <th>Finished (Ready)</th>
                                             <th>Closing Total</th>
@@ -787,6 +966,15 @@
                                             <td>${numBtn(a.job_completed, `adv_stk_${a.advisor}_job_completed`, `Finished Ready — ${a.advisor}`, 'ok')}</td>
                                             <td>${numBtn(a.closing, `adv_stk_${a.advisor}_closing`, `Closing Stock — ${a.advisor}`)}</td>
                                         </tr>`).join('')}
+                                        <tr class="row-total">
+                                            <td>Total (All Advisors)</td>
+                                            <td>${numBtn(advTotals.today_in, 'in_all_total_in', 'Total Advisor Today In')}</td>
+                                            <td>${numBtn(advTotals.today_del, 'del_total_today', 'Total Advisor Delivered Today', 'ok')}</td>
+                                            <td>${numBtn(advTotals.not_started, 'close_all_not_started', 'Total Closing Not Started', 'danger')}</td>
+                                            <td>${numBtn(advTotals.in_process, 'close_all_in_process', 'Total Closing In Process', 'warn')}</td>
+                                            <td>${numBtn(advTotals.job_completed, 'close_all_job_completed', 'Total Closing Finished Ready', 'ok')}</td>
+                                            <td>${numBtn(advTotals.closing, 'close_all_total', 'Total Closing Stock')}</td>
+                                        </tr>
                                     </tbody>
                                 </table>
                             </div>
@@ -844,14 +1032,14 @@
                             <span class="hdr-note">${hr.active_days} Active Day(s) · Peak In: ${hr.peak_in ? esc(hr.peak_in.short_label) : '-'} | Peak Del: ${hr.peak_del ? esc(hr.peak_del.short_label) : '-'}</span>
                         </div>
                         <div class="card-body">
-                            <div style="overflow-x:auto;">
+                            <div class="table-wrap">
                                 <table class="corp-table">
                                     <thead>
                                         <tr>
                                             <th>Time Slot</th>
-                                            <th>Inflow (Total)</th>
+                                            <th>Inflow Total</th>
                                             <th>Avg In / Day</th>
-                                            <th>Delivery (Total)</th>
+                                            <th>Delivery Total</th>
                                             <th>Avg Del / Day</th>
                                         </tr>
                                     </thead>
@@ -883,62 +1071,66 @@
                 html += `
                 <section class="exec-card">
                     <div class="card-hdr rose">
-                        <h2>🚨 PSF Complaints Breakdown (1st–Today MTD &amp; Till Date + Day-Wise Pending)</h2>
+                        <h2>🚨 PSF Complaints Breakdown (MTD &amp; Till Date + Day-Wise Pending)</h2>
                         <span class="hdr-note">Separate from Service Follow-up Dissatisfied · Advisor &amp; Mechanic Split</span>
                     </div>
                     <div class="card-body">
                         <div class="grid-2">
                             <div class="sub-panel">
                                 <div class="sub-title"><span>📋 PSF Summary (MTD: 1st–Today vs Till Date)</span></div>
-                                <table class="corp-table">
-                                    <thead><tr><th>Period</th><th>Total</th><th>Not Started (பேசாதவை)</th><th>In Follow-up (பேசிக்கொண்டிருப்பவை)</th><th>Closed</th><th>Remaining Pending</th></tr></thead>
-                                    <tbody>
-                                        <tr>
-                                            <td>MTD (${esc(data.from_date)}..${esc(data.to_date)})</td>
-                                            <td>${numBtn(psf.mtd.total, 'psf_mtd_total', 'PSF MTD Total')}</td>
-                                            <td>${numBtn(psf.mtd.not_started, 'psf_mtd_not_started', 'PSF MTD Not Started', 'danger')}</td>
-                                            <td>${numBtn(psf.mtd.in_followup, 'psf_mtd_in_followup', 'PSF MTD In Follow-up', 'warn')}</td>
-                                            <td>${numBtn(psf.mtd.closed, 'psf_mtd_closed', 'PSF MTD Closed', 'ok')}</td>
-                                            <td>${numBtn(psf.mtd.pending, 'psf_mtd_pending', 'PSF MTD Pending', 'danger')}</td>
-                                        </tr>
-                                        <tr class="row-total">
-                                            <td>Till Date (All Open + History)</td>
-                                            <td>${numBtn(psf.till.total, 'psf_till_total', 'PSF Till Date Total')}</td>
-                                            <td>${numBtn(psf.till.not_started, 'psf_till_not_started', 'PSF Till Date Not Started', 'danger')}</td>
-                                            <td>${numBtn(psf.till.in_followup, 'psf_till_in_followup', 'PSF Till Date In Follow-up', 'warn')}</td>
-                                            <td>${numBtn(psf.till.closed, 'psf_till_closed', 'PSF Till Date Closed', 'ok')}</td>
-                                            <td>${numBtn(psf.till.pending, 'psf_till_pending', 'PSF Till Date Pending', 'danger')}</td>
-                                        </tr>
-                                    </tbody>
-                                </table>
+                                <div class="table-wrap">
+                                    <table class="corp-table">
+                                        <thead><tr><th>Period</th><th>Total</th><th>Not Started<small>பேசாதவை</small></th><th>In Follow-up<small>பேசிக்கொண்டிருப்பவை</small></th><th>Closed</th><th>Pending</th></tr></thead>
+                                        <tbody>
+                                            <tr>
+                                                <td>MTD (${esc(data.from_date)}..${esc(data.to_date)})</td>
+                                                <td>${numBtn(psf.mtd.total, 'psf_mtd_total', 'PSF MTD Total')}</td>
+                                                <td>${numBtn(psf.mtd.not_started, 'psf_mtd_not_started', 'PSF MTD Not Started', 'danger')}</td>
+                                                <td>${numBtn(psf.mtd.in_followup, 'psf_mtd_in_followup', 'PSF MTD In Follow-up', 'warn')}</td>
+                                                <td>${numBtn(psf.mtd.closed, 'psf_mtd_closed', 'PSF MTD Closed', 'ok')}</td>
+                                                <td>${numBtn(psf.mtd.pending, 'psf_mtd_pending', 'PSF MTD Pending', 'danger')}</td>
+                                            </tr>
+                                            <tr class="row-total">
+                                                <td>Till Date (All Open + History)</td>
+                                                <td>${numBtn(psf.till.total, 'psf_till_total', 'PSF Till Date Total')}</td>
+                                                <td>${numBtn(psf.till.not_started, 'psf_till_not_started', 'PSF Till Date Not Started', 'danger')}</td>
+                                                <td>${numBtn(psf.till.in_followup, 'psf_till_in_followup', 'PSF Till Date In Follow-up', 'warn')}</td>
+                                                <td>${numBtn(psf.till.closed, 'psf_till_closed', 'PSF Till Date Closed', 'ok')}</td>
+                                                <td>${numBtn(psf.till.pending, 'psf_till_pending', 'PSF Till Date Pending', 'danger')}</td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                </div>
                             </div>
 
                             <div class="sub-panel">
-                                <div class="sub-title"><span>⏱️ PSF Pending Aging (Day-Wise: Not Started vs In Follow-up)</span></div>
-                                <table class="corp-table">
-                                    <thead><tr><th>PSF Pending Stage</th>${psfAgeCols.map(c => `<th>${c.lbl}</th>`).join('')}</tr></thead>
-                                    <tbody>
-                                        <tr>
-                                            <td>🔴 Not Started (பேச ஆரம்பிக்காதவை)</td>
-                                            ${psfAgeCols.map(c => `<td>${numBtn(psf.aging.not_started[c.k], `psf_age_not_started_${c.k}`, `PSF Not Started (${c.lbl})`, 'danger')}</td>`).join('')}
-                                        </tr>
-                                        <tr>
-                                            <td>🟠 In Follow-up (பேசி பெண்டிங் உள்ளவை)</td>
-                                            ${psfAgeCols.map(c => `<td>${numBtn(psf.aging.in_followup[c.k], `psf_age_in_followup_${c.k}`, `PSF In Follow-up (${c.lbl})`, 'warn')}</td>`).join('')}
-                                        </tr>
-                                        <tr class="row-total">
-                                            <td>Total PSF Pending</td>
-                                            ${psfAgeCols.map(c => `<td>${numBtn(psf.aging.total_pending[c.k], `psf_age_pending_${c.k}`, `Total PSF Pending (${c.lbl})`, 'danger')}</td>`).join('')}
-                                        </tr>
-                                    </tbody>
-                                </table>
+                                <div class="sub-title"><span>⏱️ PSF Pending Aging (Not Started vs In Follow-up)</span></div>
+                                <div class="table-wrap">
+                                    <table class="corp-table">
+                                        <thead><tr><th>PSF Pending Stage</th>${psfAgeCols.map(c => `<th>${c.lbl}</th>`).join('')}</tr></thead>
+                                        <tbody>
+                                            <tr>
+                                                <td>🔴 Not Started <small>(பேசாதவை)</small></td>
+                                                ${psfAgeCols.map(c => `<td>${numBtn(psf.aging.not_started[c.k], `psf_age_not_started_${c.k}`, `PSF Not Started (${c.lbl})`, 'danger')}</td>`).join('')}
+                                            </tr>
+                                            <tr>
+                                                <td>🟠 In Follow-up <small>(பெண்டிங்)</small></td>
+                                                ${psfAgeCols.map(c => `<td>${numBtn(psf.aging.in_followup[c.k], `psf_age_in_followup_${c.k}`, `PSF In Follow-up (${c.lbl})`, 'warn')}</td>`).join('')}
+                                            </tr>
+                                            <tr class="row-total">
+                                                <td>Total PSF Pending</td>
+                                                ${psfAgeCols.map(c => `<td>${numBtn(psf.aging.total_pending[c.k], `psf_age_pending_${c.k}`, `Total PSF Pending (${c.lbl})`, 'danger')}</td>`).join('')}
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                </div>
                             </div>
                         </div>
 
                         <div class="grid-2">
                             <div class="sub-panel">
                                 <div class="sub-title"><span>🧑‍💼 Advisor-wise PSF Complaints</span></div>
-                                <div style="max-height:260px; overflow-y:auto;">
+                                <div style="max-height:260px; overflow-y:auto;" class="table-wrap">
                                     <table class="corp-table">
                                         <thead><tr><th>Advisor</th><th>Total</th><th>Not Started</th><th>In Follow-up</th><th>Closed</th><th>Pending</th></tr></thead>
                                         <tbody>
@@ -957,7 +1149,7 @@
 
                             <div class="sub-panel">
                                 <div class="sub-title"><span>🔧 Mechanic-wise (Technician) PSF Complaints</span></div>
-                                <div style="max-height:260px; overflow-y:auto;">
+                                <div style="max-height:260px; overflow-y:auto;" class="table-wrap">
                                     <table class="corp-table">
                                         <thead><tr><th>Mechanic</th><th>Total</th><th>Not Started</th><th>In Follow-up</th><th>Closed</th><th>Pending</th></tr></thead>
                                         <tbody>
@@ -979,35 +1171,37 @@
 
                 <section class="exec-card">
                     <div class="card-hdr" style="background:linear-gradient(90deg, #9a3412, #c2410c);">
-                        <h2>🛠️ Service Follow-up Dissatisfied Report (Separate Card — Advisor &amp; Mechanic Wise)</h2>
-                        <span class="hdr-note">CCE Follow-up Tagged Dissatisfied · Closed vs Open vs In Follow-up</span>
+                        <h2>🛠️ Service Follow-up Dissatisfied Report (Separate — Advisor &amp; Mechanic Wise)</h2>
+                        <span class="hdr-note">CCE Follow-up Tagged Dissatisfied · Open vs In Follow-up vs Closed</span>
                     </div>
                     <div class="card-body">
                         <div class="sub-panel">
-                            <table class="corp-table">
-                                <thead><tr><th>Period</th><th>Total Dissatisfied</th><th>Open (Advisor Calling Pending)</th><th>In Advisor Follow-up</th><th>Closed / Resolved</th></tr></thead>
-                                <tbody>
-                                    <tr>
-                                        <td>MTD (${esc(data.from_date)}..${esc(data.to_date)})</td>
-                                        <td>${numBtn(sfu.mtd.total, 'sfu_mtd_total', 'Service Dissatisfied MTD Total')}</td>
-                                        <td>${numBtn(sfu.mtd.open_not_started, 'sfu_mtd_open_not_started', 'Service Dissatisfied MTD Open', 'danger')}</td>
-                                        <td>${numBtn(sfu.mtd.in_followup, 'sfu_mtd_in_followup', 'Service Dissatisfied MTD In Follow-up', 'warn')}</td>
-                                        <td>${numBtn(sfu.mtd.closed, 'sfu_mtd_closed', 'Service Dissatisfied MTD Closed', 'ok')}</td>
-                                    </tr>
-                                    <tr class="row-total">
-                                        <td>Till Date (Overall)</td>
-                                        <td>${numBtn(sfu.till.total, 'sfu_till_total', 'Service Dissatisfied Till Date Total')}</td>
-                                        <td>${numBtn(sfu.till.open_not_started, 'sfu_till_open_not_started', 'Service Dissatisfied Till Date Open', 'danger')}</td>
-                                        <td>${numBtn(sfu.till.in_followup, 'sfu_till_in_followup', 'Service Dissatisfied Till Date In Follow-up', 'warn')}</td>
-                                        <td>${numBtn(sfu.till.closed, 'sfu_till_closed', 'Service Dissatisfied Till Date Closed', 'ok')}</td>
-                                    </tr>
-                                </tbody>
-                            </table>
+                            <div class="table-wrap">
+                                <table class="corp-table">
+                                    <thead><tr><th>Period</th><th>Total Dissatisfied</th><th>Open (Calling Pending)</th><th>In Advisor Follow-up</th><th>Closed / Resolved</th></tr></thead>
+                                    <tbody>
+                                        <tr>
+                                            <td>MTD (${esc(data.from_date)}..${esc(data.to_date)})</td>
+                                            <td>${numBtn(sfu.mtd.total, 'sfu_mtd_total', 'Service Dissatisfied MTD Total')}</td>
+                                            <td>${numBtn(sfu.mtd.open_not_started, 'sfu_mtd_open_not_started', 'Service Dissatisfied MTD Open', 'danger')}</td>
+                                            <td>${numBtn(sfu.mtd.in_followup, 'sfu_mtd_in_followup', 'Service Dissatisfied MTD In Follow-up', 'warn')}</td>
+                                            <td>${numBtn(sfu.mtd.closed, 'sfu_mtd_closed', 'Service Dissatisfied MTD Closed', 'ok')}</td>
+                                        </tr>
+                                        <tr class="row-total">
+                                            <td>Till Date (Overall)</td>
+                                            <td>${numBtn(sfu.till.total, 'sfu_till_total', 'Service Dissatisfied Till Date Total')}</td>
+                                            <td>${numBtn(sfu.till.open_not_started, 'sfu_till_open_not_started', 'Service Dissatisfied Till Date Open', 'danger')}</td>
+                                            <td>${numBtn(sfu.till.in_followup, 'sfu_till_in_followup', 'Service Dissatisfied Till Date In Follow-up', 'warn')}</td>
+                                            <td>${numBtn(sfu.till.closed, 'sfu_till_closed', 'Service Dissatisfied Till Date Closed', 'ok')}</td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
                         </div>
                         <div class="grid-2">
                             <div class="sub-panel">
                                 <div class="sub-title"><span>🧑‍💼 Advisor-wise Dissatisfied</span></div>
-                                <div style="max-height:240px; overflow-y:auto;">
+                                <div style="max-height:240px; overflow-y:auto;" class="table-wrap">
                                     <table class="corp-table">
                                         <thead><tr><th>Advisor</th><th>Total</th><th>Open</th><th>In Follow-up</th><th>Closed</th></tr></thead>
                                         <tbody>
@@ -1024,7 +1218,7 @@
                             </div>
                             <div class="sub-panel">
                                 <div class="sub-title"><span>🔧 Mechanic-wise Dissatisfied</span></div>
-                                <div style="max-height:240px; overflow-y:auto;">
+                                <div style="max-height:240px; overflow-y:auto;" class="table-wrap">
                                     <table class="corp-table">
                                         <thead><tr><th>Mechanic</th><th>Total</th><th>Open</th><th>In Follow-up</th><th>Closed</th></tr></thead>
                                         <tbody>
@@ -1047,26 +1241,38 @@
             // 4. CCE Follow-up & Appointment Conversion Funnel (%)
             if (cce) {
                 const ct = cce.totals;
+                const totalFuToday = Number(ct.fresh_today || 0) + Number(ct.prev_today || 0);
                 html += `
                 <section class="exec-card">
                     <div class="card-hdr indigo">
-                        <h2>📞 CCE Follow-up, Appointment Creation, Conversion &amp; Same-Day Punctuality (%)</h2>
-                        <span class="hdr-note">Fresh vs Previous Done Today · Pending · Creation % · Conversion % · Same-Day % · Drop %</span>
+                        <h2>📞 CCE Follow-up, Appointment Creation &amp; Arrival Punctuality (%)</h2>
+                        <span class="hdr-note">Fresh vs Previous Done · Pending · Creation % · Conversion % · Same-Day % · Drop %</span>
                     </div>
                     <div class="card-body">
-                        <div class="tag-bar">
-                            <span class="stat-chip">Fresh FU Today: ${numBtn(ct.fresh_today, 'cce_fresh_today_all', 'Fresh Follow-up Done Today', 'ok')}</span>
-                            <span class="stat-chip">Previous FU Today: ${numBtn(ct.prev_today, 'cce_prev_today_all', 'Previous Follow-up Done Today')}</span>
-                            <span class="stat-chip">Remaining Pending Today: ${numBtn(ct.pending_today, 'cce_pend_all', 'Remaining Pending Follow-ups Today', 'danger')}</span>
-                            <span class="stat-chip">Not Contacted (Period): ${numBtn(ct.not_contacted_period, 'cce_fu_all_nc', 'Not Contacted Calls', 'warn')} <b>(${ct.not_contacted_pct}%)</b></span>
-                            <span class="stat-chip">Appts Today / MTD / Till: ${numBtn(ct.appt_created_today, 'appt_today_all', 'Appts Created Today')} / ${numBtn(ct.appt_created_period, 'appt_period_all', 'Appts Created MTD')} / ${numBtn(ct.appt_created_till, 'appt_till_all', 'Appts Created Till Date')}</span>
-                            <span class="stat-chip">Creation %: <b>${ct.creation_pct}%</b></span>
-                            <span class="stat-chip">Arrived (Conv %): ${numBtn(ct.appt_arrived_period, 'appt_arr_all', 'Appointments Arrived / Service Done', 'ok')} <b>(${ct.conversion_pct}%)</b></span>
-                            <span class="stat-chip">Exact Same-Day: ${numBtn(ct.exact_same_day_period, 'appt_exact_all', 'Exact Scheduled-Date Arrivals', 'ok')} <b>(${ct.same_day_pct}%)</b></span>
-                            <span class="stat-chip">Dropped: ${numBtn(ct.appt_dropped_period, 'appt_drop_all', 'Dropped / Cancelled Appointments', 'danger')} <b>(${ct.drop_pct}%)</b></span>
-                            <span class="stat-chip">Open Appts Pending: ${numBtn(ct.appt_pending_now, 'appt_pend_all', 'Open Scheduled Appointments Pending', 'warn')}</span>
+                        <div class="mini-kpi-grid">
+                            <div class="mini-kpi-box">
+                                <div class="m-lbl">Calls Done Today</div>
+                                <div class="m-main">${totalFuToday.toLocaleString('en-IN')}</div>
+                                <div class="m-sub">Fresh: ${numBtn(ct.fresh_today, 'cce_fresh_today_all', 'Fresh Follow-up Done Today', 'ok')} · Prev: ${numBtn(ct.prev_today, 'cce_prev_today_all', 'Previous Follow-up Done Today')}</div>
+                            </div>
+                            <div class="mini-kpi-box">
+                                <div class="m-lbl">Pending &amp; Contactability</div>
+                                <div class="m-main">${numBtn(ct.pending_today, 'cce_pend_all', 'Remaining Pending Follow-ups Today', 'danger')}</div>
+                                <div class="m-sub">Not Contacted (MTD): ${numBtn(ct.not_contacted_period, 'cce_fu_all_nc', 'Not Contacted Calls', 'warn')} <b>(${ct.not_contacted_pct}%)</b></div>
+                            </div>
+                            <div class="mini-kpi-box">
+                                <div class="m-lbl">Appointments &amp; Create %</div>
+                                <div class="m-main">${ct.creation_pct}%</div>
+                                <div class="m-sub">Today: ${numBtn(ct.appt_created_today, 'appt_today_all', 'Appts Created Today')} · MTD: ${numBtn(ct.appt_created_period, 'appt_period_all', 'Appts Created MTD')} · Till: ${numBtn(ct.appt_created_till, 'appt_till_all', 'Appts Created Till Date')}</div>
+                            </div>
+                            <div class="mini-kpi-box">
+                                <div class="m-lbl">Arrivals &amp; Same-Day %</div>
+                                <div class="m-main">${numBtn(ct.appt_arrived_period, 'appt_arr_all', 'Appointments Arrived / Service Done', 'ok')} <small style="font-size:13px; color:#047857;">(${ct.conversion_pct}%)</small></div>
+                                <div class="m-sub">Same-Day: ${numBtn(ct.exact_same_day_period, 'appt_exact_all', 'Exact Scheduled-Date Arrivals', 'ok')} (${ct.same_day_pct}%) · Drop: ${numBtn(ct.appt_dropped_period, 'appt_drop_all', 'Dropped Appointments', 'danger')} (${ct.drop_pct}%) · Open: ${numBtn(ct.appt_pending_now, 'appt_pend_all', 'Open Appts Pending', 'warn')}</div>
+                            </div>
                         </div>
-                        <div style="overflow-x:auto;">
+
+                        <div class="table-wrap">
                             <table class="corp-table">
                                 <thead>
                                     <tr>
@@ -1077,13 +1283,13 @@
                                         <th>Period FU</th>
                                         <th>Not Cont (%)</th>
                                         <th>Appt Today</th>
-                                        <th>Appt Period</th>
+                                        <th>Appt MTD</th>
                                         <th>Appt Till</th>
                                         <th>Create %</th>
-                                        <th>Arrived (Conv %)</th>
-                                        <th>Exact Same-Day (%)</th>
+                                        <th>Arrived (%)</th>
+                                        <th>Same-Day (%)</th>
                                         <th>Drop (%)</th>
-                                        <th>Appt Pend</th>
+                                        <th>Open Pend</th>
                                     </tr>
                                 </thead>
                                 <tbody>

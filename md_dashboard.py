@@ -28,6 +28,7 @@ from followup import (
     _classify_cce_service_conversion,
     _classify_fuel_type,
     _enrich_psf_card_dict,
+    _iter_canonical_stock_entries,
     _parse_any_dt_safe,
     _resolve_sv_delivery_status,
     _workshop_job_bucket,
@@ -44,11 +45,11 @@ MD_SECTION_KEYS = (
 )
 
 _MD_DASHBOARD_CACHE = {}
-_MD_DASHBOARD_TTL = 25.0
+_MD_DASHBOARD_TTL = 0.0
 
 
 def invalidate_md_dashboard_cache():
-    """Clear cached MD dashboard payloads after uploads or follow-up changes."""
+    """Clear MD dashboard cache (kept for compatibility; MD screen reads live DB)."""
     _MD_DASHBOARD_CACHE.clear()
 
 
@@ -203,7 +204,8 @@ def _compute_workshop_and_revenue(
     include_hourly=True,
     include_revenue=True,
 ):
-    """Compute mutually-exclusive ICE / EV / Accident Work stock, aging, hourly avg, and billing."""
+    """Compute unified stock (via canonical `_iter_canonical_stock_entries`), service-type summary,
+    hourly inflow/delivery averages, and Today/MTD Labour-Spares-Discount totals."""
     br_norm = normalize_branch_label(branch_filter) if branch_filter else ""
     ref_end_dt = parse_date_obj(to_date) or datetime.now().date()
     ref_end_iso = ref_end_dt.strftime("%Y-%m-%d")
@@ -211,25 +213,6 @@ def _compute_workshop_and_revenue(
     adv_cmap, _ = _build_staff_canon_map(conn, "advisors")
     tech_cmap, _ = _build_staff_canon_map(conn, "technicians")
     adv_scope_canon = _canon_staff_name(advisor_scope, adv_cmap, fallback=advisor_scope) if advisor_scope else ""
-
-    sv_rows = conn.execute(
-        """
-        SELECT id, jc_no, reg_no, frame_no, customer_name, mobile, mobile_1, model,
-               service_type, jc_status, jc_closed_time, delivery_date, inflow_date,
-               job_card_date, veh_in_time, veh_out_time, job_completed_at,
-               advisor_name, technician_name, branch, resolved_branch,
-               invoiced_parts, invoiced_labour, total_bill,
-               parts_discount, labour_disc, header_disc,
-               is_pdi, has_s604, COALESCE(has_s904, 0) AS has_s904, has_s605, sheet_type
-        FROM service_vehicles
-        WHERE COALESCE(is_pdi, 0) = 0
-          AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
-          AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
-          AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%pending%'
-          AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%online%'
-        ORDER BY job_card_date DESC, id DESC
-        """
-    ).fetchall()
 
     drilldowns = {}
     cats = ("ICE", "EV", "Accident Work")
@@ -240,6 +223,29 @@ def _compute_workshop_and_revenue(
     opening = {c: {**_empty_stage_map(), "delivered_today": 0} for c in cats}
     today_in = {c: {**_empty_stage_map(), "delivered_same_day": 0, "total_in": 0} for c in cats}
     closing = {c: _empty_stage_map() for c in cats}
+
+    svc_order = (
+        ("Free Service", "Free Service (ICE)"),
+        ("Paid Service", "Paid Service (ICE)"),
+        ("Running Repair / Rework", "Running Repair / Rework (ICE)"),
+        ("PSF", "PSF (ICE)"),
+        ("EV", "EV (iQube / Orbiter)"),
+        ("Accident Work", "Accident Work"),
+    )
+    svc_summary = {
+        k: {
+            "key": k,
+            "slug": re.sub(r"[^a-z]+", "_", k.lower()).strip("_"),
+            "label": lbl,
+            "opening": 0,
+            "today_in": 0,
+            "today_del": 0,
+            "mtd_in": 0,
+            "mtd_del": 0,
+            "closing": 0,
+        }
+        for k, lbl in svc_order
+    }
     inflow_job_types = {
         "Free Service": 0, "Paid Service": 0, "Running Repair / Rework": 0, "PSF": 0,
         "EV": 0, "Accident Work": 0, "total": 0,
@@ -262,85 +268,86 @@ def _compute_workshop_and_revenue(
         "today_in_total": 0,
         "same_day_pct": 0.0,
         "mtd_delivered": 0,
+        "mtd_in": 0,
         "newly_job_completed_waiting_today": 0,
         "completed_or_delivered_today": 0,
     }
     advisor_stock = {}
 
-    # Hourly 08:00 to 20:00
-    hours_list = list(range(8, 20))
-    hourly_in = {h: 0 for h in hours_list}
-    hourly_del = {h: 0 for h in hours_list}
-    hourly_active_days = set()
+    if include_stock:
+        # Single Canonical Stock Source of Truth: GUARANTEES 100% match with Workshop Stock Report!
+        canon_entries, _, _ = _iter_canonical_stock_entries(
+            conn,
+            ref_start=from_date,
+            ref_end=ref_end_iso,
+            branch_filter=branch_filter,
+            include_s605_only_deliveries=True,
+        )
+        for e in canon_entries:
+            adv_c = e["adv_stock_key"]
+            if adv_scope_canon and adv_c.lower() != adv_scope_canon.lower():
+                continue
 
-    # Labour / Spares / Discount
-    rev = {
-        "today": {"count": 0, "labour": 0.0, "spares": 0.0, "gross": 0.0, "labour_disc": 0.0, "spares_disc": 0.0, "header_disc": 0.0, "discount": 0.0, "grand_total": 0.0},
-        "mtd": {"count": 0, "labour": 0.0, "spares": 0.0, "gross": 0.0, "labour_disc": 0.0, "spares_disc": 0.0, "header_disc": 0.0, "discount": 0.0, "grand_total": 0.0},
-    }
+            fuel = e["fuel"]
+            jt = e["job_type"]
+            md_cat = "Accident Work" if jt == "Accident Work" else ("EV" if fuel == "EV" else "ICE")
+            svc_key = "Accident Work" if jt == "Accident Work" else ("EV" if fuel == "EV" else jt)
+            if svc_key not in svc_summary:
+                svc_key = "Paid Service"
+            svc_slug = svc_summary[svc_key]["slug"]
 
-    for sr in sv_rows:
-        jc_iso = normalize_date_iso(sr["job_card_date"] or sr["inflow_date"])
-        inflow_iso = normalize_date_iso(sr["inflow_date"] or sr["job_card_date"])
-        eff_br = resolve_branch_by_jc_or_staff(
-            conn, sr["jc_no"], "advisor", sr["advisor_name"], jc_iso,
-            fallback_branch=sr["resolved_branch"] or sr["branch"] or "",
-        ) or "Rathinam Nagar"
-        if br_norm and eff_br.lower() != br_norm.lower():
-            continue
+            jc_iso = e["jc_iso"]
+            del_iso = e["del_iso"]
+            is_delivered = e["is_delivered"]
+            has_jc_src = e["has_jc_src"]
+            tech_c = _canon_staff_name(e.get("technician_name"), tech_cmap, fallback="")
 
-        adv_c = _canon_staff_name(sr["advisor_name"], adv_cmap, fallback="Unassigned")
-        tech_c = _canon_staff_name(sr["technician_name"], tech_cmap, fallback="")
-        if adv_scope_canon and adv_c.lower() != adv_scope_canon.lower():
-            continue
+            jc_dt = parse_date_obj(jc_iso)
+            age_days = max(0, (ref_end_dt - jc_dt).days) if jc_dt else 0
+            stage_key = _classify_open_jc_stage(e["jc_status"], tech_c)
+            stage_lbl = "Job Completed" if stage_key == "job_completed" else ("In Process" if stage_key == "in_process" else "Work Not Started")
 
-        fuel = _classify_fuel_type(sr["model"])
-        jt = _workshop_job_bucket(sr["service_type"], fuel_type=fuel)
-        md_cat = "Accident Work" if jt == "Accident Work" else ("EV" if fuel == "EV" else "ICE")
+            row_detail = {
+                "jc_no": e["jc_no"] or "-",
+                "reg_no": e["reg_no"] or e["frame_no"] or "-",
+                "customer_name": e["customer_name"] or "-",
+                "mobile": clean_mobile_str(e.get("mobile")),
+                "model": e["model"] or "-",
+                "category": md_cat,
+                "service_type": e["service_type"] or jt,
+                "branch": e["eff_br"],
+                "advisor": adv_c,
+                "technician": tech_c or "-",
+                "jc_date": jc_iso or "-",
+                "delivery_date": del_iso or "-",
+                "aging_days": age_days,
+                "status": "Delivered" if (is_delivered and del_iso and del_iso <= ref_end_iso) else stage_lbl,
+            }
 
-        sheet_tp = str(sr["sheet_type"] or "").strip().upper()
-        has_jc_src = bool(sr["has_s604"] or sr["has_s904"] or sheet_tp in ("S604", "S904"))
-        del_iso, is_delivered = _resolve_sv_delivery_status(sr)
-        has_s605 = bool(sr["has_s605"] or sheet_tp == "S605")
-
-        jc_dt = parse_date_obj(jc_iso)
-        age_days = max(0, (ref_end_dt - jc_dt).days) if jc_dt else 0
-        stage_key = _classify_open_jc_stage(sr["jc_status"], tech_c)
-        stage_lbl = "Job Completed" if stage_key == "job_completed" else ("In Process" if stage_key == "in_process" else "Work Not Started")
-
-        row_detail = {
-            "jc_no": str(sr["jc_no"] or "-"),
-            "reg_no": str(sr["reg_no"] or sr["frame_no"] or "-"),
-            "customer_name": str(sr["customer_name"] or "-"),
-            "mobile": clean_mobile_str(sr["mobile_1"] or sr["mobile"]),
-            "model": str(sr["model"] or "-"),
-            "category": md_cat,
-            "service_type": str(sr["service_type"] or jt),
-            "branch": eff_br,
-            "advisor": adv_c,
-            "technician": tech_c or "-",
-            "jc_date": jc_iso or "-",
-            "delivery_date": del_iso or "-",
-            "aging_days": age_days,
-            "status": "Delivered" if (is_delivered and del_iso and del_iso <= ref_end_iso) else stage_lbl,
-        }
-
-        # A. Stock / Inflow / Opening / Closing / Aging / Accident Box
-        if include_stock and jc_iso and jc_iso >= STOCK_CUTOFF_DATE and jc_iso <= ref_end_iso:
-            was_open_start = has_jc_src and (jc_iso < ref_end_iso) and ((not is_delivered) or (del_iso >= ref_end_iso))
+            was_open_today = has_jc_src and (jc_iso < ref_end_iso) and ((not is_delivered) or (del_iso >= ref_end_iso))
             is_del_today = bool(is_delivered and del_iso == ref_end_iso)
             is_in_today = (has_jc_src or is_del_today) and (jc_iso == ref_end_iso)
-            is_del_mtd = bool(is_delivered and del_iso and from_date <= del_iso <= to_date)
-            is_closing = has_jc_src and ((not is_delivered) or (del_iso > ref_end_iso))
+            is_mtd_del = e["is_del_in_rng"]
+            is_mtd_in = (from_date <= jc_iso <= ref_end_iso) and (has_jc_src or is_mtd_del)
+            is_closing = e["is_closing_open"]
 
-            if is_del_mtd:
+            if is_mtd_in:
+                svc_summary[svc_key]["mtd_in"] += 1
+                delivery_kpis["mtd_in"] += 1
+                _append_drill(drilldowns, f"svc_{svc_slug}_mtd_in", row_detail)
+                _append_drill(drilldowns, "svc_all_mtd_in", row_detail)
+
+            if is_mtd_del:
+                svc_summary[svc_key]["mtd_del"] += 1
                 delivery_kpis["mtd_delivered"] += 1
+                _append_drill(drilldowns, f"svc_{svc_slug}_mtd_del", row_detail)
                 _append_drill(drilldowns, "del_mtd", row_detail)
 
-            if was_open_start and has_jc_src:
-                # Opening stock counts vehicles already open at start of ref_end_iso;
-                # if delivered later today, show under opening_delivered_today as well.
+            if was_open_today:
                 opening[md_cat]["total"] += 1
+                svc_summary[svc_key]["opening"] += 1
+                _append_drill(drilldowns, f"svc_{svc_slug}_opening", row_detail)
+                _append_drill(drilldowns, "svc_all_opening", row_detail)
                 _append_drill(drilldowns, f"open_{md_cat}_total", row_detail)
                 _append_drill(drilldowns, "open_all_total", row_detail)
                 if md_cat == "Accident Work":
@@ -362,6 +369,8 @@ def _compute_workshop_and_revenue(
             if is_in_today:
                 today_in[md_cat]["total_in"] += 1
                 delivery_kpis["today_in_total"] += 1
+                svc_summary[svc_key]["today_in"] += 1
+                _append_drill(drilldowns, f"svc_{svc_slug}_today_in", row_detail)
                 _append_drill(drilldowns, f"in_{md_cat}_total_in", row_detail)
                 _append_drill(drilldowns, "in_all_total_in", row_detail)
                 _append_drill(drilldowns, "in_all_total", row_detail)
@@ -396,20 +405,36 @@ def _compute_workshop_and_revenue(
                     if stage_key == "job_completed":
                         delivery_kpis["completed_or_delivered_today"] += 1
                         _append_drill(drilldowns, "today_finished_or_del", row_detail)
-
-            elif is_del_today and not was_open_start:
+            elif is_del_today and not was_open_today:
                 delivery_kpis["total_delivered_today"] += 1
                 _append_drill(drilldowns, "del_total_today", row_detail)
+
+            if is_del_today:
+                svc_summary[svc_key]["today_del"] += 1
+                _append_drill(drilldowns, f"svc_{svc_slug}_today_del", row_detail)
+                ast = advisor_stock.setdefault(adv_c, {"advisor": adv_c, "closing": 0, "job_completed": 0, "in_process": 0, "not_started": 0, "today_in": 0, "today_del": 0})
+                ast["today_del"] += 1
+                _append_drill(drilldowns, f"adv_stk_{adv_c}_today_del", row_detail)
+                if md_cat == "Accident Work":
+                    accident_box["delivered_today"] += 1
+                    _append_drill(drilldowns, "acc_delivered_today", row_detail)
+
+            if is_in_today:
+                ast = advisor_stock.setdefault(adv_c, {"advisor": adv_c, "closing": 0, "job_completed": 0, "in_process": 0, "not_started": 0, "today_in": 0, "today_del": 0})
+                ast["today_in"] += 1
+                _append_drill(drilldowns, f"adv_stk_{adv_c}_today_in", row_detail)
 
             if is_closing:
                 closing[md_cat][stage_key] += 1
                 closing[md_cat]["total"] += 1
+                svc_summary[svc_key]["closing"] += 1
+                _append_drill(drilldowns, f"svc_{svc_slug}_closing", row_detail)
                 _append_drill(drilldowns, f"close_{md_cat}_{stage_key}", row_detail)
                 _append_drill(drilldowns, f"close_{md_cat}_total", row_detail)
                 _append_drill(drilldowns, f"close_all_{stage_key}", row_detail)
                 _append_drill(drilldowns, "close_all_total", row_detail)
 
-                jc_comp_d = normalize_date_iso(sr["job_completed_at"])
+                jc_comp_d = normalize_date_iso(e.get("job_completed_at"))
                 if stage_key == "job_completed" and (jc_comp_d == ref_end_iso or jc_iso == ref_end_iso):
                     delivery_kpis["newly_job_completed_waiting_today"] += 1
                     _append_drill(drilldowns, "today_newly_job_completed", row_detail)
@@ -436,67 +461,116 @@ def _compute_workshop_and_revenue(
                 _append_drill(drilldowns, f"adv_stk_{adv_c}_{stage_key}", row_detail)
                 _append_drill(drilldowns, f"adv_stk_{adv_c}_closing", row_detail)
 
-            if is_in_today:
-                ast = advisor_stock.setdefault(adv_c, {"advisor": adv_c, "closing": 0, "job_completed": 0, "in_process": 0, "not_started": 0, "today_in": 0, "today_del": 0})
-                ast["today_in"] += 1
-                _append_drill(drilldowns, f"adv_stk_{adv_c}_today_in", row_detail)
-            if is_del_today:
-                ast = advisor_stock.setdefault(adv_c, {"advisor": adv_c, "closing": 0, "job_completed": 0, "in_process": 0, "not_started": 0, "today_in": 0, "today_del": 0})
-                ast["today_del"] += 1
-                _append_drill(drilldowns, f"adv_stk_{adv_c}_today_del", row_detail)
+    # Hourly 08:00 to 20:00 & Labour/Spares/Discount (lightweight single pass when permitted)
+    hours_list = list(range(8, 20))
+    hourly_in = {h: 0 for h in hours_list}
+    hourly_del = {h: 0 for h in hours_list}
+    hourly_active_days = set()
+    rev = {
+        "today": {"count": 0, "labour": 0.0, "spares": 0.0, "gross": 0.0, "labour_disc": 0.0, "spares_disc": 0.0, "header_disc": 0.0, "discount": 0.0, "grand_total": 0.0},
+        "mtd": {"count": 0, "labour": 0.0, "spares": 0.0, "gross": 0.0, "labour_disc": 0.0, "spares_disc": 0.0, "header_disc": 0.0, "discount": 0.0, "grand_total": 0.0},
+    }
 
-            if md_cat == "Accident Work" and is_del_today:
-                accident_box["delivered_today"] += 1
-                _append_drill(drilldowns, "acc_delivered_today", row_detail)
+    if include_hourly or include_revenue:
+        hr_rev_rows = conn.execute(
+            """
+            SELECT jc_no, reg_no, frame_no, customer_name, mobile, mobile_1, model,
+                   service_type, jc_status, jc_closed_time, delivery_date, inflow_date,
+                   job_card_date, veh_in_time, veh_out_time,
+                   advisor_name, technician_name, branch, resolved_branch,
+                   invoiced_parts, invoiced_labour, parts_discount, labour_disc, header_disc,
+                   COALESCE(has_s904, 0) AS has_s904, has_s605, sheet_type
+            FROM service_vehicles
+            WHERE COALESCE(is_pdi, 0) = 0
+              AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
+              AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+              AND (COALESCE(has_s605, 0) = 1 OR sheet_type = 'S605'
+                   OR COALESCE(has_s904, 0) = 1 OR TRIM(COALESCE(veh_in_time, '')) != ''
+                   OR TRIM(COALESCE(jc_closed_time, '')) != '')
+            """
+        ).fetchall()
+        for sr in hr_rev_rows:
+            jc_iso = normalize_date_iso(sr["job_card_date"] or sr["inflow_date"])
+            eff_br = resolve_branch_by_jc_or_staff(
+                conn, sr["jc_no"], "advisor", sr["advisor_name"], jc_iso,
+                fallback_branch=sr["resolved_branch"] or sr["branch"] or "",
+            ) or "Rathinam Nagar"
+            if br_norm and eff_br.lower() != br_norm.lower():
+                continue
+            adv_c = _canon_staff_name(sr["advisor_name"], adv_cmap, fallback="Unassigned")
+            if adv_scope_canon and adv_c.lower() != adv_scope_canon.lower():
+                continue
+            tech_c = _canon_staff_name(sr["technician_name"], tech_cmap, fallback="")
+            sheet_tp = str(sr["sheet_type"] or "").strip().upper()
+            has_s605 = bool(sr["has_s605"] or sheet_tp == "S605")
+            del_iso, is_delivered = _resolve_sv_delivery_status(sr)
+            fuel = _classify_fuel_type(sr["model"])
+            jt = _workshop_job_bucket(sr["service_type"], fuel_type=fuel)
+            md_cat = "Accident Work" if jt == "Accident Work" else ("EV" if fuel == "EV" else "ICE")
 
-        # B. Hourly Inflow (S904 / S605 Veh In Time) & Hourly Delivery (S605 Veh Out / S604 Closed Time)
-        if include_hourly:
-            vin_dt = _parse_any_dt_safe(sr["veh_in_time"]) if (sr["has_s904"] or has_s605 or sheet_tp in ("S904", "S605")) else None
-            if vin_dt:
-                vin_d_iso = vin_dt.strftime("%Y-%m-%d")
-                if from_date <= vin_d_iso <= to_date:
-                    hourly_active_days.add(vin_d_iso)
-                    if 8 <= vin_dt.hour < 20:
-                        hourly_in[vin_dt.hour] += 1
-                        _append_drill(drilldowns, f"hr_in_{vin_dt.hour:02d}", row_detail)
-            vout_dt = _parse_any_dt_safe(sr["veh_out_time"] or sr["jc_closed_time"]) if (has_s605 or is_delivered) else None
-            if vout_dt:
-                vout_d_iso = vout_dt.strftime("%Y-%m-%d")
-                if from_date <= vout_d_iso <= to_date:
-                    hourly_active_days.add(vout_d_iso)
-                    if 8 <= vout_dt.hour < 20:
-                        hourly_del[vout_dt.hour] += 1
-                        _append_drill(drilldowns, f"hr_del_{vout_dt.hour:02d}", row_detail)
+            row_detail = {
+                "jc_no": str(sr["jc_no"] or "-"),
+                "reg_no": str(sr["reg_no"] or sr["frame_no"] or "-"),
+                "customer_name": str(sr["customer_name"] or "-"),
+                "mobile": clean_mobile_str(sr["mobile_1"] or sr["mobile"]),
+                "model": str(sr["model"] or "-"),
+                "category": md_cat,
+                "service_type": str(sr["service_type"] or jt),
+                "branch": eff_br,
+                "advisor": adv_c,
+                "technician": tech_c or "-",
+                "jc_date": jc_iso or "-",
+                "delivery_date": del_iso or "-",
+                "aging_days": 0,
+                "status": "Delivered" if is_delivered else (str(sr["jc_status"] or "Open")),
+            }
 
-        # C. Labour, Spares, Discount & Grand Total (Delivery-Date Based on S605)
-        if include_revenue and has_s605 and del_iso:
-            in_mtd = from_date <= del_iso <= to_date
-            in_today = del_iso == ref_end_iso
-            if in_mtd or in_today:
-                parts = float(sr["invoiced_parts"] or 0.0)
-                labour = float(sr["invoiced_labour"] or 0.0)
-                gross = round(parts + labour, 2)
-                pdisc = float(sr["parts_discount"] or 0.0)
-                ldisc = float(sr["labour_disc"] or 0.0)
-                hdisc = float(sr["header_disc"] or 0.0)
-                tot_disc = round(pdisc + ldisc + hdisc, 2)
-                net_grand = round(max(0.0, gross - tot_disc), 2)
-                for b_name, flag in (("today", in_today), ("mtd", in_mtd)):
-                    if flag:
-                        rb = rev[b_name]
-                        rb["count"] += 1
-                        rb["labour"] = round(rb["labour"] + labour, 2)
-                        rb["spares"] = round(rb["spares"] + parts, 2)
-                        rb["gross"] = round(rb["gross"] + gross, 2)
-                        rb["labour_disc"] = round(rb["labour_disc"] + ldisc, 2)
-                        rb["spares_disc"] = round(rb["spares_disc"] + pdisc, 2)
-                        rb["header_disc"] = round(rb["header_disc"] + hdisc, 2)
-                        rb["discount"] = round(rb["discount"] + tot_disc, 2)
-                        rb["grand_total"] = round(rb["grand_total"] + net_grand, 2)
-                if in_today:
-                    _append_drill(drilldowns, "rev_today_count", row_detail)
-                if in_mtd:
-                    _append_drill(drilldowns, "rev_mtd_count", row_detail)
+            if include_hourly:
+                vin_dt = _parse_any_dt_safe(sr["veh_in_time"]) if (sr["has_s904"] or has_s605 or sheet_tp in ("S904", "S605")) else None
+                if vin_dt:
+                    vin_d_iso = vin_dt.strftime("%Y-%m-%d")
+                    if from_date <= vin_d_iso <= to_date:
+                        hourly_active_days.add(vin_d_iso)
+                        if 8 <= vin_dt.hour < 20:
+                            hourly_in[vin_dt.hour] += 1
+                            _append_drill(drilldowns, f"hr_in_{vin_dt.hour:02d}", row_detail)
+                vout_dt = _parse_any_dt_safe(sr["veh_out_time"] or sr["jc_closed_time"]) if (has_s605 or is_delivered) else None
+                if vout_dt:
+                    vout_d_iso = vout_dt.strftime("%Y-%m-%d")
+                    if from_date <= vout_d_iso <= to_date:
+                        hourly_active_days.add(vout_d_iso)
+                        if 8 <= vout_dt.hour < 20:
+                            hourly_del[vout_dt.hour] += 1
+                            _append_drill(drilldowns, f"hr_del_{vout_dt.hour:02d}", row_detail)
+
+            if include_revenue and has_s605 and del_iso:
+                in_mtd = from_date <= del_iso <= to_date
+                in_today = del_iso == ref_end_iso
+                if in_mtd or in_today:
+                    parts = float(sr["invoiced_parts"] or 0.0)
+                    labour = float(sr["invoiced_labour"] or 0.0)
+                    gross = round(parts + labour, 2)
+                    pdisc = float(sr["parts_discount"] or 0.0)
+                    ldisc = float(sr["labour_disc"] or 0.0)
+                    hdisc = float(sr["header_disc"] or 0.0)
+                    tot_disc = round(pdisc + ldisc + hdisc, 2)
+                    net_grand = round(max(0.0, gross - tot_disc), 2)
+                    for b_name, flag in (("today", in_today), ("mtd", in_mtd)):
+                        if flag:
+                            rb = rev[b_name]
+                            rb["count"] += 1
+                            rb["labour"] = round(rb["labour"] + labour, 2)
+                            rb["spares"] = round(rb["spares"] + parts, 2)
+                            rb["gross"] = round(rb["gross"] + gross, 2)
+                            rb["labour_disc"] = round(rb["labour_disc"] + ldisc, 2)
+                            rb["spares_disc"] = round(rb["spares_disc"] + pdisc, 2)
+                            rb["header_disc"] = round(rb["header_disc"] + hdisc, 2)
+                            rb["discount"] = round(rb["discount"] + tot_disc, 2)
+                            rb["grand_total"] = round(rb["grand_total"] + net_grand, 2)
+                    if in_today:
+                        _append_drill(drilldowns, "rev_today_count", row_detail)
+                    if in_mtd:
+                        _append_drill(drilldowns, "rev_mtd_count", row_detail)
 
     # Grand totals: ICE + EV + Accident Work
     opening_grand = {k: sum(opening[c][k] for c in cats) for k in ("not_started", "in_process", "job_completed", "total", "delivered_today")}
@@ -505,6 +579,19 @@ def _compute_workshop_and_revenue(
     delivery_kpis["same_day_pct"] = round(
         (delivery_kpis["same_day_delivered_today"] * 100.0 / delivery_kpis["today_in_total"]), 1
     ) if delivery_kpis["today_in_total"] else 0.0
+
+    svc_rows_list = [svc_summary[k] for k, _ in svc_order]
+    svc_grand = {
+        "key": "ALL",
+        "slug": "all",
+        "label": "Grand Total (ICE + EV + Accident)",
+        "opening": sum(r["opening"] for r in svc_rows_list),
+        "today_in": sum(r["today_in"] for r in svc_rows_list),
+        "today_del": sum(r["today_del"] for r in svc_rows_list),
+        "mtd_in": sum(r["mtd_in"] for r in svc_rows_list),
+        "mtd_del": sum(r["mtd_del"] for r in svc_rows_list),
+        "closing": sum(r["closing"] for r in svc_rows_list),
+    }
 
     # Hourly averages
     n_days = max(1, len(hourly_active_days))
@@ -535,6 +622,8 @@ def _compute_workshop_and_revenue(
     return {
         "workshop_stock": {
             "categories": list(cats),
+            "service_rows": svc_rows_list,
+            "service_grand": svc_grand,
             "opening": opening,
             "opening_grand": opening_grand,
             "today_in": today_in,
@@ -1077,7 +1166,7 @@ def api_md_dashboard_data():
             tuple(sorted((k, bool(v)) for k, v in secs.items())),
         )
         now_mono = _t_cache.monotonic()
-        if not force_refresh:
+        if _MD_DASHBOARD_TTL > 0 and not force_refresh:
             cached = _MD_DASHBOARD_CACHE.get(cache_k)
             if cached and (now_mono - cached[0]) < _MD_DASHBOARD_TTL:
                 return jsonify(cached[1])
@@ -1146,5 +1235,6 @@ def api_md_dashboard_data():
             merged_drilldowns.update(cce_res["drilldowns"])
 
         payload["drilldowns"] = merged_drilldowns
-        _MD_DASHBOARD_CACHE[cache_k] = (now_mono, payload)
+        if _MD_DASHBOARD_TTL > 0:
+            _MD_DASHBOARD_CACHE[cache_k] = (now_mono, payload)
         return jsonify(payload)

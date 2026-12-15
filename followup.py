@@ -8095,6 +8095,7 @@ def api_stock_allocate_advisor():
                 "UPDATE service_vehicles SET advisor_name = ? WHERE id = ?",
                 (advisor_name, sv_id),
             )
+        invalidate_analytics_cache()
         return jsonify({"status": "success", "message": f"Stock vehicle #{sv_id} allocated to {advisor_name}!"})
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
@@ -8586,10 +8587,10 @@ def _iter_canonical_stock_entries(
 
     rows = conn.execute(
         """
-        SELECT id, jc_no, reg_no, frame_no, customer_name, model, job_card_date, inflow_date,
-               delivery_date, veh_in_time, veh_out_time, jc_closed_time,
+        SELECT id, jc_no, reg_no, frame_no, customer_name, mobile, mobile_1, model, job_card_date, inflow_date,
+               delivery_date, veh_in_time, veh_out_time, jc_closed_time, job_completed_at,
                has_s604, COALESCE(has_s904, 0) AS has_s904, has_s605, sheet_type,
-               service_type, advisor_name, branch, resolved_branch, jc_status
+               service_type, advisor_name, technician_name, branch, resolved_branch, jc_status
         FROM service_vehicles
         WHERE (COALESCE(has_s604, 0) = 1 OR COALESCE(has_s904, 0) = 1 OR COALESCE(has_s605, 0) = 1 OR sheet_type IN ('S604', 'S904', 'S605'))
           AND COALESCE(is_pdi, 0) = 0
@@ -8657,11 +8658,17 @@ def _iter_canonical_stock_entries(
             "reg_no": str(sr["reg_no"] or "").strip(),
             "frame_no": str(sr["frame_no"] or "").strip(),
             "customer_name": str(sr["customer_name"] or "").strip(),
+            "mobile": str(sr["mobile_1"] or sr["mobile"] or "").strip(),
             "model": str(sr["model"] or "").strip(),
             "service_type": str(sr["service_type"] or "").strip(),
             "jc_status": str(sr["jc_status"] or "").strip(),
             "veh_in_time": str(sr["veh_in_time"] or "").strip(),
+            "veh_out_time": str(sr["veh_out_time"] or "").strip(),
             "jc_closed_time": str(sr["jc_closed_time"] or "").strip(),
+            "job_completed_at": str(sr["job_completed_at"] or "").strip(),
+            "technician_name": str(sr["technician_name"] or "").strip(),
+            "has_s605": bool(sr["has_s605"] or sheet_tp == "S605"),
+            "sheet_type": sheet_tp,
             "fuel": fuel,
             "job_type": _workshop_job_bucket(sr["service_type"], fuel_type=fuel),
             "raw_adv": raw_adv,
