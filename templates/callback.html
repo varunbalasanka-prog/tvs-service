@@ -506,17 +506,20 @@
                     document.getElementById('historyBox').innerHTML = historyHtml;
 
                     const callBox = document.getElementById('callActionsBox');
+                    window._openEventId = customerData.open_event_id || null;
+                    startCbDurationTimer();
                     callBox.innerHTML = '';
                     if (customerData.extracted_mobiles && customerData.extracted_mobiles.length > 0) {
                         customerData.extracted_mobiles.forEach((mob, i) => {
                             callBox.innerHTML += `
                                 <div>
                                     <span style="font-size: 11px; font-weight: bold;">Mob ${i+1}: ${mob}</span><br>
-                                    <a href="tel:${mob}" class="call-btn">📞 Call</a>
+                                    <a href="tel:${mob}" class="call-btn" data-cid="${rowIndex}">📞 Call</a>
                                     <a href="https://wa.me/91${mob}?text=Hello%20from%20Shri%20Murugesan%20Motor%20LLP" target="_blank" class="wa-btn">💬 WA</a>
                                 </div>
                             `;
                         });
+                        callBox.innerHTML += `<div id="cbTimerBadge" style="width:100%; font-size:11.5px; color:#0f766e; font-weight:700; margin-top:4px;">⏱️ Card Time: 00:00</div>`;
                     }
                 } else {
                     alert("Error loading customer details: " + data.message);
@@ -524,6 +527,20 @@
             } catch (e) {
                 document.getElementById('loadingMsg').innerText = "Connection error loading details!";
             }
+        }
+
+        function startCbDurationTimer() {
+            if (window._cbTimerIv) clearInterval(window._cbTimerIv);
+            window._cbOpenedMs = Date.now();
+            window._cbTimerIv = setInterval(() => {
+                const el = document.getElementById('cbTimerBadge');
+                if (!el) return;
+                const secs = Math.max(0, Math.floor((Date.now() - window._cbOpenedMs) / 1000));
+                const mm = String(Math.floor(secs / 60)).padStart(2, '0');
+                const ss = String(secs % 60).padStart(2, '0');
+                el.innerText = `⏱️ Card Time: ${mm}:${ss}` + (secs < 8 ? ` (Wait ${8 - secs}s min for NC)` : ' ✓ Ready');
+                el.style.color = secs < 8 ? '#b45309' : '#15803d';
+            }, 1000);
         }
 
         function buildNonAppointmentMessage(statusVal) {
@@ -1202,7 +1219,8 @@
                         pickup_km: roundKmHalfUp(cbChargeState.pickupKm),
                         drop_km: roundKmHalfUp(cbChargeState.dropKm),
                         pickup_otp: cbSessionPickupOtp,
-                        drop_otp: cbSessionDropOtp
+                        drop_otp: cbSessionDropOtp,
+                        open_event_id: window._openEventId || null
                     })
                 });
 

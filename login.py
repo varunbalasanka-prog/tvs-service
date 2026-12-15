@@ -435,6 +435,14 @@ def verify_user_login(username, password):
 
 @login_bp.route("/login")
 def login_page():
+    try:
+        from app import get_authenticated_home_redirect
+
+        redir = get_authenticated_home_redirect()
+        if redir is not None:
+            return redir
+    except Exception:
+        pass
     return render_template("login.html")
 
 
@@ -532,6 +540,7 @@ def api_login():
         session["user_role"] = user["role"]
         session["user_name"] = prof.get("name") or user["name"]
         session["login_id"] = user["login_id"]
+        session["allow_followup_dashboard"] = bool(user.get("allow_followup_dashboard"))
         session["session_id"] = session_id
 
         return jsonify({

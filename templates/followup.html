@@ -2180,21 +2180,31 @@
 
         function openInlinePageModal(urlPath, titleText) {
             const modal = document.getElementById('inlinePageModal');
-            const frame = document.getElementById('inlinePageFrame');
+            let frame = document.getElementById('inlinePageFrame');
             const titleEl = document.getElementById('inlinePageModalTitle');
             if (!modal || !frame) {
                 window.location.href = urlPath;
                 return;
             }
             if (titleEl && titleText) titleEl.innerText = titleText;
-            frame.src = urlPath;
+            const freshFrame = document.createElement('iframe');
+            freshFrame.id = 'inlinePageFrame';
+            freshFrame.className = frame.className || 'inline-page-frame';
+            freshFrame.src = urlPath;
+            frame.replaceWith(freshFrame);
             modal.style.display = 'flex';
         }
 
         function closeInlinePageModal() {
             const modal = document.getElementById('inlinePageModal');
             const frame = document.getElementById('inlinePageFrame');
-            if (frame) frame.src = 'about:blank';
+            if (frame) {
+                const blankFrame = document.createElement('iframe');
+                blankFrame.id = 'inlinePageFrame';
+                blankFrame.className = frame.className || 'inline-page-frame';
+                blankFrame.src = 'about:blank';
+                frame.replaceWith(blankFrame);
+            }
             if (modal) modal.style.display = 'none';
             const savedRow = sessionStorage.getItem('followupFocusRow');
             if (savedRow) {
@@ -5499,6 +5509,24 @@
             if (!cust) return;
             activeCustomerObj = cust;
             activeRowIndex = cust.row_index;
+            window._activeModalOpenEventId = null;
+            try {
+                fetch('/api/telemetry/card_open', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        customer_id: cust.row_index,
+                        page_type: 'customer_modal',
+                        user_name: localStorage.getItem('userName') || '',
+                        login_id: localStorage.getItem('loginId') || '',
+                        user_role: getCurrentRole()
+                    })
+                }).then(r => r.json()).then(d => {
+                    if (d && d.open_event_id && activeRowIndex === cust.row_index) {
+                        window._activeModalOpenEventId = d.open_event_id;
+                    }
+                }).catch(() => {});
+            } catch (e) {}
             const saResetBtn = document.getElementById('saModalResetStatusBtn');
             if (saResetBtn) saResetBtn.style.display = isSuperAdmin() ? 'block' : 'none';
             const fuBtn = document.getElementById('modalUpdateFollowupBtn');
@@ -5630,6 +5658,24 @@
         }
 
         function openAppointmentModal(cust) {
+            window._activeModalOpenEventId = null;
+            try {
+                fetch('/api/telemetry/card_open', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        customer_id: cust.row_index,
+                        page_type: 'appointment_modal',
+                        user_name: localStorage.getItem('userName') || '',
+                        login_id: localStorage.getItem('loginId') || '',
+                        user_role: getCurrentRole()
+                    })
+                }).then(r => r.json()).then(d => {
+                    if (d && d.open_event_id && activeRowIndex === cust.row_index) {
+                        window._activeModalOpenEventId = d.open_event_id;
+                    }
+                }).catch(() => {});
+            } catch (e) {}
             reschedPickupGeo = { lat: null, lng: null, label: '' };
             reschedDropGeo = { lat: null, lng: null, label: '' };
             reschedChargeState = { pickupKm: 0, dropKm: 0, pickupCharge: 0, dropCharge: 0, totalCharge: 0 };
@@ -6244,7 +6290,7 @@
                         const res = await fetch('/api/followup/dropped', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ row_index: activeRowIndex, is_reentry_close: true })
+                            body: JSON.stringify({ row_index: activeRowIndex, is_reentry_close: true, open_event_id: window._activeModalOpenEventId || null })
                         });
                         if (res.ok) {
                             msgDiv.style.color = "green";
@@ -6343,7 +6389,8 @@
                                     pd_dropping_location: pDropLoc,
                                     pd_pickup_charge: reschedChargeState.pickupCharge,
                                     pd_drop_charge: isPOnly ? 0 : reschedChargeState.dropCharge,
-                                    pd_total_charge: reschedChargeState.totalCharge
+                                    pd_total_charge: reschedChargeState.totalCharge,
+                                    open_event_id: window._activeModalOpenEventId || null
                                 })
                             });
                             if (res.ok) {
@@ -6359,7 +6406,7 @@
                             const res = await fetch('/api/followup/not_contactable', {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ row_index: activeRowIndex })
+                                body: JSON.stringify({ row_index: activeRowIndex, open_event_id: window._activeModalOpenEventId || null })
                             });
                             if (res.ok) {
                                 msgDiv.style.color = "green";
@@ -6374,7 +6421,7 @@
                             const res = await fetch('/api/followup/dropped', {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ row_index: activeRowIndex })
+                                body: JSON.stringify({ row_index: activeRowIndex, open_event_id: window._activeModalOpenEventId || null })
                             });
                             if (res.ok) {
                                 msgDiv.style.color = "green";
@@ -8443,6 +8490,7 @@
             ],
             cce: [
                 { id: 'cce_hourly', label: '⏰ CCE Hourly Activity (9:00-10:00... Old Pending vs New)', desc: 'Every 1-hour slot (09:00 to 10:00, 10:00 to 11:00...) per CCE: Old Started/Pending (Call Back, Round 2/3, Appt/Resched) vs New Fresh Follow-ups. Click any count to see exact vehicles.' },
+                { id: 'cce_call_discipline', label: '📞 CCE Call Discipline, App Dial (Mobile/System) & Original vs Duplicate', desc: 'Shows Mobile App Call Clicks vs System Call Clicks vs Manual Dialing, Open/Call-to-Save timing seconds, Original vs Suspicious Rapid (<10s / <15s gap) vs Same-Day Duplicate entries & Hourly breakdown.' },
                 { id: 'cce_prod', label: 'CCE Productivity (Tried, Connected, Appt, P&D, Conversion & Rev)', desc: 'Compares calls attempted, connected, appointments created, P&D bookings & conversion rate per CCE.' },
                 { id: 'cce_appt_effectiveness', label: 'CCE Exact-Date & Reschedule Appointment Effectiveness', desc: 'Checks genuine Appointment adherence: Exact Committed Appt Date vs Rescheduled Exact Date vs Shifted Early/Late vs Missed.' },
                 { id: 'cce_datewise', label: 'CCE Date-wise Follow-ups (01 to 30/31 + Totals)', desc: 'Day-by-day (01 to 31) follow-up call activity per CCE with Side Total & Bottom Total.' },
@@ -8909,6 +8957,212 @@
             `;
         }
 
+        function openCceCallDisciplineDetailModal(cceName, filterKind) {
+            const cache = window._cceCallDiscCache || {};
+            const allDets = cache.details || [];
+            const rows = allDets.filter(it => {
+                if (cceName && it.cce_name !== cceName) return false;
+                if (filterKind === 'mobile_app_call' && it.call_mode !== 'mobile_app_call') return false;
+                if (filterKind === 'desktop_app_call' && it.call_mode !== 'desktop_app_call') return false;
+                if (filterKind === 'manual_dial' && it.call_mode !== 'manual_dial') return false;
+                if (filterKind === 'original' && !String(it.validity_status || '').toLowerCase().startsWith('original')) return false;
+                if (filterKind === 'suspicious' && !String(it.validity_status || '').toLowerCase().includes('suspicious')) return false;
+                if (filterKind === 'duplicate' && !String(it.validity_status || '').toLowerCase().includes('duplicate')) return false;
+                if (filterKind === 'suspicious_or_dup' && !['suspicious', 'duplicate'].some(t => String(it.validity_status || '').toLowerCase().includes(t))) return false;
+                if (filterKind && filterKind.startsWith('hour:')) {
+                    const hrSlot = filterKind.slice(5);
+                    const ts = String(it.event_timestamp || '');
+                    const hNum = Number(ts.slice(11, 13));
+                    if (`h${String(hNum).padStart(2, '0')}` !== hrSlot) return false;
+                }
+                return true;
+            });
+            document.getElementById('czsModalTitle').innerText = `📞 Call Discipline Details: ${cceName || 'All CCEs'} (${rows.length})`;
+            const csvBtn = document.getElementById('czsDownloadCsvBtn');
+            if (csvBtn) {
+                const hdr = ['Timestamp', 'CCE', 'Regn No', 'Customer', 'Mobile', 'Status', 'Dial Mode', 'Open->Save (s)', 'Call->Save (s)', 'Prev Card Gap (s)', 'Classification', 'Reason'];
+                const csvStr = [hdr.join(',')].concat(rows.map(r => [
+                    r.event_timestamp, r.cce_name, r.reg_no, r.customer_name, r.mobile, r.status_text,
+                    r.call_mode, r.open_to_save_secs ?? '-', r.call_to_save_secs ?? '-', r.inter_card_gap_secs ?? '-',
+                    r.validity_status, r.validity_reason
+                ].map(v => `"${String(v || '').replace(/"/g, '""')}"`).join(','))).join('\n');
+                csvBtn.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csvStr);
+                csvBtn.setAttribute('download', `cce_call_discipline_${(cceName || 'all').replace(/\s+/g, '_')}.csv`);
+            }
+            const modeLabel = (m, ho) => {
+                if (m === 'mobile_app_call') return `<span style="background:#dcfce7;color:#15803d;padding:2px 6px;border-radius:4px;font-weight:700;">📱 Mobile App${ho ? ' (Dialer✓)' : ''}</span>`;
+                if (m === 'desktop_app_call') return `<span style="background:#dbeafe;color:#1d4ed8;padding:2px 6px;border-radius:4px;font-weight:700;">💻 System Call</span>`;
+                if (m === 'manual_dial') return `<span style="background:#fef3c7;color:#92400e;padding:2px 6px;border-radius:4px;font-weight:700;">☎️ Manual Dial</span>`;
+                return `<span style="background:#e2e8f0;color:#475569;padding:2px 6px;border-radius:4px;">🕰️ Legacy</span>`;
+            };
+            const valBadge = (vs) => {
+                const v = String(vs || '').toLowerCase();
+                if (v.includes('duplicate')) return `<span style="background:#ede9fe;color:#5b21b6;padding:2px 6px;border-radius:4px;font-weight:700;">🔁 ${vs}</span>`;
+                if (v.includes('suspicious')) return `<span style="background:#fee2e2;color:#b91c1c;padding:2px 6px;border-radius:4px;font-weight:700;">⚠️ ${vs}</span>`;
+                if (v.startsWith('original')) return `<span style="background:#dcfce7;color:#15803d;padding:2px 6px;border-radius:4px;font-weight:700;">✅ ${vs}</span>`;
+                return `<span style="background:#f1f5f9;color:#475569;padding:2px 6px;border-radius:4px;">${vs}</span>`;
+            };
+            const body = document.getElementById('czsModalBody');
+            body.innerHTML = rows.length ? `
+                <table class="boxed-report-table">
+                    <thead>
+                        <tr style="background:#1e3a8a; color:#fff;">
+                            <th>Time</th><th>CCE</th><th>Regn / Customer / Mobile</th><th>Status Updated</th>
+                            <th>Dial Mode</th><th>Open→Save</th><th>Call→Save</th><th>Prev Gap</th><th>Classification &amp; Reason</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${rows.map(r => `
+                            <tr>
+                                <td style="white-space:nowrap;"><b>${_escHtml(r.event_timestamp)}</b></td>
+                                <td><b>${_escHtml(r.cce_name)}</b></td>
+                                <td><b>${_escHtml(r.reg_no)}</b><br><small>${_escHtml(r.customer_name)} | ${_escHtml(r.mobile)}</small></td>
+                                <td><small>${_escHtml(r.status_text)}</small></td>
+                                <td style="white-space:nowrap;">${modeLabel(r.call_mode, r.dialer_handoff)}</td>
+                                <td style="text-align:center;">${r.open_to_save_secs != null ? `<b>${r.open_to_save_secs}s</b>` : '-'}</td>
+                                <td style="text-align:center;">${r.call_to_save_secs != null ? `<b>${r.call_to_save_secs}s</b>` : '-'}</td>
+                                <td style="text-align:center;">${r.inter_card_gap_secs != null ? `<b>${r.inter_card_gap_secs}s</b>` : '-'}</td>
+                                <td>${valBadge(r.validity_status)}<br><small style="color:#475569;">${_escHtml(r.validity_reason)}</small></td>
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                </table>
+            ` : '<div style="padding:14px; text-align:center; color:#64748b;">No matching records found.</div>';
+            document.getElementById('coreZeroShortModal').style.display = 'flex';
+        }
+
+        function renderCceCallDisciplineBody(dCd) {
+            const box = document.getElementById('fuAnalyticsSubPanel');
+            if (!box) return;
+            const g = dCd.global_totals || {};
+            const cceRows = dCd.cce_rows || [];
+            const hrRows = dCd.hourly_rows || [];
+            const clkLogs = dCd.click_logs || [];
+            const tblCls = 'boxed-report-table';
+            const mkBtn = (cce, kind, val, color) => {
+                const n = Number(val || 0);
+                if (!n) return `<span style="color:#94a3b8;">0</span>`;
+                return `<button type="button" onclick="openCceCallDisciplineDetailModal('${_escHtml(cce).replace(/'/g, "\\'")}', '${kind}')" style="background:none;border:none;color:${color};font-weight:800;cursor:pointer;text-decoration:underline;padding:0;font-size:12.5px;">${n}</button>`;
+            };
+            const trackTxt = dCd.tracking_since
+                ? `🟢 Live Timer &amp; App Click Tracking Active Since: <b>${_escHtml(dCd.tracking_since)}</b> (முந்தைய பதிவுகள் 'Legacy' எனக் காட்டும்)`
+                : `🟡 Live Timer &amp; App Click Tracking Activated Now — இனி வரும் ஒவ்வொரு Call Click (Mobile/System) &amp; Timing-ம் தானாகப் பதிவாகும்.`;
+            box.innerHTML = `
+                <div style="margin-bottom:10px; padding:9px 12px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:7px; font-size:12px; color:#1e3a8a; line-height:1.5;">
+                    <div><b>📞 CCE Call Discipline, App Dial (Mobile vs System) &amp; Original vs Duplicate Report (${dCd.from_date} to ${dCd.to_date})</b></div>
+                    <div style="margin-top:3px;">${trackTxt}</div>
+                    <div style="margin-top:3px; color:#334155;"><b>விதி:</b> Non-Contactable (Switch Off/RNR) <b>&lt; 8s</b>-ல் உடனே Save செய்ய இயலாது (Blocked) | <b>✅ Original:</b> Open≥10s / Gap≥15s | <b>⚠️ Suspicious Rapid:</b> &lt;10s Call/Open அல்லது &lt;12s Card-to-Card இடைவெளி | <b>🔁 Duplicate:</b> ஒரே நாளில் ஒரே கஸ்டமர் Repeat என்ட்ரி.</div>
+                </div>
+
+                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(175px, 1fr)); gap:8px; margin-bottom:12px;">
+                    <div onclick="openCceCallDisciplineDetailModal('','mobile_app_call')" style="background:#f0fdf4; border:1px solid #86efac; border-left:4px solid #16a34a; border-radius:7px; padding:8px 10px; cursor:pointer;">
+                        <div style="font-size:11px; color:#166534; font-weight:700;">📱 MOBILE APP DIALS</div>
+                        <div style="font-size:19px; font-weight:900; color:#15803d;">${g.app_dial_mobile || 0} <small style="font-size:11px;">(${g.raw_mobile_clicks || 0} Clicks / ${g.dialer_handoffs || 0} Dialer)</small></div>
+                    </div>
+                    <div onclick="openCceCallDisciplineDetailModal('','desktop_app_call')" style="background:#eff6ff; border:1px solid #93c5fd; border-left:4px solid #1d4ed8; border-radius:7px; padding:8px 10px; cursor:pointer;">
+                        <div style="font-size:11px; color:#1e40af; font-weight:700;">💻 SYSTEM (PC) APP CLICKS</div>
+                        <div style="font-size:19px; font-weight:900; color:#1d4ed8;">${g.app_dial_desktop || 0} <small style="font-size:11px;">(${g.raw_desktop_clicks || 0} Clicks)</small></div>
+                    </div>
+                    <div onclick="openCceCallDisciplineDetailModal('','manual_dial')" style="background:#fffbeb; border:1px solid #fcd34d; border-left:4px solid #d97706; border-radius:7px; padding:8px 10px; cursor:pointer;">
+                        <div style="font-size:11px; color:#92400e; font-weight:700;">☎️ MANUAL PHONE DIALS</div>
+                        <div style="font-size:19px; font-weight:900; color:#b45309;">${g.manual_dial || 0} <small style="font-size:11px;">(Direct Phone)</small></div>
+                    </div>
+                    <div onclick="openCceCallDisciplineDetailModal('','original')" style="background:#f0fdfa; border:1px solid #5eead4; border-left:4px solid #0f766e; border-radius:7px; padding:8px 10px; cursor:pointer;">
+                        <div style="font-size:11px; color:#0f766e; font-weight:700;">✅ ORIGINAL CALLS (VALID TIMING)</div>
+                        <div style="font-size:19px; font-weight:900; color:#0f766e;">${g.original_count || 0} <small style="font-size:11px;">/ ${g.total_entries || 0}</small></div>
+                    </div>
+                    <div onclick="openCceCallDisciplineDetailModal('','suspicious_or_dup')" style="background:#fef2f2; border:1px solid #fca5a5; border-left:4px solid #dc2626; border-radius:7px; padding:8px 10px; cursor:pointer;">
+                        <div style="font-size:11px; color:#991b1b; font-weight:700;">⚠️ SUSPICIOUS / DUP / BLOCKED</div>
+                        <div style="font-size:19px; font-weight:900; color:#b91c1c;">${(g.suspicious_rapid_count || 0) + (g.duplicate_repeat_count || 0)} <small style="font-size:11px;">| 🚫 Blocked: ${g.blocked_rapid_count || 0}</small></div>
+                    </div>
+                </div>
+
+                <h4 style="margin:6px 0; color:#1e3a8a;">📊 CCE-wise Dial Mode (Mobile App vs System vs Manual) &amp; Original vs Duplicate Summary</h4>
+                <div style="overflow-x:auto; margin-bottom:14px;">
+                    <table class="${tblCls}">
+                        <thead>
+                            <tr style="background:#1e3a8a; color:#fff;">
+                                <th>CCE</th><th>Total</th><th>📱 Mobile App</th><th>💻 System Call</th><th>☎️ Manual Dial</th>
+                                <th>Raw Clicks (Mob / Sys)</th><th>✅ Original</th><th>⚠️ Suspicious Rapid</th>
+                                <th>🔁 Duplicate Repeat</th><th>🚫 Blocked</th><th>Avg Secs (Open / Call / Gap)</th><th>NC %</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${cceRows.map(r => `
+                                <tr>
+                                    <td><b>${_escHtml(r.cce_name)}</b>${r.branch ? `<br><small style="color:#64748b;">${_escHtml(r.branch)}</small>` : ''}</td>
+                                    <td style="text-align:center;">${mkBtn(r.cce_name, '', r.total_entries, '#0f172a')}</td>
+                                    <td style="text-align:center; background:#f0fdf4;">${mkBtn(r.cce_name, 'mobile_app_call', r.app_dial_mobile, '#15803d')} <small>(${r.mobile_app_pct}%)</small></td>
+                                    <td style="text-align:center; background:#eff6ff;">${mkBtn(r.cce_name, 'desktop_app_call', r.app_dial_desktop, '#1d4ed8')}</td>
+                                    <td style="text-align:center; background:#fffbeb;">${mkBtn(r.cce_name, 'manual_dial', r.manual_dial, '#b45309')}</td>
+                                    <td style="text-align:center;"><b style="color:#15803d;">${r.raw_mobile_clicks}</b> / <b style="color:#1d4ed8;">${r.raw_desktop_clicks}</b></td>
+                                    <td style="text-align:center; background:#f0fdfa;">${mkBtn(r.cce_name, 'original', r.original_count, '#0f766e')} <small>(${r.original_pct}%)</small></td>
+                                    <td style="text-align:center;">${mkBtn(r.cce_name, 'suspicious', r.suspicious_rapid_count, '#dc2626')}</td>
+                                    <td style="text-align:center;">${mkBtn(r.cce_name, 'duplicate', r.duplicate_repeat_count, '#7c3aed')}</td>
+                                    <td style="text-align:center; color:#b91c1c; font-weight:700;">${r.blocked_rapid_count || 0}</td>
+                                    <td style="text-align:center; white-space:nowrap;">${r.avg_open_secs ?? '-'}s / ${r.avg_call_secs ?? '-'}s / ${r.avg_gap_secs ?? '-'}s</td>
+                                    <td style="text-align:center;">${r.non_contactable_pct}%</td>
+                                </tr>
+                            `).join('') || '<tr><td colspan="12" style="text-align:center;">No CCE call records in this range.</td></tr>'}
+                        </tbody>
+                    </table>
+                </div>
+
+                <h4 style="margin:6px 0; color:#0f766e;">⏰ Hourly Breakdown (எந்த நேரத்தில் யார் Mobile / System / Manual கால் செய்தார்கள் &amp; Original vs Rapid)</h4>
+                <div style="overflow-x:auto; margin-bottom:14px;">
+                    <table class="${tblCls}">
+                        <thead>
+                            <tr style="background:#0f766e; color:#fff;">
+                                <th>1-Hour Slot</th><th>CCE</th><th>Total</th><th>📱 Mobile App</th><th>💻 System Call</th>
+                                <th>☎️ Manual Dial</th><th>✅ Original</th><th>⚠️ Suspicious Rapid</th><th>🔁 Duplicate</th><th>Avg Secs</th><th>Details</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${hrRows.map(h => `
+                                <tr>
+                                    <td style="white-space:nowrap;"><b>${_escHtml(h.slot_label)}</b></td>
+                                    <td><b>${_escHtml(h.cce_name)}</b></td>
+                                    <td style="text-align:center;"><b>${h.total_entries}</b></td>
+                                    <td style="text-align:center; color:#15803d; font-weight:700;">${h.app_dial_mobile}</td>
+                                    <td style="text-align:center; color:#1d4ed8; font-weight:700;">${h.app_dial_desktop}</td>
+                                    <td style="text-align:center; color:#b45309; font-weight:700;">${h.manual_dial}</td>
+                                    <td style="text-align:center; color:#0f766e; font-weight:700;">${h.original_count}</td>
+                                    <td style="text-align:center; color:#dc2626; font-weight:700;">${h.suspicious_rapid_count}</td>
+                                    <td style="text-align:center; color:#7c3aed; font-weight:700;">${h.duplicate_repeat_count}</td>
+                                    <td style="text-align:center;">${h.avg_secs != null ? `${h.avg_secs}s` : '-'}</td>
+                                    <td style="text-align:center;"><button type="button" class="action-btn" style="background:#1d4ed8; color:#fff; padding:2px 8px; font-size:11px;" onclick="openCceCallDisciplineDetailModal('${_escHtml(h.cce_name).replace(/'/g, "\\'")}', 'hour:${_escHtml(h.slot_key)}')">View</button></td>
+                                </tr>
+                            `).join('') || '<tr><td colspan="11" style="text-align:center;">No hourly activity for selected dates.</td></tr>'}
+                        </tbody>
+                    </table>
+                </div>
+
+                <h4 style="margin:6px 0; color:#334155;">📲 Live Portal 'Call' Button Click Log — Mobile vs System (${clkLogs.length})</h4>
+                <div style="overflow-x:auto; max-height:280px;">
+                    <table class="${tblCls}">
+                        <thead>
+                            <tr style="background:#334155; color:#fff;">
+                                <th>Clicked Time</th><th>CCE</th><th>Device</th><th>Dialer Opened</th><th>Regn No</th><th>Mobile Number</th><th>Screen</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${clkLogs.map(ck => `
+                                <tr>
+                                    <td style="white-space:nowrap;">${_escHtml(ck.clicked_at)}</td>
+                                    <td><b>${_escHtml(ck.cce_name)}</b></td>
+                                    <td>${ck.device_type === 'Mobile' ? '<span style="background:#dcfce7;color:#15803d;padding:2px 6px;border-radius:4px;font-weight:700;">📱 Mobile</span>' : '<span style="background:#dbeafe;color:#1d4ed8;padding:2px 6px;border-radius:4px;font-weight:700;">💻 System</span>'}</td>
+                                    <td>${ck.dialer_handoff ? `<span style="color:#15803d;font-weight:700;">✓ Yes (${ck.handoff_secs}s)</span>` : '<span style="color:#64748b;">-</span>'}</td>
+                                    <td><b>${_escHtml(ck.reg_no || '-')}</b></td>
+                                    <td>${_escHtml(ck.phone_number)}</td>
+                                    <td><small>${_escHtml(ck.page_type || '-')}</small></td>
+                                </tr>
+                            `).join('') || '<tr><td colspan="7" style="text-align:center;">No in-app Call button clicks captured in this date range yet.</td></tr>'}
+                        </tbody>
+                    </table>
+                </div>
+            `;
+        }
+
         async function showSelectedCleanReport() {
             const rType = document.getElementById('cleanReportTypeSelect')?.value || '';
             if (_currentCleanReportCat === 'overview' || rType.startsWith('ov_')) {
@@ -8933,6 +9187,14 @@
                     if (!resHr.ok || dHr.status !== 'success') { box.innerHTML = `<span style="color:red;">${dHr.message || 'Error loading report'}</span>`; return; }
                     window._cceHourlyCache = dHr;
                     renderCceHourlyReportBody(dHr);
+                    return;
+                }
+                if (rType === 'cce_call_discipline') {
+                    const resCd = await fetch(`/api/reports/cce_call_discipline?from_date=${encodeURIComponent(f)}&to_date=${encodeURIComponent(t)}&staff_name=${encodeURIComponent(staff)}&branch=${encodeURIComponent(br)}`);
+                    const dCd = await resCd.json();
+                    if (!resCd.ok || dCd.status !== 'success') { box.innerHTML = `<span style="color:red;">${dCd.message || 'Error loading report'}</span>`; return; }
+                    window._cceCallDiscCache = dCd;
+                    renderCceCallDisciplineBody(dCd);
                     return;
                 }
                 if (rType === 'cce_appt_effectiveness') {
@@ -9398,8 +9660,12 @@
                 const d = await res.json();
                 if (res.ok && d.show_5pm_cce_reminder) {
                     const waBtns = (d.admin_wa_links || []).map(a => `<a href="${a.wa_url}" target="_blank" class="top-btn" style="background:#ea580c; font-size:11px;">📲 Alert ${a.name} (WA)</a>`).join(' ');
-                    bar.style.display = 'flex';
-                    bar.innerHTML = `<span>⏰ <b>5:00 PM Reminder:</b> ${d.cce_reminder_text}</span><span>${waBtns}</span>`;
+                    if (sessionStorage.getItem('tvs_dismiss_5pm_pd') !== getTodayIsoLocal()) {
+                        bar.style.display = 'flex';
+                        bar.innerHTML = `<span>⏰ <b>5:00 PM Reminder:</b> ${d.cce_reminder_text}</span><span style="display:flex;align-items:center;gap:6px;">${waBtns}<button type="button" onclick="sessionStorage.setItem('tvs_dismiss_5pm_pd', getTodayIsoLocal()); document.getElementById('cce5pmPdReminderBar').style.display='none';" title="Close Reminder" style="background:#ffedd5;border:1px solid #fb923c;color:#9a3412;border-radius:5px;padding:2px 8px;font-weight:800;cursor:pointer;">✕</button></span>`;
+                    } else {
+                        bar.style.display = 'none';
+                    }
                 } else {
                     bar.style.display = 'none';
                 }
@@ -11021,10 +11287,23 @@
             <div id="advStkBody">Loading stock details...</div>
         </div>
     </div>
-    <div id="portalLiveAlertsBar" style="position:fixed; bottom:12px; right:12px; z-index:9999; max-width:420px; display:flex; flex-direction:column; gap:8px;"></div>
+    <div id="portalLiveAlertsBar" style="position:fixed; bottom:12px; right:12px; z-index:9999; max-width:min(410px, calc(100vw - 24px)); max-height:62vh; overflow-y:auto; display:flex; flex-direction:column; gap:8px;"></div>
     <script>
         let advisorWarningAccepted = false;
         let advisorStockWarningAccepted = false;
+        function isPortalLiveAlertDismissed(key) {
+            try {
+                const raw = sessionStorage.getItem(`tvs_dismiss_alert_${key}`);
+                if (!raw) return false;
+                return Number(raw) > Date.now();
+            } catch (e) { return false; }
+        }
+        function dismissPortalLiveAlert(key, ttlMinutes = 45) {
+            try {
+                sessionStorage.setItem(`tvs_dismiss_alert_${key}`, String(Date.now() + (ttlMinutes * 60000)));
+            } catch (e) {}
+            pollPortalWarningsAndAlerts();
+        }
         async function openAdvisorStockModal() {
             const modal = document.getElementById('advisorStockModal');
             if (!modal) return;
@@ -11104,25 +11383,28 @@
                 const bar = document.getElementById('portalLiveAlertsBar');
                 if (!bar) return;
                 let html = '';
-                if (role === 'cce' && d.cce_followup_warning) {
-                    html += `<div style="background:#fef2f2; border:2px solid #dc2626; color:#991b1b; padding:10px 14px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 12px rgba(0,0,0,0.15);">⚠️ ${d.cce_followup_warning}</div>`;
+                const closeBtnHtml = (key, ttlMins, fgColor) => `<button type="button" onclick="dismissPortalLiveAlert('${key}', ${ttlMins})" title="Close Notification" style="background:rgba(255,255,255,0.85); border:1px solid ${fgColor}; color:${fgColor}; border-radius:6px; padding:2px 8px; font-size:12px; font-weight:800; cursor:pointer; flex-shrink:0;">✕ Close</button>`;
+                if (role === 'cce' && d.cce_followup_warning && !isPortalLiveAlertDismissed('cce_fu_warn')) {
+                    html += `<div style="background:#fef2f2; border:2px solid #dc2626; color:#991b1b; padding:10px 12px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 12px rgba(0,0,0,0.18);"><div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;"><span>⚠️ ${d.cce_followup_warning}</span>${closeBtnHtml('cce_fu_warn', 45, '#991b1b')}</div></div>`;
                 }
-                if (role === 'cce' && d.s604_hourly_alert) {
-                    html += `<div style="background:#fffbeb; border:2px solid #d97706; color:#92400e; padding:10px 14px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 12px rgba(0,0,0,0.15);">⏰ ${d.s604_hourly_alert}</div>`;
+                if (role === 'cce' && d.s604_hourly_alert && !isPortalLiveAlertDismissed('s604_hourly')) {
+                    html += `<div style="background:#fffbeb; border:2px solid #d97706; color:#92400e; padding:10px 12px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 12px rgba(0,0,0,0.18);"><div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;"><span>⏰ ${d.s604_hourly_alert}</span>${closeBtnHtml('s604_hourly', 60, '#92400e')}</div></div>`;
                 }
-                if (role === 'uploader' && d.uploader_upload_feedback) {
+                if (role === 'uploader' && d.uploader_upload_feedback && !isPortalLiveAlertDismissed('uploader_fb')) {
                     const isGood = d.uploader_upload_feedback.includes('சிறப்பு');
-                    html += `<div style="background:${isGood ? '#f0fdf4' : '#fffbeb'}; border:2px solid ${isGood ? '#16a34a' : '#d97706'}; color:${isGood ? '#166534' : '#92400e'}; padding:10px 14px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 12px rgba(0,0,0,0.15);">${isGood ? '🎉' : '⏰'} ${d.uploader_upload_feedback}</div>`;
+                    const fgUp = isGood ? '#166534' : '#92400e';
+                    html += `<div style="background:${isGood ? '#f0fdf4' : '#fffbeb'}; border:2px solid ${isGood ? '#16a34a' : '#d97706'}; color:${fgUp}; padding:10px 12px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 12px rgba(0,0,0,0.18);"><div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;"><span>${isGood ? '🎉' : '⏰'} ${d.uploader_upload_feedback}</span>${closeBtnHtml('uploader_fb', 60, fgUp)}</div></div>`;
                 }
                 if (role === 'advisor' && d.advisor_stock_warning && !advisorStockWarningAccepted) {
-                    html += `<div style="background:#fff7ed; border:2px solid #c2410c; color:#7c2d12; padding:12px 14px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 16px rgba(0,0,0,0.2);">🚗 ${d.advisor_stock_warning}<div style="margin-top:8px; display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap;"><button type="button" onclick="openAdvisorStockModal()" style="background:#1e3a8a; color:#fff; border:none; padding:5px 10px; border-radius:5px; font-weight:700; cursor:pointer;">📋 முடிந்த வண்டிகள் லிஸ்ட் (${d.advisor_job_completed_count || 0}/${d.advisor_stock_count || 0})</button><button type="button" onclick="advisorStockWarningAccepted=true; pollPortalWarningsAndAlerts();" style="background:#c2410c; color:#fff; border:none; padding:5px 10px; border-radius:5px; font-weight:700; cursor:pointer;">Accept / சரி</button></div></div>`;
+                    html += `<div style="background:#fff7ed; border:2px solid #c2410c; color:#7c2d12; padding:12px 14px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 16px rgba(0,0,0,0.2);">🚗 ${d.advisor_stock_warning}<div style="margin-top:8px; display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap;"><button type="button" onclick="openAdvisorStockModal()" style="background:#1e3a8a; color:#fff; border:none; padding:5px 10px; border-radius:5px; font-weight:700; cursor:pointer;">📋 முடிந்த வண்டிகள் லிஸ்ட் (${d.advisor_job_completed_count || 0}/${d.advisor_stock_count || 0})</button><button type="button" onclick="advisorStockWarningAccepted=true; pollPortalWarningsAndAlerts();" style="background:#c2410c; color:#fff; border:none; padding:5px 10px; border-radius:5px; font-weight:700; cursor:pointer;">✕ Accept / Close</button></div></div>`;
                 }
                 if (role === 'advisor' && d.advisor_psf_warning && !advisorWarningAccepted) {
-                    html += `<div style="background:#fef2f2; border:2px solid #dc2626; color:#991b1b; padding:12px 14px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 16px rgba(0,0,0,0.2);">🚨 ${d.advisor_psf_warning}<div style="margin-top:8px; text-align:right;"><button type="button" onclick="advisorWarningAccepted=true; pollPortalWarningsAndAlerts();" style="background:#dc2626; color:#fff; border:none; padding:5px 12px; border-radius:5px; font-weight:700; cursor:pointer;">Accept / சரி</button></div></div>`;
+                    html += `<div style="background:#fef2f2; border:2px solid #dc2626; color:#991b1b; padding:12px 14px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 16px rgba(0,0,0,0.2);">🚨 ${d.advisor_psf_warning}<div style="margin-top:8px; text-align:right;"><button type="button" onclick="advisorWarningAccepted=true; pollPortalWarningsAndAlerts();" style="background:#dc2626; color:#fff; border:none; padding:5px 12px; border-radius:5px; font-weight:700; cursor:pointer;">✕ Accept / Close</button></div></div>`;
                 }
                 if (['uploader', 'admin', 'super_admin'].includes(role) && Array.isArray(d.priority_ack_items) && d.priority_ack_items.length > 0) {
                     d.priority_ack_items.slice(0, 3).forEach(it => {
-                        html += `<div style="background:#eff6ff; border:2px solid #2563eb; color:#1e3a8a; padding:10px 14px; border-radius:8px; font-size:12px; font-weight:700; box-shadow:0 4px 12px rgba(0,0,0,0.15);">🔔 First Priority: ${it.reg_no || ''} (${it.cce_name || ''}) — ${it.current_status || ''}<div style="margin-top:6px; text-align:right;"><button type="button" onclick="ackPriorityAlert(${it.id})" style="background:#2563eb; color:#fff; border:none; padding:4px 10px; border-radius:4px; font-size:11px; font-weight:700; cursor:pointer;">Acknowledge</button></div></div>`;
+                        if (isPortalLiveAlertDismissed(`p1_${it.id}`)) return;
+                        html += `<div style="background:#eff6ff; border:2px solid #2563eb; color:#1e3a8a; padding:10px 14px; border-radius:8px; font-size:12px; font-weight:700; box-shadow:0 4px 12px rgba(0,0,0,0.15);"><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;"><span>🔔 First Priority: ${it.reg_no || ''} (${it.cce_name || ''}) — ${it.current_status || ''}</span><button type="button" onclick="dismissPortalLiveAlert('p1_${it.id}', 15)" style="background:#fff;border:1px solid #93c5fd;color:#1e3a8a;border-radius:4px;padding:1px 6px;font-weight:800;cursor:pointer;">✕</button></div><div style="margin-top:6px; text-align:right;"><button type="button" onclick="ackPriorityAlert(${it.id})" style="background:#2563eb; color:#fff; border:none; padding:4px 10px; border-radius:4px; font-size:11px; font-weight:700; cursor:pointer;">Acknowledge</button></div></div>`;
                     });
                 }
                 bar.innerHTML = html;
@@ -11579,6 +11861,59 @@
                     </tr>`).join('') : '<tr><td colspan="6" style="padding:14px; text-align:center; color:#64748b;">No security tamper attempts recorded yet.</td></tr>';
             }
         }
+
+        function showMobileGuardToast(msg) {
+            let t = document.getElementById('tvsBackGuardToast');
+            if (!t) {
+                t = document.createElement('div');
+                t.id = 'tvsBackGuardToast';
+                t.style.cssText = 'position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#0f172a;color:#fff;padding:8px 14px;border-radius:999px;font-size:12px;font-weight:700;z-index:100001;box-shadow:0 6px 18px rgba(0,0,0,0.3);display:none;max-width:92vw;text-align:center;';
+                document.body.appendChild(t);
+            }
+            t.innerText = msg;
+            t.style.display = 'block';
+            clearTimeout(window._tvsGuardToastTm);
+            window._tvsGuardToastTm = setTimeout(() => { t.style.display = 'none'; }, 2400);
+        }
+
+        function closeTopVisibleModalOnBack() {
+            const inlineM = document.getElementById('inlinePageModal');
+            if (inlineM && getComputedStyle(inlineM).display !== 'none') {
+                closeInlinePageModal();
+                return true;
+            }
+            const order = [
+                'saStatusOverrideModal', 'coreZeroShortModal', 'requestTransferModal',
+                'transferFollowupModal', 'firstFreeMsgModal', 'psfRefollowupModal',
+                'psfActionModal', 'inboundApptModal', 'appointmentModal',
+                'pickupDropModal', 'customerModal', 'vehicleHistoryModal',
+                'notificationsModal', 'internalMessagesModal', 'newEnquiryModal',
+                'rankingsLeaderboardModal', 'advisorStockModal', 'selfCheckModal'
+            ];
+            for (const id of order) {
+                const el = document.getElementById(id);
+                if (el && getComputedStyle(el).display !== 'none') {
+                    el.style.display = 'none';
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        (function initMobileBackKeyProtection() {
+            try {
+                if (!window.history || !window.history.pushState) return;
+                window.history.replaceState({ tvsPortalBase: true }, '');
+                window.history.pushState({ tvsPortalGuard: true }, '');
+                window.addEventListener('popstate', function () {
+                    const closed = closeTopVisibleModalOnBack();
+                    window.history.pushState({ tvsPortalGuard: true }, '');
+                    if (!closed) {
+                        showMobileGuardToast('📱 நீங்கள் போர்ட்டலில் உள்ளீர்கள் — வெளியேற Logout (⏻) அழுத்தவும்.');
+                    }
+                });
+            } catch (e) {}
+        })();
     </script>
 <script src="/static/broadcast_popup.js?v={{ bp_ver }}"></script>
 </body>

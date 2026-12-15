@@ -886,6 +886,43 @@ CREATE TABLE IF NOT EXISTS portal_messages (
 CREATE INDEX IF NOT EXISTS idx_pm_recipient ON portal_messages(recipient_name);
 CREATE INDEX IF NOT EXISTS idx_pm_sender ON portal_messages(sender_name);
 
+CREATE TABLE IF NOT EXISTS call_button_clicks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_name TEXT DEFAULT '',
+    login_id TEXT DEFAULT '',
+    user_role TEXT DEFAULT '',
+    customer_id INTEGER,
+    reg_no TEXT DEFAULT '',
+    phone_number TEXT DEFAULT '',
+    device_type TEXT DEFAULT 'Desktop',
+    page_type TEXT DEFAULT '',
+    source_btn TEXT DEFAULT '',
+    dialer_handoff INTEGER DEFAULT 0,
+    handoff_secs REAL DEFAULT 0.0,
+    clicked_at TEXT NOT NULL,
+    click_date TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cbc_click_date ON call_button_clicks(click_date);
+CREATE INDEX IF NOT EXISTS idx_cbc_user_name ON call_button_clicks(user_name);
+CREATE INDEX IF NOT EXISTS idx_cbc_customer_id ON call_button_clicks(customer_id);
+
+CREATE TABLE IF NOT EXISTS card_open_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_name TEXT DEFAULT '',
+    login_id TEXT DEFAULT '',
+    user_role TEXT DEFAULT '',
+    customer_id INTEGER NOT NULL,
+    page_type TEXT DEFAULT '',
+    device_type TEXT DEFAULT 'Desktop',
+    opened_at TEXT NOT NULL,
+    open_date TEXT NOT NULL,
+    closed_at TEXT DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_coe_cust_date ON card_open_events(customer_id, open_date);
+CREATE INDEX IF NOT EXISTS idx_coe_user_date ON card_open_events(user_name, open_date);
+
 CREATE TABLE IF NOT EXISTS dismissed_notifications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_key TEXT NOT NULL,
@@ -3983,6 +4020,266 @@ def reject_with_misuse_log(message, category, status_code=400, conn=None, cust_r
         was_blocked=1,
     )
     return jsonify({"status": "error", "message": message}), status_code
+
+
+def detect_request_device_type(req=None, client_hint=""):
+    """Return 'Mobile' or 'Desktop' using request User-Agent and optional client hint."""
+    hint = str(client_hint or "").strip().lower()
+    ua_low = str((req.headers.get("User-Agent") if req else "") or "").lower()
+    if any(k in ua_low for k in ("mobile", "android", "iphone", "ipad", "ipod")):
+        return "Mobile"
+    if hint == "mobile":
+        return "Mobile"
+    return "Desktop"
+
+
+def record_card_open_event(
+    conn,
+    customer_id,
+    user_name="",
+    login_id="",
+    user_role="",
+    page_type="",
+    device_type="Desktop",
+):
+    """Record when a staff user opens a customer card for server-side timing verification."""
+    if not customer_id:
+        return None
+    now_dt = datetime.now()
+    cur = conn.execute(
+        """
+        INSERT INTO card_open_events (
+            user_name, login_id, user_role, customer_id, page_type, device_type, opened_at, open_date
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            str(user_name or "").strip(),
+            str(login_id or "").strip(),
+            str(user_role or "").strip().lower(),
+            int(customer_id),
+            str(page_type or "").strip(),
+            str(device_type or "Desktop").strip(),
+            now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+            now_dt.strftime("%Y-%m-%d"),
+        ),
+    )
+    return cur.lastrowid
+
+
+def record_call_button_click(
+    conn,
+    user_name="",
+    login_id="",
+    user_role="",
+    customer_id=None,
+    reg_no="",
+    phone_number="",
+    device_type="Desktop",
+    page_type="",
+    source_btn="",
+    dialer_handoff=0,
+    handoff_secs=0.0,
+):
+    """Persist an in-app tel: Call button click event (Mobile vs Desktop)."""
+    now_dt = datetime.now()
+    cur = conn.execute(
+        """
+        INSERT INTO call_button_clicks (
+            user_name, login_id, user_role, customer_id, reg_no, phone_number,
+            device_type, page_type, source_btn, dialer_handoff, handoff_secs,
+            clicked_at, click_date
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            str(user_name or "").strip(),
+            str(login_id or "").strip(),
+            str(user_role or "").strip().lower(),
+            int(customer_id) if customer_id not in (None, "", 0, "0") else None,
+            str(reg_no or "").strip(),
+            str(phone_number or "").strip(),
+            str(device_type or "Desktop").strip(),
+            str(page_type or "").strip(),
+            str(source_btn or "").strip(),
+            1 if dialer_handoff else 0,
+            float(handoff_secs or 0.0),
+            now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+            now_dt.strftime("%Y-%m-%d"),
+        ),
+    )
+    return cur.lastrowid
+
+
+_TRACKED_CCE_CALL_ACTIONS_SQL = (
+    "('followup_round_1','followup_round_2','followup_round_3','callback_update',"
+    "'reschedule','appointment_not_contactable','appointment_dropped')"
+)
+
+
+def evaluate_call_timing_and_classify(
+    conn,
+    customer_id,
+    actor_name="",
+    status_label="",
+    is_non_contactable=False,
+    open_event_id=None,
+    now_dt=None,
+):
+    """
+    Evaluate card open-to-save duration, app Call click (Mobile vs Desktop vs Manual Dial),
+    inter-card gap, and Original vs Suspicious/Duplicate classification.
+    Returns (blocked_msg_or_None, metrics_dict).
+    """
+    now_dt = now_dt or datetime.now()
+    today_iso = now_dt.strftime("%Y-%m-%d")
+    now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    actor_clean = str(actor_name or "").strip()
+
+    open_row = None
+    if open_event_id:
+        open_row = conn.execute(
+            "SELECT id, opened_at, device_type FROM card_open_events WHERE id = ? AND customer_id = ?",
+            (int(open_event_id), int(customer_id)),
+        ).fetchone()
+    if not open_row:
+        open_row = conn.execute(
+            """
+            SELECT id, opened_at, device_type FROM card_open_events
+            WHERE customer_id = ? AND open_date = ?
+              AND (? = '' OR LOWER(TRIM(user_name)) = LOWER(?))
+            ORDER BY id DESC LIMIT 1
+            """,
+            (int(customer_id), today_iso, actor_clean, actor_clean),
+        ).fetchone()
+
+    open_to_save_secs = None
+    if open_row and open_row["opened_at"]:
+        odt = parse_dt_flexible(open_row["opened_at"])
+        if odt:
+            open_to_save_secs = max(0.0, round((now_dt - odt).total_seconds(), 1))
+
+    app_clicks = conn.execute(
+        """
+        SELECT id, clicked_at, device_type, dialer_handoff, handoff_secs, phone_number
+        FROM call_button_clicks
+        WHERE customer_id = ? AND click_date = ?
+          AND (? = '' OR LOWER(TRIM(user_name)) = LOWER(?))
+        ORDER BY id DESC
+        """,
+        (int(customer_id), today_iso, actor_clean, actor_clean),
+    ).fetchall()
+
+    app_call_device = ""
+    call_mode = "manual_dial"
+    call_to_save_secs = None
+    dialer_handoff = False
+    if app_clicks:
+        latest = app_clicks[0]
+        app_call_device = str(latest["device_type"] or "Desktop").strip()
+        call_mode = "mobile_app_call" if app_call_device.lower() == "mobile" else "desktop_app_call"
+        cdt = parse_dt_flexible(latest["clicked_at"])
+        if cdt:
+            call_to_save_secs = max(0.0, round((now_dt - cdt).total_seconds(), 1))
+        dialer_handoff = any(int(r["dialer_handoff"] or 0) == 1 for r in app_clicks)
+
+    prev_other_row = None
+    if actor_clean:
+        prev_other_row = conn.execute(
+            f"""
+            SELECT event_timestamp FROM followup_activity_logs
+            WHERE event_date = ?
+              AND LOWER(TRIM(COALESCE(actor_name, cce_name, ''))) = LOWER(?)
+              AND COALESCE(customer_id, 0) != ?
+              AND action_type IN {_TRACKED_CCE_CALL_ACTIONS_SQL}
+            ORDER BY id DESC LIMIT 1
+            """,
+            (today_iso, actor_clean, int(customer_id)),
+        ).fetchone()
+
+    inter_card_gap_secs = None
+    if prev_other_row and prev_other_row["event_timestamp"]:
+        pdt = parse_dt_flexible(prev_other_row["event_timestamp"])
+        if pdt:
+            inter_card_gap_secs = max(0.0, round((now_dt - pdt).total_seconds(), 1))
+
+    repeat_row = conn.execute(
+        f"""
+        SELECT COUNT(*) AS cnt FROM followup_activity_logs
+        WHERE event_date = ? AND customer_id = ?
+          AND (? = '' OR LOWER(TRIM(COALESCE(actor_name, cce_name, ''))) = LOWER(?))
+          AND action_type IN {_TRACKED_CCE_CALL_ACTIONS_SQL}
+        """,
+        (today_iso, int(customer_id), actor_clean, actor_clean),
+    ).fetchone()
+    same_day_repeat_count = int((repeat_row["cnt"] if repeat_row else 0) or 0)
+
+    blocked_msg = None
+    if is_non_contactable:
+        if call_to_save_secs is not None and call_to_save_secs < 8.0:
+            blocked_msg = (
+                f"⏱️ Call பட்டன் அழுத்தி {int(call_to_save_secs)} விநாடியே ஆகிறது! "
+                f"'{status_label or 'Not Contactable'}' பதிவு செய்ய குறைந்தபட்சம் 8 விநாடிகள் கால் முயற்சி செய்யவும்."
+            )
+        elif (
+            call_mode == "manual_dial"
+            and open_to_save_secs is not None
+            and open_to_save_secs < 8.0
+            and inter_card_gap_secs is not None
+            and inter_card_gap_secs < 15.0
+        ):
+            blocked_msg = (
+                f"⏱️ அடுத்தடுத்த கார்டுகளை மிக வேகமாக ({int(inter_card_gap_secs)}s இடைவெளியில்) "
+                f"'{status_label or 'Not Contactable'}' போட முடியாது! குறைந்தபட்சம் 15 விநாடிகள் கழித்துப் பதியவும்."
+            )
+
+    if blocked_msg is None and open_row:
+        try:
+            conn.execute("UPDATE card_open_events SET closed_at = ? WHERE id = ?", (now_str, open_row["id"]))
+        except Exception:
+            pass
+
+    if same_day_repeat_count >= 1:
+        validity_status = "Duplicate / Repeat"
+        validity_reason = f"Same-day repeat entry (#{same_day_repeat_count + 1})"
+    elif (
+        (call_to_save_secs is not None and call_to_save_secs < 10.0 and is_non_contactable)
+        or (open_to_save_secs is not None and open_to_save_secs < 10.0 and inter_card_gap_secs is not None and inter_card_gap_secs < 15.0)
+        or (inter_card_gap_secs is not None and inter_card_gap_secs < 12.0)
+    ):
+        validity_status = "Suspicious / Rapid"
+        reasons = []
+        if call_to_save_secs is not None and call_to_save_secs < 10.0:
+            reasons.append(f"App Call->Save {int(call_to_save_secs)}s")
+        if open_to_save_secs is not None and open_to_save_secs < 10.0:
+            reasons.append(f"Open->Save {int(open_to_save_secs)}s")
+        if inter_card_gap_secs is not None and inter_card_gap_secs < 15.0:
+            reasons.append(f"Gap {int(inter_card_gap_secs)}s")
+        validity_reason = " | ".join(reasons) or "Rapid entry"
+    elif call_mode == "mobile_app_call":
+        validity_status = "Original (Mobile App Call)"
+        validity_reason = f"Mobile App Call ({int(call_to_save_secs or open_to_save_secs or 0)}s)"
+    elif call_mode == "desktop_app_call":
+        validity_status = "Original (System Call)"
+        validity_reason = f"System Call Click ({int(call_to_save_secs or open_to_save_secs or 0)}s)"
+    else:
+        validity_status = "Original (Manual Dial)"
+        validity_reason = (
+            f"Manual Dial (Gap {int(inter_card_gap_secs) if inter_card_gap_secs is not None else '-'}s, "
+            f"Open {int(open_to_save_secs) if open_to_save_secs is not None else '-'}s)"
+        )
+
+    metrics = {
+        "call_mode": call_mode,
+        "app_call_device": app_call_device,
+        "app_call_count_today": len(app_clicks),
+        "dialer_handoff": dialer_handoff,
+        "open_to_save_secs": open_to_save_secs,
+        "call_to_save_secs": call_to_save_secs,
+        "inter_card_gap_secs": inter_card_gap_secs,
+        "same_day_repeat_count": same_day_repeat_count,
+        "validity_status": validity_status,
+        "validity_reason": validity_reason,
+    }
+    return blocked_msg, metrics
 
 
 def backup_database(dest_path):

@@ -95,7 +95,7 @@
                     } else {
                         localStorage.removeItem('userPhotoUrl');
                     }
-                    window.location.href = data.redirect_url || '/dashboard';
+                    window.location.replace(data.redirect_url || '/dashboard');
                 } else {
                     errorMsg.style.display = "block";
                     errorMsg.innerText = data.message || "Invalid credentials!";

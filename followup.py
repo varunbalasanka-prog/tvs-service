@@ -37,8 +37,10 @@ from db import (
     customer_row_to_sheet_dict,
     db_session,
     derive_customer_stage,
+    detect_request_device_type,
     ensure_psf_refollowup_table,
     estimate_pd_trip_minutes,
+    evaluate_call_timing_and_classify,
     extract_coords_from_location,
     extract_customer_mobiles,
     extract_date_and_slot_12h,
@@ -77,6 +79,8 @@ from db import (
     parse_previous_history,
     pick_matching_cces,
     pick_next_advisor_round_robin,
+    record_call_button_click,
+    record_card_open_event,
     run_auto_portal_cleanup,
     predict_next_available_slot,
     round_charge_clean,
@@ -3050,6 +3054,16 @@ def reschedule_appointment():
                 updates["resched_2_date"] = eff_resched
                 updates["current_status"] = f"2nd Reschedule ({'P&D: ' if is_pd_flag else ''}{eff_resched})"
 
+            actor_resched = str(session.get("user_name") or cust_row["cce_name"] or "").strip()
+            _, timing_meta = evaluate_call_timing_and_classify(
+                conn,
+                cust_row["id"],
+                actor_name=actor_resched,
+                status_label="Reschedule",
+                is_non_contactable=False,
+                open_event_id=data.get("open_event_id"),
+                now_dt=datetime.now(),
+            )
             set_sql = ", ".join(f"{k} = ?" for k in updates.keys())
             conn.execute(
                 f"UPDATE customers SET {set_sql} WHERE id = ?",
@@ -3059,9 +3073,11 @@ def reschedule_appointment():
                 conn,
                 cust_row,
                 action_type="reschedule",
+                actor_name=actor_resched,
                 actor_role="cce",
                 updates_applied=updates,
                 notes=reason or f"Rescheduled to {eff_resched}",
+                details=timing_meta,
             )
 
             if is_pd_flag:
@@ -3125,8 +3141,21 @@ def not_contactable():
             if not ok_mut:
                 return reject_with_misuse_log(err_mut, "Terminal Card Overwrite Blocked", status_code=400, conn=conn, cust_row=cust_row)
 
-            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            next_day_9am = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d 09:00 AM")
+            now_dt_nc = datetime.now()
+            now_str = now_dt_nc.strftime("%Y-%m-%d %H:%M:%S")
+            next_day_9am = (now_dt_nc + timedelta(days=1)).strftime("%Y-%m-%d 09:00 AM")
+            actor_nc = str(session.get("user_name") or cust_row["cce_name"] or "").strip()
+            blocked_tm, timing_meta = evaluate_call_timing_and_classify(
+                conn,
+                cust_row["id"],
+                actor_name=actor_nc,
+                status_label="Not Contactable",
+                is_non_contactable=True,
+                open_event_id=data.get("open_event_id"),
+                now_dt=now_dt_nc,
+            )
+            if blocked_tm:
+                return reject_with_misuse_log(blocked_tm, "Rapid Non-Contactable Blocked", conn=conn, cust_row=cust_row)
 
             existing_rem = str(cust_row["remarks"] or "").strip()
             final_rem = existing_rem
@@ -3171,9 +3200,11 @@ def not_contactable():
                 conn,
                 cust_row,
                 action_type="appointment_not_contactable",
+                actor_name=actor_nc,
                 actor_role="cce",
                 updates_applied=updates,
                 notes=f"Not Contactable: {remarks}".strip(": "),
+                details=timing_meta,
             )
         return jsonify({"status": "success", "next_date": next_day_9am, "message": "Not Contactable status saved!"})
     except Exception as e:
@@ -3207,7 +3238,18 @@ def dropped_appointment():
                 r1_call_iso_drp = normalize_date_iso(cust_row["resched_1_calling_date"])
                 if r1_call_iso_drp and r1_call_iso_drp == datetime.now().strftime("%Y-%m-%d"):
                     return reject_with_misuse_log("ஒரே நாளில் 1st Reschedule செய்து உடனே Dropped செய்ய முடியாது!", "Same-Day Reschedule Drop Blocked", conn=conn, cust_row=cust_row)
-            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            now_dt_drp = datetime.now()
+            now_str = now_dt_drp.strftime("%Y-%m-%d %H:%M:%S")
+            actor_drp = str(session.get("user_name") or cust_row["cce_name"] or "").strip()
+            _, timing_meta = evaluate_call_timing_and_classify(
+                conn,
+                cust_row["id"],
+                actor_name=actor_drp,
+                status_label="Dropped / Cancelled",
+                is_non_contactable=False,
+                open_event_id=data.get("open_event_id"),
+                now_dt=now_dt_drp,
+            )
             existing_rem = str(cust_row["remarks"] or "").strip()
             final_rem = existing_rem
             if remarks:
@@ -3246,9 +3288,11 @@ def dropped_appointment():
                 conn,
                 cust_row,
                 action_type="appointment_dropped",
+                actor_name=actor_drp,
                 actor_role="cce",
                 updates_applied=updates,
                 notes=remarks or "Dropped / Cancelled",
+                details=timing_meta,
             )
         return jsonify({"status": "success", "message": "Status updated successfully!"})
     except Exception as e:
@@ -11386,4 +11430,469 @@ def api_super_admin_misuse_logs():
         "security_tamper_logs": security_tamper_logs,
         "staff_summary": staff_summary,
     })
+
+
+@followup_bp.route("/api/telemetry/card_open", methods=["POST"])
+def api_telemetry_card_open():
+    data = request.get_json(silent=True) or {}
+    cid = data.get("customer_id")
+    if not cid:
+        return jsonify({"status": "error", "message": "customer_id is required"}), 400
+    uname = str(session.get("user_name") or data.get("user_name") or "").strip()
+    lid = str(session.get("login_id") or data.get("login_id") or "").strip()
+    urole = str(session.get("user_role") or data.get("user_role") or "").strip().lower()
+    page_type = str(data.get("page_type") or "followup").strip()[:40]
+    dev = detect_request_device_type(request, data.get("device_hint"))
+    init_db()
+    with db_session() as conn:
+        cust = get_customer_by_ref(conn, cid)
+        real_cid = cust["id"] if cust else cid
+        oid = record_card_open_event(
+            conn,
+            real_cid,
+            user_name=uname,
+            login_id=lid,
+            user_role=urole,
+            page_type=page_type,
+            device_type=dev,
+        )
+    return jsonify({"status": "success", "open_event_id": oid, "device_type": dev})
+
+
+@followup_bp.route("/api/telemetry/call_click", methods=["POST"])
+def api_telemetry_call_click():
+    data = request.get_json(silent=True)
+    if data is None and request.data:
+        try:
+            data = json.loads(request.data.decode("utf-8"))
+        except Exception:
+            data = {}
+    data = data or {}
+    uname = str(session.get("user_name") or data.get("user_name") or "").strip()
+    lid = str(session.get("login_id") or data.get("login_id") or "").strip()
+    urole = str(session.get("user_role") or data.get("user_role") or "").strip().lower()
+    cid_raw = data.get("customer_id")
+    reg_no = str(data.get("reg_no") or "").strip()
+    phone = str(data.get("phone_number") or "").strip()
+    page_type = str(data.get("page_type") or "").strip()[:40]
+    source_btn = str(data.get("source_btn") or "tel").strip()[:60]
+    dev = detect_request_device_type(request, data.get("device_hint"))
+    init_db()
+    with db_session() as conn:
+        real_cid = None
+        if cid_raw not in (None, "", 0, "0"):
+            cust = get_customer_by_ref(conn, cid_raw)
+            if cust:
+                real_cid = cust["id"]
+                if not reg_no:
+                    reg_no = str(cust["reg_no"] or cust["frame_no"] or "").strip()
+            else:
+                try:
+                    real_cid = int(cid_raw)
+                except Exception:
+                    real_cid = None
+        click_id = record_call_button_click(
+            conn,
+            user_name=uname,
+            login_id=lid,
+            user_role=urole,
+            customer_id=real_cid,
+            reg_no=reg_no,
+            phone_number=phone,
+            device_type=dev,
+            page_type=page_type,
+            source_btn=source_btn,
+        )
+    return jsonify({"status": "success", "click_id": click_id, "device_type": dev})
+
+
+@followup_bp.route("/api/telemetry/call_click_handoff", methods=["POST"])
+def api_telemetry_call_click_handoff():
+    data = request.get_json(silent=True)
+    if data is None and request.data:
+        try:
+            data = json.loads(request.data.decode("utf-8"))
+        except Exception:
+            data = {}
+    data = data or {}
+    click_id = data.get("click_id")
+    if not click_id:
+        return jsonify({"status": "ok"})
+    try:
+        secs = max(0.0, float(data.get("handoff_secs") or 0.0))
+    except Exception:
+        secs = 0.0
+    init_db()
+    with db_session() as conn:
+        conn.execute(
+            "UPDATE call_button_clicks SET dialer_handoff = 1, handoff_secs = ? WHERE id = ?",
+            (round(secs, 1), int(click_id)),
+        )
+    return jsonify({"status": "success"})
+
+
+@followup_bp.route("/api/reports/cce_call_discipline", methods=["GET"])
+def api_reports_cce_call_discipline():
+    """
+    CCE Call Discipline, Timing & Original vs Duplicate/Suspicious Report:
+    - Tracks Mobile App Call clicks vs System (Desktop) Call clicks vs Manual Phone Dialing
+    - Separates Original Calls vs Suspicious Rapid Entries (<10s / <15s Gap) vs Duplicate Same-Day Repeats
+    - Includes Hourly breakdown (9 AM - 8 PM), Blocked Rapid Misuse Attempts, and Vehicle drill-down list.
+    """
+    from_date = normalize_date_iso(request.args.get("from_date", ""))
+    to_date = normalize_date_iso(request.args.get("to_date", ""))
+    staff_filter = str(request.args.get("staff_name") or "").strip()
+    branch_filter = normalize_branch_label(request.args.get("branch", ""))
+
+    today_iso = datetime.now().strftime("%Y-%m-%d")
+    if not from_date:
+        from_date = today_iso
+    if not to_date:
+        to_date = today_iso
+    if to_date < from_date:
+        from_date, to_date = to_date, from_date
+
+    init_db()
+    with db_session() as conn:
+        cce_canon_map, cce_branch_map = _build_staff_canon_map(conn, "cces")
+
+        first_clk = conn.execute("SELECT MIN(clicked_at) AS m FROM call_button_clicks").fetchone()
+        first_opn = conn.execute("SELECT MIN(opened_at) AS m FROM card_open_events").fetchone()
+        tracking_candidates = [str(r["m"]).strip() for r in (first_clk, first_opn) if r and r["m"]]
+        tracking_since = min(tracking_candidates) if tracking_candidates else ""
+
+        log_rows = conn.execute(
+            """
+            SELECT l.id, l.customer_id, l.cce_name, l.actor_name, l.actor_role,
+                   l.action_type, l.from_stage, l.to_stage, l.followup_status,
+                   l.contacted_status, l.event_timestamp, l.event_date,
+                   l.remarks, l.details_json,
+                   c.reg_no, c.frame_no, c.customer_name,
+                   COALESCE(NULLIF(TRIM(c.mobile_1), ''), COALESCE(c.mobile_2, '')) AS mobile,
+                   c.branch
+            FROM followup_activity_logs l
+            LEFT JOIN customers c ON c.id = l.customer_id
+            WHERE l.event_date >= ? AND l.event_date <= ?
+              AND l.action_type IN ('followup_round_1','followup_round_2','followup_round_3','callback_update','reschedule','appointment_not_contactable','appointment_dropped')
+            ORDER BY l.event_timestamp ASC, l.id ASC
+            """,
+            (from_date, to_date),
+        ).fetchall()
+
+        click_rows = conn.execute(
+            """
+            SELECT id, user_name, login_id, user_role, customer_id, reg_no, phone_number,
+                   device_type, page_type, source_btn, dialer_handoff, handoff_secs,
+                   clicked_at, click_date
+            FROM call_button_clicks
+            WHERE click_date >= ? AND click_date <= ?
+            ORDER BY clicked_at DESC, id DESC
+            """,
+            (from_date, to_date),
+        ).fetchall()
+
+        misuse_rows = conn.execute(
+            """
+            SELECT id, event_timestamp, event_date, actor_name, misuse_category, customer_id, reg_no, details
+            FROM misuse_audit_logs
+            WHERE event_date >= ? AND event_date <= ?
+              AND was_blocked = 1
+            ORDER BY id DESC
+            """,
+            (from_date, to_date),
+        ).fetchall()
+
+    def _new_bucket(name, branch=""):
+        return {
+            "cce_name": name,
+            "branch": branch,
+            "total_entries": 0,
+            "app_dial_mobile": 0,
+            "app_dial_desktop": 0,
+            "manual_dial": 0,
+            "legacy_entries": 0,
+            "raw_mobile_clicks": 0,
+            "raw_desktop_clicks": 0,
+            "dialer_handoffs": 0,
+            "original_count": 0,
+            "suspicious_rapid_count": 0,
+            "duplicate_repeat_count": 0,
+            "blocked_rapid_count": 0,
+            "non_contactable_count": 0,
+            "_open_secs_list": [],
+            "_call_secs_list": [],
+            "_gap_secs_list": [],
+        }
+
+    cce_stats = {}
+    hourly_map = {}
+
+    def _get_cce(raw_nm, raw_br=""):
+        cn = _canon_staff_name(raw_nm, cce_canon_map, fallback=str(raw_nm or "").strip() or "Unassigned")
+        key = cn.lower()
+        br = normalize_branch_label(raw_br) or cce_branch_map.get(key, "")
+        if key not in cce_stats:
+            cce_stats[key] = _new_bucket(cn, br)
+        elif not cce_stats[key]["branch"] and br:
+            cce_stats[key]["branch"] = br
+        return cce_stats[key]
+
+    for _, canonical_nm in cce_canon_map.items():
+        if canonical_nm and canonical_nm.lower() not in cce_stats:
+            cce_stats[canonical_nm.lower()] = _new_bucket(canonical_nm, cce_branch_map.get(canonical_nm.lower(), ""))
+
+    if staff_filter:
+        sf_low = _canon_staff_name(staff_filter, cce_canon_map, fallback=staff_filter).lower()
+    else:
+        sf_low = ""
+
+    def _passes_filter(cn, br):
+        if sf_low and cn.lower() != sf_low:
+            return False
+        if branch_filter and normalize_branch_label(br) != branch_filter:
+            return False
+        return True
+
+    raw_click_logs = []
+    for ck in click_rows:
+        cn = _canon_staff_name(ck["user_name"], cce_canon_map, fallback=str(ck["user_name"] or "").strip() or "Unassigned")
+        br = cce_branch_map.get(cn.lower(), "")
+        if not _passes_filter(cn, br):
+            continue
+        ent = _get_cce(cn, br)
+        dev = str(ck["device_type"] or "Desktop").strip()
+        if dev.lower() == "mobile":
+            ent["raw_mobile_clicks"] += 1
+            if int(ck["dialer_handoff"] or 0) == 1:
+                ent["dialer_handoffs"] += 1
+        else:
+            ent["raw_desktop_clicks"] += 1
+        if len(raw_click_logs) < 300:
+            raw_click_logs.append({
+                "clicked_at": ck["clicked_at"],
+                "cce_name": cn,
+                "device_type": dev,
+                "dialer_handoff": bool(ck["dialer_handoff"]),
+                "handoff_secs": ck["handoff_secs"] or 0,
+                "reg_no": ck["reg_no"] or "",
+                "phone_number": ck["phone_number"] or "",
+                "page_type": ck["page_type"] or "",
+                "customer_id": ck["customer_id"],
+            })
+
+    last_ts_by_cce = {}
+    seen_cust_day = {}
+    detail_rows = []
+
+    for r in log_rows:
+        raw_actor = str(r["actor_name"] or r["cce_name"] or "").strip()
+        cn = _canon_staff_name(raw_actor, cce_canon_map, fallback=raw_actor or "Unassigned")
+        br = normalize_branch_label(r["branch"]) or cce_branch_map.get(cn.lower(), "")
+        if not _passes_filter(cn, br):
+            continue
+
+        ev_ts = str(r["event_timestamp"] or "").strip()
+        ev_dt = parse_dt_flexible(ev_ts)
+        ev_date = str(r["event_date"] or "").strip()
+        cid = r["customer_id"]
+
+        details = {}
+        if r["details_json"]:
+            try:
+                parsed = json.loads(r["details_json"])
+                if isinstance(parsed, dict):
+                    details = parsed
+            except Exception:
+                details = {}
+
+        has_telemetry = bool(details.get("call_mode")) or (bool(tracking_since) and ev_ts >= tracking_since)
+        call_mode = str(details.get("call_mode") or ("manual_dial" if has_telemetry else "legacy"))
+        open_secs = details.get("open_to_save_secs")
+        call_secs = details.get("call_to_save_secs")
+        gap_secs = details.get("inter_card_gap_secs")
+
+        prev_info = last_ts_by_cce.get(cn.lower())
+        if gap_secs is None and ev_dt and prev_info and prev_info[0] == ev_date and prev_info[2] != cid:
+            gap_secs = max(0.0, round((ev_dt - prev_info[1]).total_seconds(), 1))
+        if ev_dt:
+            last_ts_by_cce[cn.lower()] = (ev_date, ev_dt, cid)
+
+        cd_key = (cn.lower(), ev_date, cid)
+        prev_same_day = seen_cust_day.get(cd_key, 0)
+        seen_cust_day[cd_key] = prev_same_day + 1
+
+        f_stat = str(r["followup_status"] or "").strip()
+        c_stat = str(r["contacted_status"] or "").strip()
+        stat_text = f_stat if not c_stat else f"{f_stat} ({c_stat})"
+        st_low = stat_text.lower()
+        is_nc = any(tok in st_low for tok in ("switch off", "not reachable", "not contactable", "rnr", "ringing", "cut the call", "incoming call cut"))
+
+        val_status = str(details.get("validity_status") or "").strip()
+        val_reason = str(details.get("validity_reason") or "").strip()
+        if not val_status:
+            if prev_same_day >= 1:
+                val_status = "Duplicate / Repeat"
+                val_reason = f"Same-day repeat entry (#{prev_same_day + 1})"
+            elif gap_secs is not None and gap_secs < 12.0:
+                val_status = "Suspicious / Rapid"
+                val_reason = f"Gap {int(gap_secs)}s between cards"
+            elif not has_telemetry:
+                val_status = "Legacy (Before Timer)"
+                val_reason = "Recorded before timer tracking enabled"
+            else:
+                val_status = "Original (Manual Dial)"
+                val_reason = f"Manual Dial (Gap {int(gap_secs) if gap_secs is not None else '-'}s)"
+
+        is_dup = "duplicate" in val_status.lower()
+        is_susp = "suspicious" in val_status.lower() or "rapid" in val_status.lower()
+        is_orig = val_status.lower().startswith("original")
+
+        ent = _get_cce(cn, br)
+        ent["total_entries"] += 1
+        if call_mode == "mobile_app_call":
+            ent["app_dial_mobile"] += 1
+        elif call_mode == "desktop_app_call":
+            ent["app_dial_desktop"] += 1
+        elif call_mode == "manual_dial":
+            ent["manual_dial"] += 1
+        else:
+            ent["legacy_entries"] += 1
+
+        if is_nc:
+            ent["non_contactable_count"] += 1
+        if is_dup:
+            ent["duplicate_repeat_count"] += 1
+        elif is_susp:
+            ent["suspicious_rapid_count"] += 1
+        elif is_orig:
+            ent["original_count"] += 1
+
+        if open_secs is not None:
+            ent["_open_secs_list"].append(float(open_secs))
+        if call_secs is not None:
+            ent["_call_secs_list"].append(float(call_secs))
+        if gap_secs is not None:
+            ent["_gap_secs_list"].append(float(gap_secs))
+
+        hr = ev_dt.hour if ev_dt else 0
+        slot_meta = _hour_slot_meta(hr)
+        h_key = (slot_meta["key"], cn.lower())
+        if h_key not in hourly_map:
+            hourly_map[h_key] = {
+                "slot_key": slot_meta["key"],
+                "slot_label": slot_meta["label"],
+                "cce_name": cn,
+                "total_entries": 0,
+                "app_dial_mobile": 0,
+                "app_dial_desktop": 0,
+                "manual_dial": 0,
+                "original_count": 0,
+                "suspicious_rapid_count": 0,
+                "duplicate_repeat_count": 0,
+                "_secs": [],
+            }
+        hm = hourly_map[h_key]
+        hm["total_entries"] += 1
+        if call_mode == "mobile_app_call":
+            hm["app_dial_mobile"] += 1
+        elif call_mode == "desktop_app_call":
+            hm["app_dial_desktop"] += 1
+        elif call_mode == "manual_dial":
+            hm["manual_dial"] += 1
+        if is_dup:
+            hm["duplicate_repeat_count"] += 1
+        elif is_susp:
+            hm["suspicious_rapid_count"] += 1
+        elif is_orig:
+            hm["original_count"] += 1
+        if call_secs is not None:
+            hm["_secs"].append(float(call_secs))
+        elif open_secs is not None:
+            hm["_secs"].append(float(open_secs))
+
+        detail_rows.append({
+            "event_timestamp": ev_ts,
+            "event_date": ev_date,
+            "cce_name": cn,
+            "customer_id": cid,
+            "reg_no": str(r["reg_no"] or r["frame_no"] or "-").strip(),
+            "customer_name": str(r["customer_name"] or "").strip(),
+            "mobile": str(r["mobile"] or "").strip(),
+            "action_type": str(r["action_type"] or "").strip(),
+            "status_text": stat_text or str(r["to_stage"] or ""),
+            "call_mode": call_mode,
+            "dialer_handoff": bool(details.get("dialer_handoff")),
+            "open_to_save_secs": open_secs,
+            "call_to_save_secs": call_secs,
+            "inter_card_gap_secs": gap_secs,
+            "validity_status": val_status,
+            "validity_reason": val_reason,
+            "is_non_contactable": is_nc,
+        })
+
+    for mr in misuse_rows:
+        cn = _canon_staff_name(mr["actor_name"], cce_canon_map, fallback=str(mr["actor_name"] or "").strip() or "Unassigned")
+        br = cce_branch_map.get(cn.lower(), "")
+        if not _passes_filter(cn, br):
+            continue
+        ent = _get_cce(cn, br)
+        cat_low = str(mr["misuse_category"] or "").lower()
+        if any(k in cat_low for k in ("rapid", "same-day", "before-due", "duplicate", "non-contactable")):
+            ent["blocked_rapid_count"] += 1
+
+    def _avg(lst):
+        return round(sum(lst) / len(lst), 1) if lst else None
+
+    cce_rows_out = []
+    global_tot = {
+        "total_entries": 0,
+        "app_dial_mobile": 0,
+        "app_dial_desktop": 0,
+        "manual_dial": 0,
+        "legacy_entries": 0,
+        "raw_mobile_clicks": 0,
+        "raw_desktop_clicks": 0,
+        "dialer_handoffs": 0,
+        "original_count": 0,
+        "suspicious_rapid_count": 0,
+        "duplicate_repeat_count": 0,
+        "blocked_rapid_count": 0,
+        "non_contactable_count": 0,
+    }
+    for _, r in sorted(cce_stats.items(), key=lambda kv: (-kv[1]["total_entries"], kv[1]["cce_name"].lower())):
+        if not _passes_filter(r["cce_name"], r["branch"]):
+            continue
+        tot = r["total_entries"]
+        if tot == 0 and r["raw_mobile_clicks"] == 0 and r["raw_desktop_clicks"] == 0 and r["blocked_rapid_count"] == 0 and staff_filter:
+            continue
+        row_out = {k2: v2 for k2, v2 in r.items() if not k2.startswith("_")}
+        row_out["avg_open_secs"] = _avg(r["_open_secs_list"])
+        row_out["avg_call_secs"] = _avg(r["_call_secs_list"])
+        row_out["avg_gap_secs"] = _avg(r["_gap_secs_list"])
+        row_out["original_pct"] = round((r["original_count"] * 100.0) / tot, 1) if tot else 0.0
+        row_out["non_contactable_pct"] = round((r["non_contactable_count"] * 100.0) / tot, 1) if tot else 0.0
+        row_out["mobile_app_pct"] = round((r["app_dial_mobile"] * 100.0) / tot, 1) if tot else 0.0
+        cce_rows_out.append(row_out)
+        for gk in global_tot:
+            global_tot[gk] += row_out.get(gk, 0)
+
+    hourly_out = []
+    for _, h in sorted(hourly_map.items(), key=lambda kv: (kv[0][0], kv[1]["cce_name"].lower())):
+        ho = {k2: v2 for k2, v2 in h.items() if not k2.startswith("_")}
+        ho["avg_secs"] = _avg(h["_secs"])
+        hourly_out.append(ho)
+
+    detail_rows.sort(key=lambda x: x["event_timestamp"], reverse=True)
+    return jsonify({
+        "status": "success",
+        "from_date": from_date,
+        "to_date": to_date,
+        "tracking_since": tracking_since,
+        "global_totals": global_tot,
+        "cce_rows": cce_rows_out,
+        "hourly_rows": hourly_out,
+        "details": detail_rows[:400],
+        "click_logs": raw_click_logs,
+    })
+
 

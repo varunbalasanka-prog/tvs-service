@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta
 import re
-from flask import Blueprint, jsonify, render_template, request
+from flask import Blueprint, jsonify, render_template, request, session
 
 from db import (
     ALL_TIME_SLOTS,
@@ -14,6 +14,8 @@ from db import (
     create_cce_overtake_alert,
     customer_row_to_sheet_dict,
     db_session,
+    detect_request_device_type,
+    evaluate_call_timing_and_classify,
     extract_customer_mobiles,
     format_commitment_window,
     format_date_iso,
@@ -23,6 +25,7 @@ from db import (
     get_cce_mobile_mapping,
     get_customer_by_ref,
     get_pd_charge_config,
+    record_card_open_event,
     haversine_km,
     init_db,
     is_valid_location_link,
@@ -487,6 +490,15 @@ def get_customer_details():
             cust_data["extracted_mobiles"] = extract_customer_mobiles(cust_data)
             cust_data["branch_locations"] = BRANCH_LOCATIONS
             cust_data["pd_charge_config"] = get_pd_charge_config(conn)
+            cust_data["open_event_id"] = record_card_open_event(
+                conn,
+                cust_row["id"],
+                user_name=str(session.get("user_name") or cce_name or "").strip(),
+                login_id=str(session.get("login_id") or "").strip(),
+                user_role=str(session.get("user_role") or "cce").strip().lower(),
+                page_type="calling",
+                device_type=detect_request_device_type(request),
+            )
 
         return jsonify({"status": "success", "data": cust_data})
     except Exception as e:
@@ -808,6 +820,20 @@ def save_calling_status():
             current_time_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
             next_day_due_str = compute_next_working_day_10am(now_dt)
             cce_name = str(cust_row["cce_name"] or "").strip() or "CCE"
+            actor_actual = str(session.get("user_name") or cce_name or "").strip()
+
+            non_contact_fu = f1_status != "Contacted"
+            blocked_tm, timing_meta = evaluate_call_timing_and_classify(
+                conn,
+                cust_row["id"],
+                actor_name=actor_actual,
+                status_label=f1_status if non_contact_fu else (contact_status or f1_status),
+                is_non_contactable=non_contact_fu,
+                open_event_id=data.get("open_event_id"),
+                now_dt=now_dt,
+            )
+            if blocked_tm:
+                return reject_with_misuse_log(blocked_tm, "Rapid Non-Contactable Blocked", conn=conn, cust_row=cust_row)
 
             if active_round in (2, 3):
                 prev_actual_str = f2_act if active_round == 3 else f1_date
@@ -1090,10 +1116,11 @@ def save_calling_status():
                 conn,
                 cust_row,
                 action_type=f"followup_round_{active_round}",
-                actor_name=cce_name,
+                actor_name=actor_actual,
                 actor_role="cce",
                 updates_applied=updates,
                 notes=remarks or f"Round {active_round}: {f1_status} / {contact_status}".strip(" /"),
+                details=timing_meta,
             )
 
             if pd_payload:

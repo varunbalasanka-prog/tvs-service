@@ -368,8 +368,26 @@ app.register_blueprint(pickup_drop_bp)
 app.register_blueprint(tech_otp_bp)
 
 
+def get_authenticated_home_redirect():
+    """Return dashboard redirect if the current Flask session is still active and valid."""
+    sess_role = _norm_role(session.get('user_role'))
+    if not sess_role:
+        return None
+    if not _login_session_is_valid(session.get('session_id'), sess_role):
+        session.clear()
+        return None
+    if sess_role == 'super_admin':
+        return redirect('/dashboard')
+    if sess_role == 'uploader' and not session.get('allow_followup_dashboard'):
+        return redirect('/dashboard')
+    return redirect('/followup_dashboard')
+
+
 @app.route('/')
 def index():
+    redir = get_authenticated_home_redirect()
+    if redir is not None:
+        return redir
     return render_template('login.html')
 
 

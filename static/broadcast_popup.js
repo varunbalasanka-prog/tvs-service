@@ -122,9 +122,12 @@
         el.style.cssText = 'display:none;position:fixed;inset:0;z-index:9999999;background:rgba(15,23,42,0.86);backdrop-filter:blur(4px);align-items:center;justify-content:center;padding:16px;';
         el.innerHTML = `
             <div style="background:#fff;border-radius:14px;max-width:520px;width:100%;box-shadow:0 24px 60px rgba(0,0,0,0.45);border-top:7px solid #dc2626;overflow:hidden;font-family:inherit;">
-                <div id="cceOvHeader" style="background:#fef2f2;padding:14px 18px;border-bottom:1px solid #fecaca;display:flex;align-items:center;justify-content:space-between;">
+                <div id="cceOvHeader" style="background:#fef2f2;padding:14px 18px;border-bottom:1px solid #fecaca;display:flex;align-items:center;justify-content:space-between;gap:8px;">
                     <span id="cceOvTitle" style="font-size:16px;font-weight:800;color:#991b1b;">🚨 Urgent CCE Alert</span>
-                    <span id="cceOvTime" style="font-size:11px;color:#475569;font-weight:600;"></span>
+                    <div style="display:flex;align-items:center;gap:8px;">
+                        <span id="cceOvTime" style="font-size:11px;color:#475569;font-weight:600;"></span>
+                        <button type="button" id="cceOvCloseBtn" title="Close Popup" style="background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;border-radius:6px;padding:2px 8px;font-size:12px;font-weight:800;cursor:pointer;">✕</button>
+                    </div>
                 </div>
                 <div style="padding:18px;">
                     <div id="cceOvCustMeta" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:13px;color:#0f172a;"></div>
@@ -135,6 +138,14 @@
             </div>
         `;
         document.body.appendChild(el);
+        const ovClose = document.getElementById('cceOvCloseBtn');
+        if (ovClose) {
+            ovClose.onclick = () => {
+                el.style.display = 'none';
+                try { sessionStorage.setItem(`tvs_snooze_ov_${currentOvertakeId}`, String(Date.now() + 300000)); } catch (e) {}
+                currentOvertakeId = null;
+            };
+        }
         return el;
     }
 
@@ -176,7 +187,12 @@
             const res = await fetch(`/api/cce/overtake_alerts?role=cce&cce_name=${encodeURIComponent(cceName)}`);
             if (!res.ok) return;
             const data = await res.json();
-            const alerts = (data && data.alerts) || [];
+            const alerts = ((data && data.alerts) || []).filter(al => {
+                try {
+                    const until = Number(sessionStorage.getItem(`tvs_snooze_ov_${al.id}`) || 0);
+                    return !until || Date.now() > until;
+                } catch (e) { return true; }
+            });
             if (!alerts.length) return;
             const a = alerts[0];
             currentOvertakeId = a.id;
@@ -316,7 +332,10 @@
             <div style="background:#ffffff; border-radius:14px; max-width:600px; width:100%; box-shadow:0 24px 60px rgba(0,0,0,0.42); border-top:7px solid #d97706; overflow:hidden; font-family:inherit;">
                 <div style="background:linear-gradient(135deg,#fffbeb 0%,#fef3c7 100%); padding:14px 18px; border-bottom:1px solid #fde68a; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
                     <span style="font-size:15.5px; font-weight:800; color:#92400e;">🆕 போர்ட்டல் வழிகாட்டி (Guide) அப்டேட் செய்யப்பட்டுள்ளது!</span>
-                    <span id="pgnUpdatedDate" style="background:#d97706; color:#fff; font-size:11px; font-weight:800; padding:3px 9px; border-radius:12px;"></span>
+                    <div style="display:flex;align-items:center;gap:8px;">
+                        <span id="pgnUpdatedDate" style="background:#d97706; color:#fff; font-size:11px; font-weight:800; padding:3px 9px; border-radius:12px;"></span>
+                        <button type="button" id="pgnDismissLaterBtn" title="Close" style="background:#fff;border:1px solid #d97706;color:#92400e;border-radius:6px;padding:3px 9px;font-size:12px;font-weight:800;cursor:pointer;">✕ Close</button>
+                    </div>
                 </div>
                 <div style="padding:16px 18px;">
                     <div style="font-size:13px; color:#334155; line-height:1.55; margin-bottom:10px;">
@@ -332,6 +351,10 @@
             </div>
         `;
         document.body.appendChild(el);
+        const pgnLater = document.getElementById('pgnDismissLaterBtn');
+        if (pgnLater) {
+            pgnLater.onclick = () => { el.style.display = 'none'; };
+        }
         return el;
     }
 
@@ -464,6 +487,99 @@
             if (ifr) ifr.src = 'about:blank';
         }
     });
+
+    function detectClientDeviceHint() {
+        try {
+            const ua = (navigator.userAgent || '').toLowerCase();
+            if (/mobile|android|iphone|ipad|ipod/.test(ua)) return 'Mobile';
+            if ((navigator.maxTouchPoints || 0) > 1 && window.innerWidth <= 920) return 'Mobile';
+        } catch (e) {}
+        return 'Desktop';
+    }
+
+    function inferTelemetryContext(anchorEl) {
+        let cid = anchorEl.getAttribute('data-cid') || '';
+        let reg = anchorEl.getAttribute('data-reg') || '';
+        const cardEl = anchorEl.closest && anchorEl.closest('[id^="cust_card_"]');
+        if (!cid && cardEl && cardEl.id) {
+            cid = cardEl.id.replace('cust_card_', '');
+        }
+        if (!cid && typeof window.rowIndex !== 'undefined' && window.rowIndex) {
+            cid = String(window.rowIndex);
+        }
+        if (!cid && typeof window.activeRowIndex !== 'undefined' && window.activeRowIndex) {
+            cid = String(window.activeRowIndex);
+        }
+        if (!cid && window.activeCustomerObj && window.activeCustomerObj.row_index) {
+            cid = String(window.activeCustomerObj.row_index);
+            reg = reg || window.activeCustomerObj.reg_no || window.activeCustomerObj.frame_no || '';
+        }
+        if (!reg && window.customerData) {
+            reg = window.customerData['Regn. No'] || window.customerData['Frame Number'] || '';
+        }
+        const path = (window.location.pathname || '').toLowerCase();
+        let pageType = 'portal';
+        if (path.includes('calling')) pageType = 'calling';
+        else if (path.includes('callback')) pageType = 'callback';
+        else if (path.includes('complaint')) pageType = 'complaint';
+        else if (path.includes('followup')) pageType = 'followup';
+        return { customer_id: cid, reg_no: reg, page_type: pageType };
+    }
+
+    document.addEventListener('click', function (ev) {
+        const a = ev.target && ev.target.closest ? ev.target.closest('a[href^="tel:"]') : null;
+        if (!a) return;
+        const rawHref = a.getAttribute('href') || '';
+        const phone = rawHref.replace(/^tel:/i, '').trim();
+        if (!phone || phone === '#') return;
+        const ctx = inferTelemetryContext(a);
+        const devHint = detectClientDeviceHint();
+        const payload = {
+            customer_id: ctx.customer_id || null,
+            reg_no: ctx.reg_no || '',
+            phone_number: phone,
+            page_type: ctx.page_type,
+            source_btn: (a.className || 'tel').slice(0, 60),
+            device_hint: devHint,
+            user_name: (localStorage.getItem('userName') || '').trim(),
+            login_id: (localStorage.getItem('loginId') || '').trim(),
+            user_role: (localStorage.getItem('userRole') || '').trim().toLowerCase()
+        };
+        const clickedAtMs = Date.now();
+        try {
+            fetch('/api/telemetry/call_click', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                keepalive: true,
+                body: JSON.stringify(payload)
+            }).then(r => r.json()).then(d => {
+                if (d && d.click_id && devHint === 'Mobile') {
+                    let hiddenAt = 0;
+                    let reported = false;
+                    const onVis = () => {
+                        if (reported) return;
+                        if (document.hidden) {
+                            hiddenAt = Date.now();
+                        } else if (hiddenAt && (Date.now() - clickedAtMs) < 90000) {
+                            const dur = (Date.now() - hiddenAt) / 1000;
+                            if (dur >= 1.5) {
+                                reported = true;
+                                document.removeEventListener('visibilitychange', onVis);
+                                fetch('/api/telemetry/call_click_handoff', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    keepalive: true,
+                                    body: JSON.stringify({ click_id: d.click_id, handoff_secs: dur })
+                                }).catch(() => {});
+                            }
+                        }
+                    };
+                    document.addEventListener('visibilitychange', onVis);
+                    setTimeout(() => document.removeEventListener('visibilitychange', onVis), 90000);
+                }
+            }).catch(() => {});
+        } catch (e) {}
+    }, true);
 
     window.addEventListener('DOMContentLoaded', function () {
         checkSessionHeartbeat();

@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta
-from flask import Blueprint, jsonify, render_template, request
+from flask import Blueprint, jsonify, render_template, request, session
 
 from db import (
     BRANCH_LOCATIONS,
@@ -7,6 +7,8 @@ from db import (
     compute_next_working_day_10am,
     customer_row_to_sheet_dict,
     db_session,
+    detect_request_device_type,
+    evaluate_call_timing_and_classify,
     extract_customer_mobiles,
     extract_date_and_slot_12h,
     format_commitment_window,
@@ -20,6 +22,7 @@ from db import (
     log_followup_transition,
     normalize_date_iso,
     parse_dt_flexible,
+    record_card_open_event,
     sanitize_4digit_otp,
     sync_pickup_drop_row,
     validate_future_horizon,
@@ -62,6 +65,15 @@ def get_callback_customer_details():
             if not cce_mob and cce_name:
                 cce_mob = cce_mob_map.get(cce_name.lower(), "")
             cust_data["CCE Mobile"] = cce_mob or "9842610910"
+            cust_data["open_event_id"] = record_card_open_event(
+                conn,
+                cust_row["id"],
+                user_name=str(session.get("user_name") or cce_name or "").strip(),
+                login_id=str(session.get("login_id") or "").strip(),
+                user_role=str(session.get("user_role") or "cce").strip().lower(),
+                page_type="callback",
+                device_type=detect_request_device_type(request),
+            )
 
         return jsonify({"status": "success", "data": cust_data})
     except Exception as e:
@@ -153,7 +165,23 @@ def save_callback_status():
             now_dt = datetime.now()
             today_iso = now_dt.strftime("%Y-%m-%d")
             cce_name = str(cust_row["cce_name"] or "").strip() or "CCE"
+            actor_actual = str(session.get("user_name") or cce_name or "").strip()
             actual_calling_time = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+
+            non_contact_cb_only = cb_status in (
+                "Not Contactable", "Not Reachable", "Switch Off", "Ringing Not Response", "Cut the Call"
+            )
+            blocked_tm, timing_meta = evaluate_call_timing_and_classify(
+                conn,
+                cust_row["id"],
+                actor_name=actor_actual,
+                status_label=cb_status,
+                is_non_contactable=non_contact_cb_only,
+                open_event_id=data.get("open_event_id"),
+                now_dt=now_dt,
+            )
+            if blocked_tm:
+                return reject_with_misuse_log(blocked_tm, "Rapid Non-Contactable Blocked", conn=conn, cust_row=cust_row)
 
             cb1_status = str(cust_row["cb1_status"] or "").strip()
             cb2_status = str(cust_row["cb2_status"] or "").strip()
@@ -348,10 +376,11 @@ def save_callback_status():
                 conn,
                 cust_row,
                 action_type="callback_update",
-                actor_name=cce_name,
+                actor_name=actor_actual,
                 actor_role="cce",
                 updates_applied=updates,
                 notes=remarks or cb_status,
+                details=timing_meta,
             )
 
             # Refresh customer row before creating pickup_drop row (no inbuilt/pre-allocated staff)
