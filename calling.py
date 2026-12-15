@@ -843,12 +843,19 @@ def save_calling_status():
                 cur_due_iso = normalize_date_iso(cur_due_str)
                 prev_dt = parse_dt_flexible(prev_actual_str)
                 if prev_stat_str.lower() == "contacted":
-                    return reject_with_misuse_log(
-                        f"Follow-up Round {active_round - 1} already Contacted! Use Call Back / Reschedule instead of advancing Follow-up rounds.",
-                        "Post-Contact Follow-up Overwrite Blocked",
-                        conn=conn,
-                        cust_row=cust_row,
+                    can_convert_to_appt_or_cb = (
+                        f1_status == "Contacted"
+                        and contact_status in ("Appointment Fixed", "Call Back", "Dissatisfied")
+                        and not str(cust_row["appointment_date"] or "").strip()
+                        and not str(cust_row["cb1_date"] or "").strip()
                     )
+                    if not can_convert_to_appt_or_cb:
+                        return reject_with_misuse_log(
+                            f"Follow-up Round {active_round - 1} already Contacted! Use Call Back / Reschedule instead of advancing Follow-up rounds.",
+                            "Post-Contact Follow-up Overwrite Blocked",
+                            conn=conn,
+                            cust_row=cust_row,
+                        )
                 if prev_dt and abs((now_dt - prev_dt).total_seconds()) < 120:
                     return reject_with_misuse_log(
                         "Duplicate / rapid save blocked! Please wait at least 2 minutes before updating again.",

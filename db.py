@@ -3345,8 +3345,27 @@ def is_customer_within_90d_hold(cust_row, sv_latest_map=None, today_date=None, h
         "re entry",
         "re-entry",
         "reschedule",
+        "call back",
+        "callback",
+        "in follow-up",
+        "follow-up due",
+        "2nd follow-up",
+        "3rd follow-up",
+        "ringing",
+        "rnr",
+        "not reachable",
+        "switch off",
+        "cut the call",
+        "incoming call cut",
+        "contacted",
+        "awaiting s604",
+        "not done",
+        "not contactable",
+        "not interested",
     )
     if any(tok in st_low for tok in terminal_or_booked):
+        return (False, None, None)
+    if has_followup_started(d):
         return (False, None, None)
     if str(d.get("appointment_date") or "").strip() and "appointment" in st_low:
         return (False, None, None)
@@ -4724,37 +4743,270 @@ def _restore_previous_followup_status(row_dict):
     return "Follow-up Not Started"
 
 
+def restore_active_stage_from_fields(row_dict, today_d=None, ignore_completed_local=False):
+    """
+    Reconstruct the true pipeline status (and missing helper columns) from concrete follow-up,
+    callback, appointment, reschedule, complaint, or service columns on a customer row whose
+    `current_status` was accidentally cleared or wrongly placed in 90D Hold.
+    Returns (restored_status_or_None, extra_updates_dict).
+    """
+    r = dict(row_dict or {})
+    today_d = today_d or datetime.now().date()
+    extra = {}
+
+    bl_st = str(r.get("blacklist_status") or "").strip()
+    if bl_st:
+        return bl_st, extra
+
+    act_sd = str(r.get("actual_service_date") or "").strip()
+    if act_sd:
+        if str(r.get("appointment_date") or "").strip() or str(r.get("appointment_through") or "").strip():
+            return "Service Done", extra
+        if has_followup_started(r):
+            return "Service Done Without Appointment", extra
+        return "Service Done Without Follow-up", extra
+
+    drp = str(r.get("dropped_reason") or "").strip()
+    if drp:
+        dl = drp.lower()
+        if dl.startswith("dropped") or dl.startswith("customer not interested") or dl.startswith("blacklisted"):
+            return drp, extra
+        return f"Dropped - {drp}", extra
+
+    comp_st = str(r.get("complaint_status") or "").strip()
+    cs_raw = str(r.get("contacted_status") or "").strip()
+    cs_low = cs_raw.lower()
+    if comp_st and comp_st.lower() != "satisfied":
+        return "Dissatisfied - Pending Advisor Action", extra
+
+    re_dt = str(r.get("reentry_due_date") or "").strip()
+    if re_dt:
+        re_st = str(r.get("reentry_status") or "").strip().lower()
+        if "drop" in re_st or "cancel" in re_st:
+            return "Appointment Dropped / Cancelled", extra
+        return f"Re Entry Appointment Fixed ({re_dt})", extra
+
+    r2 = str(r.get("resched_2_date") or "").strip()
+    if r2:
+        return f"2nd Reschedule ({r2})", extra
+
+    r1 = str(r.get("resched_1_date") or "").strip()
+    r1_st = str(r.get("resched_1_status") or "").strip().lower()
+    if r1 and "drop" not in r1_st and "cancel" not in r1_st:
+        return f"1st Reschedule ({r1})", extra
+
+    appt_dt = str(r.get("appointment_date") or "").strip()
+    appt_st = str(r.get("appointment_status") or "").strip().lower()
+    if appt_dt and "drop" not in appt_st and "cancel" not in appt_st:
+        if "awaiting" in appt_st or appt_st == "done":
+            return f"Appointment Done - Awaiting S604 ({format_date_iso(parse_date_obj(r.get('updated_at')) or today_d)})", extra
+        return f"Appointment Fixed ({appt_dt})", extra
+
+    cb3 = str(r.get("cb3_date") or "").strip()
+    if cb3 and not str(r.get("cb3_actual") or "").strip():
+        return f"3rd Call Back ({cb3})", extra
+    cb2 = str(r.get("cb2_date") or "").strip()
+    if cb2 and not str(r.get("cb2_actual") or "").strip():
+        return f"2nd Call Back ({cb2})", extra
+    cb1 = str(r.get("cb1_date") or "").strip()
+    if cb1 and not str(r.get("cb1_actual") or "").strip():
+        return f"1st Call Back ({cb1})", extra
+
+    f3_due = str(r.get("f3_due") or "").strip()
+    f2_st = str(r.get("f2_status") or "").strip()
+    f1_st = str(r.get("f1_status") or "").strip()
+    if f3_due and not str(r.get("f3_actual") or "").strip():
+        return f"3rd Follow-up Due ({f3_due}) - {f2_st or f1_st or 'Pending'}", extra
+
+    f2_due = str(r.get("f2_due") or "").strip()
+    if f2_due and not str(r.get("f2_actual") or "").strip():
+        return f"2nd Follow-up Due ({f2_due}) - {f1_st or 'Pending'}", extra
+
+    loc_raw = str(r.get("local_service_date") or "").strip()
+    loc_dt = parse_date_obj(loc_raw)
+    if loc_dt and not ignore_completed_local:
+        hold_until = loc_dt + timedelta(days=SERVICE_HOLD_WINDOW_DAYS)
+        if today_d < hold_until:
+            extra["deferred_until"] = format_date_iso(hold_until)
+            extra["excluded_90d_reason"] = "Local Service (90D Auto Return)"
+            return "Deferred - Within 90 Days", extra
+
+    if cs_low in ("local service", "other dealer service"):
+        if ignore_completed_local:
+            return None, extra
+        ref_d = loc_dt or parse_date_obj(r.get("last_service_date"))
+        if ref_d:
+            hold_until = ref_d + timedelta(days=SERVICE_HOLD_WINDOW_DAYS)
+            if today_d < hold_until:
+                extra["deferred_until"] = format_date_iso(hold_until)
+                extra["excluded_90d_reason"] = f"{cs_raw} (90D Auto Return)"
+                return "Deferred - Within 90 Days", extra
+        return None, extra
+
+    if f1_st.lower() == "contacted":
+        if cs_raw:
+            return f"Contacted: {cs_raw}", extra
+        return "Contacted: Pending Action", extra
+
+    if f2_st and f2_st.lower() != "contacted" and not str(r.get("f2_actual") or "").strip():
+        base_dt = parse_dt_flexible(r.get("f1_date")) or datetime.now()
+        new_f3 = compute_next_working_day_10am(base_dt)
+        extra["f3_due"] = new_f3
+        return f"3rd Follow-up Due ({new_f3}) - {f2_st}", extra
+
+    if f1_st and f1_st.lower() != "contacted":
+        base_dt = parse_dt_flexible(r.get("f1_date")) or datetime.now()
+        new_f2 = compute_next_working_day_10am(base_dt)
+        extra["f2_due"] = new_f2
+        return f"2nd Follow-up Due ({new_f2}) - {f1_st}", extra
+
+    return None, extra
+
+
+def repair_corrupted_not_started_statuses(conn):
+    """
+    Auto-heal any customers row whose `current_status` was cleared/reset to Not Started (or wrongly
+    held in `Deferred - Within 90 Days`) despite already having active Follow-up, Call Back,
+    Appointment, Reschedule, or Local Service state. Also restores original active CCE ownership
+    from `followup_activity_logs` when `promote_due_90d_customers` reassigned `cce_name`.
+    """
+    today_d = datetime.now().date()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    # 1. Rows sitting in Not Started with existing follow-up / appt / callback / service data
+    bad_ns_rows = conn.execute(
+        """
+        SELECT * FROM customers
+        WHERE LOWER(TRIM(COALESCE(current_status, ''))) IN ('', 'follow-up not started')
+          AND (
+              TRIM(COALESCE(f1_date, '')) != '' OR TRIM(COALESCE(f1_status, '')) != ''
+              OR TRIM(COALESCE(f2_due, '')) != '' OR TRIM(COALESCE(f2_status, '')) != ''
+              OR TRIM(COALESCE(f3_due, '')) != '' OR TRIM(COALESCE(f3_status, '')) != ''
+              OR TRIM(COALESCE(cb1_date, '')) != '' OR TRIM(COALESCE(cb2_date, '')) != '' OR TRIM(COALESCE(cb3_date, '')) != ''
+              OR TRIM(COALESCE(appointment_date, '')) != '' OR TRIM(COALESCE(resched_1_date, '')) != ''
+              OR TRIM(COALESCE(resched_2_date, '')) != '' OR TRIM(COALESCE(reentry_due_date, '')) != ''
+              OR TRIM(COALESCE(contacted_status, '')) != '' OR TRIM(COALESCE(blacklist_status, '')) != ''
+              OR TRIM(COALESCE(dropped_reason, '')) != '' OR TRIM(COALESCE(actual_service_date, '')) != ''
+              OR TRIM(COALESCE(local_service_date, '')) != ''
+          )
+        """
+    ).fetchall()
+
+    # 2. Active Appt / Reschedule / Call Back / 2nd-3rd Follow-up rows wrongly trapped inside Deferred - Within 90 Days
+    trapped_def_rows = conn.execute(
+        """
+        SELECT * FROM customers
+        WHERE LOWER(TRIM(COALESCE(current_status, ''))) = 'deferred - within 90 days'
+          AND LOWER(COALESCE(excluded_90d_reason, '')) NOT LIKE '%local service%'
+          AND LOWER(COALESCE(excluded_90d_reason, '')) NOT LIKE '%other dealer%'
+          AND (
+              TRIM(COALESCE(appointment_date, '')) != '' OR TRIM(COALESCE(resched_1_date, '')) != ''
+              OR TRIM(COALESCE(resched_2_date, '')) != '' OR TRIM(COALESCE(reentry_due_date, '')) != ''
+              OR TRIM(COALESCE(cb1_date, '')) != '' OR TRIM(COALESCE(cb2_date, '')) != '' OR TRIM(COALESCE(cb3_date, '')) != ''
+              OR TRIM(COALESCE(f2_due, '')) != '' OR TRIM(COALESCE(f3_due, '')) != ''
+          )
+        """
+    ).fetchall()
+
+    if not bad_ns_rows and not trapped_def_rows:
+        return {"repaired_not_started": 0, "repaired_deferred_active": 0}
+
+    canon_cce_names = {}
+    for cr in conn.execute("SELECT name, COALESCE(NULLIF(TRIM(official_mobile), ''), mobile) AS mob FROM cces").fetchall():
+        nm = str(cr["name"] or "").strip()
+        if nm:
+            canon_cce_names[nm.lower()] = (nm, clean_mobile_str(cr["mob"]))
+
+    all_ids = sorted({int(r["id"]) for r in bad_ns_rows} | {int(r["id"]) for r in trapped_def_rows})
+    log_owner_by_cid = {}
+    for idx_i in range(0, len(all_ids), 250):
+        chunk_ids = all_ids[idx_i:idx_i + 250]
+        ph = ",".join("?" for _ in chunk_ids)
+        for lr in conn.execute(
+            f"""
+            SELECT customer_id, cce_name, actor_name, action_type, to_stage
+            FROM followup_activity_logs
+            WHERE customer_id IN ({ph})
+              AND action_type IN (
+                  'followup_round_1','followup_round_2','followup_round_3',
+                  'callback_update','reschedule','appointment_not_contactable',
+                  'appointment_dropped','cce_transfer'
+              )
+            ORDER BY id DESC
+            """,
+            chunk_ids,
+        ).fetchall():
+            cid_l = lr["customer_id"]
+            if cid_l not in log_owner_by_cid:
+                log_owner_by_cid[cid_l] = lr
+
+    def _apply_heal_update(rd_row, restored_status, extra_map):
+        upd = dict(extra_map or {})
+        upd["current_status"] = restored_status
+        if restored_status != "Deferred - Within 90 Days":
+            upd["deferred_until"] = ""
+            upd["excluded_90d_reason"] = ""
+        lrow = log_owner_by_cid.get(rd_row["id"])
+        if lrow:
+            orig_cce_raw = str(lrow["cce_name"] or "").strip()
+            prior_cce_raw = str(rd_row.get("prior_alert_cce") or "").strip()
+            target_cce_cand = orig_cce_raw or prior_cce_raw
+            if target_cce_cand and target_cce_cand.lower() in canon_cce_names:
+                c_nm, c_mob = canon_cce_names[target_cce_cand.lower()]
+                if c_nm.lower() != str(rd_row.get("cce_name") or "").strip().lower():
+                    upd["cce_name"] = c_nm
+                    if c_mob:
+                        upd["cce_mobile"] = c_mob
+        set_sql = ", ".join(f"{k} = ?" for k in upd.keys())
+        conn.execute(
+            f"UPDATE customers SET {set_sql}, updated_at = ? WHERE id = ?",
+            list(upd.values()) + [now_str, rd_row["id"]],
+        )
+
+    repaired_ns = 0
+    for r in bad_ns_rows:
+        rd = dict(r)
+        restored_st, extra_upd = restore_active_stage_from_fields(rd, today_d=today_d, ignore_completed_local=False)
+        if not restored_st:
+            lrow = log_owner_by_cid.get(rd["id"])
+            if not lrow:
+                continue
+            to_st = str(lrow["to_stage"] or "").strip()
+            if to_st.lower() in ("", "follow-up not started", "deferred - within 90 days"):
+                continue
+            if str(rd.get("contacted_status") or "").strip().lower() in ("local service", "other dealer service"):
+                continue
+            restored_st = to_st
+        _apply_heal_update(rd, restored_st, extra_upd)
+        repaired_ns += 1
+
+    repaired_def = 0
+    for dr in trapped_def_rows:
+        rd = dict(dr)
+        if str(rd.get("contacted_status") or "").strip().lower() in ("local service", "other dealer service"):
+            continue
+        restored_st, extra_upd = restore_active_stage_from_fields(rd, today_d=today_d, ignore_completed_local=True)
+        if not restored_st or restored_st == "Deferred - Within 90 Days":
+            continue
+        _apply_heal_update(rd, restored_st, extra_upd)
+        repaired_def += 1
+
+    return {"repaired_not_started": repaired_ns, "repaired_deferred_active": repaired_def}
+
+
 def run_auto_portal_cleanup(conn, skip_full_backfill=False):
     """
     Automatic portal-wide cleanup (runs on every S604/S605 upload & Self Check):
     1. Backfill missing service details from service_vehicles (unless skipped during fast upload).
-    2. Clear false follow-up fields on ANY CCE's untouched Not-Started cards.
+    2. Safely heal/restore any Not-Started or wrongly-deferred active follow-up/booked cards.
     3. Auto-reverse expired 'Appointment Done - Awaiting S604' (> 3 days) with no S604/S605 JC.
     4. Auto-reverse old manual CCE 'service_done' entries with no S604/S605 JC.
     """
     updated_sv = 0 if skip_full_backfill else backfill_missing_customer_service_details(conn)
 
-    # 2. Clear false follow-up fields on ANY CCE's untouched Not-Started cards
-    cur_false = conn.execute(
-        """
-        UPDATE customers
-        SET current_status = 'Follow-up Not Started',
-            f1_date = '', f1_status = '',
-            f2_due = '', f2_actual = '', f2_status = '',
-            f3_due = '', f3_actual = '', f3_status = '',
-            cb1_date = '', cb1_actual = '', cb1_status = '',
-            cb2_date = '', cb2_actual = '', cb2_status = '',
-            cb3_date = '', cb3_actual = '', cb3_status = '',
-            contacted_status = '',
-            appointment_date = '', appointment_through = ''
-        WHERE LOWER(TRIM(COALESCE(current_status, ''))) IN ('', 'follow-up not started')
-          AND (TRIM(COALESCE(f1_date, '')) != '' OR TRIM(COALESCE(f1_status, '')) != ''
-               OR TRIM(COALESCE(f2_due, '')) != '' OR TRIM(COALESCE(cb1_date, '')) != ''
-               OR TRIM(COALESCE(appointment_date, '')) != '' OR TRIM(COALESCE(contacted_status, '')) != '')
-          AND id NOT IN (SELECT DISTINCT customer_id FROM followup_activity_logs WHERE customer_id IS NOT NULL)
-        """
-    )
-    cleared_false = cur_false.rowcount or 0
+    # 2. Heal any corrupted Not-Started / wrongly-deferred cards (never destructively wipe history!)
+    heal_res = repair_corrupted_not_started_statuses(conn)
+    cleared_false = int(heal_res.get("repaired_not_started", 0)) + int(heal_res.get("repaired_deferred_active", 0))
 
     # Build service_vehicles date lookup for S604/S605 verification
     sv_dates_by_key = {}
@@ -4842,21 +5094,20 @@ def run_auto_portal_cleanup(conn, skip_full_backfill=False):
             reversed_manual_sd += 1
 
     reversed_ev_6m = 0
-    # 5. Reverse EV (< 180 days from sale/last service) from 4-month follow-up back to Hold
+    # 5. Hold untouched EV (< 180 days from sale/last service) cards only — never overwrite active Follow-up / Appt / Call Back cards
     ev_rows = conn.execute(
         """
-        SELECT id, model, sale_date, last_service_date, current_status
+        SELECT *
         FROM customers
         WHERE (LOWER(COALESCE(model, '')) LIKE '%iqube%'
                OR LOWER(COALESCE(model, '')) LIKE '%i-qube%'
                OR LOWER(COALESCE(model, '')) LIKE '%orbiter%')
-          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%service done%'
-          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%appointment%'
-          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%blacklisted%'
-          AND LOWER(COALESCE(current_status, '')) != 'deferred - within 90 days'
+          AND LOWER(TRIM(COALESCE(current_status, ''))) IN ('', 'follow-up not started')
         """
     ).fetchall()
     for er in ev_rows:
+        if has_followup_started(er):
+            continue
         eff_ev = parse_date_obj(er["last_service_date"]) or parse_date_obj(er["sale_date"])
         if eff_ev and 0 <= (today_d - eff_ev).days < 180:
             hold_until_ev = (eff_ev + timedelta(days=180)).strftime("%Y-%m-%d")

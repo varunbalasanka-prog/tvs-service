@@ -3349,7 +3349,18 @@
             if (curSt.startsWith('service done') && !curSt.includes('without')) {
                 return 'sd_with_appt';
             }
-            if (!curSt || curSt === 'follow-up not started') return 'not_started';
+            if (!curSt || curSt === 'follow-up not started') {
+                const blFallback = (cust['Blacklist Status'] || '').trim();
+                const drpFallback = (cust['Dropped Reason'] || '').trim();
+                if (compSt && compSt !== 'satisfied') return 'dissatisfied';
+                if (blFallback) return 'blacklisted';
+                if (drpFallback) return 'dropped';
+                if ((cust['Re Entry Appointment Due Date'] || '').trim()) return 'reentry';
+                if ((cust['2nd Reschedule Date'] || cust['1st Reschedule Date'] || cust['Appointment Date'] || '').trim() || cSt.includes('appointment fixed')) return 'appointment';
+                if ((cust['3rd Call Back Date'] || cust['2nd Call Back Date'] || cust['1st Call Back Date'] || '').trim() || cSt.includes('call back')) return 'callback';
+                if ((cust['3rd Follow-up Due'] || cust['2nd Follow-up Due'] || cust['1st Follow-up Status'] || '').trim()) return 'in_followup';
+                return 'not_started';
+            }
             if (curSt.includes('dissatisfied') || cSt.includes('dissatisfied')) return 'dissatisfied';
             const blSt = (cust['Blacklist Status'] || '').trim().toLowerCase();
             if (curSt.includes('blacklisted') || curSt.includes('vehicle sold') || blSt.includes('blacklisted')) return 'blacklisted';

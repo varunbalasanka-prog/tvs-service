@@ -36,8 +36,10 @@ from db import (
     normalize_header_key,
     parse_date_obj,
     pick_matching_cces,
+    repair_corrupted_not_started_statuses,
     resolve_branch_by_jc_or_staff,
     resolve_staff_branch,
+    restore_active_stage_from_fields,
     sync_existing_90d_holds,
 )
 from service_schedule import (
@@ -514,10 +516,13 @@ def _pick_cce_excluding_recent(conn, cce_list, service_type, index_counter, reg_
 
 def promote_due_90d_customers(conn=None):
     """
-    Promote rows in `Deferred - Within 90 Days` whose effective Last Service Date (or deferred_until)
-    has completed 90 days (`SERVICE_WINDOW_DAYS`) into active `Follow-up Not Started` (avoiding short-gap same CCE).
+    Promote rows in `Deferred - Within 90 Days` whose effective Last Service Date / Local Service Date
+    and `deferred_until` have completed the required hold window (180d for EV, 90d for ICE) into a fresh
+    follow-up cycle, while NEVER wiping existing Follow-up/Call Back/Appointment history or stealing CCE ownership.
+    Also runs `repair_corrupted_not_started_statuses` to auto-heal any corrupted Not-Started cards.
     """
     def _run(c):
+        repair_corrupted_not_started_statuses(c)
         today = datetime.now().date()
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         cce_list = _load_cce_list(c)
@@ -530,40 +535,76 @@ def promote_due_90d_customers(conn=None):
         ).fetchall()
         promoted = 0
         for r in rows:
+            rd = dict(r)
             last_dt = parse_date_obj(r["last_service_date"]) or parse_date_obj(r["actual_service_date"])
+            loc_dt = parse_date_obj(rd.get("local_service_date"))
             sv_dt = sv_latest.get(clean_vehicle_id(r["reg_no"]).lower()) or sv_latest.get(clean_vehicle_id(r["frame_no"]).lower())
-            eff_dt = max([d for d in (last_dt, sv_dt) if d], default=None)
+            eff_dt = max([d for d in (last_dt, sv_dt, loc_dt) if d], default=None)
             def_dt = parse_date_obj(r["deferred_until"])
             due_dt_r = parse_date_obj(r["service_due_date"])
+            is_ev_m = any(tok in str(r["model"] or "").lower() for tok in ("iqube", "i-qube", "orbiter"))
+            req_hold_days = 180 if is_ev_m else SERVICE_WINDOW_DAYS
+
+            # If this row ALREADY had an active Appt / Reschedule / Call Back / 2nd-3rd Follow-up, restore it directly!
+            restored_st, extra_upd = restore_active_stage_from_fields(rd, today_d=today, ignore_completed_local=True)
+            if restored_st and not restored_st.lower().startswith("contacted:"):
+                upd = dict(extra_upd)
+                upd["current_status"] = restored_st
+                upd["deferred_until"] = ""
+                upd["excluded_90d_reason"] = ""
+                set_sql = ", ".join(f"{k} = ?" for k in upd.keys())
+                c.execute(
+                    f"UPDATE customers SET {set_sql}, updated_at = ? WHERE id = ?",
+                    list(upd.values()) + [now_str, r["id"]],
+                )
+                continue
+
             km_early_due = False
-            if due_dt_r and eff_dt and due_dt_r > eff_dt:
+            if due_dt_r and eff_dt and due_dt_r > eff_dt and not loc_dt:
                 km_trig_d = (due_dt_r - timedelta(days=7)) if "free" in str(r["service_type"] or "").lower() else due_dt_r
                 if today >= km_trig_d:
                     km_early_due = True
-            # Never promote early if a newer Job Card / Last Service Date is still < 90 days old (unless KM velocity due)
-            if not km_early_due and eff_dt and (today - eff_dt).days < SERVICE_WINDOW_DAYS:
+
+            # Respect explicit future deferred_until (especially Local Service future dates & EV 180d holds)
+            if not km_early_due and def_dt and today < def_dt:
                 continue
-            is_due = bool(km_early_due or (eff_dt and (today - eff_dt).days >= SERVICE_WINDOW_DAYS) or (not eff_dt and def_dt and today >= def_dt))
+            # Never promote early if effective service date (or local service date) is still within hold window
+            if not km_early_due and eff_dt and (today - eff_dt).days < req_hold_days:
+                continue
+            is_due = bool(km_early_due or (eff_dt and (today - eff_dt).days >= req_hold_days) or (not eff_dt and def_dt and today >= def_dt))
             if not is_due:
                 continue
 
             cce_nm, cce_mob = _pick_cce_excluding_recent(
                 c, cce_list, r["service_type"] or "Paid Service", promoted,
-                reg_no=r["reg_no"], frame_no=r["frame_no"], ref_date=today,
+                reg_no=r["reg_no"], frame_no=r["frame_no"], ref_date=today, branch=str(r["branch"] or ""),
             )
+            # If starting a fresh cycle after an expired Local / Other Dealer 90d wait, clear old Round 1 flags cleanly
+            # and archive the prior cycle note so CCE isn't blocked from dialing Round 1 again.
+            old_rem = str(rd.get("remarks") or "").strip()
+            new_rem = old_rem
+            if str(rd.get("f1_status") or "").strip() or str(rd.get("contacted_status") or "").strip():
+                arch_tag = f"[Prior Cycle Promoted {today.isoformat()}: {rd.get('contacted_status') or rd.get('f1_status') or ''}]"
+                if arch_tag not in new_rem:
+                    new_rem = f"{old_rem} | {arch_tag}".strip(" |")
             c.execute(
                 """
                 UPDATE customers
                 SET current_status = '',
                     deferred_until = '',
                     excluded_90d_reason = '',
+                    f1_date = '', f1_status = '',
+                    f2_due = '', f2_actual = '', f2_status = '',
+                    f3_due = '', f3_actual = '', f3_status = '',
+                    contacted_status = '', local_service_date = '',
+                    remarks = ?,
                     cce_name = ?,
                     cce_mobile = ?,
                     uploaded_at = ?,
                     updated_at = ?
                 WHERE id = ?
                 """,
-                (cce_nm, cce_mob, now_str, now_str, r["id"]),
+                (new_rem, cce_nm, cce_mob, now_str, now_str, r["id"]),
             )
             promoted += 1
         return {"promoted_count": promoted}
