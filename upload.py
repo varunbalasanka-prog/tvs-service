@@ -3149,7 +3149,7 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                             END
                         WHERE id = ?
                         """,
-                        (jstat_raw, jc_closed_604, del_604_val, del_604_val, del_604_val, del_604_val, jstat_raw, existing_row["id"]),
+                        (jstat_raw, jc_closed_604, del_604_val, del_604_val, del_604_val, jstat_raw, existing_row["id"]),
                     )
                 dup += 1
                 rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), "Duplicate S604 (Already Exists)"))
