@@ -4026,20 +4026,70 @@ def find_sibling_customer_with_active_appointment(conn, reg_no="", frame_no="", 
     return None
 
 
+def repair_overridden_stale_reschedule_fields(conn):
+    """
+    Clear leftover resched_1_*/resched_2_*/reentry_* fields when Super Admin Status Override
+    or recovery reset `current_status` back to `Appointment Fixed (...)` or `Call Back`.
+    """
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    rows = conn.execute(
+        """
+        SELECT id, current_status, resched_1_date, resched_2_date, reentry_due_date, cb1_date
+        FROM customers
+        WHERE (
+            TRIM(COALESCE(resched_1_date, '')) != ''
+            OR TRIM(COALESCE(resched_2_date, '')) != ''
+            OR TRIM(COALESCE(reentry_due_date, '')) != ''
+        )
+        AND (
+            LOWER(TRIM(COALESCE(current_status, ''))) LIKE 'appointment fixed%'
+            OR LOWER(TRIM(COALESCE(current_status, ''))) LIKE '%call back%'
+        )
+        AND LOWER(COALESCE(current_status, '')) NOT LIKE '%reschedule%'
+        AND LOWER(COALESCE(current_status, '')) NOT LIKE '%re-entry%'
+        AND LOWER(COALESCE(current_status, '')) NOT LIKE '%re entry%'
+        """
+    ).fetchall()
+    cleaned = 0
+    for r in rows:
+        conn.execute(
+            """
+            UPDATE customers
+            SET resched_1_date = '',
+                resched_1_status = '',
+                resched_1_not_done_reason = '',
+                resched_1_calling_date = '',
+                resched_2_date = '',
+                resched_2_calling_date = '',
+                reentry_creation_date = '',
+                reentry_creation_through = '',
+                reentry_due_date = '',
+                reentry_status = '',
+                appointment_not_done_reason = '',
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (now_str, r["id"]),
+        )
+        cleaned += 1
+    return cleaned
+
+
 _ONE_TIME_DEDUP_DONE = False
 
 
 def ensure_one_time_dup_cleanup(conn):
-    """Run Union-Find duplicate customer cleanup + heal once automatically across deployments."""
+    """Run Union-Find duplicate customer cleanup + heal + override field repair once per deployment."""
     global _ONE_TIME_DEDUP_DONE
     if _ONE_TIME_DEDUP_DONE:
         return False
-    marker_key = "dedup_uf_v1"
+    marker_key = "dedup_uf_v2"
     if get_portal_setting(conn, marker_key, "") == "1":
         _ONE_TIME_DEDUP_DONE = True
         return False
     cleanup_duplicate_customers(conn)
     repair_corrupted_not_started_statuses(conn)
+    repair_overridden_stale_reschedule_fields(conn)
     set_portal_setting(conn, marker_key, "1", actor="system_auto_dedup")
     _ONE_TIME_DEDUP_DONE = True
     return True
@@ -5164,6 +5214,7 @@ def run_auto_portal_cleanup(conn, skip_full_backfill=False):
     4. Auto-reverse old manual CCE 'service_done' entries with no S604/S605 JC.
     """
     dup_res = cleanup_duplicate_customers(conn)
+    repaired_override_cnt = repair_overridden_stale_reschedule_fields(conn)
     updated_sv = 0 if skip_full_backfill else backfill_missing_customer_service_details(conn)
 
     # 2. Heal any corrupted Not-Started / wrongly-deferred cards (never destructively wipe history!)
@@ -5300,6 +5351,7 @@ def run_auto_portal_cleanup(conn, skip_full_backfill=False):
 
     return {
         "duplicates_merged": int(dup_res.get("rows_deleted", 0)),
+        "repaired_override_fields": repaired_override_cnt,
         "updated_service_details": updated_sv,
         "cleared_false_followups": cleared_false,
         "reversed_awaiting_s604": reversed_awaiting,

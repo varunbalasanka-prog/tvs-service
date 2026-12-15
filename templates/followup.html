@@ -3808,18 +3808,31 @@
             const rs2D = _extractIsoDatePrefix(cust['2nd Reschedule Date']);
             const reD = _extractIsoDatePrefix(cust['Re Entry Appointment Due Date']);
 
-            if (sec === 'reentry' || reD || curSt.includes('re-entry') || curSt.includes('re entry')) {
+            if (sec === 'reentry' || curSt.includes('re-entry') || curSt.includes('re entry')) {
                 return (reD && _isOpenStageStatus(cust['Re Entry Appointment Status']))
                     ? { category: 'reschedule', dateIso: reD, label: 'Re-Entry Appointment', rawDt: cust['Re Entry Appointment Due Date'] }
                     : null;
             }
 
             if (sec === 'appointment') {
-                if (rs2D || curSt.includes('2nd reschedule')) {
+                if (curSt.includes('2nd reschedule')) {
                     return rs2D ? { category: 'reschedule', dateIso: rs2D, label: '2nd Reschedule', rawDt: cust['2nd Reschedule Date'] } : null;
                 }
-                if (rs1D || curSt.includes('1st reschedule') || curSt.includes('reschedule')) {
+                if (curSt.includes('1st reschedule') || curSt.includes('reschedule')) {
                     return (rs1D && _isOpenStageStatus(cust['1st Reschedule Status']))
+                        ? { category: 'reschedule', dateIso: rs1D, label: '1st Reschedule', rawDt: cust['1st Reschedule Date'] }
+                        : null;
+                }
+                if (curSt.includes('appointment fixed')) {
+                    return (apptD && _isOpenStageStatus(cust['Appointment Status']))
+                        ? { category: 'appointment', dateIso: apptD, label: 'Today Appointment', futureLabel: 'Appointment', rawDt: cust['Appointment Date'] }
+                        : null;
+                }
+                if (rs2D) {
+                    return { category: 'reschedule', dateIso: rs2D, label: '2nd Reschedule', rawDt: cust['2nd Reschedule Date'] };
+                }
+                if (rs1D) {
+                    return _isOpenStageStatus(cust['1st Reschedule Status'])
                         ? { category: 'reschedule', dateIso: rs1D, label: '1st Reschedule', rawDt: cust['1st Reschedule Date'] }
                         : null;
                 }
@@ -4811,13 +4824,30 @@
             return (s && s.toLowerCase() !== 'n/a' && s !== '-') ? s : '';
         }
 
+        function _getActiveApptDateStrForCard(c) {
+            const st = String(c.current_status || '').toLowerCase();
+            if (st.includes('re-entry') || st.includes('re entry')) {
+                return _cleanApptDtVal(c['Re Entry Appointment Due Date']) || _cleanApptDtVal(c['Appointment Date']);
+            }
+            if (st.includes('2nd reschedule')) {
+                return _cleanApptDtVal(c['2nd Reschedule Date']) || _cleanApptDtVal(c['Appointment Date']);
+            }
+            if (st.includes('1st reschedule') || st.includes('reschedule')) {
+                return _cleanApptDtVal(c['1st Reschedule Date']) || _cleanApptDtVal(c['Appointment Date']);
+            }
+            if (st.includes('appointment fixed')) {
+                return _cleanApptDtVal(c['Appointment Date']);
+            }
+            return _cleanApptDtVal(c['Re Entry Appointment Due Date']) || _cleanApptDtVal(c['2nd Reschedule Date']) || _cleanApptDtVal(c['1st Reschedule Date']) || _cleanApptDtVal(c['Appointment Date']);
+        }
+
         function getOverdue3HrAppointments() {
             const nowMs = Date.now();
             return (currentCustomersData || []).filter(c => {
                 const st = String(c.current_status || '').toLowerCase();
                 if (!st.includes('appointment fixed') && !st.includes('reschedule')) return false;
                 if (st.includes('service done') || st.includes('dropped') || st.includes('cancel') || st.includes('awaiting s604') || st.includes('appointment done')) return false;
-                const rawAppt = _cleanApptDtVal(c['Re Entry Appointment Due Date']) || _cleanApptDtVal(c['2nd Reschedule Date']) || _cleanApptDtVal(c['1st Reschedule Date']) || _cleanApptDtVal(c['Appointment Date']) || '';
+                const rawAppt = _getActiveApptDateStrForCard(c);
                 const parsedMs = _parseApptDateTimeMs(rawAppt);
                 if (isNaN(parsedMs)) return false;
                 return (nowMs - parsedMs) >= (3 * 3600 * 1000);
@@ -4864,7 +4894,7 @@
                 const overdueList = getOverdue3HrAppointments();
                 if (overdueList.length > 0 && overdueList[0].row_index !== cust.row_index) {
                     const ov = overdueList[0];
-                    const ovDtDisp = _cleanApptDtVal(ov['Re Entry Appointment Due Date']) || _cleanApptDtVal(ov['2nd Reschedule Date']) || _cleanApptDtVal(ov['1st Reschedule Date']) || _cleanApptDtVal(ov['Appointment Date']) || '';
+                    const ovDtDisp = _getActiveApptDateStrForCard(ov) || '';
                     alert(`⏰ 3-Hour Appointment Checkpoint!\n\n${ov.customer_name} (${ov.vehicle_id}) Appointment (${ovDtDisp}) முடிந்து 3 மணி நேரம் ஆகிவிட்டது.\nமுதலில் அந்த கார்டுக்கு Action (Service In / Reschedule / Reason) எடுத்த பிறகே மற்ற வண்டிகளைத் திறக்க முடியும்.`);
                     const ovIdx = currentCustomersData.indexOf(ov);
                     if (ovIdx >= 0) return handleCardClick(ovIdx);
@@ -5827,9 +5857,10 @@
                     return;
                 }
 
-                const has1stResched = activeCustomerObj['1st Reschedule Date'] && activeCustomerObj['1st Reschedule Date'] !== 'N/A';
-                const has2ndResched = activeCustomerObj['2nd Reschedule Date'] && activeCustomerObj['2nd Reschedule Date'] !== 'N/A';
-                const isAtMaxReschedule = has1stResched && has2ndResched;
+                const curStLowM = String(activeCustomerObj.current_status || '').toLowerCase();
+                const has1stResched = !curStLowM.includes('appointment fixed') && _cleanApptDtVal(activeCustomerObj['1st Reschedule Date']);
+                const has2ndResched = !curStLowM.includes('appointment fixed') && _cleanApptDtVal(activeCustomerObj['2nd Reschedule Date']);
+                const isAtMaxReschedule = Boolean(has1stResched && has2ndResched);
 
                 if (isAtMaxReschedule) {
                     const origAppt = formatReadableDate(activeCustomerObj['Appointment Date'] || '');
@@ -6378,8 +6409,9 @@
                         return;
                     }
 
-                    const has1stResched = activeCustomerObj['1st Reschedule Date'] && activeCustomerObj['1st Reschedule Date'] !== 'N/A';
-                    const has2ndResched = activeCustomerObj['2nd Reschedule Date'] && activeCustomerObj['2nd Reschedule Date'] !== 'N/A';
+                    const curStLowSub = String(activeCustomerObj.current_status || '').toLowerCase();
+                    const has1stResched = !curStLowSub.includes('appointment fixed') && _cleanApptDtVal(activeCustomerObj['1st Reschedule Date']);
+                    const has2ndResched = !curStLowSub.includes('appointment fixed') && _cleanApptDtVal(activeCustomerObj['2nd Reschedule Date']);
 
                     if (has1stResched && has2ndResched) {
                         const res = await fetch('/api/followup/dropped', {

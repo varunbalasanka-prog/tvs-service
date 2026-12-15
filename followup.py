@@ -8405,33 +8405,52 @@ def api_super_admin_override_status():
                     "cb1_date": cb_dt, "cb1_actual": "", "cb1_status": "",
                     "cb2_date": "", "cb2_actual": "", "cb2_status": "",
                     "cb3_date": "", "cb3_actual": "", "cb3_status": "",
-                    "appointment_date": "", "appointment_status": "",
-                    "resched_1_date": "", "resched_1_status": "", "resched_2_date": "",
-                    "dropped_reason": "",
+                    "appointment_date": "", "appointment_status": "", "appointment_not_done_reason": "",
+                    "resched_1_date": "", "resched_1_status": "", "resched_1_not_done_reason": "", "resched_1_calling_date": "",
+                    "resched_2_date": "", "resched_2_calling_date": "",
+                    "reentry_creation_date": "", "reentry_creation_through": "", "reentry_due_date": "", "reentry_status": "",
+                    "dropped_reason": "", "actual_service_date": "",
                 })
             elif tl == "2nd call back":
                 cb_dt = target_date or datetime.now().strftime("%Y-%m-%d 10:00 AM")
                 updates.update({
                     "current_status": f"2nd Call Back Scheduled ({cb_dt})",
+                    "f1_status": "Contacted", "contacted_status": "Call Back",
                     "cb1_status": "Call Back", "cb2_date": cb_dt, "cb2_actual": "", "cb2_status": "",
                     "cb3_date": "", "cb3_actual": "", "cb3_status": "",
-                    "appointment_date": "", "appointment_status": "",
-                    "dropped_reason": "",
+                    "appointment_date": "", "appointment_status": "", "appointment_not_done_reason": "",
+                    "resched_1_date": "", "resched_1_status": "", "resched_1_not_done_reason": "", "resched_1_calling_date": "",
+                    "resched_2_date": "", "resched_2_calling_date": "",
+                    "reentry_creation_date": "", "reentry_creation_through": "", "reentry_due_date": "", "reentry_status": "",
+                    "dropped_reason": "", "actual_service_date": "",
                 })
             elif tl == "3rd call back":
                 cb_dt = target_date or datetime.now().strftime("%Y-%m-%d 10:00 AM")
                 updates.update({
                     "current_status": f"3rd Call Back Scheduled ({cb_dt})",
+                    "f1_status": "Contacted", "contacted_status": "Call Back",
                     "cb2_status": "Call Back", "cb3_date": cb_dt, "cb3_actual": "", "cb3_status": "",
-                    "appointment_date": "", "appointment_status": "",
-                    "dropped_reason": "",
+                    "appointment_date": "", "appointment_status": "", "appointment_not_done_reason": "",
+                    "resched_1_date": "", "resched_1_status": "", "resched_1_not_done_reason": "", "resched_1_calling_date": "",
+                    "resched_2_date": "", "resched_2_calling_date": "",
+                    "reentry_creation_date": "", "reentry_creation_through": "", "reentry_due_date": "", "reentry_status": "",
+                    "dropped_reason": "", "actual_service_date": "",
                 })
             elif tl == "appointment fixed":
                 ap_dt = target_date or str(cust_row["appointment_date"] or "").strip() or (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d 10:00 AM")
                 updates.update({
                     "current_status": f"Appointment Fixed ({ap_dt})",
+                    "f1_status": str(cust_row["f1_status"] or "").strip() or "Contacted",
+                    "f1_date": str(cust_row["f1_date"] or "").strip() or now_str,
                     "contacted_status": "Appointment Fixed",
-                    "appointment_date": ap_dt, "appointment_status": "Pending",
+                    "appointment_date": ap_dt,
+                    "appointment_status": "Pending",
+                    "appointment_calling_date": now_str,
+                    "appointment_through": f"Super Admin Override ({actor})",
+                    "appointment_not_done_reason": "",
+                    "resched_1_date": "", "resched_1_status": "", "resched_1_not_done_reason": "", "resched_1_calling_date": "",
+                    "resched_2_date": "", "resched_2_calling_date": "",
+                    "reentry_creation_date": "", "reentry_creation_through": "", "reentry_due_date": "", "reentry_status": "",
                     "dropped_reason": "", "actual_service_date": "",
                 })
             elif tl == "dropped / cancelled":
