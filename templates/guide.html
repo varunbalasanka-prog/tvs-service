@@ -315,6 +315,15 @@
                 <div class="whats-new-list">
                     <div class="wn-item">
                         <div class="wn-head">
+                            <span class="wn-badge">☀️ Today Works &amp; 📅 Next Date Works • #2</span>
+                            <button type="button" class="wn-jump" onclick="jumpToGuideSection('s2')">👉 பிரிவு 2 பார்க்க</button>
+                        </div>
+                        <b>Today Works vs Next Date Works பிரிவு:</b><br>
+                        • <b>☀️ Today Works:</b> இன்று (<code>&lt;= Today</code>) மற்றும் முந்தைய நிலுவை Call Back / Follow-up / Appt / Reschedule மட்டுமே தெரியும்.<br>
+                        • <b>📅 Next Date Works (&gt; Today):</b> எதிர்காலத் தேதிக்கு Reschedule / Call Back / Appt போட்ட வாகனங்கள் அனைத்தும் தேதி வரிசையில் இங்கே காட்டப்படும்.
+                    </div>
+                    <div class="wn-item">
+                        <div class="wn-head">
                             <span class="wn-badge">🚗 Advisor Stock &amp; Penalty • #10</span>
                             <button type="button" class="wn-jump" onclick="jumpToGuideSection('s10')">👉 பிரிவு 10 பார்க்க</button>
                         </div>
@@ -475,7 +484,8 @@
                 </div>
                 <table class="tbl">
                     <tr><th style="width:18%;">இடம்</th><th style="width:32%;">பட்டன் / பிரிவு பெயர்</th><th>பயன்பாடு</th></tr>
-                    <tr><td rowspan="7"><b>Left Sidebar<br>(இடது பக்கம்)</b></td><td><b>🌅 Morning Queue / 📞 Call Back</b></td><td>இன்று மற்றும் முந்தைய நாட்களில் அழைக்க வேண்டிய நிலுவை Call Back &amp; Due வாடிக்கையாளர்கள் (அம்புக்குறியைக் கிளிக் செய்தால் <i>Call Back Due, Appt Due, Reschedule, Follow-up Due, 1st Free SMS</i> என உட்பிரிவுகள் தெரியும்).</td></tr>
+                    <tr><td rowspan="8"><b>Left Sidebar<br>(இடது பக்கம்)</b></td><td><b>☀️ Today Works (Morning Queue)</b></td><td>இன்று மற்றும் முந்தைய நாட்களில் அழைக்க வேண்டிய நிலுவை Call Back, Follow-up, Appointment &amp; Reschedule (<code>&lt;= Today</code> மட்டும்; அம்புக்குறியைக் கிளிக் செய்தால் <i>Call Back Due, In Follow-up, Appointment, Appointment Reschedule, 1st Free SMS</i> என உட்பிரிவுகள் தெரியும்).</td></tr>
+                    <tr><td><b>📅 Next Date Works (&gt; Today)</b></td><td>எதிர்காலத் தேதிக்கு Reschedule, Call Back, Appointment அல்லது Re-Entry செய்யப்பட்ட வாகனங்கள் அனைத்தும் நெருங்கிய தேதி வரிசையில் இங்கே காட்டப்படும்; அந்தத் தேதி வந்ததும் தானாக <i>☀️ Today Works</i>-க்கு வரும்.</td></tr>
                     <tr><td><b>🟡 Follow-up Not Started</b></td><td>இதுவரை ஒரு முறை கூட அழைக்காத புதிய வாகனங்கள் (Follow-up Source வாரியாகப் பிரித்துப் பார்க்கலாம்).</td></tr>
                     <tr><td><b>🔵 In Follow-up</b></td><td>அழைப்பு தொடங்கி Round 1 / 2 / 3 நிலையில் உள்ள வாகனங்கள் (ஆண்டு / Source வாரியான Strip உடன்).</td></tr>
                     <tr><td><b>🟢 Appointment Fixed / 🚚 Pickup &amp; Drop</b></td><td>சர்வீஸ்க்கு வர உறுதி செய்த வாகனங்கள் (Walk-in / P&amp;D &amp; Branch வாரியாகப் பார்க்கலாம்) மற்றும் P&amp;D செயல்பாடுகள்.</td></tr>
@@ -989,10 +999,16 @@
     </script>
     <script type="application/json" id="guideUpdateManifest">
     {
-        "version": "2026-12-15.2",
+        "version": "2026-12-15.3",
         "updated_at": "15-12-2026",
         "title": "போர்ட்டல் வழிகாட்டி (Portal Guide) புதுப்பிக்கப்பட்டுள்ளது!",
         "highlights": [
+            {
+                "section_id": "s2",
+                "roles": ["cce", "admin", "super_admin", "all"],
+                "badge": "☀️ Today Works & 📅 Next Date",
+                "summary": "☀️ Today Works-ல் இன்று/முந்தைய நிலுவை (<= Today) மட்டுமே வரும்; எதிர்காலத் தேதிக்கு Reschedule / Call Back செய்த வண்டிகள் அனைத்தும் 📅 Next Date Works (> Today) பிரிவில் தேதி வரிசையில் காட்டப்படும்."
+            },
             {
                 "section_id": "s10",
                 "roles": ["advisor", "admin", "super_admin", "all"],

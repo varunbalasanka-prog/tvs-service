@@ -384,6 +384,11 @@
                     </button>
                 </div>
 
+                <button type="button" class="nav-item" id="nav-next_date_works" style="background:#eff6ff; border-left:4px solid #2563eb; color:#1e3a8a; font-weight:700;" onclick="selectPipelineSection('next_date_works')">
+                    <span>📅 Next Date Works (&gt; Today)</span>
+                    <span class="count-pill" id="cnt-next_date_works" style="background:#2563eb; color:#fff;">0</span>
+                </button>
+
                 <button type="button" class="nav-item active" id="nav-not_started" onclick="selectPipelineSection('not_started')">
                     <span>Follow-up Not Started</span>
                     <span class="count-pill" id="cnt-not_started">0</span>
@@ -1974,6 +1979,7 @@
 
         const baseSectionLabels = {
             morning_queue: "☀️ Today Works",
+            next_date_works: "📅 Next Date Works (> Today)",
             not_started: 'Follow-up Not Started',
             in_followup: 'In Follow-up / Due (All Active)',
             callback: 'Call Back',
@@ -2862,6 +2868,8 @@
                 if (twRow) twRow.style.display = 'none';
                 const twSub = document.getElementById('todayWorksSubNavGroup');
                 if (twSub) twSub.style.display = 'none';
+                const ndwNav = document.getElementById('nav-next_date_works');
+                if (ndwNav) ndwNav.style.display = 'none';
                 const nqTop = document.getElementById('topNewEnquiryBtn');
                 const nqNav = document.getElementById('nav-new_enquiry');
                 if (nqTop) nqTop.style.display = 'none';
@@ -3095,7 +3103,7 @@
             if (disGrp) disGrp.style.display = (sec === 'dissatisfied') ? 'flex' : 'none';
 
             const gapBar = document.getElementById('serviceGapFilterBar');
-            if (gapBar) gapBar.style.display = ['morning_queue', 'not_started', 'in_followup', 'callback'].includes(sec) ? 'flex' : 'none';
+            if (gapBar) gapBar.style.display = ['morning_queue', 'next_date_works', 'not_started', 'in_followup', 'callback'].includes(sec) ? 'flex' : 'none';
 
             const psfAdvWrap = document.getElementById('psfPanelAdvisorWrap');
             if (psfAdvWrap) psfAdvWrap.style.display = (role === 'advisor') ? 'none' : 'flex';
@@ -3192,7 +3200,11 @@
             if (secKey !== 'appointment') {
                 apptSubFilter = 'all';
                 apptBranchFilter = '';
-                document.querySelectorAll('.sub-nav-item').forEach(btn => btn.classList.remove('active'));
+                document.querySelectorAll('#apptSubNavGroup .sub-nav-item').forEach(btn => btn.classList.remove('active'));
+            }
+            if (secKey !== 'morning_queue') {
+                todayWorkCategory = '';
+                document.querySelectorAll('#todayWorksSubNavGroup .sub-nav-item').forEach(btn => btn.classList.remove('active'));
             }
             if (secKey !== 'pickup_drop') {
                 pdCategoryTab = 'all';
@@ -3263,7 +3275,7 @@
                 if (fhInp) setTimeout(() => fhInp.focus(), 100);
             }
 
-            const needsData = ['morning_queue', 'not_started', 'in_followup', 'callback', 'appointment', 'pickup_drop', 'reentry', 'dissatisfied', 'blacklisted', 'dropped', 'service_skipped', 'sd_with_appt', 'sd_without_appt', 'sd_without_fu'].includes(secKey);
+            const needsData = ['morning_queue', 'next_date_works', 'not_started', 'in_followup', 'callback', 'appointment', 'pickup_drop', 'reentry', 'dissatisfied', 'blacklisted', 'dropped', 'service_skipped', 'sd_with_appt', 'sd_without_appt', 'sd_without_fu'].includes(secKey);
             if (needsData && currentCustomersData.length === 0) {
                 loadCustomersForSource('', document.getElementById('cceSelect').value, false);
             } else {
@@ -3684,16 +3696,33 @@
                 '1st Call Back Actual',
                 '2nd Call Back Actual',
                 '3rd Call Back Actual',
-                '1st Reschedule Calling Date'
+                '1st Reschedule Calling Date',
+                '2nd Reschedule Calling Date'
             ];
             return fields.some(k => _extractIsoDatePrefix(cust[k]) === tIso);
         }
 
-        function getTodayWorkCategory(cust, todayIso) {
-            const sec = classifyCustomerSection(cust);
-            if (['blacklisted', 'dropped', 'sd_with_appt', 'sd_without_appt', 'sd_without_fu', 'dissatisfied'].includes(sec)) return '';
-            const tIso = todayIso || getTodayIsoLocal();
+        function _isOpenStageStatus(val) {
+            const st = String(val || '').trim().toLowerCase();
+            return !st || st === 'pending';
+        }
 
+        function getActiveScheduleInfo(cust, todayIso) {
+            const sec = classifyCustomerSection(cust);
+            const curSt = String(cust['current_status'] || '').trim().toLowerCase();
+            if (['blacklisted', 'dropped', 'service_skipped', 'sd_with_appt', 'sd_without_appt', 'sd_without_fu', 'dissatisfied'].includes(sec)) return null;
+            if (
+                curSt.includes('awaiting s604') ||
+                curSt.includes('appointment done') ||
+                curSt.includes('pending veda audit') ||
+                curSt.includes('other dealer') ||
+                curSt.includes('local service') ||
+                curSt.includes('out of station') ||
+                curSt.includes('deferred')
+            ) {
+                return null;
+            }
+            const tIso = todayIso || getTodayIsoLocal();
             const f2d = _extractIsoDatePrefix(cust['2nd Follow-up Due']);
             const f3d = _extractIsoDatePrefix(cust['3rd Follow-up Due']);
             const apptD = _extractIsoDatePrefix(cust['Appointment Date']);
@@ -3704,19 +3733,61 @@
             const rs2D = _extractIsoDatePrefix(cust['2nd Reschedule Date']);
             const reD = _extractIsoDatePrefix(cust['Re Entry Appointment Due Date']);
 
-            if ((cb1D && cb1D <= tIso && !(cust['1st Call Back Status'] || '').trim()) ||
-                (cb2D && cb2D <= tIso && !(cust['2nd Call Back Status'] || '').trim()) ||
-                (cb3D && cb3D <= tIso && !(cust['3rd Call Back Status'] || '').trim())) {
-                return 'callback';
+            if (sec === 'reentry' || reD || curSt.includes('re-entry') || curSt.includes('re entry')) {
+                return (reD && _isOpenStageStatus(cust['Re Entry Appointment Status']))
+                    ? { category: 'reschedule', dateIso: reD, label: 'Re-Entry Appointment', rawDt: cust['Re Entry Appointment Due Date'] }
+                    : null;
             }
-            if ((f2d && f2d <= tIso && !(cust['2nd Follow-up Status'] || '').trim()) ||
-                (f3d && f3d <= tIso && !(cust['3rd Follow-up Status'] || '').trim())) {
-                return 'in_followup';
+
+            if (sec === 'appointment') {
+                if (rs2D || curSt.includes('2nd reschedule')) {
+                    return rs2D ? { category: 'reschedule', dateIso: rs2D, label: '2nd Reschedule', rawDt: cust['2nd Reschedule Date'] } : null;
+                }
+                if (rs1D || curSt.includes('1st reschedule') || curSt.includes('reschedule')) {
+                    return (rs1D && _isOpenStageStatus(cust['1st Reschedule Status']))
+                        ? { category: 'reschedule', dateIso: rs1D, label: '1st Reschedule', rawDt: cust['1st Reschedule Date'] }
+                        : null;
+                }
+                return (apptD && _isOpenStageStatus(cust['Appointment Status']))
+                    ? { category: 'appointment', dateIso: apptD, label: 'Today Appointment', futureLabel: 'Appointment', rawDt: cust['Appointment Date'] }
+                    : null;
             }
-            if (rs1D && rs1D <= tIso && !(cust['1st Reschedule Status'] || '').trim()) return 'reschedule';
-            if (rs2D && rs2D <= tIso && !(cust['2nd Reschedule Status'] || '').trim()) return 'reschedule';
-            if (reD && reD <= tIso) return 'reschedule';
-            if (apptD && apptD <= tIso && !(cust['Appointment Status'] || '').trim()) return 'appointment';
+
+            if (sec === 'callback') {
+                if (cb3D) {
+                    return _isOpenStageStatus(cust['3rd Call Back Status'])
+                        ? { category: 'callback', dateIso: cb3D, label: 'Call Back Due', futureLabel: '3rd Call Back', rawDt: cust['3rd Call Back Date'] }
+                        : null;
+                }
+                if (cb2D) {
+                    return _isOpenStageStatus(cust['2nd Call Back Status'])
+                        ? { category: 'callback', dateIso: cb2D, label: 'Call Back Due', futureLabel: '2nd Call Back', rawDt: cust['2nd Call Back Date'] }
+                        : null;
+                }
+                if (cb1D) {
+                    return _isOpenStageStatus(cust['1st Call Back Status'])
+                        ? { category: 'callback', dateIso: cb1D, label: 'Call Back Due', futureLabel: '1st Call Back', rawDt: cust['1st Call Back Date'] }
+                        : null;
+                }
+                return null;
+            }
+
+            if (f3d) {
+                return _isOpenStageStatus(cust['3rd Follow-up Status'])
+                    ? { category: 'in_followup', dateIso: f3d, label: '3rd Follow-up Due', rawDt: cust['3rd Follow-up Due'] }
+                    : null;
+            }
+            if (f2d) {
+                return _isOpenStageStatus(cust['2nd Follow-up Status'])
+                    ? { category: 'in_followup', dateIso: f2d, label: '2nd Follow-up Due', rawDt: cust['2nd Follow-up Due'] }
+                    : null;
+            }
+
+            if (sec === 'in_followup' || curSt.includes('contacted')) {
+                if (cb3D && _isOpenStageStatus(cust['3rd Call Back Status'])) return { category: 'callback', dateIso: cb3D, label: 'Call Back Due', futureLabel: '3rd Call Back', rawDt: cust['3rd Call Back Date'] };
+                if (cb2D && _isOpenStageStatus(cust['2nd Call Back Status'])) return { category: 'callback', dateIso: cb2D, label: 'Call Back Due', futureLabel: '2nd Call Back', rawDt: cust['2nd Call Back Date'] };
+                if (cb1D && _isOpenStageStatus(cust['1st Call Back Status'])) return { category: 'callback', dateIso: cb1D, label: 'Call Back Due', futureLabel: '1st Call Back', rawDt: cust['1st Call Back Date'] };
+            }
 
             // 1st Free Service 7-Day Advance (strictly today < due_date <= today+7d) & Call Follow-up (Next Day or Overdue)
             if (sec === 'not_started') {
@@ -3728,31 +3799,42 @@
                     const baseDt = new Date(tIso + 'T00:00:00');
                     baseDt.setDate(baseDt.getDate() + 7);
                     const plus7Iso = baseDt.toISOString().slice(0, 10);
-                    if (!msgSentIso && dueIso && dueIso > tIso && dueIso <= plus7Iso) return 'first_msg_due';
-                    if ((msgSentIso && msgSentIso < tIso) || (!msgSentIso && dueIso && dueIso <= tIso)) return 'in_followup';
+                    if (!msgSentIso && dueIso && dueIso > tIso && dueIso <= plus7Iso) {
+                        return { category: 'first_msg_due', dateIso: dueIso, label: '1st Free Msg Due (7d)', is1stFreeAdvance: true };
+                    }
+                    if (msgSentIso && msgSentIso < tIso) {
+                        return { category: 'in_followup', dateIso: msgSentIso, label: '1st Call Follow-up (Msg Sent)' };
+                    }
+                    if (!msgSentIso && dueIso && dueIso <= tIso) {
+                        return { category: 'in_followup', dateIso: dueIso, label: '1st Call Follow-up (Due/Overdue)' };
+                    }
                 }
             }
+            return null;
+        }
 
-            return '';
+        function getTodayWorkCategory(cust, todayIso) {
+            const tIso = todayIso || getTodayIsoLocal();
+            const sched = getActiveScheduleInfo(cust, tIso);
+            if (!sched) return '';
+            if (sched.category === 'first_msg_due') return 'first_msg_due';
+            return (sched.dateIso && sched.dateIso <= tIso) ? sched.category : '';
+        }
+
+        function getNextDateSchedule(cust, todayIso) {
+            const tIso = todayIso || getTodayIsoLocal();
+            const sched = getActiveScheduleInfo(cust, tIso);
+            if (!sched || sched.category === 'first_msg_due') return null;
+            return (sched.dateIso && sched.dateIso > tIso) ? sched : null;
         }
 
         function getMorningQueueReason(cust, todayIso) {
-            const cat = getTodayWorkCategory(cust, todayIso);
-            if (!cat) return '';
-            if (cat === 'first_msg_due') return '1st Free Msg Due (7d)';
-            if (cat === 'callback') return 'Call Back Due';
-            if (cat === 'appointment') return 'Today Appointment';
-            if (cat === 'reschedule') return 'Appointment Reschedule';
-            const f2d = _extractIsoDatePrefix(cust['2nd Follow-up Due']);
-            const f3d = _extractIsoDatePrefix(cust['3rd Follow-up Due']);
             const tIso = todayIso || getTodayIsoLocal();
-            if (f2d && f2d <= tIso && !(cust['2nd Follow-up Status'] || '').trim()) return '2nd Follow-up Due';
-            if (f3d && f3d <= tIso && !(cust['3rd Follow-up Status'] || '').trim()) return '3rd Follow-up Due';
-            const msgSentIso = _extractIsoDatePrefix(cust.first_msg_sent_date);
-            if (classifyCustomerSection(cust) === 'not_started') {
-                return (msgSentIso && msgSentIso < tIso) ? '1st Call Follow-up (Msg Sent)' : '1st Call Follow-up (Due/Overdue)';
-            }
-            return 'In Follow-up';
+            const sched = getActiveScheduleInfo(cust, tIso);
+            if (!sched) return '';
+            if (sched.category === 'first_msg_due') return sched.label;
+            if (sched.dateIso && sched.dateIso <= tIso) return sched.label || 'Due Work';
+            return '';
         }
 
         function updateSectionCounts(searchQuery) {
@@ -3760,7 +3842,7 @@
             const todayIso = getTodayIsoLocal();
 
             const counts = {
-                morning_queue: 0, not_started: 0, in_followup: 0, callback: 0, appointment: 0,
+                morning_queue: 0, next_date_works: 0, not_started: 0, in_followup: 0, callback: 0, appointment: 0,
                 pickup_drop: 0, reentry: 0, dissatisfied: 0, closed: 0, dropped: 0, service_skipped: 0,
                 sd_with_appt: 0, sd_without_appt: 0, sd_without_fu: 0
             };
@@ -3787,13 +3869,18 @@
                     counts.morning_queue += 1;
                     if (twCounts[twCat] !== undefined) twCounts[twCat] += 1;
                 }
+                const nextSched = getNextDateSchedule(c, todayIso);
+                if (nextSched) {
+                    counts.next_date_works += 1;
+                }
 
                 // Count month-wise service gaps & vehicle age for the active section (or matching source)
                 const countsForGap = (
                     (currentSection === 'morning_queue' && Boolean(mqReason)) ||
+                    (currentSection === 'next_date_works' && Boolean(nextSched)) ||
                     (currentSection === 'pickup_drop' && isPickupDropCustomer(c)) ||
                     (currentSection === 'not_started' && sec === 'not_started' && (!selectedSource || (c.source || '').trim().toLowerCase() === selectedSource)) ||
-                    (currentSection !== 'pickup_drop' && currentSection !== 'not_started' && currentSection !== 'morning_queue' && sec === currentSection)
+                    (currentSection !== 'pickup_drop' && currentSection !== 'not_started' && currentSection !== 'morning_queue' && currentSection !== 'next_date_works' && sec === currentSection)
                 );
                 if (countsForGap) {
                     gapCounts.all += 1;
@@ -4169,9 +4256,16 @@
                     else cats[tw].pending += 1;
                 } else if (hasCustomerTouchedToday(c, tIso)) {
                     const sec = classifyCustomerSection(c);
-                    const bucket = (sec === 'callback' || sec === 'appointment') ? sec : 'in_followup';
-                    cats[bucket].due += 1;
-                    cats[bucket].done += 1;
+                    const curStLow = String(c.current_status || '').toLowerCase();
+                    const bucket = (sec === 'callback')
+                        ? 'callback'
+                        : ((curStLow.includes('reschedule') || c['2nd Reschedule Date'] || c['1st Reschedule Date'])
+                            ? 'reschedule'
+                            : (sec === 'appointment' ? 'appointment' : 'in_followup'));
+                    if (cats[bucket]) {
+                        cats[bucket].due += 1;
+                        cats[bucket].done += 1;
+                    }
                 }
             });
             const totDue = Object.values(cats).reduce((a, b) => a + b.due, 0);
@@ -4240,6 +4334,10 @@
                     return true;
                 }
 
+                if (currentSection === 'next_date_works') {
+                    return Boolean(getNextDateSchedule(c, todayIso));
+                }
+
                 if (currentSection === 'not_started') {
                     if (classifyCustomerSection(c) !== 'not_started') return false;
                     if (selectedSource && (c.source || '').trim().toLowerCase() !== selectedSource) return false;
@@ -4288,6 +4386,14 @@
 
                 return true;
             });
+
+            if (currentSection === 'next_date_works') {
+                matchingItems.sort((a, b) => {
+                    const da = (getNextDateSchedule(a, todayIso)?.dateIso) || '9999-12-31';
+                    const db = (getNextDateSchedule(b, todayIso)?.dateIso) || '9999-12-31';
+                    return da.localeCompare(db);
+                });
+            }
 
             if (matchingItems.length === 0) {
                 if (pageBar) pageBar.style.display = 'none';
@@ -4409,7 +4515,10 @@
 
                 const return30dBadge = (!isClosedCard && cust.previous_history) ? `<span class="badge" style="background:#fffbeb; color:#975a16; border:1px solid #f6ad55; margin-left:4px;">🔁 30D Return</span>` : '';
                 const mqReasonLabel = (currentSection === 'morning_queue') ? getMorningQueueReason(cust, todayIso) : '';
-                const mqBadge = mqReasonLabel ? `<span style="background:#d97706; color:#fff; padding:2px 6px; border-radius:4px; font-size:10.5px; font-weight:700; margin-left:4px;">☀️ ${mqReasonLabel}</span>` : '';
+                const nextDateObj = (currentSection === 'next_date_works') ? getNextDateSchedule(cust, todayIso) : null;
+                const mqBadge = mqReasonLabel
+                    ? `<span style="background:#d97706; color:#fff; padding:2px 6px; border-radius:4px; font-size:10.5px; font-weight:700; margin-left:4px;">☀️ ${mqReasonLabel}</span>`
+                    : (nextDateObj ? `<span style="background:#1d4ed8; color:#fff; padding:2px 6px; border-radius:4px; font-size:10.5px; font-weight:700; margin-left:4px;">📅 Next: ${formatReadableDate(nextDateObj.dateIso)} (${nextDateObj.futureLabel || nextDateObj.label})</span>` : '');
                 const histQueryKey = (cust.reg_no || cust.frame_no || cust.mobile || '').replace(/'/g, '');
                 const histBtnHtml = `<button type="button" class="pill-btn pill-sec" onclick="event.stopPropagation(); openVehicleHistoryModal('${histQueryKey}', ${cust.row_index}, ${isClosedCard ? `{readOnlyClosed:true, custIndex:${index}}` : 'null'})">📜 History</button>`;
                 const ageBadgeHtml = (cust.vehicle_age_label && cust.vehicle_age_bucket !== 'unknown')
@@ -4599,17 +4708,39 @@
             }
         }
 
+        function _parseApptDateTimeMs(rawStr) {
+            const s = String(rawStr || '').trim();
+            if (!s) return NaN;
+            const dIso = _extractIsoDatePrefix(s);
+            if (!dIso) return NaN;
+            let hh = 9, mm = 0;
+            const m12 = s.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+            if (m12) {
+                hh = parseInt(m12[1], 10);
+                mm = parseInt(m12[2], 10);
+                const ap = m12[3].toUpperCase();
+                if (ap === 'PM' && hh < 12) hh += 12;
+                if (ap === 'AM' && hh === 12) hh = 0;
+            } else {
+                const m24 = s.match(/[T\s](\d{1,2}):(\d{2})/);
+                if (m24) {
+                    hh = parseInt(m24[1], 10);
+                    mm = parseInt(m24[2], 10);
+                }
+            }
+            return new Date(`${dIso}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:00`).getTime();
+        }
+
         function getOverdue3HrAppointments() {
             const nowMs = Date.now();
             return (currentCustomersData || []).filter(c => {
                 const st = String(c.current_status || '').toLowerCase();
                 if (!st.includes('appointment fixed') && !st.includes('reschedule')) return false;
-                if (st.includes('service done') || st.includes('dropped') || st.includes('cancel')) return false;
-                const rawAppt = String(c['2nd Reschedule Date'] || c['1st Reschedule Date'] || c['Appointment Date'] || '').trim();
-                if (!rawAppt) return false;
-                const parsed = new Date(rawAppt.includes('T') ? rawAppt : rawAppt.replace(' ', 'T'));
-                if (isNaN(parsed.getTime())) return false;
-                return (nowMs - parsed.getTime()) >= (3 * 3600 * 1000);
+                if (st.includes('service done') || st.includes('dropped') || st.includes('cancel') || st.includes('awaiting s604') || st.includes('appointment done')) return false;
+                const rawAppt = String(c['Re Entry Appointment Due Date'] || c['2nd Reschedule Date'] || c['1st Reschedule Date'] || c['Appointment Date'] || '').trim();
+                const parsedMs = _parseApptDateTimeMs(rawAppt);
+                if (isNaN(parsedMs)) return false;
+                return (nowMs - parsedMs) >= (3 * 3600 * 1000);
             });
         }
 
@@ -4626,9 +4757,9 @@
                     const cb1 = _extractIsoDatePrefix(c['1st Call Back Date']);
                     const activeCb = cb3 || cb2 || cb1;
                     if (!activeCb || activeCb > todayIso) return false;
-                    if (cb3) return !(c['3rd Call Back Status'] || '').trim();
-                    if (cb2) return !(c['2nd Call Back Status'] || '').trim();
-                    return !(c['1st Call Back Status'] || '').trim();
+                    if (cb3) return _isOpenStageStatus(c['3rd Call Back Status']);
+                    if (cb2) return _isOpenStageStatus(c['2nd Call Back Status']);
+                    return _isOpenStageStatus(c['1st Call Back Status']);
                 }
 
                 if (sec === 'in_followup') {
@@ -4636,8 +4767,8 @@
                     const f2 = _extractIsoDatePrefix(c['2nd Follow-up Due']);
                     const activeFu = f3 || f2;
                     if (!activeFu || activeFu > todayIso) return false;
-                    if (f3) return !(c['3rd Follow-up Status'] || '').trim();
-                    return !(c['2nd Follow-up Status'] || '').trim();
+                    if (f3) return _isOpenStageStatus(c['3rd Follow-up Status']);
+                    return _isOpenStageStatus(c['2nd Follow-up Status']);
                 }
 
                 // For not_started, only include 1st Free Service due/overdue follow-up (not future)
@@ -7633,11 +7764,11 @@
 
         function selectTodayWorkCategory(cat) {
             todayWorkCategory = cat || '';
-            ['callback', 'in_followup', 'appointment', 'reschedule'].forEach(k => {
+            selectPipelineSection('morning_queue');
+            ['callback', 'in_followup', 'appointment', 'reschedule', 'first_msg_due'].forEach(k => {
                 const b = document.getElementById(`subnav-tw-${k}`);
                 if (b) b.classList.toggle('active', k === todayWorkCategory);
             });
-            selectPipelineSection('morning_queue');
         }
 
         function setInFollowupSourceFilter(src) {

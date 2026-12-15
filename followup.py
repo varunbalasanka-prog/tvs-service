@@ -2134,6 +2134,7 @@ def get_followup_customers():
                     "1st Follow-up Status": str(r["f1_status"] or "").strip(),
                     "Contacted Status": str(r["contacted_status"] or "").strip(),
                     "Appointment Date": appt_date_val,
+                    "Appointment Status": str(r["appointment_status"] or "").strip(),
                     "Appointment Creation Through": appt_through,
                     "Appointment Calling Date": str(r["appointment_calling_date"] or "").strip(),
                     "1st Follow-up Date": str(r["f1_date"] or "").strip(),
@@ -2143,8 +2144,10 @@ def get_followup_customers():
                     "2nd Call Back Actual": str(r["cb2_actual"] or "").strip(),
                     "3rd Call Back Actual": str(r["cb3_actual"] or "").strip(),
                     "1st Reschedule Date": str(r["resched_1_date"] or "").strip(),
+                    "1st Reschedule Status": str(r["resched_1_status"] or "").strip(),
                     "1st Reschedule Calling Date": str(r["resched_1_calling_date"] or "").strip(),
                     "2nd Reschedule Date": str(r["resched_2_date"] or "").strip(),
+                    "2nd Reschedule Calling Date": str(r["resched_2_calling_date"] or "").strip() if "resched_2_calling_date" in r_keys else "",
                     "Re Entry Appointment Creation Date": str(r["reentry_creation_date"] or "").strip(),
                     "Re Entry Appointment Creation Through": str(r["reentry_creation_through"] or "").strip(),
                     "Re Entry Appointment Due Date": str(r["reentry_due_date"] or "").strip(),
@@ -6980,10 +6983,20 @@ def _count_cce_overdue_pending_map(conn, ref_date_iso, cce_canon_map):
         FROM customers
         WHERE LOWER(COALESCE(current_status, '')) NOT LIKE '%service done%'
           AND LOWER(COALESCE(current_status, '')) NOT LIKE '%appointment%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%reschedul%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%re-entry%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%re entry%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%awaiting s604%'
           AND LOWER(COALESCE(current_status, '')) NOT LIKE '%blacklisted%'
           AND LOWER(COALESCE(current_status, '')) NOT LIKE '%dropped%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%cancel%'
           AND LOWER(COALESCE(current_status, '')) NOT LIKE '%dissatisfied%'
           AND LOWER(COALESCE(current_status, '')) NOT LIKE '%skipped%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%pending veda%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%other dealer%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%local service%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%out of station%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%deferred%'
         """
     ).fetchall()
     for r in rows:
@@ -6991,11 +7004,19 @@ def _count_cce_overdue_pending_map(conn, ref_date_iso, cce_canon_map):
         if not cn:
             continue
         is_overdue = False
-        for dcol, acol in (("cb1_date", "cb1_actual"), ("cb2_date", "cb2_actual"), ("cb3_date", "cb3_actual"), ("f2_due", "f2_actual"), ("f3_due", "f3_actual")):
-            dv = normalize_date_iso(r[dcol])
-            av = str(r[acol] or "").strip()
-            if dv and dv <= ref_date_iso and not av:
-                is_overdue = True
+        # Evaluate only the latest active scheduled slot for Call Back and Follow-up
+        for slot_group in (
+            (("cb3_date", "cb3_actual"), ("cb2_date", "cb2_actual"), ("cb1_date", "cb1_actual")),
+            (("f3_due", "f3_actual"), ("f2_due", "f2_actual")),
+        ):
+            for dcol, acol in slot_group:
+                dv = normalize_date_iso(r[dcol])
+                if dv:
+                    av = str(r[acol] or "").strip()
+                    if dv <= ref_date_iso and not av:
+                        is_overdue = True
+                    break
+            if is_overdue:
                 break
         if is_overdue:
             k = cn.lower()
