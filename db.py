@@ -1483,6 +1483,7 @@ def _init_db_impl():
             ("is_pdi", "INTEGER DEFAULT 0"),
             ("has_s604", "INTEGER DEFAULT 0"),
             ("has_s605", "INTEGER DEFAULT 0"),
+            ("job_completed_at", "TEXT DEFAULT ''"),
         ]:
             if col_name not in sv_cols:
                 conn.execute(f"ALTER TABLE service_vehicles ADD COLUMN {col_name} {col_def}")
@@ -3573,6 +3574,7 @@ DEFAULT_ROLE_PERMISSIONS_MATRIX = {
         "technician_whatsapp": True,
         "view_history": True,
         "messages_alerts": True,
+        "md_advisor_view": True,
     },
     "admin": {
         "followup_dashboard": True,
@@ -3584,6 +3586,12 @@ DEFAULT_ROLE_PERMISSIONS_MATRIX = {
         "blacklist_audit": True,
         "branch_mapping": True,
         "pd_command_window": True,
+        "md_dashboard_view": True,
+        "md_workshop_stock": True,
+        "md_hourly_avg": True,
+        "md_complaints": True,
+        "md_cce_appt": True,
+        "md_revenue_labour": True,
     },
     "technician": {
         "pd_dashboard": True,

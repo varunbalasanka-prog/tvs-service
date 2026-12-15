@@ -187,6 +187,7 @@
             <button class="tab-btn" id="tabBtnRoleMatrix" style="display:none; background-color:#4c1d95; color:white;" onclick="switchTab(event, 'roleMatrixTab'); loadRoleMatrix();">🛡 Role Matrix</button>
             <button class="tab-btn" id="tabBtnDbViewer" style="display:none; background-color:#744210; color:white;" onclick="switchTab(event, 'dbViewerTab'); loadDbViewerData(); loadUploadAuditSummary();">Database</button>
             <a href="/followup_dashboard" class="tab-btn followup-nav-btn" id="followupNavBtn">Follow-up Dashboard</a>
+            <a href="/md_dashboard" class="tab-btn" id="mdDashboardNavBtn" style="display:none; background:linear-gradient(135deg,#0f172a,#1e3a8a); color:#ffffff;">📊 MD Live Screen</a>
         </div>
 
         <!-- 1. SINGLE SMART UPLOAD TAB -->
@@ -518,6 +519,13 @@
                             <label style="font-weight:normal; display:flex; align-items:center; gap:5px; margin:0;"><input type="checkbox" class="adm-perm-chk" value="view_reports"> Business Reports</label>
                             <label style="font-weight:normal; display:flex; align-items:center; gap:5px; margin:0;"><input type="checkbox" class="adm-perm-chk" value="manage_masters"> Manage Staff Masters</label>
                             <label style="font-weight:normal; display:flex; align-items:center; gap:5px; margin:0;"><input type="checkbox" class="adm-perm-chk" value="view_messages"> Internal Messaging</label>
+                            <label style="font-weight:bold; color:#0f172a; grid-column:1 / -1; margin-top:4px; border-top:1px dashed #cbd5e1; padding-top:4px;">📊 MD Live Executive Screen &amp; TV View Sections:</label>
+                            <label style="font-weight:normal; display:flex; align-items:center; gap:5px; margin:0;"><input type="checkbox" class="adm-perm-chk" value="md_dashboard_view"> MD Live Screen Access</label>
+                            <label style="font-weight:normal; display:flex; align-items:center; gap:5px; margin:0;"><input type="checkbox" class="adm-perm-chk" value="md_workshop_stock"> Workshop Stock &amp; Aging</label>
+                            <label style="font-weight:normal; display:flex; align-items:center; gap:5px; margin:0;"><input type="checkbox" class="adm-perm-chk" value="md_hourly_avg"> Hourly Inflow / Delivery</label>
+                            <label style="font-weight:normal; display:flex; align-items:center; gap:5px; margin:0;"><input type="checkbox" class="adm-perm-chk" value="md_complaints"> PSF &amp; Dissatisfied</label>
+                            <label style="font-weight:normal; display:flex; align-items:center; gap:5px; margin:0;"><input type="checkbox" class="adm-perm-chk" value="md_cce_appt"> CCE Follow-up &amp; Appts</label>
+                            <label style="font-weight:normal; display:flex; align-items:center; gap:5px; margin:0;"><input type="checkbox" class="adm-perm-chk" value="md_revenue_labour"> Labour / Spares / Disc ₹</label>
                         </div>
                     </div>
                     <button class="btn" onclick="saveAdminUser()">Save Admin</button>
@@ -1366,6 +1374,8 @@
 
             document.getElementById('welcomeUser').innerText = `Welcome back, ${role === 'super_admin' ? 'Super Admin' : 'Admin'} (${savedName})!`;
             if (role === 'super_admin') {
+                const mdBtn = document.getElementById('mdDashboardNavBtn');
+                if (mdBtn) mdBtn.style.display = 'inline-block';
                 const dbBtn = document.getElementById('tabBtnDbViewer');
                 if (dbBtn) dbBtn.style.display = 'inline-block';
                 const todayIso = new Date(Date.now() + (5.5 * 3600000)).toISOString().split('T')[0];
@@ -1395,6 +1405,10 @@
                 if (!hasPerm('view_pending_1pm_7pm')) {
                     const mc = document.getElementById('middayPendingCard');
                     if (mc) mc.style.display = 'none';
+                }
+                const mdBtn = document.getElementById('mdDashboardNavBtn');
+                if (mdBtn && (hasPerm('md_dashboard_view') || perms.some(p => p.startsWith('md_')))) {
+                    mdBtn.style.display = 'inline-block';
                 }
             }
             await loadSuperAdminProfile();

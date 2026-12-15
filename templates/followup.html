@@ -595,6 +595,7 @@
                 <a href="/guide" target="_blank" class="top-btn" id="portalGuideBtn" style="background:#0f766e;" title="Open Visual Sample Guide &amp; SOP">📖 Portal Guide / SOP</a>
                 <button type="button" class="top-btn" id="topSelfCheckBtn" style="background:#475569; display:none;" onclick="openSelfCheckModal()" title="Self Error Check (Card View &amp; Stock Difference)">🛠️ Self Check</button>
                 <button type="button" class="top-btn" id="topMisuseLogBtn" style="background:#7f1d1d; display:none;" onclick="openSuperAdminMisuseLogModal()" title="Super Admin Only: Misuse Attempts &amp; Security Audit Log">🕵️ Misuse Log</button>
+                <a href="/md_dashboard" class="top-btn" id="mdLiveScreenBtn" style="display:none; background:linear-gradient(135deg,#0f172a,#1e3a8a); color:#fff;" title="Open Executive MD Live & TV Dashboard">📊 MD Live Screen</a>
                 <a href="/dashboard" class="top-btn" id="superAdminDashboardBtn" style="display: none;" title="Open Master & Uploads Dashboard">Master Dashboard</a>
             </div>
 
@@ -2918,6 +2919,11 @@
             if (advStkBtnAll) advStkBtnAll.style.display = ['advisor', 'admin', 'super_admin', 'uploader'].includes(role) ? 'inline-flex' : 'none';
 
             if (role === 'advisor') {
+                const mdBtnAdv = document.getElementById('mdLiveScreenBtn');
+                if (mdBtnAdv) {
+                    mdBtnAdv.style.display = 'inline-block';
+                    mdBtnAdv.innerText = '📊 My Live View';
+                }
                 document.getElementById('superAdminDashboardBtn').style.display = 'none';
                 document.getElementById('topWrongNumBtn').style.display = 'none';
                 const vhTop = document.getElementById('topVehicleHistoryBtn');
@@ -2957,6 +2963,11 @@
                 if (fhNav) fhNav.style.display = 'none';
                 document.getElementById('nav-dissatisfied').style.display = 'flex';
             } else if (role === 'super_admin') {
+                const mdBtnSa = document.getElementById('mdLiveScreenBtn');
+                if (mdBtnSa) {
+                    mdBtnSa.style.display = 'inline-block';
+                    mdBtnSa.innerText = '📊 MD Live Screen';
+                }
                 document.getElementById('superAdminDashboardBtn').style.display = 'inline-block';
                 document.getElementById('superAdminDashboardBtn').innerText = 'Master Dashboard';
                 const scBtn = document.getElementById('topSelfCheckBtn');
@@ -2967,6 +2978,12 @@
                 const scBtnUpl = document.getElementById('topSelfCheckBtn');
                 if (scBtnUpl) scBtnUpl.style.display = 'inline-block';
             } else if (role === 'admin') {
+                const mdBtnAdm = document.getElementById('mdLiveScreenBtn');
+                if (mdBtnAdm) {
+                    const userPermsArr = JSON.parse(localStorage.getItem('userPermissions') || '[]');
+                    const canMd = hasUserPerm('all') || hasUserPerm('md_dashboard_view') || userPermsArr.some(p => String(p).startsWith('md_'));
+                    mdBtnAdm.style.display = canMd ? 'inline-block' : 'none';
+                }
                 document.getElementById('superAdminDashboardBtn').style.display = 'none';
                 const scBtnAdm = document.getElementById('topSelfCheckBtn');
                 if (scBtnAdm) scBtnAdm.style.display = 'inline-block';

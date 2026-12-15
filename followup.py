@@ -6223,8 +6223,13 @@ _S605_ANALYTICS_TTL = 30.0
 
 
 def invalidate_analytics_cache():
-    """Clear S605 analytics cache after data uploads or edits."""
+    """Clear S605 analytics and MD dashboard caches after data uploads or edits."""
     _S605_ANALYTICS_CACHE.clear()
+    try:
+        from md_dashboard import invalidate_md_dashboard_cache
+        invalidate_md_dashboard_cache()
+    except Exception:
+        pass
 
 
 @followup_bp.route("/api/reports/s605_analytics", methods=["GET"])

@@ -28,6 +28,7 @@ from login import login_bp
 from complaint import complaint_bp
 from pickup_drop import pickup_drop_bp
 from technician_otp import tech_otp_bp
+from md_dashboard import md_dashboard_bp
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -366,6 +367,7 @@ app.register_blueprint(login_bp)
 app.register_blueprint(complaint_bp)
 app.register_blueprint(pickup_drop_bp)
 app.register_blueprint(tech_otp_bp)
+app.register_blueprint(md_dashboard_bp)
 
 
 def get_authenticated_home_redirect():
