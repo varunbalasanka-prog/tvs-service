@@ -10286,6 +10286,308 @@ def api_reports_cce_appt_effectiveness():
     })
 
 
+_CCE_HOURLY_TRACKED_ACTIONS = {
+    "followup_round_1",
+    "followup_round_2",
+    "followup_round_3",
+    "callback_update",
+    "reschedule",
+    "appointment_not_contactable",
+    "appointment_dropped",
+    "appointment_done_awaiting_s604",
+    "service_done",
+    "low_km_reschedule",
+    "inbound_existing_appointment",
+    "inbound_appointment_book",
+    "new_inbound_enquiry",
+    "new_enquiry",
+    "first_msg_sent",
+}
+
+
+def _classify_cce_hourly_log(row_dict):
+    """Classify a followup_activity_logs row into New Fresh vs Old Started/Pending sub-buckets."""
+    act = str(row_dict.get("action_type") or "").strip().lower()
+    if act not in _CCE_HOURLY_TRACKED_ACTIONS:
+        return None
+    from_low = str(row_dict.get("from_stage") or "").strip().lower()
+    to_low = str(row_dict.get("to_stage") or "").strip().lower()
+    f_low = str(row_dict.get("followup_status") or "").strip().lower()
+    c_low = str(row_dict.get("contacted_status") or "").strip().lower()
+
+    is_new = (
+        from_low in ("follow-up not started", "new enquiry", "")
+        or act in ("new_inbound_enquiry", "new_enquiry", "first_msg_sent")
+    )
+    if is_new:
+        bucket = "new"
+        sub = "new_fu"
+        sub_label = "New: Fresh 1st Msg" if act == "first_msg_sent" else (
+            "New: Enquiry" if act in ("new_inbound_enquiry", "new_enquiry") else "New: Fresh 1st Call"
+        )
+    else:
+        bucket = "old"
+        if act == "callback_update" or "call back" in from_low or "callback" in from_low:
+            sub = "old_callback"
+            sub_label = "Old: Call Back"
+        elif act in ("followup_round_2", "followup_round_3") or "in follow-up" in from_low:
+            sub = "old_in_followup"
+            sub_label = "Old: Round 2/3 FU"
+        else:
+            sub = "old_appt_resched"
+            sub_label = "Old: Appt / Resched"
+
+    is_appt_fixed = bool(
+        "appointment fixed" in to_low
+        or "appointment fixed" in c_low
+        or act in ("reschedule", "inbound_appointment_book", "inbound_existing_appointment")
+        or (act in ("new_inbound_enquiry", "new_enquiry") and "appointment" in to_low)
+    )
+    is_connected = bool(
+        f_low == "contacted"
+        or act in (
+            "callback_update", "reschedule", "inbound_appointment_book",
+            "inbound_existing_appointment", "new_inbound_enquiry", "new_enquiry",
+            "low_km_reschedule", "appointment_done_awaiting_s604", "first_msg_sent",
+        )
+    )
+    return {
+        "bucket": bucket,
+        "sub": sub,
+        "sub_label": sub_label,
+        "is_appt_fixed": is_appt_fixed,
+        "is_connected": is_connected,
+    }
+
+
+def _hour_slot_meta(hr):
+    """Map integer hour (0-23) to standardized 1-hour slot key and readable label."""
+    def _fmt12_hr(h_val):
+        h24 = h_val % 24
+        ap = "AM" if h24 < 12 else "PM"
+        h12 = h24 % 12 or 12
+        return f"{h12}:00 {ap}"
+
+    def _fmt_short(h_val):
+        h24 = h_val % 24
+        h_nxt = (h24 + 1) % 24
+        ap_s = "AM" if h_nxt < 12 or h_nxt == 0 else "PM"
+        if h24 < 12 and h_nxt >= 12:
+            return f"{h24 % 12 or 12} AM-{h_nxt % 12 or 12} PM"
+        return f"{h24 % 12 or 12}-{h_nxt % 12 or 12} {ap_s}"
+
+    return {
+        "hour": hr,
+        "key": f"{hr:02d}-{(hr + 1):02d}",
+        "short_label": _fmt_short(hr),
+        "full_label": f"{_fmt12_hr(hr)} to {_fmt12_hr(hr + 1)}",
+    }
+
+
+@followup_bp.route("/api/reports/cce_hourly_work", methods=["GET"])
+def api_reports_cce_hourly_work():
+    """Return Hour-by-Hour (09:00-10:00 ... 19:00-20:00) CCE Old Pending vs New Fresh activity."""
+    from_date = normalize_date_iso(str(request.args.get("from_date") or "").strip())
+    to_date = normalize_date_iso(str(request.args.get("to_date") or "").strip())
+    staff_filter = str(request.args.get("staff_name") or "").strip().lower()
+    branch_filter = normalize_branch_label(str(request.args.get("branch") or "").strip()) if request.args.get("branch") else ""
+    today_iso = datetime.now().strftime("%Y-%m-%d")
+    if not from_date and not to_date:
+        from_date = today_iso
+        to_date = today_iso
+    elif from_date and not to_date:
+        to_date = from_date
+    elif to_date and not from_date:
+        from_date = to_date
+
+    sess_role = str(session.get("user_role") or "").strip().lower()
+    sess_name = str(session.get("user_name") or "").strip()
+    if sess_role == "cce" and sess_name:
+        staff_filter = sess_name.lower()
+
+    init_db()
+    with db_session() as conn:
+        cce_cmap, cce_info = _build_staff_canon_map(conn, "cces")
+        rows = conn.execute(
+            """
+            SELECT l.id, l.customer_id, l.cce_name, l.actor_name, l.actor_role, l.action_type,
+                   l.from_stage, l.to_stage, l.followup_status, l.contacted_status,
+                   l.event_timestamp, l.event_date, l.remarks,
+                   c.reg_no, c.frame_no, c.customer_name, c.mobile_1, c.service_type, c.branch AS cust_branch
+            FROM followup_activity_logs l
+            LEFT JOIN customers c ON c.id = l.customer_id
+            WHERE l.event_date >= ? AND l.event_date <= ?
+            ORDER BY l.event_timestamp ASC, l.id ASC
+            """,
+            (from_date, to_date),
+        ).fetchall()
+
+        active_hours = set(range(9, 20))  # Always include 09:00 to 20:00 (9-10 AM ... 7-8 PM)
+        cce_stats = {}
+
+        def _empty_slot_cell():
+            return {
+                "old_callback": 0, "old_in_followup": 0, "old_appt_resched": 0,
+                "old": 0, "new": 0, "total": 0, "appt_fixed": 0, "connected": 0, "blocked_skips": 0,
+            }
+
+        def _ensure_cce_entry(cname, cbr):
+            if cname not in cce_stats:
+                cce_stats[cname] = {
+                    "cce_name": cname,
+                    "branch": cbr,
+                    "old_callback": 0,
+                    "old_in_followup": 0,
+                    "old_appt_resched": 0,
+                    "old_total": 0,
+                    "new_total": 0,
+                    "total_actions": 0,
+                    "appt_fixed": 0,
+                    "connected": 0,
+                    "blocked_skips": 0,
+                    "by_slot": {},
+                }
+            return cce_stats[cname]
+
+        for k_low, ci in cce_info.items():
+            ci_br = normalize_branch_label(ci.get("branch") or "") if ci.get("branch") else ""
+            if branch_filter and ci_br and ci_br.lower() != branch_filter.lower():
+                continue
+            if staff_filter and staff_filter not in ci["name"].lower():
+                continue
+            _ensure_cce_entry(ci["name"], ci_br)
+
+        slot_details = []
+        for lr in rows:
+            d = dict(lr)
+            act_low = str(d.get("action_type") or "").strip().lower()
+            role_low = str(d.get("actor_role") or "").strip().lower()
+            if role_low == "system":
+                continue
+
+            raw_actor = str(d.get("actor_name") or "").strip()
+            raw_cce = str(d.get("cce_name") or "").strip()
+            # Prefer canonical CCE matching actor first (handles cross/temp cover), else assigned cce
+            cn = ""
+            if raw_actor and raw_actor.lower() in cce_cmap:
+                cn = cce_cmap[raw_actor.lower()]
+            elif raw_cce and raw_cce.lower() in cce_cmap:
+                cn = cce_cmap[raw_cce.lower()]
+            else:
+                cn = _canon_staff_name(raw_actor or raw_cce, cce_cmap, fallback="")
+            if not cn or cn.lower() in ("system", "unassigned", "online customer"):
+                continue
+
+            cce_br = normalize_branch_label((cce_info.get(cn.lower()) or {}).get("branch") or d.get("cust_branch") or "")
+            if branch_filter and cce_br.lower() != branch_filter.lower():
+                continue
+            if staff_filter and staff_filter not in cn.lower():
+                continue
+
+            ev_dt = _parse_any_dt_safe(d.get("event_timestamp"))
+            if not ev_dt:
+                continue
+            hr = ev_dt.hour
+            active_hours.add(hr)
+            s_meta = _hour_slot_meta(hr)
+            skey = s_meta["key"]
+
+            entry = _ensure_cce_entry(cn, cce_br)
+            cell = entry["by_slot"].setdefault(skey, _empty_slot_cell())
+
+            if act_low == "cherry_pick_blocked":
+                entry["blocked_skips"] += 1
+                cell["blocked_skips"] += 1
+                continue
+
+            cls = _classify_cce_hourly_log(d)
+            if not cls:
+                continue
+
+            entry["total_actions"] += 1
+            cell["total"] += 1
+            if cls["bucket"] == "new":
+                entry["new_total"] += 1
+                cell["new"] += 1
+            else:
+                entry["old_total"] += 1
+                cell["old"] += 1
+                sub_k = cls["sub"]
+                entry[sub_k] += 1
+                cell[sub_k] += 1
+
+            if cls["is_appt_fixed"]:
+                entry["appt_fixed"] += 1
+                cell["appt_fixed"] += 1
+            if cls["is_connected"]:
+                entry["connected"] += 1
+                cell["connected"] += 1
+
+            slot_details.append({
+                "log_id": d.get("id"),
+                "event_date": d.get("event_date") or ev_dt.strftime("%Y-%m-%d"),
+                "event_timestamp": ev_dt.strftime("%Y-%m-%d %H:%M:%S"),
+                "time_display": ev_dt.strftime("%I:%M %p").lstrip("0"),
+                "slot_key": skey,
+                "slot_label": s_meta["full_label"],
+                "cce_name": cn,
+                "branch": cce_br,
+                "customer_id": d.get("customer_id"),
+                "reg_no": str(d.get("reg_no") or d.get("frame_no") or "-").strip(),
+                "customer_name": str(d.get("customer_name") or "-").strip(),
+                "mobile": str(d.get("mobile_1") or "-").strip(),
+                "service_type": str(d.get("service_type") or "-").strip(),
+                "work_bucket": "New" if cls["bucket"] == "new" else "Old",
+                "work_sub": cls["sub"],
+                "work_sub_label": cls["sub_label"],
+                "action_type": str(d.get("action_type") or ""),
+                "from_stage": str(d.get("from_stage") or ""),
+                "to_stage": str(d.get("to_stage") or ""),
+                "followup_status": str(d.get("followup_status") or ""),
+                "contacted_status": str(d.get("contacted_status") or ""),
+                "is_appt_fixed": cls["is_appt_fixed"],
+                "remarks": str(d.get("remarks") or "").strip(),
+            })
+
+        ordered_slots = [_hour_slot_meta(h) for h in sorted(active_hours)]
+        cce_rows_out = sorted(cce_stats.values(), key=lambda x: (-x["total_actions"], x["cce_name"]))
+
+        # Ensure every CCE has every active slot populated for clean table rendering
+        slot_team_totals = {}
+        for sm in ordered_slots:
+            sk = sm["key"]
+            tot_c = _empty_slot_cell()
+            tot_c.update({"slot_key": sk, "short_label": sm["short_label"], "full_label": sm["full_label"]})
+            for ce in cce_rows_out:
+                c_cell = ce["by_slot"].setdefault(sk, _empty_slot_cell())
+                for k_num in ("old_callback", "old_in_followup", "old_appt_resched", "old", "new", "total", "appt_fixed", "connected", "blocked_skips"):
+                    tot_c[k_num] += c_cell[k_num]
+            slot_team_totals[sk] = tot_c
+
+        grand = {
+            "old_callback": sum(c["old_callback"] for c in cce_rows_out),
+            "old_in_followup": sum(c["old_in_followup"] for c in cce_rows_out),
+            "old_appt_resched": sum(c["old_appt_resched"] for c in cce_rows_out),
+            "old_total": sum(c["old_total"] for c in cce_rows_out),
+            "new_total": sum(c["new_total"] for c in cce_rows_out),
+            "total_actions": sum(c["total_actions"] for c in cce_rows_out),
+            "appt_fixed": sum(c["appt_fixed"] for c in cce_rows_out),
+            "connected": sum(c["connected"] for c in cce_rows_out),
+            "blocked_skips": sum(c["blocked_skips"] for c in cce_rows_out),
+        }
+
+        return jsonify({
+            "status": "success",
+            "from_date": from_date,
+            "to_date": to_date,
+            "slots": ordered_slots,
+            "cce_rows": cce_rows_out,
+            "slot_totals": slot_team_totals,
+            "grand_totals": grand,
+            "details": slot_details[:1500],
+        })
+
+
 @followup_bp.route("/api/portal/ack_priority_alert", methods=["POST"])
 def api_ack_priority_alert():
     """Acknowledge a First-Priority CCE Change Request or 1st Free Service Drop alert."""

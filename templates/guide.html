@@ -315,6 +315,14 @@
                 <div class="whats-new-list">
                     <div class="wn-item">
                         <div class="wn-head">
+                            <span class="wn-badge">⏰ CCE Hourly Old vs New Report • #12</span>
+                            <button type="button" class="wn-jump" onclick="jumpToGuideSection('s12')">👉 பிரிவு 12 பார்க்க</button>
+                        </div>
+                        <b>CCE 1-Hour Slot பணி அறிக்கை (9:00–10:00...):</b><br>
+                        • <i>Reports Center → 📞 CCE</i> பிரிவில் ஒவ்வொரு 1 மணி நேரத்திற்கும் CCE எத்தனை <b>Old Pending (Call Back / R2-R3 / Appt)</b> மற்றும் எத்தனை <b>New Fresh</b> அழைப்புகள் செய்துள்ளார் எனத் தெளிவாகப் பார்க்கலாம்.
+                    </div>
+                    <div class="wn-item">
+                        <div class="wn-head">
                             <span class="wn-badge">☀️ Today Works &amp; 📅 Next Date Works • #2</span>
                             <button type="button" class="wn-jump" onclick="jumpToGuideSection('s2')">👉 பிரிவு 2 பார்க்க</button>
                         </div>
@@ -871,7 +879,7 @@
                     <tr><th style="width:27%;">பிரிவு</th><th>பார்க்கக்கூடிய முக்கிய அறிக்கைகள்</th></tr>
                     <tr><td><b>📈 Business Overview &amp; Free Service</b></td><td>ஒட்டுமொத்த Follow-up நிலை, Appointment Conversion, <b>Free Service Due vs Done (Own / Sub-Dealer / Other Dealer + EV 6M–24M + Clickable Pending List)</b> மற்றும் <b>Simple Own-Sale Free Summary</b>.</td></tr>
                     <tr><td><b>🏭 Workshop (8 Core)</b></td><td>Opening Stock, Inflow, Delivery, Closing Stock, <b>Zero Billing (Clickable List)</b>, <b>&lt;=30 Min Delivery (Clickable List)</b>, Hourly Inflow, Daily Branch Matrix.</td></tr>
-                    <tr><td><b>📞 CCE</b></td><td>CCE Productivity (Tried/Connected/Appt/Conv), Date-wise Follow-ups, <b>CCE Exact-Date &amp; Reschedule Appointment Effectiveness</b> (உண்மையான Appointment துல்லியம்), Serviced Before Follow-up, Dropped Reasons.</td></tr>
+                    <tr><td><b>📞 CCE</b></td><td><b>⏰ CCE Hourly Activity (9:00–10:00... Old Pending vs New Fresh — Clickable Customer List)</b>, CCE Productivity (Tried/Connected/Appt/Conv), Date-wise Follow-ups, <b>CCE Exact-Date &amp; Reschedule Appointment Effectiveness</b> (உண்மையான Appointment துல்லியம்), Serviced Before Follow-up, Dropped Reasons.</td></tr>
                     <tr><td><b>🧑‍💼 Advisor | 🔧 Technician</b></td><td>Advisor Hourly JC, Date-wise JC, <b>Advisor-wise Vehicle Stock (Branch Split &amp; Allocate)</b>, <b>Stock Aging (0D to &gt;5D)</b>, <b>Delivery Turnaround (Same-Day/1D/2D/3D+)</b>, Same-Day %, Technician Productivity &amp; Date-wise Matrix.</td></tr>
                     <tr><td><b>🚚 Pickup &amp; Drop</b></td><td>Staff-wise Paired &amp; Daily Duties, Advisor P&amp;D Count, மற்றும் P&amp;D On-Time / Advance / Late &amp; Turnaround (TAT).</td></tr>
                     <tr><td><b>🛠️ Service &amp; 🚨 PSF Complaints</b></td><td>Service Follow-up Complaints, <b>PSF S702 (3h/15h Not Started, 1d/2d/3d/4d+ Ageing, 72h SLA)</b>, மற்றும் <b>Advisor PSF Re-Follow-up (10th / 25th NPS)</b>.</td></tr>
@@ -999,10 +1007,16 @@
     </script>
     <script type="application/json" id="guideUpdateManifest">
     {
-        "version": "2026-12-15.3",
+        "version": "2026-12-15.4",
         "updated_at": "15-12-2026",
         "title": "போர்ட்டல் வழிகாட்டி (Portal Guide) புதுப்பிக்கப்பட்டுள்ளது!",
         "highlights": [
+            {
+                "section_id": "s12",
+                "roles": ["cce", "admin", "super_admin", "all"],
+                "badge": "⏰ CCE Hourly Old vs New",
+                "summary": "Reports Center → 📞 CCE பிரிவில் 9:00–10:00, 10:00–11:00 என ஒவ்வொரு 1 மணி நேரத்திலும் CCE செய்த Old Pending (Call Back / R2-R3 / Appt) மற்றும் New Fresh ஃபாலோ-அப் எண்ணிக்கை + வாடிக்கையாளர் பட்டியல்."
+            },
             {
                 "section_id": "s2",
                 "roles": ["cce", "admin", "super_admin", "all"],

@@ -8442,6 +8442,7 @@
                 { id: 'core_10_free_simple', label: '10. Free Service Due vs Total S604 Done (Simple Sale Summary)', desc: 'Zero-confusion summary strictly based on Own Sales: This Month Due vs Total S604 Free Done. Click any count to view Vehicle List.' }
             ],
             cce: [
+                { id: 'cce_hourly', label: '⏰ CCE Hourly Activity (9:00-10:00... Old Pending vs New)', desc: 'Every 1-hour slot (09:00 to 10:00, 10:00 to 11:00...) per CCE: Old Started/Pending (Call Back, Round 2/3, Appt/Resched) vs New Fresh Follow-ups. Click any count to see exact vehicles.' },
                 { id: 'cce_prod', label: 'CCE Productivity (Tried, Connected, Appt, P&D, Conversion & Rev)', desc: 'Compares calls attempted, connected, appointments created, P&D bookings & conversion rate per CCE.' },
                 { id: 'cce_appt_effectiveness', label: 'CCE Exact-Date & Reschedule Appointment Effectiveness', desc: 'Checks genuine Appointment adherence: Exact Committed Appt Date vs Rescheduled Exact Date vs Shifted Early/Late vs Missed.' },
                 { id: 'cce_datewise', label: 'CCE Date-wise Follow-ups (01 to 30/31 + Totals)', desc: 'Day-by-day (01 to 31) follow-up call activity per CCE with Side Total & Bottom Total.' },
@@ -8661,6 +8662,253 @@
             if (res.ok) showSelectedCleanReport();
         }
 
+        function openCceHourlyDetailModal(cceName, slotKey, filterKind) {
+            const cache = window._cceHourlyCache || {};
+            const allDets = cache.details || [];
+            const rows = allDets.filter(it => {
+                if (cceName && it.cce_name !== cceName) return false;
+                if (slotKey && it.slot_key !== slotKey) return false;
+                if (filterKind === 'old' && it.work_bucket !== 'Old') return false;
+                if (filterKind === 'new' && it.work_bucket !== 'New') return false;
+                if (filterKind === 'old_callback' && it.work_sub !== 'old_callback') return false;
+                if (filterKind === 'old_in_followup' && it.work_sub !== 'old_in_followup') return false;
+                if (filterKind === 'old_appt_resched' && it.work_sub !== 'old_appt_resched') return false;
+                if (filterKind === 'appt_fixed' && !it.is_appt_fixed) return false;
+                return true;
+            });
+            const slotMeta = (cache.slots || []).find(s => s.key === slotKey);
+            const titleParts = [
+                cceName || 'All CCEs',
+                slotMeta ? slotMeta.full_label : 'All Hours',
+                filterKind === 'old' ? 'Old Pending' : (filterKind === 'new' ? 'New Fresh' : (filterKind === 'appt_fixed' ? 'Appt Fixed' : 'All Follow-ups'))
+            ];
+            document.getElementById('czsModalTitle').innerText = `⏰ CCE Hourly Details: ${titleParts.join(' | ')} (${rows.length})`;
+            const csvBtn = document.getElementById('czsDownloadCsvBtn');
+            if (csvBtn) {
+                const hdr = ['Date', 'Time', 'Slot', 'CCE', 'Branch', 'Regn No', 'Customer Name', 'Mobile', 'Service Type', 'Bucket (Old/New)', 'Category', 'From Stage', 'To Stage', 'Call Status', 'Contacted Outcome', 'Remarks'];
+                const csvStr = [hdr.join(',')].concat(rows.map(r => [
+                    r.event_date, r.time_display, r.slot_label, r.cce_name, r.branch, r.reg_no, r.customer_name,
+                    r.mobile, r.service_type, r.work_bucket, r.work_sub_label, r.from_stage, r.to_stage,
+                    r.followup_status, r.contacted_status, r.remarks
+                ].map(v => `"${String(v || '').replace(/"/g, '""')}"`).join(','))).join('\n');
+                csvBtn.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csvStr);
+                csvBtn.setAttribute('download', `cce_hourly_${(cceName || 'all').replace(/\s+/g, '_')}_${slotKey || 'all'}.csv`);
+            }
+            const body = document.getElementById('czsModalBody');
+            const badgeStyle = (bkt) => bkt === 'Old'
+                ? 'background:#fef3c7; color:#92400e; border:1px solid #fcd34d;'
+                : 'background:#dbeafe; color:#1e40af; border:1px solid #93c5fd;';
+            body.innerHTML = rows.length ? `
+                <table class="boxed-report-table">
+                    <thead>
+                        <tr style="background:#1e3a8a; color:#fff;">
+                            <th>Time</th><th>Slot</th><th>CCE</th><th>Regn No</th><th>Customer</th><th>Mobile</th>
+                            <th>Old / New</th><th>Type</th><th>From → To Stage</th><th>Status</th><th>Remarks</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${rows.map(r => `
+                            <tr>
+                                <td style="white-space:nowrap;"><b>${r.time_display || r.event_timestamp}</b><br><small style="color:#64748b;">${r.event_date || ''}</small></td>
+                                <td style="white-space:nowrap;">${r.slot_label || r.slot_key}</td>
+                                <td><b>${_escHtml(r.cce_name)}</b></td>
+                                <td><b>${_escHtml(r.reg_no)}</b></td>
+                                <td>${_escHtml(r.customer_name)}</td>
+                                <td>${_escHtml(r.mobile)}</td>
+                                <td><span style="${badgeStyle(r.work_bucket)} padding:2px 6px; border-radius:4px; font-size:11px; font-weight:800;">${r.work_bucket}</span></td>
+                                <td style="white-space:nowrap;">${_escHtml(r.work_sub_label)}</td>
+                                <td><small>${_escHtml(r.from_stage)} → <b>${_escHtml(r.to_stage)}</b></small></td>
+                                <td><small>${_escHtml(r.followup_status || '-')}${r.contacted_status ? ` (${_escHtml(r.contacted_status)})` : ''}</small></td>
+                                <td><small>${_escHtml(r.remarks || '-')}</small></td>
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                </table>` : '<div style="padding:12px; color:#64748b;">No CCE call activities in this slot.</div>';
+            document.getElementById('coreZeroShortModal').style.display = 'flex';
+        }
+
+        function toggleCceHourlySlotScope(activeOnly) {
+            window._cceHourlyActiveOnly = Boolean(activeOnly);
+            if (window._cceHourlyCache) renderCceHourlyReportBody(window._cceHourlyCache);
+        }
+
+        function renderCceHourlyReportBody(dHr) {
+            const box = document.getElementById('fuAnalyticsSubPanel');
+            if (!box || !dHr) return;
+            const slots = dHr.slots || [];
+            const cceRows = dHr.cce_rows || [];
+            const slotTotals = dHr.slot_totals || {};
+            const g = dHr.grand_totals || {};
+            const tblCls = 'boxed-report-table';
+            const escJs = (v) => String(v || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+            const mkClk = (cce, sk, kind, val, colorCss) => {
+                const n = Number(val || 0);
+                if (n <= 0) return '<span style="color:#94a3b8;">0</span>';
+                return `<a href="javascript:void(0)" onclick="openCceHourlyDetailModal('${escJs(cce)}','${escJs(sk)}','${kind}')" style="color:${colorCss || '#1e40af'}; font-weight:800; text-decoration:underline;">${n}</a>`;
+            };
+
+            const oldPct = g.total_actions ? Math.round((g.old_total * 1000) / g.total_actions) / 10 : 0;
+            const newPct = g.total_actions ? Math.round((g.new_total * 1000) / g.total_actions) / 10 : 0;
+            const activeOnly = Boolean(window._cceHourlyActiveOnly);
+
+            const matrixCells = (r, sk) => {
+                const cell = (r.by_slot || {})[sk] || {};
+                const oldV = cell.old || 0;
+                const newV = cell.new || 0;
+                const totV = cell.total || 0;
+                if (totV <= 0) return '<td style="text-align:center; color:#cbd5e1;">-</td>';
+                return `
+                    <td style="text-align:center; white-space:nowrap; cursor:pointer; background:#f8fafc;" onclick="openCceHourlyDetailModal('${escJs(r.cce_name)}','${escJs(sk)}','all')" title="${r.cce_name} (${sk}): Old ${oldV} | New ${newV} | Total ${totV}">
+                        <div style="font-size:10.5px; line-height:1.25;">
+                            <span style="background:#fef3c7; color:#92400e; padding:1px 4px; border-radius:3px; font-weight:700;">O:${oldV}</span>
+                            <span style="background:#dbeafe; color:#1e40af; padding:1px 4px; border-radius:3px; font-weight:700;">N:${newV}</span>
+                        </div>
+                        <div style="font-size:11.5px; font-weight:800; color:#0f172a; margin-top:2px;">${totV}</div>
+                    </td>`;
+            };
+
+            const totCell = (sk) => {
+                const tc = slotTotals[sk] || {};
+                const totV = tc.total || 0;
+                if (totV <= 0) return '<td style="text-align:center; color:#94a3b8;">0</td>';
+                return `
+                    <td style="text-align:center; white-space:nowrap; cursor:pointer;" onclick="openCceHourlyDetailModal('','${escJs(sk)}','all')">
+                        <div style="font-size:10px;"><span style="color:#92400e;">O:${tc.old || 0}</span> / <span style="color:#1e40af;">N:${tc.new || 0}</span></div>
+                        <div><b>${totV}</b></div>
+                    </td>`;
+            };
+
+            const breakdownRowsHtml = [];
+            slots.forEach(sm => {
+                const sk = sm.key;
+                const stTot = slotTotals[sk] || {};
+                const hasSlotActivity = (stTot.total || 0) > 0;
+                if (activeOnly && !hasSlotActivity) return;
+                const activeInHour = cceRows.filter(c => ((c.by_slot || {})[sk]?.total || 0) > 0);
+                if (!activeInHour.length) {
+                    breakdownRowsHtml.push(`
+                        <tr style="background:#fafafa; color:#94a3b8;">
+                            <td style="white-space:nowrap;"><b>${sm.full_label}</b></td>
+                            <td colspan="10" style="text-align:center;">No calls recorded in this 1-hour slot</td>
+                        </tr>
+                    `);
+                } else {
+                    activeInHour.forEach((cr, idx) => {
+                        const cs = cr.by_slot[sk];
+                        breakdownRowsHtml.push(`
+                            <tr>
+                                ${idx === 0 ? `<td rowspan="${activeInHour.length + 1}" style="background:#f8fafc; font-weight:800; color:#1e3a8a; vertical-align:top; white-space:nowrap;">⏰ ${sm.full_label}</td>` : ''}
+                                <td><b>${_escHtml(cr.cce_name)}</b>${cr.branch ? `<br><small style="color:#64748b;">${_escHtml(cr.branch)}</small>` : ''}</td>
+                                <td style="text-align:center;">${mkClk(cr.cce_name, sk, 'old_callback', cs.old_callback, '#b45309')}</td>
+                                <td style="text-align:center;">${mkClk(cr.cce_name, sk, 'old_in_followup', cs.old_in_followup, '#b45309')}</td>
+                                <td style="text-align:center;">${mkClk(cr.cce_name, sk, 'old_appt_resched', cs.old_appt_resched, '#b45309')}</td>
+                                <td style="text-align:center; background:#fffbeb;">${mkClk(cr.cce_name, sk, 'old', cs.old, '#92400e')}</td>
+                                <td style="text-align:center; background:#eff6ff;">${mkClk(cr.cce_name, sk, 'new', cs.new, '#1d4ed8')}</td>
+                                <td style="text-align:center; font-weight:800;">${mkClk(cr.cce_name, sk, 'all', cs.total, '#0f172a')}</td>
+                                <td style="text-align:center;">${mkClk(cr.cce_name, sk, 'appt_fixed', cs.appt_fixed, '#15803d')}</td>
+                                <td style="text-align:center; color:${cs.blocked_skips ? '#dc2626' : '#94a3b8'}; font-weight:${cs.blocked_skips ? '700' : '400'};">${cs.blocked_skips || 0}</td>
+                                <td style="text-align:center;"><button type="button" class="action-btn" style="padding:3px 8px; font-size:11px;" onclick="openCceHourlyDetailModal('${escJs(cr.cce_name)}','${escJs(sk)}','all')">View (${cs.total})</button></td>
+                            </tr>
+                        `);
+                    });
+                    breakdownRowsHtml.push(`
+                        <tr style="background:#e2e8f0; font-weight:800;">
+                            <td>Slot Total (${sm.short_label})</td>
+                            <td style="text-align:center;">${stTot.old_callback || 0}</td>
+                            <td style="text-align:center;">${stTot.old_in_followup || 0}</td>
+                            <td style="text-align:center;">${stTot.old_appt_resched || 0}</td>
+                            <td style="text-align:center; color:#92400e;">${mkClk('', sk, 'old', stTot.old || 0, '#92400e')}</td>
+                            <td style="text-align:center; color:#1e40af;">${mkClk('', sk, 'new', stTot.new || 0, '#1e40af')}</td>
+                            <td style="text-align:center;">${mkClk('', sk, 'all', stTot.total || 0, '#0f172a')}</td>
+                            <td style="text-align:center; color:#15803d;">${stTot.appt_fixed || 0}</td>
+                            <td style="text-align:center;">${stTot.blocked_skips || 0}</td>
+                            <td style="text-align:center;">${mkClk('', sk, 'all', stTot.total || 0, '#1e3a8a')}</td>
+                        </tr>
+                    `);
+                }
+            });
+
+            box.innerHTML = `
+                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(175px, 1fr)); gap:8px; margin-bottom:12px;">
+                    <div style="background:#f8fafc; border:1px solid #cbd5e1; border-left:4px solid #1e3a8a; border-radius:7px; padding:8px 10px;">
+                        <div style="font-size:11px; color:#475569; font-weight:700;">TOTAL HOURLY ACTIONS (${dHr.from_date}${dHr.to_date !== dHr.from_date ? ` to ${dHr.to_date}` : ''})</div>
+                        <div style="font-size:20px; font-weight:900; color:#0f172a;">${g.total_actions || 0} <small style="font-size:11px; font-weight:600; color:#64748b;">(Connected: ${g.connected || 0})</small></div>
+                    </div>
+                    <div style="background:#fffbeb; border:1px solid #fcd34d; border-left:4px solid #d97706; border-radius:7px; padding:8px 10px; cursor:pointer;" onclick="openCceHourlyDetailModal('','','old')">
+                        <div style="font-size:11px; color:#92400e; font-weight:700;">🟠 OLD / PENDING FOLLOW-UPS (${oldPct}%)</div>
+                        <div style="font-size:20px; font-weight:900; color:#92400e;">${g.old_total || 0} <small style="font-size:11px;">(CB:${g.old_callback||0} | R2/3:${g.old_in_followup||0} | Appt/Res:${g.old_appt_resched||0})</small></div>
+                    </div>
+                    <div style="background:#eff6ff; border:1px solid #93c5fd; border-left:4px solid #2563eb; border-radius:7px; padding:8px 10px; cursor:pointer;" onclick="openCceHourlyDetailModal('','','new')">
+                        <div style="font-size:11px; color:#1e40af; font-weight:700;">🔵 NEW / FRESH FOLLOW-UPS (${newPct}%)</div>
+                        <div style="font-size:20px; font-weight:900; color:#1e40af;">${g.new_total || 0} <small style="font-size:11px;">(Fresh 1st Call / 1st Msg)</small></div>
+                    </div>
+                    <div style="background:#f0fdf4; border:1px solid #86efac; border-left:4px solid #16a34a; border-radius:7px; padding:8px 10px; cursor:pointer;" onclick="openCceHourlyDetailModal('','','appt_fixed')">
+                        <div style="font-size:11px; color:#166534; font-weight:700;">🟢 APPOINTMENTS FIXED / RESCHED</div>
+                        <div style="font-size:20px; font-weight:900; color:#166534;">${g.appt_fixed || 0} <small style="font-size:11px;">${g.blocked_skips ? `| 🚫 Skips Blocked: ${g.blocked_skips}` : ''}</small></div>
+                    </div>
+                </div>
+
+                <h4 style="margin:6px 0; color:#1e3a8a;">⏰ CCE × 1-Hour Productivity Matrix (<span style="background:#fef3c7; color:#92400e; padding:1px 5px; border-radius:3px;">O = Old Pending</span> &nbsp;<span style="background:#dbeafe; color:#1e40af; padding:1px 5px; border-radius:3px;">N = New Fresh</span> — Click any box for customer list)</h4>
+                <div style="overflow-x:auto; margin-bottom:14px;">
+                    <table class="${tblCls}">
+                        <thead>
+                            <tr style="background:#1e3a8a; color:#fff;">
+                                <th>CCE</th>
+                                ${slots.map(s => `<th style="text-align:center; white-space:nowrap;">${s.short_label}</th>`).join('')}
+                                <th style="text-align:center;">Total Old</th>
+                                <th style="text-align:center;">Total New</th>
+                                <th style="text-align:center;">Grand Total</th>
+                                <th style="text-align:center;">Appt Fixed</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${cceRows.map(r => `
+                                <tr>
+                                    <td style="white-space:nowrap;"><b>${_escHtml(r.cce_name)}</b>${r.branch ? `<br><small style="color:#64748b;">${_escHtml(r.branch)}</small>` : ''}</td>
+                                    ${slots.map(s => matrixCells(r, s.key)).join('')}
+                                    <td style="text-align:center; background:#fffbeb;">${mkClk(r.cce_name, '', 'old', r.old_total, '#92400e')}</td>
+                                    <td style="text-align:center; background:#eff6ff;">${mkClk(r.cce_name, '', 'new', r.new_total, '#1d4ed8')}</td>
+                                    <td style="text-align:center;">${mkClk(r.cce_name, '', 'all', r.total_actions, '#0f172a')}</td>
+                                    <td style="text-align:center; color:#15803d;">${mkClk(r.cce_name, '', 'appt_fixed', r.appt_fixed, '#15803d')}</td>
+                                </tr>
+                            `).join('') || `<tr><td colspan="${slots.length + 5}">No CCEs found.</td></tr>`}
+                            ${cceRows.length ? `
+                                <tr style="background:#e2e8f0; font-weight:800;">
+                                    <td>Team Total</td>
+                                    ${slots.map(s => totCell(s.key)).join('')}
+                                    <td style="text-align:center; color:#92400e;">${mkClk('', '', 'old', g.old_total || 0, '#92400e')}</td>
+                                    <td style="text-align:center; color:#1e40af;">${mkClk('', '', 'new', g.new_total || 0, '#1e40af')}</td>
+                                    <td style="text-align:center;">${mkClk('', '', 'all', g.total_actions || 0, '#0f172a')}</td>
+                                    <td style="text-align:center; color:#15803d;">${mkClk('', '', 'appt_fixed', g.appt_fixed || 0, '#15803d')}</td>
+                                </tr>
+                            ` : ''}
+                        </tbody>
+                    </table>
+                </div>
+
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin:8px 0 6px;">
+                    <h4 style="margin:0; color:#0f766e;">📋 Hour-by-Hour Detailed Breakdown (9:00 to 10:00, 10:00 to 11:00... Old Split vs New)</h4>
+                    <div style="display:flex; gap:6px;">
+                        <button type="button" class="action-btn" style="${!activeOnly ? 'background:#1e3a8a; color:#fff;' : 'background:#e2e8f0; color:#334155;'}" onclick="toggleCceHourlySlotScope(false)">All Hour Slots (9 AM–8 PM)</button>
+                        <button type="button" class="action-btn" style="${activeOnly ? 'background:#1e3a8a; color:#fff;' : 'background:#e2e8f0; color:#334155;'}" onclick="toggleCceHourlySlotScope(true)">Active Hours Only</button>
+                    </div>
+                </div>
+                <div style="overflow-x:auto;">
+                    <table class="${tblCls}">
+                        <thead>
+                            <tr style="background:#0f766e; color:#fff;">
+                                <th>1-Hour Slot</th><th>CCE</th><th>Old: Call Back</th><th>Old: Round 2/3 FU</th><th>Old: Appt/Resched</th>
+                                <th>Total Old</th><th>New (Fresh)</th><th>Total Calls</th><th>Appt Fixed</th><th>Skip Guard Blocked</th><th>Vehicle List</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${breakdownRowsHtml.join('') || '<tr><td colspan="11" style="text-align:center;">No call activity recorded for selected date range.</td></tr>'}
+                        </tbody>
+                    </table>
+                </div>
+            `;
+        }
+
         async function showSelectedCleanReport() {
             const rType = document.getElementById('cleanReportTypeSelect')?.value || '';
             if (_currentCleanReportCat === 'overview' || rType.startsWith('ov_')) {
@@ -8679,6 +8927,14 @@
             box.style.display = 'block';
             box.innerHTML = 'Loading report...';
             try {
+                if (rType === 'cce_hourly') {
+                    const resHr = await fetch(`/api/reports/cce_hourly_work?from_date=${encodeURIComponent(f)}&to_date=${encodeURIComponent(t)}&staff_name=${encodeURIComponent(staff)}&branch=${encodeURIComponent(br)}`);
+                    const dHr = await resHr.json();
+                    if (!resHr.ok || dHr.status !== 'success') { box.innerHTML = `<span style="color:red;">${dHr.message || 'Error loading report'}</span>`; return; }
+                    window._cceHourlyCache = dHr;
+                    renderCceHourlyReportBody(dHr);
+                    return;
+                }
                 if (rType === 'cce_appt_effectiveness') {
                     const resEff = await fetch(`/api/reports/cce_appt_effectiveness?from_date=${encodeURIComponent(f)}&to_date=${encodeURIComponent(t)}&staff_name=${encodeURIComponent(staff)}&branch=${encodeURIComponent(br)}`);
                     const dEff = await resEff.json();
