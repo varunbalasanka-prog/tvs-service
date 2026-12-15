@@ -1656,7 +1656,7 @@ def _maybe_promote_due_90d(min_interval_sec=300):
         _PROMOTE_90D_STATE["last"] = now
     try:
         from upload import promote_due_90d_customers
-        promote_due_90d_customers()
+        promote_due_90d_customers(skip_repair=True)
     except Exception:
         pass
 

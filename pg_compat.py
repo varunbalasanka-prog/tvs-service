@@ -352,7 +352,8 @@ class PgConnection:
         kind, pg_sql = translate_sql(sql, _id_tables(self._raw))
         if kind == "noop":
             return PgCursor()
-        if kind == "sql" and not re.search(r"\bRETURNING\b", pg_sql, re.I):
+        if kind == "query":
+            pg_batch_sql = re.sub(r"\s+RETURNING\s+\w+\s*$", "", pg_sql, flags=re.I)
             try:
                 if self._sp_open:
                     with ClientCursor(self._raw) as c0:
@@ -362,9 +363,9 @@ class PgConnection:
                     c_sp.execute("SAVEPOINT _q")
                 self._sp_open = True
                 cur = ClientCursor(self._raw)
-                cur.executemany(pg_sql, params_list)
+                cur.executemany(pg_batch_sql, params_list)
                 rc_count = cur.rowcount if (cur.rowcount and cur.rowcount > 0) else len(params_list)
-                if re.match(r"^\s*(INSERT|UPDATE|DELETE)\b", pg_sql, re.I):
+                if re.match(r"^\s*(INSERT|UPDATE|DELETE)\b", pg_batch_sql, re.I):
                     self.total_changes += rc_count
                 cur.close()
                 return PgCursor([], None, rc_count, None)

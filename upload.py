@@ -391,16 +391,39 @@ def _load_cce_list(conn):
     ]
 
 
-def _build_latest_service_branch_map(conn):
+def _build_latest_service_branch_map(conn, target_keys=None):
     """Map normalized reg_no / frame_no -> true resolved branch of the vehicle's latest (MAX date) non-PDI service."""
-    rows = conn.execute(
-        """
-        SELECT reg_no, frame_no, jc_no, job_card_date, advisor_name, resolved_branch, branch, is_pdi, jc_status
-        FROM service_vehicles
-        WHERE COALESCE(is_pdi, 0) = 0
-        ORDER BY job_card_date DESC, id DESC
-        """
-    ).fetchall()
+    cols = "reg_no, frame_no, jc_no, job_card_date, advisor_name, resolved_branch, branch, is_pdi, jc_status"
+    if target_keys is not None:
+        norm_keys = sorted({str(k).strip().lower() for k in target_keys if str(k).strip()})
+        if not norm_keys:
+            return {}
+        rows = []
+        for idx_k in range(0, len(norm_keys), 250):
+            chunk = norm_keys[idx_k:idx_k + 250]
+            ph = ",".join("?" for _ in chunk)
+            rows.extend(
+                conn.execute(
+                    f"""
+                    SELECT {cols}
+                    FROM service_vehicles
+                    WHERE COALESCE(is_pdi, 0) = 0
+                      AND (REPLACE(LOWER(COALESCE(reg_no, '')), ' ', '') IN ({ph})
+                           OR REPLACE(LOWER(COALESCE(frame_no, '')), ' ', '') IN ({ph}))
+                    ORDER BY job_card_date DESC, id DESC
+                    """,
+                    chunk + chunk,
+                ).fetchall()
+            )
+    else:
+        rows = conn.execute(
+            f"""
+            SELECT {cols}
+            FROM service_vehicles
+            WHERE COALESCE(is_pdi, 0) = 0
+            ORDER BY job_card_date DESC, id DESC
+            """
+        ).fetchall()
     br_map = {}
     for rv in rows:
         if "cancel" in str(rv["jc_status"] or "").lower():
@@ -419,37 +442,109 @@ def _build_latest_service_branch_map(conn):
     return br_map
 
 
-def backfill_latest_service_branch_and_reroute_unstarted(conn):
+def backfill_latest_service_branch_and_reroute_unstarted(conn, target_keys=None):
     """
     After historical S605/S604 uploads:
     1. Re-resolve service_vehicles.resolved_branch using Advisor tenure on job_card_date.
     2. For NOT-STARTED customers (no follow-up call activity), update branch to their latest
        service branch and re-route cce_name if currently assigned to a different branch's CCE.
        Already-started follow-up rows are untouched.
+    When `target_keys` is provided, scopes both scans/updates strictly to those vehicles.
     """
-    sv_rows = conn.execute(
-        "SELECT id, jc_no, job_card_date, veh_in_time, advisor_name, branch, resolved_branch FROM service_vehicles WHERE TRIM(COALESCE(advisor_name, '')) != '' OR TRIM(COALESCE(jc_no, '')) != ''"
-    ).fetchall()
-    sv_upd = 0
-    for sr in sv_rows:
-        dt_ref = format_date_iso(parse_date_obj(sr["veh_in_time"])) or format_date_iso(parse_date_obj(sr["job_card_date"]))
-        new_br = resolve_branch_by_jc_or_staff(conn, sr["jc_no"], "advisor", sr["advisor_name"], dt_ref, fallback_branch=sr["branch"])
-        if new_br and new_br != (sr["resolved_branch"] or ""):
-            conn.execute("UPDATE service_vehicles SET resolved_branch = ? WHERE id = ?", (new_br, sr["id"]))
-            sv_upd += 1
+    norm_keys = sorted({str(k).strip().lower() for k in target_keys if str(k).strip()}) if target_keys is not None else None
+    if norm_keys is not None and not norm_keys:
+        return {"sv_branch_synced": 0, "unstarted_rerouted": 0}
 
-    latest_br_map = _build_latest_service_branch_map(conn)
+    sv_cols = "id, reg_no, frame_no, jc_no, job_card_date, veh_in_time, advisor_name, branch, resolved_branch, is_pdi, jc_status"
+    if norm_keys is not None:
+        sv_rows = []
+        for idx_k in range(0, len(norm_keys), 250):
+            chunk = norm_keys[idx_k:idx_k + 250]
+            ph = ",".join("?" for _ in chunk)
+            sv_rows.extend(
+                conn.execute(
+                    f"""
+                    SELECT {sv_cols} FROM service_vehicles
+                    WHERE REPLACE(LOWER(COALESCE(reg_no, '')), ' ', '') IN ({ph})
+                       OR REPLACE(LOWER(COALESCE(frame_no, '')), ' ', '') IN ({ph})
+                    ORDER BY job_card_date DESC, id DESC
+                    """,
+                    chunk + chunk,
+                ).fetchall()
+            )
+    else:
+        sv_rows = conn.execute(
+            f"SELECT {sv_cols} FROM service_vehicles ORDER BY job_card_date DESC, id DESC"
+        ).fetchall()
+
+    sv_upd_params = []
+    latest_br_map = {}
+    for sr in sv_rows:
+        adv_s = str(sr["advisor_name"] or "").strip()
+        jcn_s = str(sr["jc_no"] or "").strip()
+        jc_iso = format_date_iso(parse_date_obj(sr["job_card_date"])) or str(sr["job_card_date"] or "").strip()
+        dt_ref = format_date_iso(parse_date_obj(sr["veh_in_time"])) or jc_iso
+        cur_res_br = str(sr["resolved_branch"] or "")
+        new_br = cur_res_br
+        if adv_s or jcn_s:
+            cand_br = resolve_branch_by_jc_or_staff(conn, sr["jc_no"], "advisor", sr["advisor_name"], dt_ref, fallback_branch=sr["branch"])
+            if cand_br and cand_br != cur_res_br:
+                sv_upd_params.append((cand_br, sr["id"]))
+                new_br = cand_br
+        if not int(sr["is_pdi"] or 0) and "cancel" not in str(sr["jc_status"] or "").lower():
+            eff_br = normalize_branch_label(
+                resolve_branch_by_jc_or_staff(
+                    conn, sr["jc_no"], "advisor", sr["advisor_name"], jc_iso,
+                    fallback_branch=new_br or sr["branch"] or "",
+                )
+            )
+            if eff_br:
+                for k in (clean_vehicle_id(sr["reg_no"]).lower(), clean_vehicle_id(sr["frame_no"]).lower()):
+                    if k and k not in latest_br_map:
+                        latest_br_map[k] = eff_br
+
+    if sv_upd_params:
+        conn.executemany("UPDATE service_vehicles SET resolved_branch = ? WHERE id = ?", sv_upd_params)
+
     cce_list = _load_cce_list(conn)
     cce_branch_lookup = {c["name"].strip().lower(): normalize_branch_label(c["branch"]) for c in cce_list}
 
-    cust_rows = conn.execute("SELECT * FROM customers ORDER BY id ASC").fetchall()
-    rerouted = 0
+    c_cols = """
+        id, reg_no, frame_no, branch, cce_name, cce_mobile, service_type,
+        current_status, contacted_status, f1_date, f1_status, f2_actual, f2_status, f3_actual, f3_status,
+        cb1_actual, cb1_status, cb2_actual, cb2_status, cb3_actual, cb3_status,
+        appointment_date, appointment_through, resched_1_date, resched_2_date, reentry_due_date
+    """
+    if norm_keys is not None:
+        cust_rows = []
+        for idx_k in range(0, len(norm_keys), 250):
+            chunk = norm_keys[idx_k:idx_k + 250]
+            ph = ",".join("?" for _ in chunk)
+            cust_rows.extend(
+                conn.execute(
+                    f"""
+                    SELECT {c_cols} FROM customers
+                    WHERE LOWER(TRIM(COALESCE(current_status, ''))) IN ('', 'pending', 'not started', 'follow-up not started')
+                      AND (REPLACE(LOWER(COALESCE(reg_no, '')), ' ', '') IN ({ph})
+                           OR REPLACE(LOWER(COALESCE(frame_no, '')), ' ', '') IN ({ph}))
+                    ORDER BY id ASC
+                    """,
+                    chunk + chunk,
+                ).fetchall()
+            )
+    else:
+        cust_rows = conn.execute(
+            f"""
+            SELECT {c_cols} FROM customers
+            WHERE LOWER(TRIM(COALESCE(current_status, ''))) IN ('', 'pending', 'not started', 'follow-up not started')
+            ORDER BY id ASC
+            """
+        ).fetchall()
+
+    cust_upd_params = []
     rr_idx = 0
     for cr in cust_rows:
         if has_followup_started(cr):
-            continue
-        st_l = str(cr["current_status"] or "").strip().lower()
-        if st_l and st_l not in {"pending", "not started", "follow-up not started"}:
             continue
         rk = clean_vehicle_id(cr["reg_no"]).lower()
         fk = clean_vehicle_id(cr["frame_no"]).lower()
@@ -464,12 +559,11 @@ def backfill_latest_service_branch_and_reroute_unstarted(conn):
         if cce_list and (not cur_cce or cur_cce.lower() == "unassigned" or (cur_cce_br and cur_cce_br.lower() != inferred_br.lower())):
             new_cce, new_mob = _pick_cce_for_type(cce_list, cr["service_type"] or "Paid Service", rr_idx, branch=inferred_br)
             rr_idx += 1
-        conn.execute(
-            "UPDATE customers SET branch = ?, cce_name = ?, cce_mobile = ? WHERE id = ?",
-            (inferred_br, new_cce, new_mob, cr["id"]),
-        )
-        rerouted += 1
-    return {"sv_branch_synced": sv_upd, "unstarted_rerouted": rerouted}
+        cust_upd_params.append((inferred_br, new_cce, new_mob, cr["id"]))
+
+    if cust_upd_params:
+        conn.executemany("UPDATE customers SET branch = ?, cce_name = ?, cce_mobile = ? WHERE id = ?", cust_upd_params)
+    return {"sv_branch_synced": len(sv_upd_params), "unstarted_rerouted": len(cust_upd_params)}
 
 
 def _pick_cce_for_type(cce_list, service_type, index_counter, branch=""):
@@ -515,26 +609,35 @@ def _pick_cce_excluding_recent(conn, cce_list, service_type, index_counter, reg_
     return chosen["name"], chosen["mobile"]
 
 
-def promote_due_90d_customers(conn=None):
+def promote_due_90d_customers(conn=None, skip_repair=False):
     """
     Promote rows in `Deferred - Within 90 Days` whose effective Last Service Date / Local Service Date
     and `deferred_until` have completed the required hold window (180d for EV, 90d for ICE) into a fresh
     follow-up cycle, while NEVER wiping existing Follow-up/Call Back/Appointment history or stealing CCE ownership.
-    Also runs `repair_corrupted_not_started_statuses` to auto-heal any corrupted Not-Started cards.
+    Runs `repair_corrupted_not_started_statuses` unless `skip_repair=True`.
     """
     def _run(c):
-        repair_corrupted_not_started_statuses(c)
+        if not skip_repair:
+            repair_corrupted_not_started_statuses(c)
         today = datetime.now().date()
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         cce_list = _load_cce_list(c)
         sv_latest = build_sv_latest_date_map(c)
         rows = c.execute(
             """
-            SELECT * FROM customers
+            SELECT id, reg_no, frame_no, model, service_type, service_due_date, last_service_date, actual_service_date,
+                   local_service_date, deferred_until, branch, remarks, current_status, contacted_status, updated_at,
+                   f1_date, f1_status, f2_due, f2_actual, f2_status, f3_due, f3_actual, f3_status,
+                   cb1_date, cb1_actual, cb1_status, cb2_date, cb2_actual, cb2_status, cb3_date, cb3_actual, cb3_status,
+                   appointment_date, appointment_through, appointment_status,
+                   resched_1_date, resched_1_status, resched_2_date, reentry_due_date, reentry_status,
+                   dropped_reason, blacklist_status, complaint_status, excluded_90d_reason,
+                   cce_name, prior_alert_cce
+            FROM customers
             WHERE LOWER(TRIM(COALESCE(current_status, ''))) = 'deferred - within 90 days'
             """
         ).fetchall()
-        promoted = 0
+        due_candidates = []
         for r in rows:
             rd = dict(r)
             last_dt = parse_date_obj(r["last_service_date"]) or parse_date_obj(r["actual_service_date"])
@@ -575,20 +678,80 @@ def promote_due_90d_customers(conn=None):
             is_due = bool(km_early_due or (eff_dt and (today - eff_dt).days >= req_hold_days) or (not eff_dt and def_dt and today >= def_dt))
             if not is_due:
                 continue
+            due_candidates.append(rd)
 
-            cce_nm, cce_mob = _pick_cce_excluding_recent(
-                c, cce_list, r["service_type"] or "Paid Service", promoted,
-                reg_no=r["reg_no"], frame_no=r["frame_no"], ref_date=today, branch=str(r["branch"] or ""),
+        if not due_candidates:
+            return {"promoted_count": 0}
+
+        # Batch-load recent CCE ownership (135d) for all due candidates instead of N+1 queries inside loop
+        recent_cces_by_key = {}
+        due_rks = sorted({clean_vehicle_id(d.get("reg_no")).upper() for d in due_candidates if clean_vehicle_id(d.get("reg_no"))})
+        due_fks = sorted({clean_vehicle_id(d.get("frame_no")).upper() for d in due_candidates if clean_vehicle_id(d.get("frame_no"))})
+        hist_rows = []
+        for idx_r in range(0, len(due_rks), 250):
+            ch_r = due_rks[idx_r:idx_r + 250]
+            ph_r = ",".join("?" for _ in ch_r)
+            hist_rows.extend(
+                c.execute(
+                    f"""
+                    SELECT reg_no, frame_no, cce_name, prior_alert_cce, actual_service_date, last_service_date, uploaded_at
+                    FROM customers
+                    WHERE REPLACE(UPPER(COALESCE(reg_no, '')), ' ', '') IN ({ph_r})
+                    """,
+                    ch_r,
+                ).fetchall()
             )
-            # If starting a fresh cycle after an expired Local / Other Dealer 90d wait, clear old Round 1 flags cleanly
-            # and archive the prior cycle note so CCE isn't blocked from dialing Round 1 again.
+        for idx_f in range(0, len(due_fks), 250):
+            ch_f = due_fks[idx_f:idx_f + 250]
+            ph_f = ",".join("?" for _ in ch_f)
+            hist_rows.extend(
+                c.execute(
+                    f"""
+                    SELECT reg_no, frame_no, cce_name, prior_alert_cce, actual_service_date, last_service_date, uploaded_at
+                    FROM customers
+                    WHERE REPLACE(UPPER(COALESCE(frame_no, '')), ' ', '') IN ({ph_f})
+                    """,
+                    ch_f,
+                ).fetchall()
+            )
+        for hr in hist_rows:
+            ref_dt = parse_date_obj(hr["actual_service_date"]) or parse_date_obj(hr["last_service_date"]) or parse_date_obj(hr["uploaded_at"])
+            if not ref_dt or not (0 <= (today - ref_dt).days <= 135):
+                continue
+            names = set()
+            for col_v in (hr["cce_name"], hr["prior_alert_cce"]):
+                nm = str(col_v or "").strip().lower()
+                if nm and nm not in {"unassigned", "deferred (within 90d)"}:
+                    names.add(nm)
+            if names:
+                for kv in (clean_vehicle_id(hr["reg_no"]).lower(), clean_vehicle_id(hr["frame_no"]).lower()):
+                    if kv:
+                        recent_cces_by_key.setdefault(kv, set()).update(names)
+
+        promo_upd_params = []
+        for promoted_idx, rd in enumerate(due_candidates):
+            rk_l = clean_vehicle_id(rd.get("reg_no")).lower()
+            fk_l = clean_vehicle_id(rd.get("frame_no")).lower()
+            rec_set = (recent_cces_by_key.get(rk_l, set()) if rk_l else set()) | (recent_cces_by_key.get(fk_l, set()) if fk_l else set())
+            if cce_list:
+                matching = pick_matching_cces(cce_list, rd.get("service_type") or "Paid Service", branch=str(rd.get("branch") or ""))
+                filtered = [cc for cc in matching if cc["name"].strip().lower() not in rec_set]
+                pool = filtered if filtered else matching
+                chosen = pool[promoted_idx % len(pool)]
+                cce_nm, cce_mob = chosen["name"], chosen["mobile"]
+            else:
+                cce_nm, cce_mob = "Unassigned", ""
+
             old_rem = str(rd.get("remarks") or "").strip()
             new_rem = old_rem
             if str(rd.get("f1_status") or "").strip() or str(rd.get("contacted_status") or "").strip():
                 arch_tag = f"[Prior Cycle Promoted {today.isoformat()}: {rd.get('contacted_status') or rd.get('f1_status') or ''}]"
                 if arch_tag not in new_rem:
                     new_rem = f"{old_rem} | {arch_tag}".strip(" |")
-            c.execute(
+            promo_upd_params.append((new_rem, cce_nm, cce_mob, now_str, now_str, rd["id"]))
+
+        if promo_upd_params:
+            c.executemany(
                 """
                 UPDATE customers
                 SET current_status = '',
@@ -605,10 +768,9 @@ def promote_due_90d_customers(conn=None):
                     updated_at = ?
                 WHERE id = ?
                 """,
-                (new_rem, cce_nm, cce_mob, now_str, now_str, r["id"]),
+                promo_upd_params,
             )
-            promoted += 1
-        return {"promoted_count": promoted}
+        return {"promoted_count": len(promo_upd_params)}
 
     if conn is not None:
         return _run(conn)
@@ -1974,14 +2136,15 @@ def _process_uploaded_excel_files(files):
     })
 
 
-def pull_serviced_vehicles_90d_to_followup(conn=None):
+def pull_serviced_vehicles_90d_to_followup(conn=None, skip_promote=False):
     """
     Pull vehicles from `service_vehicles` (all non-PDI types: Free Service, Paid Service,
     PSF, Rework, Running Repair, Accident Work) whose LATEST Job Card date is >= 90 days ago
     with no newer service after it, and insert into `customers` under `Paid Service`.
     """
     def _run(c):
-        promote_due_90d_customers(conn=c)
+        if not skip_promote:
+            promote_due_90d_customers(conn=c, skip_repair=True)
         cce_list = _load_cce_list(c)
         sv_rows = c.execute(
             """
@@ -2059,16 +2222,20 @@ def pull_serviced_vehicles_90d_to_followup(conn=None):
             """
             SELECT id, reg_no, frame_no, address, landmark, mobile_1, mobile_2, mobile_3, mobile_4,
                    sale_date, branch, last_service_date, last_service_type, actual_service_date, service_due_date,
-                   source, current_status, blacklist_status, dropped_reason, contacted_status
+                   appointment_date, source, current_status, blacklist_status, dropped_reason, contacted_status,
+                   cce_name, prior_alert_cce, uploaded_at
             FROM customers
             ORDER BY id DESC
             """
         ).fetchall()
 
+        today = datetime.now().date()
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         blocked_keys = set()
         open_followup_keys = set()
         already_pulled_keys = {}
         latest_cust_info = {}
+        recent_cces_by_key = {}
 
         for rv in cust_rows:
             rk = clean_vehicle_id(rv["reg_no"]).lower()
@@ -2079,6 +2246,18 @@ def pull_serviced_vehicles_90d_to_followup(conn=None):
 
             for k in keys:
                 latest_cust_info.setdefault(k, rv)
+
+            rec_ref_dt = (
+                parse_date_obj(rv["actual_service_date"])
+                or parse_date_obj(rv["last_service_date"])
+                or parse_date_obj(rv["uploaded_at"])
+            )
+            if rec_ref_dt and 0 <= (today - rec_ref_dt).days <= 135:
+                for col_v in (rv["cce_name"], rv["prior_alert_cce"]):
+                    nm = str(col_v or "").strip().lower()
+                    if nm and nm not in {"unassigned", "deferred (within 90d)"}:
+                        for k in keys:
+                            recent_cces_by_key.setdefault(k, set()).add(nm)
 
             if is_blocked_customer_dict({
                 "current_status": rv["current_status"],
@@ -2096,21 +2275,19 @@ def pull_serviced_vehicles_90d_to_followup(conn=None):
             ref_dt = (
                 parse_date_obj(rv["actual_service_date"])
                 or parse_date_obj(rv["last_service_date"])
-                or parse_date_obj(rv.get("appointment_date") if isinstance(rv, dict) else "")
+                or parse_date_obj(rv["appointment_date"])
             )
             if ref_dt:
                 for k in keys:
                     if k not in already_pulled_keys or ref_dt > already_pulled_keys[k]:
                         already_pulled_keys[k] = ref_dt
 
-        today = datetime.now().date()
-        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         max_sno_row = c.execute("SELECT COALESCE(MAX(s_no), MAX(id), 0) AS mx FROM customers").fetchone()
         next_sno = int(max_sno_row["mx"] or 0) + 1
         added_count = 0
-        backfilled_lsd_count = 0
 
-        # Ensure any existing 90D pulled rows missing last_service_date get their Actual Job Card Date mapped
+        # Ensure any existing 90D pulled rows missing last_service_date get their Actual Job Card Date mapped (batched)
+        lsd_upd_params = []
         for crow in c.execute(
             """
             SELECT id, reg_no, frame_no, last_service_date, last_service_type, service_due_date
@@ -2122,29 +2299,31 @@ def pull_serviced_vehicles_90d_to_followup(conn=None):
             ck = clean_vehicle_id(crow["reg_no"]).lower() or clean_vehicle_id(crow["frame_no"]).lower()
             sv_match = latest_sv_by_veh.get(ck)
             if sv_match and sv_match.get("jc_iso"):
-                c.execute(
-                    """
-                    UPDATE customers
-                    SET last_service_date = ?,
-                        last_service_type = CASE WHEN TRIM(COALESCE(last_service_type, '')) = '' THEN ? ELSE last_service_type END,
-                        service_due_date = CASE WHEN TRIM(COALESCE(service_due_date, '')) = '' THEN ? ELSE service_due_date END
-                    WHERE id = ?
-                    """,
-                    (
-                        sv_match["jc_iso"],
-                        sv_match["svc_label"],
-                        format_date_iso(sv_match["jc_date"] + timedelta(days=SERVICE_WINDOW_DAYS)),
-                        crow["id"],
-                    ),
-                )
-                backfilled_lsd_count += 1
+                lsd_upd_params.append((
+                    sv_match["jc_iso"],
+                    sv_match["svc_label"],
+                    format_date_iso(sv_match["jc_date"] + timedelta(days=SERVICE_WINDOW_DAYS)),
+                    crow["id"],
+                ))
+        if lsd_upd_params:
+            c.executemany(
+                """
+                UPDATE customers
+                SET last_service_date = ?,
+                    last_service_type = CASE WHEN TRIM(COALESCE(last_service_type, '')) = '' THEN ? ELSE last_service_type END,
+                    service_due_date = CASE WHEN TRIM(COALESCE(service_due_date, '')) = '' THEN ? ELSE service_due_date END
+                WHERE id = ?
+                """,
+                lsd_upd_params,
+            )
 
+        insert_90d_rows = []
         for veh_primary, item in latest_sv_by_veh.items():
             rk = item["r_no"].lower()
             fk = item["f_no"].lower()
             keys = [k for k in (rk, fk) if k]
 
-            if any(k in blocked_keys or k in open_followup_keys for k in keys) or _has_open_customer_row(c, rk, fk):
+            if any(k in blocked_keys or k in open_followup_keys for k in keys):
                 continue
 
             # Skip if a follow-up already recorded a service >= this job card date (excluding un-serviced older records)
@@ -2186,10 +2365,16 @@ def pull_serviced_vehicles_90d_to_followup(conn=None):
             if today < trigger_dt:
                 continue
 
-            assigned_cce, assigned_cce_mob = _pick_cce_excluding_recent(
-                c, cce_list, next_svc_type, added_count,
-                reg_no=item["r_no"], frame_no=item["f_no"], ref_date=today, branch=item.get("branch", ""),
-            )
+            if cce_list:
+                matching = pick_matching_cces(cce_list, next_svc_type, branch=item.get("branch", ""))
+                rec_set = (recent_cces_by_key.get(rk, set()) if rk else set()) | (recent_cces_by_key.get(fk, set()) if fk else set())
+                filtered = [cc for cc in matching if cc["name"].strip().lower() not in rec_set]
+                pool = filtered if filtered else matching
+                chosen = pool[added_count % len(pool)]
+                assigned_cce, assigned_cce_mob = chosen["name"], chosen["mobile"]
+            else:
+                assigned_cce, assigned_cce_mob = "Unassigned", ""
+
             due_dt_iso = format_date_iso(plan_due_dt)
 
             address = str(prev_cust["address"] or "").strip() if prev_cust else ""
@@ -2200,7 +2385,20 @@ def pull_serviced_vehicles_90d_to_followup(conn=None):
             m3 = clean_mobile_str(prev_cust["mobile_3"]) if prev_cust else ""
             m4 = clean_mobile_str(prev_cust["mobile_4"]) if prev_cust else ""
 
-            c.execute(
+            insert_90d_rows.append((
+                next_sno, now_str, item["cust_name"], address, landmark,
+                m1, m2, m3, m4,
+                item["r_no"], eff_model, item["f_no"], sale_date, next_svc_type,
+                due_dt_iso, item["jc_iso"], item["svc_label"], item["km"],
+                THREE_MONTHS_SOURCE_LABEL, assigned_cce, assigned_cce_mob, branch_v, now_str, now_str,
+            ))
+            next_sno += 1
+            added_count += 1
+            for k in keys:
+                open_followup_keys.add(k)
+
+        if insert_90d_rows:
+            c.executemany(
                 """
                 INSERT INTO customers (
                     s_no, uploaded_at, customer_name, address, landmark,
@@ -2210,18 +2408,8 @@ def pull_serviced_vehicles_90d_to_followup(conn=None):
                     source, cce_name, cce_mobile, branch, created_at, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (
-                    next_sno, now_str, item["cust_name"], address, landmark,
-                    m1, m2, m3, m4,
-                    item["r_no"], eff_model, item["f_no"], sale_date, next_svc_type,
-                    due_dt_iso, item["jc_iso"], item["svc_label"], item["km"],
-                    THREE_MONTHS_SOURCE_LABEL, assigned_cce, assigned_cce_mob, branch_v, now_str, now_str,
-                ),
+                insert_90d_rows,
             )
-            next_sno += 1
-            added_count += 1
-            for k in keys:
-                open_followup_keys.add(k)
 
         log_sync_event(
             c,
@@ -2237,29 +2425,35 @@ def pull_serviced_vehicles_90d_to_followup(conn=None):
         return _run(own_conn)
 
 
-def pull_30d_not_followup_return(conn=None):
+def pull_30d_not_followup_return(conn=None, skip_promote=False):
     """
     Re-open non-blacklisted vehicles whose follow-up ended in contacted/dropped/not-contactable
     without service completion and whose latest follow-up date is >= 30 days old,
     carrying full previous history into `previous_history_json` and `parent_customer_id`.
     """
     def _run(c):
-        promote_due_90d_customers(conn=c)
+        if not skip_promote:
+            promote_due_90d_customers(conn=c, skip_repair=True)
         cce_list = _load_cce_list(c)
-        cust_rows = c.execute("SELECT * FROM customers ORDER BY id ASC").fetchall()
+        cust_rows = c.execute(
+            """
+            SELECT id, reg_no, frame_no, customer_name, address, landmark,
+                   mobile_1, mobile_2, mobile_3, mobile_4, model, sale_date, service_type,
+                   amc_joining_date, amc_valid_till, amc_availed, amc_pending,
+                   last_service_location, last_service_date, last_service_type, last_service_km,
+                   source, cce_name, branch, current_status, contacted_status, dropped_reason, blacklist_status,
+                   f1_date, f1_status, f2_due, f2_actual, f2_status, f3_due, f3_actual, f3_status,
+                   cb1_date, cb1_actual, cb1_status, cb2_date, cb2_actual, cb2_status, cb3_date, cb3_actual, cb3_status,
+                   appointment_date, appointment_through, appointment_calling_date,
+                   resched_1_date, resched_1_calling_date, resched_2_date,
+                   reentry_creation_date, reentry_due_date, reentry_status,
+                   complaint_datetime, customer_complaints, complaint_status, remarks
+            FROM customers
+            ORDER BY id ASC
+            """
+        ).fetchall()
         if not cust_rows:
             return {"added_count": 0}
-
-        sv_latest_by_veh = {}
-        for sv in c.execute("SELECT reg_no, frame_no, job_card_date, service_type FROM service_vehicles").fetchall():
-            if classify_service_vehicle_entry(sv["service_type"]) is None:
-                continue
-            jc_d = parse_date_obj(sv["job_card_date"])
-            if not jc_d:
-                continue
-            for k in (clean_vehicle_id(sv["reg_no"]).lower(), clean_vehicle_id(sv["frame_no"]).lower()):
-                if k and (k not in sv_latest_by_veh or jc_d > sv_latest_by_veh[k]):
-                    sv_latest_by_veh[k] = jc_d
 
         fu_date_cols = (
             "f1_date", "f2_actual", "f3_actual",
@@ -2311,11 +2505,6 @@ def pull_30d_not_followup_return(conn=None):
                 continue
 
             if latest_fu_dt and (today - latest_fu_dt).days >= RETURN_WINDOW_DAYS:
-                # Skip if the vehicle already came in for service on/after latest follow-up date
-                serviced_after = any(k in sv_latest_by_veh and sv_latest_by_veh[k] >= latest_fu_dt for k in keys)
-                if serviced_after:
-                    continue
-
                 veh_k = r_v or f_v
                 prev = eligible_candidates.get(veh_k)
                 if not prev or latest_fu_dt > prev["fu_date"]:
@@ -2326,17 +2515,48 @@ def pull_30d_not_followup_return(conn=None):
                         "fk": f_v,
                     }
 
+        final_candidates = [
+            item for item in eligible_candidates.values()
+            if not ((item["rk"] and (item["rk"] in blocked_keys or item["rk"] in active_keys))
+                    or (item["fk"] and (item["fk"] in blocked_keys or item["fk"] in active_keys)))
+        ]
+        sv_latest_by_veh = {}
+        if final_candidates:
+            cand_keys = sorted({k for it in final_candidates for k in (it["rk"], it["fk"]) if k})
+            for idx_k in range(0, len(cand_keys), 250):
+                chunk = cand_keys[idx_k:idx_k + 250]
+                ph = ",".join("?" for _ in chunk)
+                for sv in c.execute(
+                    f"""
+                    SELECT reg_no, frame_no, job_card_date, service_type
+                    FROM service_vehicles
+                    WHERE REPLACE(LOWER(COALESCE(reg_no, '')), ' ', '') IN ({ph})
+                       OR REPLACE(LOWER(COALESCE(frame_no, '')), ' ', '') IN ({ph})
+                    """,
+                    chunk + chunk,
+                ).fetchall():
+                    if classify_service_vehicle_entry(sv["service_type"]) is None:
+                        continue
+                    jc_d = parse_date_obj(sv["job_card_date"])
+                    if not jc_d:
+                        continue
+                    for k in (clean_vehicle_id(sv["reg_no"]).lower(), clean_vehicle_id(sv["frame_no"]).lower()):
+                        if k and (k not in sv_latest_by_veh or jc_d > sv_latest_by_veh[k]):
+                            sv_latest_by_veh[k] = jc_d
+
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         max_sno_row = c.execute("SELECT COALESCE(MAX(s_no), MAX(id), 0) AS mx FROM customers").fetchone()
         next_sno = int(max_sno_row["mx"] or 0) + 1
         added_count = 0
+        insert_30d_rows = []
 
-        for _, item in eligible_candidates.items():
+        for item in final_candidates:
             rk = item["rk"]
             fk = item["fk"]
             if (rk and (rk in blocked_keys or rk in active_keys)) or (fk and (fk in blocked_keys or fk in active_keys)):
                 continue
-            if _has_open_customer_row(c, rk, fk):
+            keys = [k for k in (rk, fk) if k]
+            if any(k in sv_latest_by_veh and sv_latest_by_veh[k] >= item["fu_date"] for k in keys):
                 continue
 
             rv = item["rv"]
@@ -2383,7 +2603,25 @@ def pull_30d_not_followup_return(conn=None):
             tag = f"[30D Return from #{rv['id']} ({rv['current_status'] or 'No Status'} on {format_date_iso(item['fu_date'])})]"
             merged_remarks = f"{prev_rem} | {tag}" if prev_rem else tag
 
-            c.execute(
+            insert_30d_rows.append((
+                next_sno, rv["id"], now_str, rv["customer_name"] or "N/A", rv["address"] or "", rv["landmark"] or "",
+                rv["mobile_1"] or "", rv["mobile_2"] or "", rv["mobile_3"] or "", rv["mobile_4"] or "",
+                rv["reg_no"] or "", rv["model"] or "", rv["frame_no"] or "", rv["sale_date"] or "", stype_val,
+                rv["amc_joining_date"] or "", rv["amc_valid_till"] or "", rv["amc_availed"] or "", rv["amc_pending"] or "",
+                rv["last_service_location"] or "", rv["last_service_date"] or "", rv["last_service_type"] or "", rv["last_service_km"] or "",
+                THIRTY_DAYS_RETURN_SOURCE_LABEL, assigned_cce, assigned_cce_mob, rv["branch"] or "",
+                merged_remarks, json.dumps(history_snapshot, ensure_ascii=False),
+                now_str, now_str,
+            ))
+            next_sno += 1
+            added_count += 1
+            if rk:
+                active_keys.add(rk)
+            if fk:
+                active_keys.add(fk)
+
+        if insert_30d_rows:
+            c.executemany(
                 """
                 INSERT INTO customers (
                     s_no, parent_customer_id, uploaded_at, customer_name, address, landmark,
@@ -2395,23 +2633,8 @@ def pull_30d_not_followup_return(conn=None):
                     created_at, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (
-                    next_sno, rv["id"], now_str, rv["customer_name"] or "N/A", rv["address"] or "", rv["landmark"] or "",
-                    rv["mobile_1"] or "", rv["mobile_2"] or "", rv["mobile_3"] or "", rv["mobile_4"] or "",
-                    rv["reg_no"] or "", rv["model"] or "", rv["frame_no"] or "", rv["sale_date"] or "", stype_val,
-                    rv["amc_joining_date"] or "", rv["amc_valid_till"] or "", rv["amc_availed"] or "", rv["amc_pending"] or "",
-                    rv["last_service_location"] or "", rv["last_service_date"] or "", rv["last_service_type"] or "", rv["last_service_km"] or "",
-                    THIRTY_DAYS_RETURN_SOURCE_LABEL, assigned_cce, assigned_cce_mob, rv["branch"] or "",
-                    merged_remarks, json.dumps(history_snapshot, ensure_ascii=False),
-                    now_str, now_str,
-                ),
+                insert_30d_rows,
             )
-            next_sno += 1
-            added_count += 1
-            if rk:
-                active_keys.add(rk)
-            if fk:
-                active_keys.add(fk)
 
         log_sync_event(
             c,
@@ -3048,6 +3271,10 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                     sv_adv_fallback[ak] = anm
 
     rejected_batch = []
+    cancel_jc_params = []
+    dup_upd_params = []
+    merge_upd_params = []
+    insert_rows_604 = []
     added = dup = excl = merged = 0
     for _, row in df.iterrows():
         jtype_raw = _cell_str(row, c_jctype)
@@ -3063,10 +3290,7 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         if _is_pdi_job(jtype_raw) or is_cancelled_status(jstat_raw):
             excl += 1
             if is_cancelled_status(jstat_raw) and jc_no:
-                conn.execute(
-                    "UPDATE service_vehicles SET jc_status = 'Cancelled' WHERE jc_no = ?",
-                    (jc_no,),
-                )
+                cancel_jc_params.append((jc_no,))
             reason_604 = "PDI Job Excluded" if _is_pdi_job(jtype_raw) else f"Cancelled Job Card ({jstat_raw})"
             rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), reason_604))
             continue
@@ -3098,44 +3322,28 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             jc_closed_iso_604 = format_date_iso(parse_date_obj(jc_closed_604)) if jc_closed_604 else ""
             is_closed_604_st = str(jstat_raw or "").strip().lower() in ("closed", "jc closed", "job card closed")
             del_604_val = jc_closed_iso_604 if is_closed_604_st else ""
-            if existing_row["has_s604"]:
-                if jstat_raw or jc_closed_604:
-                    conn.execute(
-                        """
-                        UPDATE service_vehicles
-                        SET jc_status = COALESCE(NULLIF(?, ''), jc_status),
-                            jc_closed_time = COALESCE(NULLIF(?, ''), jc_closed_time),
-                            delivery_date = CASE
-                                WHEN ? != '' AND (TRIM(COALESCE(delivery_date, '')) = '' OR delivery_date < ?) THEN ?
-                                WHEN COALESCE(has_s605, 0) = 0 AND LOWER(TRIM(COALESCE(?, ''))) NOT IN ('', 'closed', 'jc closed', 'job card closed') THEN ''
-                                ELSE delivery_date
-                            END
-                        WHERE id = ?
-                        """,
-                        (jstat_raw, jc_closed_604, del_604_val, del_604_val, del_604_val, jstat_raw, existing_row["id"]),
-                    )
+            pidx = existing_row["pending_idx"] if isinstance(existing_row, dict) and "pending_idx" in existing_row else None
+            if pidx is not None:
+                # Duplicate row inside same S604 file: update pending insert tuple in-place (idx 17=delivery_date, 24=jc_status, 25=jc_closed_time)
+                pend = insert_rows_604[pidx]
+                if jstat_raw:
+                    pend[24] = jstat_raw
+                if jc_closed_604:
+                    pend[25] = jc_closed_604
+                if del_604_val and (not pend[17] or pend[17] < del_604_val):
+                    pend[17] = del_604_val
+                elif jstat_raw and not is_closed_604_st:
+                    pend[17] = ""
                 dup += 1
                 rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), "Duplicate S604 (Already Exists)"))
                 continue
-            conn.execute(
-                """
-                UPDATE service_vehicles
-                SET has_s604 = 1,
-                    inflow_date = COALESCE(NULLIF(inflow_date, ''), ?),
-                    jc_no = COALESCE(NULLIF(jc_no, ''), ?),
-                    jc_status = COALESCE(NULLIF(?, ''), jc_status),
-                    jc_closed_time = COALESCE(NULLIF(?, ''), jc_closed_time),
-                    delivery_date = CASE
-                        WHEN ? != '' THEN ?
-                        WHEN COALESCE(has_s605, 0) = 0 THEN ''
-                        ELSE delivery_date
-                    END,
-                    advisor_name = COALESCE(NULLIF(advisor_name, ''), ?),
-                    resolved_branch = COALESCE(NULLIF(resolved_branch, ''), ?)
-                WHERE id = ?
-                """,
-                (inflow_iso, jc_no, jstat_raw, jc_closed_604, del_604_val, del_604_val, adv_name_604, resolved_br_604, existing_row["id"]),
-            )
+            if existing_row["has_s604"]:
+                if jstat_raw or jc_closed_604:
+                    dup_upd_params.append((jstat_raw, jc_closed_604, del_604_val, del_604_val, del_604_val, jstat_raw, existing_row["id"]))
+                dup += 1
+                rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), "Duplicate S604 (Already Exists)"))
+                continue
+            merge_upd_params.append((inflow_iso, jc_no, jstat_raw, jc_closed_604, del_604_val, del_604_val, adv_name_604, resolved_br_604, existing_row["id"]))
             merged += 1
             if jc_no:
                 by_jcno[jc_no] = {"id": existing_row["id"], "has_s604": 1}
@@ -3146,7 +3354,59 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         jc_closed_ins_604 = _cell_str(row, c_closed)
         jc_closed_ins_iso = format_date_iso(parse_date_obj(jc_closed_ins_604)) if jc_closed_ins_604 else ""
         del_ins_604 = jc_closed_ins_iso if str(jstat_raw or "").strip().lower() in ("closed", "jc closed", "job card closed") else ""
-        cur = conn.execute(
+        p_idx_new = len(insert_rows_604)
+        insert_rows_604.append([
+            next_sno_ref[0], now_dt_str, r_no, f_no, _cell_str(row, c_model), _cell_str(row, c_cust) or "N/A",
+            m1, m1, m2, m1, m2, m3, m4,
+            raw_br_604, resolved_br_604, adv_name_604, jc_iso, del_ins_604, cls_info["label"], cls_info["category"], f"S604 ({fname_raw})", dedup_sig, batch_id,
+            jc_no, jstat_raw, jc_closed_ins_604, inflow_iso,
+        ])
+        new_ref = {"pending_idx": p_idx_new, "has_s604": 1}
+        if jc_no:
+            by_jcno[jc_no] = new_ref
+        by_veh_dt[veh_dt_key] = new_ref
+        next_sno_ref[0] += 1
+        added += 1
+
+    if cancel_jc_params:
+        conn.executemany("UPDATE service_vehicles SET jc_status = 'Cancelled' WHERE jc_no = ?", cancel_jc_params)
+    if merge_upd_params:
+        conn.executemany(
+            """
+            UPDATE service_vehicles
+            SET has_s604 = 1,
+                inflow_date = COALESCE(NULLIF(inflow_date, ''), ?),
+                jc_no = COALESCE(NULLIF(jc_no, ''), ?),
+                jc_status = COALESCE(NULLIF(?, ''), jc_status),
+                jc_closed_time = COALESCE(NULLIF(?, ''), jc_closed_time),
+                delivery_date = CASE
+                    WHEN ? != '' THEN ?
+                    WHEN COALESCE(has_s605, 0) = 0 THEN ''
+                    ELSE delivery_date
+                END,
+                advisor_name = COALESCE(NULLIF(advisor_name, ''), ?),
+                resolved_branch = COALESCE(NULLIF(resolved_branch, ''), ?)
+            WHERE id = ?
+            """,
+            merge_upd_params,
+        )
+    if dup_upd_params:
+        conn.executemany(
+            """
+            UPDATE service_vehicles
+            SET jc_status = COALESCE(NULLIF(?, ''), jc_status),
+                jc_closed_time = COALESCE(NULLIF(?, ''), jc_closed_time),
+                delivery_date = CASE
+                    WHEN ? != '' AND (TRIM(COALESCE(delivery_date, '')) = '' OR delivery_date < ?) THEN ?
+                    WHEN COALESCE(has_s605, 0) = 0 AND LOWER(TRIM(COALESCE(?, ''))) NOT IN ('', 'closed', 'jc closed', 'job card closed') THEN ''
+                    ELSE delivery_date
+                END
+            WHERE id = ?
+            """,
+            dup_upd_params,
+        )
+    if insert_rows_604:
+        conn.executemany(
             """
             INSERT INTO service_vehicles (
                 s_no, uploaded_at, reg_no, frame_no, model, customer_name,
@@ -3155,19 +3415,8 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                 jc_no, jc_status, jc_closed_time, sheet_type, inflow_date, is_pdi, has_s604, has_s605
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'S604', ?, 0, 1, 0)
             """,
-            (
-                next_sno_ref[0], now_dt_str, r_no, f_no, _cell_str(row, c_model), _cell_str(row, c_cust) or "N/A",
-                m1, m1, m2, m1, m2, m3, m4,
-                raw_br_604, resolved_br_604, adv_name_604, jc_iso, del_ins_604, cls_info["label"], cls_info["category"], f"S604 ({fname_raw})", dedup_sig, batch_id,
-                jc_no, jstat_raw, jc_closed_ins_604, inflow_iso,
-            ),
+            [tuple(r) for r in insert_rows_604],
         )
-        new_ref = {"id": cur.lastrowid, "has_s604": 1}
-        if jc_no:
-            by_jcno[jc_no] = new_ref
-        by_veh_dt[veh_dt_key] = new_ref
-        next_sno_ref[0] += 1
-        added += 1
     if rejected_batch:
         try:
             conn.executemany(
@@ -3272,6 +3521,10 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             s605_batch_del_d = s605_max_d
 
     added = updated = excl = 0
+    cancel_jc_params_605 = []
+    rejected_batch_605 = []
+    upd_params_605 = []
+    insert_rows_605 = []
     for _, row in df.iterrows():
         jtype_raw = _cell_str(row, c_jtype)
         r_no = clean_vehicle_id(_cell_str(row, c_reg))
@@ -3286,14 +3539,14 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         if _is_pdi_job(jtype_raw) or is_cancelled_status(jstat_605):
             excl += 1
             if is_cancelled_status(jstat_605) and jc_no:
-                conn.execute("UPDATE service_vehicles SET jc_status = 'Cancelled' WHERE jc_no = ?", (jc_no,))
+                cancel_jc_params_605.append((jc_no,))
             r_lbl = "PDI Job Excluded" if _is_pdi_job(jtype_raw) else f"Cancelled Job Card ({jstat_605})"
-            _log_rejected_record(conn, batch_id, "S605", fname_raw, r_no, f_no, cust_raw_605, jc_no, jc_iso, r_lbl)
+            rejected_batch_605.append((str(batch_id or ""), "S605", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_605 or ""), str(jc_no or ""), str(jc_iso or ""), r_lbl))
             continue
         cls_info = classify_service_vehicle_entry(jtype_raw, fname_raw)
         if cls_info is None:
             excl += 1
-            _log_rejected_record(conn, batch_id, "S605", fname_raw, r_no, f_no, cust_raw_605, jc_no, jc_iso, f"Excluded Job Type ({jtype_raw or 'Unknown'})")
+            rejected_batch_605.append((str(batch_id or ""), "S605", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_605 or ""), str(jc_no or ""), str(jc_iso or ""), f"Excluded Job Type ({jtype_raw or 'Unknown'})"))
             continue
 
         m1, m2, m3, m4 = _dedup_mobile_slots(
@@ -3303,7 +3556,7 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         veh_id = r_no or f_no or m1
         if not veh_id:
             excl += 1
-            _log_rejected_record(conn, batch_id, "S605", fname_raw, r_no, f_no, cust_raw_605, jc_no, jc_iso, "Missing Reg/Frame/Mobile")
+            rejected_batch_605.append((str(batch_id or ""), "S605", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_605 or ""), str(jc_no or ""), str(jc_iso or ""), "Missing Reg/Frame/Mobile"))
             continue
 
         adv_name = _cell_str(row, c_sup)
@@ -3339,6 +3592,15 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         ldisc = round(_to_float_clean(_cell_str(row, c_ldisc)), 2)
         hdisc = round(_to_float_clean(_cell_str(row, c_hdisc)), 2)
         km_v = _cell_str(row, c_km).split(".")[0]
+        model_s = _cell_str(row, c_model)
+        cust_s_upd = _cell_str(row, c_cust)
+        smode_s = _cell_str(row, c_smode)
+        cmode_s = _cell_str(row, c_cmode)
+        amc_s = _cell_str(row, c_amc)
+        rating_s = _cell_str(row, c_rating)
+        sat_s = _cell_str(row, c_sat)
+        rem_s = _cell_str(row, c_rem)
+        apptno_s = _cell_str(row, c_apptno)
 
         veh_dt_key = f"{veh_id.lower()}|{jc_iso}"
         dedup_sig = f"jc|{jc_no or veh_id.lower()}|{jc_iso}"
@@ -3359,52 +3621,55 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             if not cand["jc_date"] or not delivery_iso or delivery_iso >= cand["jc_date"]:
                 matched_er = cand
 
-        existing_sv_id = matched_er["id"] if matched_er else None
-        if existing_sv_id:
+        if matched_er and "pending_idx" in matched_er:
+            pidx = matched_er["pending_idx"]
+            pend = insert_rows_605[pidx]
+            eff_s605_del_iso = delivery_iso or pend[16]
+            pend[2] = r_no or pend[2]
+            pend[3] = f_no or pend[3]
+            pend[4] = model_s or pend[4]
+            pend[5] = cust_s_upd or pend[5]
+            pend[6], pend[7], pend[8] = m1, m1, m2
+            pend[9], pend[10], pend[11], pend[12] = m1, m2, m3, m4
+            pend[13], pend[14] = raw_br, resolved_br
+            if not str(pend[15] or "").strip():
+                pend[15] = jc_iso
+            pend[16] = eff_s605_del_iso
+            pend[17], pend[18], pend[19] = cls_info["label"], cls_info["category"], km_v
+            pend[22] = batch_id
+            if not str(pend[23] or "").strip():
+                pend[23] = jc_no
+            if not str(pend[24] or "").strip():
+                pend[24] = veh_in_str
+            pend[25], pend[26], pend[27], pend[28] = veh_out_str, sale_iso, adv_name, tech_name
+            pend[29], pend[30], pend[31], pend[32], pend[33] = smode_s, cmode_s, parts_amt, labour_amt, total_amt
+            pend[34], pend[35], pend[36], pend[37] = pdisc, ldisc, hdisc, amc_s
+            pend[38], pend[39], pend[40], pend[41] = rating_s, sat_s, psf_iso, rem_s
+            pend[42], pend[43] = appt_iso, apptno_s
+            updated += 1
+        elif matched_er and matched_er.get("id"):
+            existing_sv_id = matched_er["id"]
             eff_s605_del_iso = delivery_iso
-            if str((matched_er or {}).get("jc_status") or "").strip().lower() in ("closed", "jc closed", "job card closed"):
-                cl_iso_ex = format_date_iso(parse_date_obj((matched_er or {}).get("jc_closed_time")))
+            if str(matched_er.get("jc_status") or "").strip().lower() in ("closed", "jc closed", "job card closed"):
+                cl_iso_ex = format_date_iso(parse_date_obj(matched_er.get("jc_closed_time")))
                 if cl_iso_ex and (not eff_s605_del_iso or cl_iso_ex > eff_s605_del_iso):
                     eff_s605_del_iso = cl_iso_ex
-            conn.execute(
-                """
-                UPDATE service_vehicles
-                SET reg_no = COALESCE(NULLIF(?, ''), reg_no),
-                    frame_no = COALESCE(NULLIF(?, ''), frame_no),
-                    model = COALESCE(NULLIF(?, ''), model),
-                    customer_name = COALESCE(NULLIF(?, ''), customer_name),
-                    mobile = ?, mobile_1 = ?, mobile_2 = ?,
-                    customer_mobile_1 = ?, customer_mobile_2 = ?, customer_mobile_3 = ?, customer_mobile_4 = ?,
-                    branch = ?, resolved_branch = ?,
-                    job_card_date = CASE WHEN TRIM(COALESCE(job_card_date, '')) = '' THEN ? ELSE job_card_date END,
-                    delivery_date = COALESCE(NULLIF(?, ''), delivery_date),
-                    service_type = ?, service_category = ?, km = ?,
-                    veh_in_time = CASE WHEN TRIM(COALESCE(veh_in_time, '')) = '' THEN ? ELSE veh_in_time END,
-                    veh_out_time = ?, sale_date = ?, advisor_name = ?, technician_name = ?,
-                    service_mode = ?, convenience_mode = ?, invoiced_parts = ?, invoiced_labour = ?, total_bill = ?,
-                    parts_discount = ?, labour_disc = ?, header_disc = ?, is_amc = ?,
-                    psf_rating = ?, psf_status = ?, psf_date = ?, psf_remarks = ?,
-                    appoint_date = ?, appointment_no = ?, upload_batch_id = ?,
-                    jc_no = COALESCE(NULLIF(jc_no, ''), ?), sheet_type = 'S605', has_s605 = 1
-                WHERE id = ?
-                """,
-                (
-                    r_no, f_no, _cell_str(row, c_model), _cell_str(row, c_cust),
-                    m1, m1, m2, m1, m2, m3, m4,
-                    raw_br, resolved_br, jc_iso, eff_s605_del_iso, cls_info["label"], cls_info["category"], km_v,
-                    veh_in_str, veh_out_str, sale_iso, adv_name, tech_name,
-                    _cell_str(row, c_smode), _cell_str(row, c_cmode), parts_amt, labour_amt, total_amt,
-                    pdisc, ldisc, hdisc, _cell_str(row, c_amc),
-                    _cell_str(row, c_rating), _cell_str(row, c_sat), psf_iso, _cell_str(row, c_rem),
-                    appt_iso, _cell_str(row, c_apptno), batch_id, jc_no, existing_sv_id,
-                ),
-            )
+            upd_params_605.append((
+                r_no, f_no, model_s, cust_s_upd,
+                m1, m1, m2, m1, m2, m3, m4,
+                raw_br, resolved_br, jc_iso, eff_s605_del_iso, cls_info["label"], cls_info["category"], km_v,
+                veh_in_str, veh_out_str, sale_iso, adv_name, tech_name,
+                smode_s, cmode_s, parts_amt, labour_amt, total_amt,
+                pdisc, ldisc, hdisc, amc_s,
+                rating_s, sat_s, psf_iso, rem_s,
+                appt_iso, apptno_s, batch_id, jc_no, existing_sv_id,
+            ))
             upd_info = {
                 "id": existing_sv_id,
                 "frame_no": f_no_low,
-                "jc_date": (matched_er or {}).get("jc_date") or jc_iso,
-                "jc_status": (matched_er or {}).get("jc_status") or "",
-                "jc_closed_time": (matched_er or {}).get("jc_closed_time") or "",
+                "jc_date": matched_er.get("jc_date") or jc_iso,
+                "jc_status": matched_er.get("jc_status") or "",
+                "jc_closed_time": matched_er.get("jc_closed_time") or "",
             }
             if jc_no and f_no_low:
                 by_jc_frame[(jc_no, f_no_low)] = upd_info
@@ -3413,30 +3678,17 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             by_veh_dt[veh_dt_key] = upd_info
             updated += 1
         else:
-            cur = conn.execute(
-                """
-                INSERT INTO service_vehicles (
-                    s_no, uploaded_at, reg_no, frame_no, model, customer_name,
-                    mobile, mobile_1, mobile_2, customer_mobile_1, customer_mobile_2, customer_mobile_3, customer_mobile_4,
-                    branch, resolved_branch, job_card_date, delivery_date, service_type, service_category, km, source, dedup_key, upload_batch_id,
-                    jc_no, veh_in_time, veh_out_time, sale_date, advisor_name, technician_name,
-                    service_mode, convenience_mode, invoiced_parts, invoiced_labour, total_bill,
-                    parts_discount, labour_disc, header_disc, is_amc,
-                    psf_rating, psf_status, psf_date, psf_remarks, appoint_date, appointment_no,
-                    sheet_type, is_pdi, has_s604, has_s605
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'S605', 0, 0, 1)
-                """,
-                (
-                    next_sno_ref[0], now_dt_str, r_no, f_no, _cell_str(row, c_model), _cell_str(row, c_cust) or "N/A",
-                    m1, m1, m2, m1, m2, m3, m4,
-                    raw_br, resolved_br, jc_iso, delivery_iso, cls_info["label"], cls_info["category"], km_v, f"S605 ({fname_raw})", dedup_sig, batch_id,
-                    jc_no, veh_in_str, veh_out_str, sale_iso, adv_name, tech_name,
-                    _cell_str(row, c_smode), _cell_str(row, c_cmode), parts_amt, labour_amt, total_amt,
-                    pdisc, ldisc, hdisc, _cell_str(row, c_amc),
-                    _cell_str(row, c_rating), _cell_str(row, c_sat), psf_iso, _cell_str(row, c_rem), appt_iso, _cell_str(row, c_apptno),
-                ),
-            )
-            new_info = {"id": cur.lastrowid, "frame_no": f_no_low, "jc_date": jc_iso}
+            p_idx_new = len(insert_rows_605)
+            insert_rows_605.append([
+                next_sno_ref[0], now_dt_str, r_no, f_no, model_s, cust_raw_605,
+                m1, m1, m2, m1, m2, m3, m4,
+                raw_br, resolved_br, jc_iso, delivery_iso, cls_info["label"], cls_info["category"], km_v, f"S605 ({fname_raw})", dedup_sig, batch_id,
+                jc_no, veh_in_str, veh_out_str, sale_iso, adv_name, tech_name,
+                smode_s, cmode_s, parts_amt, labour_amt, total_amt,
+                pdisc, ldisc, hdisc, amc_s,
+                rating_s, sat_s, psf_iso, rem_s, appt_iso, apptno_s,
+            ])
+            new_info = {"pending_idx": p_idx_new, "frame_no": f_no_low, "jc_date": jc_iso, "jc_status": "", "jc_closed_time": ""}
             if jc_no and f_no_low:
                 by_jc_frame[(jc_no, f_no_low)] = new_info
             if jc_no:
@@ -3444,6 +3696,62 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             by_veh_dt[veh_dt_key] = new_info
             next_sno_ref[0] += 1
             added += 1
+
+    if cancel_jc_params_605:
+        conn.executemany("UPDATE service_vehicles SET jc_status = 'Cancelled' WHERE jc_no = ?", cancel_jc_params_605)
+    if upd_params_605:
+        conn.executemany(
+            """
+            UPDATE service_vehicles
+            SET reg_no = COALESCE(NULLIF(?, ''), reg_no),
+                frame_no = COALESCE(NULLIF(?, ''), frame_no),
+                model = COALESCE(NULLIF(?, ''), model),
+                customer_name = COALESCE(NULLIF(?, ''), customer_name),
+                mobile = ?, mobile_1 = ?, mobile_2 = ?,
+                customer_mobile_1 = ?, customer_mobile_2 = ?, customer_mobile_3 = ?, customer_mobile_4 = ?,
+                branch = ?, resolved_branch = ?,
+                job_card_date = CASE WHEN TRIM(COALESCE(job_card_date, '')) = '' THEN ? ELSE job_card_date END,
+                delivery_date = COALESCE(NULLIF(?, ''), delivery_date),
+                service_type = ?, service_category = ?, km = ?,
+                veh_in_time = CASE WHEN TRIM(COALESCE(veh_in_time, '')) = '' THEN ? ELSE veh_in_time END,
+                veh_out_time = ?, sale_date = ?, advisor_name = ?, technician_name = ?,
+                service_mode = ?, convenience_mode = ?, invoiced_parts = ?, invoiced_labour = ?, total_bill = ?,
+                parts_discount = ?, labour_disc = ?, header_disc = ?, is_amc = ?,
+                psf_rating = ?, psf_status = ?, psf_date = ?, psf_remarks = ?,
+                appoint_date = ?, appointment_no = ?, upload_batch_id = ?,
+                jc_no = COALESCE(NULLIF(jc_no, ''), ?), sheet_type = 'S605', has_s605 = 1
+            WHERE id = ?
+            """,
+            upd_params_605,
+        )
+    if insert_rows_605:
+        conn.executemany(
+            """
+            INSERT INTO service_vehicles (
+                s_no, uploaded_at, reg_no, frame_no, model, customer_name,
+                mobile, mobile_1, mobile_2, customer_mobile_1, customer_mobile_2, customer_mobile_3, customer_mobile_4,
+                branch, resolved_branch, job_card_date, delivery_date, service_type, service_category, km, source, dedup_key, upload_batch_id,
+                jc_no, veh_in_time, veh_out_time, sale_date, advisor_name, technician_name,
+                service_mode, convenience_mode, invoiced_parts, invoiced_labour, total_bill,
+                parts_discount, labour_disc, header_disc, is_amc,
+                psf_rating, psf_status, psf_date, psf_remarks, appoint_date, appointment_no,
+                sheet_type, is_pdi, has_s604, has_s605
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'S605', 0, 0, 1)
+            """,
+            [tuple(r) for r in insert_rows_605],
+        )
+    if rejected_batch_605:
+        try:
+            conn.executemany(
+                """
+                INSERT INTO upload_rejected_records (
+                    batch_id, sheet_type, source_file, reg_no, frame_no, customer_name, jc_no, jc_date, reason
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rejected_batch_605,
+            )
+        except Exception:
+            pass
     return added, updated, excl
 
 
@@ -3487,6 +3795,11 @@ def _process_s904_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             by_veh_dt[f"{vid}|{jdt}"] = er_info
 
     added = updated = excl = 0
+    cancel_jc_params_904 = []
+    rejected_batch_904 = []
+    upd_s605_904 = []
+    upd_open_904 = []
+    insert_rows_904 = []
     for _, row in df.iterrows():
         jc_no = _cell_str(row, c_jcno).split(".")[0]
         jtype_raw = _cell_str(row, c_jtype)
@@ -3505,25 +3818,25 @@ def _process_s904_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         if is_cancelled_status(jstat_raw):
             excl += 1
             if jc_no:
-                conn.execute("UPDATE service_vehicles SET jc_status = 'Cancelled' WHERE jc_no = ?", (jc_no,))
-            _log_rejected_record(conn, batch_id, "S904", fname_raw, r_no, f_no, cust_raw, jc_no, jc_iso, f"Cancelled Job Card ({jstat_raw})")
+                cancel_jc_params_904.append((jc_no,))
+            rejected_batch_904.append((str(batch_id or ""), "S904", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw or ""), str(jc_no or ""), str(jc_iso or ""), f"Cancelled Job Card ({jstat_raw})"))
             continue
         if _is_pdi_job(jtype_raw) or "pending" in jstat_low or "online" in jstat_low or "online" in jtype_low:
             excl += 1
-            _log_rejected_record(conn, batch_id, "S904", fname_raw, r_no, f_no, cust_raw, jc_no, jc_iso, f"Excluded PDI/Pending/Online ({jstat_raw or jtype_raw})")
+            rejected_batch_904.append((str(batch_id or ""), "S904", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw or ""), str(jc_no or ""), str(jc_iso or ""), f"Excluded PDI/Pending/Online ({jstat_raw or jtype_raw})"))
             continue
 
         cls_info = classify_service_vehicle_entry(jtype_raw, fname_raw)
         if cls_info is None:
             excl += 1
-            _log_rejected_record(conn, batch_id, "S904", fname_raw, r_no, f_no, cust_raw, jc_no, jc_iso, f"Excluded Job Type ({jtype_raw or 'Unknown'})")
+            rejected_batch_904.append((str(batch_id or ""), "S904", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw or ""), str(jc_no or ""), str(jc_iso or ""), f"Excluded Job Type ({jtype_raw or 'Unknown'})"))
             continue
 
         m1, m2, m3, m4 = _dedup_mobile_slots(_cell_str(row, c_mob), _cell_str(row, c_phone))
         veh_id = r_no or f_no or m1
         if not veh_id:
             excl += 1
-            _log_rejected_record(conn, batch_id, "S904", fname_raw, r_no, f_no, cust_raw, jc_no, jc_iso, "Missing Reg/Frame/Mobile")
+            rejected_batch_904.append((str(batch_id or ""), "S904", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw or ""), str(jc_no or ""), str(jc_iso or ""), "Missing Reg/Frame/Mobile"))
             continue
 
         adv_name = _cell_str(row, c_adv)
@@ -3541,38 +3854,73 @@ def _process_s904_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         veh_dt_key = f"{veh_id.lower()}|{jc_iso}"
         existing = (by_jcno.get(jc_no) if jc_no else None) or by_veh_dt.get(veh_dt_key)
         if existing:
-            if existing["has_s605"]:
-                # S605 final Advisor/Technician MUST NOT be overwritten by S904!
-                conn.execute(
-                    """
-                    UPDATE service_vehicles
-                    SET has_s904 = 1,
-                        veh_in_time = CASE WHEN TRIM(COALESCE(veh_in_time, '')) = '' THEN ? ELSE veh_in_time END,
-                        inflow_date = CASE WHEN TRIM(COALESCE(inflow_date, '')) = '' THEN ? ELSE inflow_date END
-                    WHERE id = ?
-                    """,
-                    (jc_start_str, inflow_iso, existing["id"]),
-                )
+            if "pending_idx" in existing:
+                pend = insert_rows_904[existing["pending_idx"]]
+                if jc_start_str:
+                    pend[26] = jc_start_str
+                if not str(pend[27] or "").strip():
+                    pend[27] = inflow_iso
+                if adv_name:
+                    pend[15] = adv_name
+                if tech_name:
+                    pend[16] = tech_name
+                if jstat_raw:
+                    pend[24] = jstat_raw
+                if not str(pend[14] or "").strip():
+                    pend[14] = resolved_br
+            elif existing["has_s605"]:
+                upd_s605_904.append((jc_start_str, inflow_iso, existing["id"]))
             else:
-                conn.execute(
-                    """
-                    UPDATE service_vehicles
-                    SET has_s904 = 1,
-                        veh_in_time = COALESCE(NULLIF(?, ''), veh_in_time),
-                        inflow_date = COALESCE(NULLIF(inflow_date, ''), ?),
-                        advisor_name = COALESCE(NULLIF(?, ''), advisor_name),
-                        technician_name = COALESCE(NULLIF(?, ''), technician_name),
-                        jc_status = COALESCE(NULLIF(?, ''), jc_status),
-                        resolved_branch = COALESCE(NULLIF(resolved_branch, ''), ?)
-                    WHERE id = ?
-                    """,
-                    (jc_start_str, inflow_iso, adv_name, tech_name, jstat_raw, resolved_br, existing["id"]),
-                )
+                upd_open_904.append((jc_start_str, inflow_iso, adv_name, tech_name, jstat_raw, resolved_br, existing["id"]))
             updated += 1
             continue
 
         dedup_sig = f"jc|{jc_no or veh_id.lower()}|{jc_iso}"
-        cur = conn.execute(
+        p_idx_904 = len(insert_rows_904)
+        insert_rows_904.append([
+            next_sno_ref[0], now_dt_str, r_no, f_no, _cell_str(row, c_model), cust_raw,
+            m1, m1, m2, m1, m2, m3, m4,
+            resolved_br, resolved_br, adv_name, tech_name, jc_iso, cls_info["label"], cls_info["category"],
+            f"S904 ({fname_raw})", dedup_sig, batch_id, jc_no, jstat_raw, _cell_str(row, c_jend), jc_start_str,
+            inflow_iso,
+        ])
+        new_ref = {"pending_idx": p_idx_904, "has_s605": 0}
+        if jc_no:
+            by_jcno[jc_no] = new_ref
+        by_veh_dt[veh_dt_key] = new_ref
+        next_sno_ref[0] += 1
+        added += 1
+
+    if cancel_jc_params_904:
+        conn.executemany("UPDATE service_vehicles SET jc_status = 'Cancelled' WHERE jc_no = ?", cancel_jc_params_904)
+    if upd_s605_904:
+        conn.executemany(
+            """
+            UPDATE service_vehicles
+            SET has_s904 = 1,
+                veh_in_time = CASE WHEN TRIM(COALESCE(veh_in_time, '')) = '' THEN ? ELSE veh_in_time END,
+                inflow_date = CASE WHEN TRIM(COALESCE(inflow_date, '')) = '' THEN ? ELSE inflow_date END
+            WHERE id = ?
+            """,
+            upd_s605_904,
+        )
+    if upd_open_904:
+        conn.executemany(
+            """
+            UPDATE service_vehicles
+            SET has_s904 = 1,
+                veh_in_time = COALESCE(NULLIF(?, ''), veh_in_time),
+                inflow_date = COALESCE(NULLIF(inflow_date, ''), ?),
+                advisor_name = COALESCE(NULLIF(?, ''), advisor_name),
+                technician_name = COALESCE(NULLIF(?, ''), technician_name),
+                jc_status = COALESCE(NULLIF(?, ''), jc_status),
+                resolved_branch = COALESCE(NULLIF(resolved_branch, ''), ?)
+            WHERE id = ?
+            """,
+            upd_open_904,
+        )
+    if insert_rows_904:
+        conn.executemany(
             """
             INSERT INTO service_vehicles (
                 s_no, uploaded_at, reg_no, frame_no, model, customer_name,
@@ -3582,20 +3930,20 @@ def _process_s904_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                 sheet_type, inflow_date, is_pdi, has_s604, has_s605, has_s904
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'S904', ?, 0, 0, 0, 1)
             """,
-            (
-                next_sno_ref[0], now_dt_str, r_no, f_no, _cell_str(row, c_model), cust_raw,
-                m1, m1, m2, m1, m2, m3, m4,
-                resolved_br, resolved_br, adv_name, tech_name, jc_iso, cls_info["label"], cls_info["category"],
-                f"S904 ({fname_raw})", dedup_sig, batch_id, jc_no, jstat_raw, _cell_str(row, c_jend), jc_start_str,
-                inflow_iso,
-            ),
+            [tuple(r) for r in insert_rows_904],
         )
-        new_ref = {"id": cur.lastrowid, "has_s605": 0}
-        if jc_no:
-            by_jcno[jc_no] = new_ref
-        by_veh_dt[veh_dt_key] = new_ref
-        next_sno_ref[0] += 1
-        added += 1
+    if rejected_batch_904:
+        try:
+            conn.executemany(
+                """
+                INSERT INTO upload_rejected_records (
+                    batch_id, sheet_type, source_file, reg_no, frame_no, customer_name, jc_no, jc_date, reason
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rejected_batch_904,
+            )
+        except Exception:
+            pass
 
     return added, updated, excl
 
@@ -3986,19 +4334,28 @@ def _process_smart_service_files(files):
             target_keys=touched_keys if touched_keys else None,
             skip_full_cleanup=True,
         )
+    has_service_completion_or_sales = any(
+        pf.get("type") in ("S605", "V301", "S904") for pf in per_file_results
+    )
     with db_session() as conn:
         sync_psf_rework_jcs(conn)
-        backfill_res = backfill_latest_service_branch_and_reroute_unstarted(conn)
+        backfill_res = backfill_latest_service_branch_and_reroute_unstarted(
+            conn,
+            target_keys=touched_keys if touched_keys else None,
+        )
     invalidate_sv_caches()
     try:
         from followup import invalidate_analytics_cache
         invalidate_analytics_cache()
     except Exception:
         pass
-    with db_session() as conn:
-        pull_90d_res = pull_serviced_vehicles_90d_to_followup(conn=conn)
-    with db_session() as conn:
-        pull_30d_res = pull_30d_not_followup_return(conn=conn)
+    pull_90d_res = {"added_count": 0}
+    pull_30d_res = {"added_count": 0}
+    if has_service_completion_or_sales:
+        with db_session() as conn:
+            pull_90d_res = pull_serviced_vehicles_90d_to_followup(conn=conn)
+        with db_session() as conn:
+            pull_30d_res = pull_30d_not_followup_return(conn=conn, skip_promote=True)
     totals["pulled_90d"] = int((pull_90d_res or {}).get("added_count", 0))
     totals["pulled_30d"] = int((pull_30d_res or {}).get("added_count", 0))
 

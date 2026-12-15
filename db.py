@@ -1506,6 +1506,13 @@ def _init_db_impl():
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sv_jc_date_id ON service_vehicles(job_card_date, id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_customers_actual_svc_dt ON customers(actual_service_date)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_pd_cust_status ON pickup_drop(customer_id, pickup_status, drop_status)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cust_parent_id ON customers(parent_customer_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_psf_customer_id ON psf_cards(customer_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_pm_customer_id ON portal_messages(customer_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_bra_customer_id ON blacklisted_reentry_audit(customer_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tr_customer_id ON transfer_requests(customer_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_coa_customer_id ON cce_overtake_alerts(customer_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_mal_customer_id ON misuse_audit_logs(customer_id)")
 
         # Seed default Service Schedule Master (insert any missing model_keyword)
         default_scheds = [
@@ -3418,15 +3425,42 @@ def sync_existing_90d_holds(conn=None, target_keys=None):
 
         pd_cid_set = set()
         pd_reg_set = set()
-        for pr in c.execute("SELECT customer_id, reg_no, frame_no FROM pickup_drop").fetchall():
+        if target_keys is not None:
+            keys_list = sorted({str(k).strip().lower() for k in target_keys if str(k).strip()})
+            pd_rows = []
+            for idx_k in range(0, len(keys_list), 250):
+                chunk = keys_list[idx_k:idx_k + 250]
+                ph = ",".join("?" for _ in chunk)
+                pd_rows.extend(
+                    c.execute(
+                        f"""
+                        SELECT customer_id, reg_no, frame_no FROM pickup_drop
+                        WHERE REPLACE(LOWER(COALESCE(reg_no, '')), ' ', '') IN ({ph})
+                           OR REPLACE(LOWER(COALESCE(frame_no, '')), ' ', '') IN ({ph})
+                        """,
+                        chunk + chunk,
+                    ).fetchall()
+                )
+        else:
+            pd_rows = c.execute("SELECT customer_id, reg_no, frame_no FROM pickup_drop").fetchall()
+        for pr in pd_rows:
             if pr["customer_id"]:
                 pd_cid_set.add(pr["customer_id"])
             for k in (clean_vehicle_id(pr["reg_no"]).lower(), clean_vehicle_id(pr["frame_no"]).lower()):
                 if k:
                     pd_reg_set.add(k)
 
+        cust_hold_cols = (
+            "id, reg_no, frame_no, model, service_type, service_due_date, current_status, "
+            "last_service_date, actual_service_date, local_service_date, appointment_date, "
+            "contacted_status, f1_date, f1_status, f2_due, f2_actual, f2_status, "
+            "f3_due, f3_actual, f3_status, cb1_date, cb1_actual, cb1_status, "
+            "cb2_date, cb2_actual, cb2_status, cb3_date, cb3_actual, cb3_status, "
+            "resched_1_date, resched_1_status, resched_2_date, reentry_due_date, reentry_status, "
+            "dropped_reason, blacklist_status, complaint_status, cce_name, prior_alert_cce, "
+            "deferred_until, excluded_90d_reason, uploaded_at"
+        )
         if target_keys is not None:
-            keys_list = sorted({str(k).strip().lower() for k in target_keys if str(k).strip()})
             rows = []
             for idx_k in range(0, len(keys_list), 250):
                 chunk = keys_list[idx_k:idx_k + 250]
@@ -3434,7 +3468,7 @@ def sync_existing_90d_holds(conn=None, target_keys=None):
                 rows.extend(
                     c.execute(
                         f"""
-                        SELECT * FROM customers
+                        SELECT {cust_hold_cols} FROM customers
                         WHERE LOWER(TRIM(COALESCE(current_status, ''))) != 'deferred - within 90 days'
                           AND (
                               REPLACE(LOWER(COALESCE(reg_no, '')), ' ', '') IN ({ph})
@@ -3446,7 +3480,7 @@ def sync_existing_90d_holds(conn=None, target_keys=None):
                     ).fetchall()
                 )
         else:
-            rows = c.execute("SELECT * FROM customers WHERE LOWER(TRIM(COALESCE(current_status, ''))) != 'deferred - within 90 days' ORDER BY id ASC").fetchall()
+            rows = c.execute(f"SELECT {cust_hold_cols} FROM customers WHERE LOWER(TRIM(COALESCE(current_status, ''))) != 'deferred - within 90 days' ORDER BY id ASC").fetchall()
         held_count = 0
         for r in rows:
             st_low = str(r["current_status"] or "").strip().lower()
@@ -3817,7 +3851,45 @@ def cleanup_duplicate_customers(conn):
     never lets an untouched/auto-deferred row override real work or lose child records.
     Also deduplicates redundant open `pickup_drop` rows linked to the survivor.
     """
-    rows = [dict(r) for r in conn.execute("SELECT * FROM customers ORDER BY id ASC").fetchall()]
+    has_reg_dup = conn.execute(
+        """
+        SELECT 1 FROM customers
+        WHERE LOWER(TRIM(COALESCE(reg_no, ''))) NOT IN ('', '0', 'nan', 'nat', 'none', 'null', 'n/a')
+        GROUP BY REPLACE(UPPER(TRIM(reg_no)), ' ', '')
+        HAVING COUNT(*) > 1
+        LIMIT 1
+        """
+    ).fetchone()
+    has_frame_dup = False if has_reg_dup else conn.execute(
+        """
+        SELECT 1 FROM customers
+        WHERE LOWER(TRIM(COALESCE(frame_no, ''))) NOT IN ('', '0', 'nan', 'nat', 'none', 'null', 'n/a')
+        GROUP BY REPLACE(UPPER(TRIM(frame_no)), ' ', '')
+        HAVING COUNT(*) > 1
+        LIMIT 1
+        """
+    ).fetchone()
+    if not has_reg_dup and not has_frame_dup:
+        return {"groups_cleaned": 0, "rows_deleted": 0}
+
+    rows = [
+        dict(r) for r in conn.execute(
+            """
+            SELECT id, frame_no, reg_no, model, customer_name, address, landmark,
+                   mobile_1, mobile_2, mobile_3, mobile_4, sale_date,
+                   last_service_date, last_service_type, last_service_km,
+                   service_due_date, branch, prev_service_advisor, prev_service_technician,
+                   amc_joining_date, amc_valid_till, amc_availed, amc_pending,
+                   current_status, contacted_status, first_msg_sent_date, cce_name, remarks,
+                   f1_date, f1_status, f2_actual, f2_status, f3_actual, f3_status,
+                   cb1_date, cb1_actual, cb1_status, cb2_date, cb2_actual, cb2_status, cb3_date, cb3_actual, cb3_status,
+                   appointment_date, appointment_through, resched_1_date, resched_2_date, reentry_due_date,
+                   advisor_calling_status, advisor_retry_1_status, advisor_retry_2_status, complaint_status
+            FROM customers
+            ORDER BY id ASC
+            """
+        ).fetchall()
+    ]
     if not rows:
         return {"groups_cleaned": 0, "rows_deleted": 0}
 
@@ -3916,6 +3988,9 @@ def cleanup_duplicate_customers(conn):
         return (tier, depth, fu, has_ref, -cid)
 
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    repoint_pairs = []
+    delete_ids = []
+    survivor_ids = []
     for _, items in groups.items():
         if len(items) < 2:
             continue
@@ -3965,30 +4040,58 @@ def cleanup_duplicate_customers(conn):
 
         dup_ids = [int(d["id"]) for d in dups]
         for did in dup_ids:
-            conn.execute("UPDATE customers SET parent_customer_id = ? WHERE parent_customer_id = ?", (primary["id"], did))
-            for tbl in child_fk_tables:
-                conn.execute(f"UPDATE {tbl} SET customer_id = ? WHERE customer_id = ?", (primary["id"], did))
-            conn.execute("DELETE FROM customers WHERE id = ?", (did,))
+            repoint_pairs.append((primary["id"], did))
+            delete_ids.append((did,))
             rows_deleted += 1
 
-        # Keep at most 1 open/active pickup_drop row on primary (avoid orphaned duplicate P&D cards)
-        pd_linked = [dict(x) for x in conn.execute("SELECT * FROM pickup_drop WHERE customer_id = ? ORDER BY id ASC", (primary["id"],)).fetchall()]
-        open_pds = [
-            x for x in pd_linked
-            if not any(tok in (str(x.get("pickup_status") or "") + " " + str(x.get("drop_status") or "")).lower() for tok in ("drop", "cancel", "delivered", "completed"))
-        ]
-        if len(open_pds) > 1:
-            def _pd_rank(px):
-                alloc = 1 if str(px.get("allocated_technician") or "").strip() else 0
-                conf = 1 if str(px.get("booking_confirmation_status") or "").strip().lower() == "confirmed" else 0
-                otp_v = 1 if str(px.get("pickup_otp_status") or "").strip().lower() == "verified" else 0
-                return (otp_v, alloc, conf, int(px["id"]))
-            keep_pd = max(open_pds, key=_pd_rank)
-            for extra_pd in open_pds:
-                if int(extra_pd["id"]) != int(keep_pd["id"]):
-                    conn.execute("DELETE FROM pickup_drop WHERE id = ?", (extra_pd["id"],))
-
+        survivor_ids.append(int(primary["id"]))
         groups_cleaned += 1
+
+    if repoint_pairs:
+        conn.executemany(
+            "UPDATE customers SET parent_customer_id = ? WHERE parent_customer_id = ?",
+            repoint_pairs,
+        )
+        for tbl in child_fk_tables:
+            conn.executemany(f"UPDATE {tbl} SET customer_id = ? WHERE customer_id = ?", repoint_pairs)
+        conn.executemany("DELETE FROM customers WHERE id = ?", delete_ids)
+
+    # Keep at most 1 open/active pickup_drop row per survivor (avoid orphaned duplicate P&D cards)
+    if survivor_ids:
+        pd_by_surv = {}
+        for idx_s in range(0, len(survivor_ids), 250):
+            chunk_s = survivor_ids[idx_s:idx_s + 250]
+            ph_s = ",".join("?" for _ in chunk_s)
+            for pr in conn.execute(
+                f"""
+                SELECT id, customer_id, pickup_status, drop_status, allocated_technician,
+                       booking_confirmation_status, pickup_otp_status
+                FROM pickup_drop
+                WHERE customer_id IN ({ph_s})
+                ORDER BY id ASC
+                """,
+                chunk_s,
+            ).fetchall():
+                pd_by_surv.setdefault(int(pr["customer_id"]), []).append(dict(pr))
+        pd_del_ids = []
+        for sid in survivor_ids:
+            pd_linked = pd_by_surv.get(sid, [])
+            open_pds = [
+                x for x in pd_linked
+                if not any(tok in (str(x.get("pickup_status") or "") + " " + str(x.get("drop_status") or "")).lower() for tok in ("drop", "cancel", "delivered", "completed"))
+            ]
+            if len(open_pds) > 1:
+                def _pd_rank(px):
+                    alloc = 1 if str(px.get("allocated_technician") or "").strip() else 0
+                    conf = 1 if str(px.get("booking_confirmation_status") or "").strip().lower() == "confirmed" else 0
+                    otp_v = 1 if str(px.get("pickup_otp_status") or "").strip().lower() == "verified" else 0
+                    return (otp_v, alloc, conf, int(px["id"]))
+                keep_pd = max(open_pds, key=_pd_rank)
+                for extra_pd in open_pds:
+                    if int(extra_pd["id"]) != int(keep_pd["id"]):
+                        pd_del_ids.append((extra_pd["id"],))
+        if pd_del_ids:
+            conn.executemany("DELETE FROM pickup_drop WHERE id = ?", pd_del_ids)
 
     return {"groups_cleaned": groups_cleaned, "rows_deleted": rows_deleted}
 
@@ -4050,9 +4153,9 @@ def repair_overridden_stale_reschedule_fields(conn):
         AND LOWER(COALESCE(current_status, '')) NOT LIKE '%re entry%'
         """
     ).fetchall()
-    cleaned = 0
-    for r in rows:
-        conn.execute(
+    upd_params = [(now_str, r["id"]) for r in rows]
+    if upd_params:
+        conn.executemany(
             """
             UPDATE customers
             SET resched_1_date = '',
@@ -4069,20 +4172,26 @@ def repair_overridden_stale_reschedule_fields(conn):
                 updated_at = ?
             WHERE id = ?
             """,
-            (now_str, r["id"]),
+            upd_params,
         )
-        cleaned += 1
-    return cleaned
+    return len(upd_params)
 
 
 _ONE_TIME_DEDUP_DONE = False
 
 
 def ensure_one_time_dup_cleanup(conn):
-    """Run Union-Find duplicate customer cleanup + heal + override field repair once per deployment."""
+    """Run one-time dedup + heal + override repair under non-blocking PG advisory lock."""
     global _ONE_TIME_DEDUP_DONE
     if _ONE_TIME_DEDUP_DONE:
         return False
+    if USE_POSTGRES:
+        try:
+            got = conn.execute("SELECT pg_try_advisory_xact_lock(88421002)").fetchone()
+            if not got or not got[0]:
+                return False
+        except Exception:
+            pass
     marker_key = "dedup_uf_v2"
     if get_portal_setting(conn, marker_key, "") == "1":
         _ONE_TIME_DEDUP_DONE = True
@@ -5085,9 +5194,18 @@ def repair_corrupted_not_started_statuses(conn):
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     # 1. Rows sitting in Not Started with existing follow-up / appt / callback / service data
+    heal_cols = """
+        id, cce_name, cce_mobile, model, current_status, contacted_status, updated_at,
+        f1_date, f1_status, f2_due, f2_actual, f2_status, f3_due, f3_actual, f3_status,
+        cb1_date, cb1_actual, cb1_status, cb2_date, cb2_actual, cb2_status, cb3_date, cb3_actual, cb3_status,
+        appointment_date, appointment_through, appointment_status,
+        resched_1_date, resched_1_status, resched_2_date, reentry_due_date, reentry_status,
+        dropped_reason, blacklist_status, actual_service_date, local_service_date, last_service_date,
+        complaint_status, excluded_90d_reason, prior_alert_cce, deferred_until
+    """
     bad_ns_rows = conn.execute(
-        """
-        SELECT * FROM customers
+        f"""
+        SELECT {heal_cols} FROM customers
         WHERE LOWER(TRIM(COALESCE(current_status, ''))) IN ('', 'follow-up not started')
           AND (
               TRIM(COALESCE(f1_date, '')) != '' OR TRIM(COALESCE(f1_status, '')) != ''
@@ -5105,8 +5223,8 @@ def repair_corrupted_not_started_statuses(conn):
 
     # 2. Active Appt / Reschedule / Call Back / 2nd-3rd Follow-up rows wrongly trapped inside Deferred - Within 90 Days
     trapped_def_rows = conn.execute(
-        """
-        SELECT * FROM customers
+        f"""
+        SELECT {heal_cols} FROM customers
         WHERE LOWER(TRIM(COALESCE(current_status, ''))) = 'deferred - within 90 days'
           AND LOWER(COALESCE(excluded_90d_reason, '')) NOT LIKE '%local service%'
           AND LOWER(COALESCE(excluded_90d_reason, '')) NOT LIKE '%other dealer%'
@@ -5208,35 +5326,84 @@ def repair_corrupted_not_started_statuses(conn):
 def run_auto_portal_cleanup(conn, skip_full_backfill=False):
     """
     Automatic portal-wide cleanup (runs on every S604/S605 upload & Self Check):
-    1. Backfill missing service details from service_vehicles (unless skipped during fast upload).
-    2. Safely heal/restore any Not-Started or wrongly-deferred active follow-up/booked cards.
-    3. Auto-reverse expired 'Appointment Done - Awaiting S604' (> 3 days) with no S604/S605 JC.
-    4. Auto-reverse old manual CCE 'service_done' entries with no S604/S605 JC.
+    1. When `skip_full_backfill=False` (Self Check / Admin manual cleanup): dedup customers,
+       repair override/corrupted statuses, backfill missing service details, and update EV schedule.
+    2. When `skip_full_backfill=True` (fast Smart Upload): skip heavy full-table repairs & scans
+       and only verify the tiny set of awaiting-S604 / manual-service-done rows + EV <180d holds.
     """
-    dup_res = cleanup_duplicate_customers(conn)
-    repaired_override_cnt = repair_overridden_stale_reschedule_fields(conn)
-    updated_sv = 0 if skip_full_backfill else backfill_missing_customer_service_details(conn)
+    if skip_full_backfill:
+        dup_res = {"groups_cleaned": 0, "rows_deleted": 0}
+        repaired_override_cnt = 0
+        updated_sv = 0
+        cleared_false = 0
+    else:
+        dup_res = cleanup_duplicate_customers(conn)
+        repaired_override_cnt = repair_overridden_stale_reschedule_fields(conn)
+        updated_sv = backfill_missing_customer_service_details(conn)
+        # 2. Heal any corrupted Not-Started / wrongly-deferred cards (never destructively wipe history!)
+        heal_res = repair_corrupted_not_started_statuses(conn)
+        cleared_false = int(heal_res.get("repaired_not_started", 0)) + int(heal_res.get("repaired_deferred_active", 0))
 
-    # 2. Heal any corrupted Not-Started / wrongly-deferred cards (never destructively wipe history!)
-    heal_res = repair_corrupted_not_started_statuses(conn)
-    cleared_false = int(heal_res.get("repaired_not_started", 0)) + int(heal_res.get("repaired_deferred_active", 0))
+    rev_cols = """
+        id, reg_no, frame_no, current_status, updated_at, actual_service_date,
+        resched_2_date, resched_1_date, reentry_due_date, appointment_date,
+        cb3_date, cb3_actual, cb2_date, cb2_actual, cb1_date, cb1_actual
+    """
+    awaiting_rows = conn.execute(
+        f"""
+        SELECT {rev_cols} FROM customers
+        WHERE LOWER(COALESCE(current_status, '')) LIKE '%awaiting s604%'
+        """
+    ).fetchall()
+    manual_sd_rows = conn.execute(
+        f"""
+        SELECT {rev_cols} FROM customers
+        WHERE LOWER(COALESCE(current_status, '')) LIKE '%service done%'
+          AND id IN (SELECT DISTINCT customer_id FROM followup_activity_logs WHERE action_type = 'service_done' AND customer_id IS NOT NULL)
+        """
+    ).fetchall()
 
-    # Build service_vehicles date lookup for S604/S605 verification
+    # Only query service_vehicles for the specific vehicle keys present in awaiting/manual_sd rows
     sv_dates_by_key = {}
-    for svr in conn.execute(
-        """
-        SELECT reg_no, frame_no, job_card_date FROM service_vehicles
-        WHERE LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
-          AND COALESCE(is_pdi, 0) = 0
-          AND TRIM(COALESCE(job_card_date, '')) != ''
-        """
-    ).fetchall():
-        jc_d = parse_date_obj(svr["job_card_date"])
-        if not jc_d:
-            continue
-        for k in (clean_vehicle_id(svr["reg_no"]).lower(), clean_vehicle_id(svr["frame_no"]).lower()):
-            if k:
-                sv_dates_by_key.setdefault(k, []).append(jc_d)
+    if awaiting_rows or manual_sd_rows:
+        target_rks = sorted({clean_vehicle_id(r["reg_no"]).upper() for r in (list(awaiting_rows) + list(manual_sd_rows)) if clean_vehicle_id(r["reg_no"])})
+        target_fks = sorted({clean_vehicle_id(r["frame_no"]).upper() for r in (list(awaiting_rows) + list(manual_sd_rows)) if clean_vehicle_id(r["frame_no"])})
+        for idx_r in range(0, len(target_rks), 200):
+            ch_r = target_rks[idx_r:idx_r + 200]
+            ph_r = ",".join("?" for _ in ch_r)
+            for svr in conn.execute(
+                f"""
+                SELECT reg_no, frame_no, job_card_date FROM service_vehicles
+                WHERE LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+                  AND COALESCE(is_pdi, 0) = 0
+                  AND TRIM(COALESCE(job_card_date, '')) != ''
+                  AND REPLACE(UPPER(TRIM(COALESCE(reg_no, ''))), ' ', '') IN ({ph_r})
+                """,
+                ch_r,
+            ).fetchall():
+                jc_d = parse_date_obj(svr["job_card_date"])
+                if jc_d:
+                    for k in (clean_vehicle_id(svr["reg_no"]).lower(), clean_vehicle_id(svr["frame_no"]).lower()):
+                        if k:
+                            sv_dates_by_key.setdefault(k, []).append(jc_d)
+        for idx_f in range(0, len(target_fks), 200):
+            ch_f = target_fks[idx_f:idx_f + 200]
+            ph_f = ",".join("?" for _ in ch_f)
+            for svr in conn.execute(
+                f"""
+                SELECT reg_no, frame_no, job_card_date FROM service_vehicles
+                WHERE LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+                  AND COALESCE(is_pdi, 0) = 0
+                  AND TRIM(COALESCE(job_card_date, '')) != ''
+                  AND REPLACE(UPPER(TRIM(COALESCE(frame_no, ''))), ' ', '') IN ({ph_f})
+                """,
+                ch_f,
+            ).fetchall():
+                jc_d = parse_date_obj(svr["job_card_date"])
+                if jc_d:
+                    for k in (clean_vehicle_id(svr["reg_no"]).lower(), clean_vehicle_id(svr["frame_no"]).lower()):
+                        if k:
+                            sv_dates_by_key.setdefault(k, []).append(jc_d)
 
     def _has_sv_near(row_d, target_dt):
         if not target_dt:
@@ -5252,65 +5419,61 @@ def run_auto_portal_cleanup(conn, skip_full_backfill=False):
     reversed_manual_sd = 0
 
     # 3. Auto-reverse expired 'Appointment Done - Awaiting S604' (> 3 days without S604/S605)
-    awaiting_rows = conn.execute(
-        """
-        SELECT * FROM customers
-        WHERE LOWER(COALESCE(current_status, '')) LIKE '%awaiting s604%'
-        """
-    ).fetchall()
+    awaiting_upd_params = []
     for ar in awaiting_rows:
         rd = dict(ar)
         m = re.search(r"(\d{4}-\d{2}-\d{2})", str(rd.get("current_status") or ""))
         marked_dt = parse_date_obj(m.group(1)) if m else parse_date_obj(rd.get("updated_at"))
         if marked_dt and (today_d - marked_dt).days > 3 and not _has_sv_near(rd, marked_dt):
             prev_st = _restore_previous_followup_status(rd)
-            conn.execute(
-                """
-                UPDATE customers
-                SET current_status = ?,
-                    appointment_status = CASE WHEN TRIM(COALESCE(appointment_date, '')) != '' THEN 'Pending' ELSE appointment_status END,
-                    resched_1_status = CASE WHEN TRIM(COALESCE(resched_1_date, '')) != '' THEN 'Pending' ELSE resched_1_status END,
-                    reentry_status = CASE WHEN TRIM(COALESCE(reentry_due_date, '')) != '' THEN 'Pending' ELSE reentry_status END,
-                    updated_at = ?
-                WHERE id = ?
-                """,
-                (prev_st, now_str, rd["id"]),
-            )
-            reversed_awaiting += 1
+            awaiting_upd_params.append((prev_st, now_str, rd["id"]))
+    if awaiting_upd_params:
+        conn.executemany(
+            """
+            UPDATE customers
+            SET current_status = ?,
+                appointment_status = CASE WHEN TRIM(COALESCE(appointment_date, '')) != '' THEN 'Pending' ELSE appointment_status END,
+                resched_1_status = CASE WHEN TRIM(COALESCE(resched_1_date, '')) != '' THEN 'Pending' ELSE resched_1_status END,
+                reentry_status = CASE WHEN TRIM(COALESCE(reentry_due_date, '')) != '' THEN 'Pending' ELSE reentry_status END,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            awaiting_upd_params,
+        )
+        reversed_awaiting = len(awaiting_upd_params)
 
     # 4. Auto-reverse old manual CCE 'service_done' rows with no S604/S605 match
-    manual_sd_rows = conn.execute(
-        """
-        SELECT * FROM customers
-        WHERE LOWER(COALESCE(current_status, '')) LIKE '%service done%'
-          AND id IN (SELECT DISTINCT customer_id FROM followup_activity_logs WHERE action_type = 'service_done' AND customer_id IS NOT NULL)
-        """
-    ).fetchall()
+    manual_sd_upd_params = []
     for mr in manual_sd_rows:
         rd = dict(mr)
         act_dt = parse_date_obj(rd.get("actual_service_date")) or parse_date_obj(rd.get("updated_at"))
         if not act_dt or not _has_sv_near(rd, act_dt):
             prev_st = _restore_previous_followup_status(rd)
-            conn.execute(
-                """
-                UPDATE customers
-                SET current_status = ?,
-                    actual_service_date = '',
-                    appointment_status = CASE WHEN TRIM(COALESCE(appointment_date, '')) != '' THEN 'Pending' ELSE appointment_status END,
-                    resched_1_status = CASE WHEN TRIM(COALESCE(resched_1_date, '')) != '' THEN 'Pending' ELSE resched_1_status END,
-                    reentry_status = CASE WHEN TRIM(COALESCE(reentry_due_date, '')) != '' THEN 'Pending' ELSE reentry_status END,
-                    updated_at = ?
-                WHERE id = ?
-                """,
-                (prev_st, now_str, rd["id"]),
-            )
-            reversed_manual_sd += 1
+            manual_sd_upd_params.append((prev_st, now_str, rd["id"]))
+    if manual_sd_upd_params:
+        conn.executemany(
+            """
+            UPDATE customers
+            SET current_status = ?,
+                actual_service_date = '',
+                appointment_status = CASE WHEN TRIM(COALESCE(appointment_date, '')) != '' THEN 'Pending' ELSE appointment_status END,
+                resched_1_status = CASE WHEN TRIM(COALESCE(resched_1_date, '')) != '' THEN 'Pending' ELSE resched_1_status END,
+                reentry_status = CASE WHEN TRIM(COALESCE(reentry_due_date, '')) != '' THEN 'Pending' ELSE reentry_status END,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            manual_sd_upd_params,
+        )
+        reversed_manual_sd = len(manual_sd_upd_params)
 
     reversed_ev_6m = 0
     # 5. Hold untouched EV (< 180 days from sale/last service) cards only — never overwrite active Follow-up / Appt / Call Back cards
     ev_rows = conn.execute(
         """
-        SELECT *
+        SELECT id, last_service_date, sale_date, current_status, contacted_status,
+               f1_date, f1_status, f2_actual, f2_status, f3_actual, f3_status,
+               cb1_actual, cb1_status, cb2_actual, cb2_status, cb3_actual, cb3_status,
+               appointment_date, appointment_through, resched_1_date, resched_2_date, reentry_due_date
         FROM customers
         WHERE (LOWER(COALESCE(model, '')) LIKE '%iqube%'
                OR LOWER(COALESCE(model, '')) LIKE '%i-qube%'
@@ -5318,36 +5481,40 @@ def run_auto_portal_cleanup(conn, skip_full_backfill=False):
           AND LOWER(TRIM(COALESCE(current_status, ''))) IN ('', 'follow-up not started')
         """
     ).fetchall()
+    ev_upd_params = []
     for er in ev_rows:
         if has_followup_started(er):
             continue
         eff_ev = parse_date_obj(er["last_service_date"]) or parse_date_obj(er["sale_date"])
         if eff_ev and 0 <= (today_d - eff_ev).days < 180:
             hold_until_ev = (eff_ev + timedelta(days=180)).strftime("%Y-%m-%d")
+            ev_upd_params.append((hold_until_ev, now_str, er["id"]))
+    if ev_upd_params:
+        conn.executemany(
+            """
+            UPDATE customers
+            SET current_status = 'Deferred - Within 90 Days',
+                deferred_until = ?,
+                excluded_90d_reason = 'EV 6-Month (180d) Schedule Hold',
+                updated_at = ?
+            WHERE id = ?
+            """,
+            ev_upd_params,
+        )
+        reversed_ev_6m = len(ev_upd_params)
+
+    # Ensure EV schedule master uses 180 days (full check only)
+    if not skip_full_backfill:
+        try:
             conn.execute(
                 """
-                UPDATE customers
-                SET current_status = 'Deferred - Within 90 Days',
-                    deferred_until = ?,
-                    excluded_90d_reason = 'EV 6-Month (180d) Schedule Hold',
-                    updated_at = ?
-                WHERE id = ?
-                """,
-                (hold_until_ev, now_str, er["id"]),
+                UPDATE service_schedule_master
+                SET paid_days = 180
+                WHERE LOWER(COALESCE(model_name, '')) IN ('tvs iqube', 'tvs orbiter') AND COALESCE(paid_days, 0) < 180
+                """
             )
-            reversed_ev_6m += 1
-
-    # Ensure EV schedule master uses 180 days
-    try:
-        conn.execute(
-            """
-            UPDATE service_schedule_master
-            SET paid_days = 180
-            WHERE LOWER(COALESCE(model_name, '')) IN ('tvs iqube', 'tvs orbiter') AND COALESCE(paid_days, 0) < 180
-            """
-        )
-    except Exception:
-        pass
+        except Exception:
+            pass
 
     return {
         "duplicates_merged": int(dup_res.get("rows_deleted", 0)),
