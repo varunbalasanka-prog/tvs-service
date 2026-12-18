@@ -7731,7 +7731,35 @@
             } catch (e) {}
         }
 
-        async function savePdDaySelection(targetDate, chkSelector, statusElId) {
+        function showPdNearbySuggestionModal(clusters) {
+            const existing = document.getElementById('pdNearbyModal');
+            if (existing) existing.remove();
+            if (!clusters || clusters.length === 0) return;
+            const listHtml = clusters.map(c => {
+                const items = (c.trips || []).map(x => `<li><b>${escHtml(x.reg_no || '')}</b> — ${escHtml(x.pickup_place || '')} (${escHtml(x.customer_name || x.customer || '')})</li>`).join('');
+                return `<div style="margin-bottom:8px; padding:8px; background:#fffbeb; border:1px solid #fde68a; border-radius:6px;">
+                    <div style="font-weight:700; color:#92400e; font-size:12px;">📍 ${escHtml(c.area_summary || 'Nearby Cluster')} (${c.trip_count || (c.trips || []).length} vehicles)</div>
+                    <ul style="margin:4px 0 0 18px; font-size:11.5px; color:#334155;">${items}</ul>
+                </div>`;
+            }).join('');
+            const wrap = document.createElement('div');
+            wrap.id = 'pdNearbyModal';
+            wrap.style.cssText = 'position:fixed; inset:0; background:rgba(15,23,42,0.55); z-index:99999; display:flex; align-items:center; justify-content:center; padding:16px;';
+            wrap.innerHTML = `
+                <div style="background:#fff; border-radius:12px; max-width:480px; width:100%; padding:18px; box-shadow:0 20px 40px rgba(0,0,0,0.25); border:2px solid #f59e0b;">
+                    <div style="font-size:15px; font-weight:800; color:#92400e; margin-bottom:8px;">📍 Nearby Pickup Locations Detected</div>
+                    <div style="font-size:13px; color:#1e293b; margin-bottom:10px; font-weight:600;">Single-ஆ allow பண்றீங்களா, Double-ஆ allow பண்றீங்களா?</div>
+                    ${listHtml}
+                    <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:14px;">
+                        <button type="button" class="top-btn" style="background:#64748b;" onclick="document.getElementById('pdNearbyModal').remove()">Not Modify (2 பேரே போதும்)</button>
+                        <button type="button" class="top-btn" style="background:#d97706;" onclick="document.getElementById('pdNearbyModal').remove(); const ed = document.getElementById('pdDualCardEditorBox'); if (ed) { ed.scrollIntoView({behavior:'smooth'}); ed.style.boxShadow='0 0 0 3px #f59e0b'; }">Modify</button>
+                    </div>
+                </div>
+            `;
+            document.body.appendChild(wrap);
+        }
+
+        async function savePdDaySelection(targetDate, chkSelector, statusElId, actionType = 'save') {
             const br = document.getElementById('pdCmdBranch')?.value || '';
             const selectedNames = Array.from(document.querySelectorAll(chkSelector + ':checked')).map(el => el.value).filter(Boolean);
             const stEl = document.getElementById(statusElId);
@@ -7739,21 +7767,54 @@
                 alert('Select at least 1 active staff member!');
                 return;
             }
-            if (stEl) { stEl.style.color = '#d97706'; stEl.innerText = 'Saving...'; }
+            if (actionType === 'reshuffle' && !confirm('Available list-படி Today open P&D cards-ஐ reshuffle செய்யலாமா?')) {
+                return;
+            }
+            if (stEl) { stEl.style.color = '#d97706'; stEl.innerText = actionType === 'reshuffle' ? 'Reshuffling...' : 'Saving & Allocating...'; }
             try {
                 const res = await fetch('/api/pickup_drop/save_day_manpower', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ date: targetDate, branch: br, action: 'save', selected_names: selectedNames })
+                    body: JSON.stringify({ date: targetDate, branch: br, action: actionType, selected_names: selectedNames })
                 });
                 const d = await res.json();
                 if (stEl) {
                     stEl.style.color = res.ok ? '#047857' : '#b91c1c';
-                    stEl.innerText = res.ok ? '✅ Saved!' : (d.message || 'Save failed');
+                    stEl.innerText = res.ok ? (d.message || '✅ Saved & Allocated!') : (d.message || 'Save failed');
                 }
-                if (res.ok) loadPdCommandCenter();
+                if (res.ok) {
+                    await loadPdCommandCenter();
+                    if (d.nearby_clusters && d.nearby_clusters.length > 0 && canManagePd()) {
+                        showPdNearbySuggestionModal(d.nearby_clusters);
+                    }
+                }
             } catch (e) {
                 if (stEl) { stEl.style.color = '#b91c1c'; stEl.innerText = 'Network error'; }
+            }
+        }
+
+        async function saveCardDualStaff(pdId, targetDate) {
+            const s1 = document.getElementById(`pdSlot1_${pdId}`)?.value || '';
+            const s2 = document.getElementById(`pdSlot2_${pdId}`)?.value || '';
+            const msgEl = document.getElementById(`pdCardMsg_${pdId}`);
+            if (!s1) { alert('Slot 1 staff-ஐத் தேர்ந்தெடுக்கவும்!'); return; }
+            if (s2 && s1 === s2) { alert('ஒரே நபரை Slot 1 மற்றும் Slot 2 இரண்டிலும் போட முடியாது!'); return; }
+            if (msgEl) { msgEl.style.color = '#d97706'; msgEl.innerText = 'Updating...'; }
+            try {
+                const res = await fetch('/api/pickup_drop/admin_update_dual_staff', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ pd_id: pdId, target_date: targetDate, staff_1: s1, staff_2: s2 })
+                });
+                const d = await res.json();
+                if (!res.ok || d.status !== 'success') {
+                    if (msgEl) { msgEl.style.color = '#b91c1c'; msgEl.innerText = d.message || 'Failed'; }
+                    return;
+                }
+                if (msgEl) { msgEl.style.color = '#047857'; msgEl.innerText = d.message || '✅ Updated!'; }
+                await loadPdCommandCenter();
+            } catch (e) {
+                if (msgEl) { msgEl.style.color = '#b91c1c'; msgEl.innerText = 'Network error'; }
             }
         }
 
@@ -7781,16 +7842,20 @@
                 if (dTom.getDay() === 0) dTom.setDate(dTom.getDate() + 1);
                 const tomIso = dTom.toISOString().slice(0, 10);
 
-                const [cmdRes, todayMpRes, tomMpRes, advRes] = await Promise.all([
+                const [cmdRes, todayMpRes, tomMpRes, advRes, todayCardsRes, tomCardsRes] = await Promise.all([
                     fetch(`/api/pickup_drop/command_center?branch=${encodeURIComponent(br)}&date=${encodeURIComponent(todayIso)}`),
                     fetch(`/api/pickup_drop/manpower_state?branch=${encodeURIComponent(br)}&date=${encodeURIComponent(todayIso)}`),
                     fetch(`/api/pickup_drop/manpower_state?branch=${encodeURIComponent(br)}&date=${encodeURIComponent(tomIso)}`),
-                    fetch('/api/advisor/get')
+                    fetch('/api/advisor/get'),
+                    fetch(`/api/pickup_drop/day_cards?branch=${encodeURIComponent(br)}&date=${encodeURIComponent(todayIso)}`),
+                    fetch(`/api/pickup_drop/day_cards?branch=${encodeURIComponent(br)}&date=${encodeURIComponent(tomIso)}`)
                 ]);
                 const cmdData = await cmdRes.json();
                 const todayMp = await todayMpRes.json();
                 const tomMp = await tomMpRes.json();
                 const advJson = await advRes.json();
+                const todayCardsData = await todayCardsRes.json();
+                const tomCardsData = await tomCardsRes.json();
 
                 if (!todayMpRes.ok || todayMp.status !== 'success') {
                     bodyEl.innerHTML = `<div style="color:red;">${todayMp.message || 'Error loading P&D staff.'}</div>`;
@@ -7801,7 +7866,13 @@
                 }
 
                 const canEditPd = canManagePd();
-                const renderDayPool = (mpObj, clsName, dateIso, title, statusId, accentColor) => {
+                const getUniquePool = (mpObj) => {
+                    const names = [...(mpObj.pickup_drop_staff || []), ...(mpObj.technicians || [])].map(s => s.name).filter(Boolean);
+                    return Array.from(new Set(names));
+                };
+                const todayPool = getUniquePool(todayMp);
+                const tomPool = getUniquePool(tomMp);
+                const renderDayPool = (mpObj, clsName, dateIso, title, statusId, accentColor, isTodayPanel) => {
                     const pool = [...(mpObj.pd_staff || []), ...(mpObj.assistant_techs || []), ...((mpObj.add_pools && mpObj.add_pools.step3_tech) || [])];
                     const seen = new Set();
                     const uniquePool = pool.filter(s => {
@@ -7830,8 +7901,9 @@
                                 `).join('') || '<div style="color:#64748b; font-size:12px;">No active staff found.</div>'}
                             </div>
                             ${canEditPd ? `
-                                <div style="display:flex; align-items:center; gap:8px;">
-                                    <button type="button" class="top-btn" style="background:${accentColor}; padding:7px 14px;" onclick="savePdDaySelection('${dateIso}', '.${clsName}', '${statusId}')">💾 Save Assignment</button>
+                                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                                    <button type="button" class="top-btn" style="background:${accentColor}; padding:7px 14px;" onclick="savePdDaySelection('${dateIso}', '.${clsName}', '${statusId}', 'save')">${isTodayPanel ? '💾 Save Today Availability' : '💾 Save & Auto-Allocate Tomorrow'}</button>
+                                    ${isTodayPanel ? `<button type="button" class="top-btn" style="background:#b45309; padding:7px 12px;" onclick="savePdDaySelection('${dateIso}', '.${clsName}', '${statusId}', 'reshuffle')">🔄 Reshuffle Today</button>` : ''}
                                     <span id="${statusId}" style="font-size:11.5px; font-weight:700;"></span>
                                 </div>
                             ` : ''}
@@ -7869,11 +7941,53 @@
                     `;
                 }).join('') || '<tr><td colspan="3" style="padding:8px; text-align:center;">No Advisors found.</td></tr>';
 
+                const allCards = [
+                    ...(todayCardsData.cards || []).map(c => ({...c, dayLabel: 'Today', pool: todayPool, targetDate: todayIso})),
+                    ...(tomCardsData.cards || []).map(c => ({...c, dayLabel: 'Tomorrow', pool: tomPool, targetDate: tomIso}))
+                ];
+                const cardsEditorHtml = `
+                    <div id="pdDualCardEditorBox" style="background:#fff; border:1px solid #cbd5e1; border-radius:10px; padding:12px; margin-bottom:14px;">
+                        <div style="font-size:13px; font-weight:800; color:#0f172a; margin-bottom:8px;">🚐 Pickup & Drop Cards — Dual Staff Allotment & Auto-Swap (${allCards.length} cards)</div>
+                        ${allCards.length === 0 ? `<div style="font-size:12px; color:#64748b;">Today / Tomorrow P&amp;D cards எதுவும் இல்லை.</div>` : `
+                            <div style="overflow-x:auto;">
+                                <table style="width:100%; border-collapse:collapse; font-size:12px;">
+                                    <thead>
+                                        <tr style="background:#f8fafc; text-align:left; border-bottom:1px solid #e2e8f0;">
+                                            <th style="padding:7px;">Day / Type</th>
+                                            <th style="padding:7px;">Vehicle / Customer</th>
+                                            <th style="padding:7px;">Location</th>
+                                            <th style="padding:7px;">Status</th>
+                                            <th style="padding:7px;">Person 1 (Slot 1)</th>
+                                            <th style="padding:7px;">Person 2 (Slot 2)</th>
+                                            <th style="padding:7px;">Action</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        ${allCards.map(c => {
+                                            const opts1 = ['<option value="">-- Select --</option>', ...c.pool.map(n => `<option value="${escHtml(n)}" ${c.slot1 === n ? 'selected' : ''}>${escHtml(n)}</option>`)].join('');
+                                            const opts2 = ['<option value="">-- None (Single) --</option>', ...c.pool.map(n => `<option value="${escHtml(n)}" ${c.slot2 === n ? 'selected' : ''}>${escHtml(n)}</option>`)].join('');
+                                            return `<tr style="border-bottom:1px solid #f1f5f9;">
+                                                <td style="padding:7px;"><span style="font-weight:700; color:${c.dayLabel==='Today'?'#0f766e':'#1d4ed8'};">${c.dayLabel}</span><br><span style="font-size:11px; color:#64748b;">${escHtml(c.pickup_req_time || '-')}</span></td>
+                                                <td style="padding:7px;"><b>${escHtml(c.reg_no || '')}</b><br><span style="font-size:11px; color:#475569;">${escHtml(c.customer_name || '')}</span></td>
+                                                <td style="padding:7px;">${escHtml(c.pickup_place_name || '-')} ${c.pickup_km ? `(${c.pickup_km} km)` : ''}</td>
+                                                <td style="padding:7px;"><span style="font-size:11px; font-weight:700; padding:2px 6px; border-radius:4px; background:${c.is_locked ? '#fef3c7' : '#e0f2fe'}; color:${c.is_locked ? '#92400e' : '#0369a1'};">${escHtml(c.pickup_status || 'Pending')}${c.is_locked ? ' 🔒' : ''}</span></td>
+                                                <td style="padding:7px;"><select id="pdSlot1_${c.pd_id}" ${(!canEditPd || c.is_locked) ? 'disabled' : ''} style="padding:4px 6px; border:1px solid #cbd5e1; border-radius:5px;">${opts1}</select></td>
+                                                <td style="padding:7px;"><select id="pdSlot2_${c.pd_id}" ${(!canEditPd || c.is_locked) ? 'disabled' : ''} style="padding:4px 6px; border:1px solid #cbd5e1; border-radius:5px;">${opts2}</select></td>
+                                                <td style="padding:7px;">${(!canEditPd || c.is_locked) ? '<span style="font-size:11px; color:#94a3b8;">Locked</span>' : `<button type="button" class="top-btn" style="background:#0f766e; padding:4px 10px; font-size:11px;" onclick="saveCardDualStaff(${c.pd_id}, '${c.targetDate}')">💾 Save & Swap</button><div id="pdCardMsg_${c.pd_id}" style="font-size:10.5px; margin-top:2px;"></div>`}</td>
+                                            </tr>`;
+                                        }).join('')}
+                                    </tbody>
+                                </table>
+                            </div>
+                        `}
+                    </div>
+                `;
                 bodyEl.innerHTML = `
                     <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(290px, 1fr)); gap:12px; margin-bottom:14px;">
-                        ${renderDayPool(todayMp, 'pd-today-chk', todayIso, `1) Today's Pickup & Drop (${todayIso})`, 'pdTodaySaveMsg', '#0f766e')}
-                        ${renderDayPool(tomMp, 'pd-tom-chk', tomIso, `2) Tomorrow's Pickup & Drop (${tomIso})`, 'pdTomSaveMsg', '#1d4ed8')}
+                        ${renderDayPool(todayMp, 'pd-today-chk', todayIso, `1) Today's Pickup & Drop (${todayIso})`, 'pdTodaySaveMsg', '#0f766e', true)}
+                        ${renderDayPool(tomMp, 'pd-tom-chk', tomIso, `2) Tomorrow's Pickup & Drop (${tomIso})`, 'pdTomSaveMsg', '#1d4ed8', false)}
                     </div>
+                    ${cardsEditorHtml}
                     <div style="background:#ffffff; border:1px solid #cbd5e1; border-radius:10px; padding:12px;">
                         <b style="font-size:13px; color:#5b21b6; display:block; margin-bottom:8px;">🧑‍💼 Advisor Pickup &amp; Drop Eligibility (EV Only / ICE Only / Both)</b>
                         <table style="width:100%; border-collapse:collapse; font-size:12px;">
