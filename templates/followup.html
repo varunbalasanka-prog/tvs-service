@@ -5199,6 +5199,47 @@
             return lines.join('\n');
         }
 
+        function closeAllOpenActionModals() {
+            ['pickupDropModal', 'followupModal', 'appointmentModal'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.style.display = 'none';
+            });
+            const otpBox = document.getElementById('pdOtpMessagePreviewBox');
+            if (otpBox) otpBox.innerHTML = '';
+            const advBox = document.getElementById('pdAdvisorCustomerMsgsBox');
+            if (advBox) advBox.innerHTML = '';
+        }
+
+        function markPdMsgBtnSentAndAutoClose(el, modalId) {
+            if (el) {
+                el.dataset.sent = '1';
+                el.innerText = '✅ Opened / Sent';
+                el.style.opacity = '0.8';
+            }
+            setTimeout(() => {
+                const m = document.getElementById(modalId || 'pickupDropModal');
+                if (m) m.style.display = 'none';
+                const otpBox = document.getElementById('pdOtpMessagePreviewBox');
+                if (otpBox) otpBox.innerHTML = '';
+                const advBox = document.getElementById('pdAdvisorCustomerMsgsBox');
+                if (advBox) advBox.innerHTML = '';
+            }, 350);
+        }
+
+        function markPdPairActionSent(el) {
+            if (el) {
+                el.dataset.sent = '1';
+                if (!el.innerText.includes('✅')) el.innerText = '✅ ' + el.innerText;
+                el.style.opacity = '0.75';
+            }
+            const box = document.getElementById('pdAdvisorCustomerMsgsBox');
+            if (!box) return;
+            const links = Array.from(box.querySelectorAll('a[data-pd-msg-link="1"]'));
+            if (links.length > 0 && links.every(a => a.dataset.sent === '1')) {
+                setTimeout(() => closeAllOpenActionModals(), 400);
+            }
+        }
+
         function renderOtpMessagePreviewBox(msgText) {
             const cust = activeCustomerObj;
             if (!cust) return;
@@ -5206,9 +5247,10 @@
             document.getElementById('pdOtpMessagePreviewBox').innerHTML = `
                 <div class="whatsapp-preview-box">
                     <b>📤 Confirmed Booking & OTP Message (WhatsApp & SMS):</b><br>${msgText.replace(/\n/g, '<br>')}<br><br>
-                    <div style="display: flex; gap: 10px;">
-                        <a href="https://wa.me/91${primaryMob}?text=${encodeURIComponent(msgText)}" target="_blank" style="background: #25d366; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; display: inline-block;">💬 Send via WhatsApp</a>
-                        <a href="sms:${primaryMob}?body=${encodeURIComponent(msgText)}" style="background: #319795; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; display: inline-block;">💬 Send via SMS</a>
+                    <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                        <a href="https://wa.me/91${primaryMob}?text=${encodeURIComponent(msgText)}" target="_blank" onclick="markPdMsgBtnSentAndAutoClose(this, 'pickupDropModal')" style="background: #25d366; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; display: inline-block;">💬 Send via WhatsApp</a>
+                        <a href="sms:${primaryMob}?body=${encodeURIComponent(msgText)}" onclick="markPdMsgBtnSentAndAutoClose(this, 'pickupDropModal')" style="background: #319795; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; display: inline-block;">💬 Send via SMS</a>
+                        <button type="button" onclick="closeAllOpenActionModals()" style="background: #64748b; color: white; padding: 6px 12px; border-radius: 4px; border: none; font-weight: bold; cursor: pointer;">✕ Close</button>
                     </div>
                 </div>
             `;
@@ -5224,11 +5266,14 @@
             const dropWaHref = dMob ? `https://wa.me/91${dMob}?text=${encodeURIComponent(dropPersonMsg || '')}` : `https://wa.me/?text=${encodeURIComponent(dropPersonMsg || '')}`;
             box.innerHTML = `
                 <div class="adv-cust-pair-box">
-                    <b>Advisor: ${advLabelWithMob}</b><br><br>
-                    ${advMsg ? `<b>1. Advisor Message:</b><br>${(advMsg || '').replace(/\n/g, '<br>')}<br><a href="${advWaHref}" target="_blank" class="wa-btn" style="margin-top:6px;">Send Advisor WA</a><br><br>` : ''}
-                    ${custMsg ? `<b>2. Customer Pickup Message:</b><br>${(custMsg || '').replace(/\n/g, '<br>')}<br><a href="https://wa.me/91${cMob}?text=${encodeURIComponent(custMsg || '')}" target="_blank" class="wa-btn" style="margin-top:6px;">Cust WA</a> <a href="sms:${cMob}?body=${encodeURIComponent(custMsg || '')}" class="call-btn" style="margin-top:6px;">Cust SMS</a><br><br>` : ''}
-                    ${dropPersonMsg ? `<b>3. Dropping Person Message (Location + Map):</b><br>${(dropPersonMsg || '').replace(/\n/g, '<br>')}<br><a href="${dropWaHref}" target="_blank" class="wa-btn" style="margin-top:6px; background:#5b21b6;">📲 Send Dropping Location (WA)</a><br><br>` : ''}
-                    ${custDeliveryMsg ? `<b>4. Customer Delivery &amp; Drop OTP Message:</b><br>${(custDeliveryMsg || '').replace(/\n/g, '<br>')}<br><a href="https://wa.me/91${cMob}?text=${encodeURIComponent(custDeliveryMsg || '')}" target="_blank" class="wa-btn" style="margin-top:6px; background:#0f766e;">📦 Send Delivery + OTP (WA)</a> <a href="sms:${cMob}?body=${encodeURIComponent(custDeliveryMsg || '')}" class="call-btn" style="margin-top:6px;">Delivery SMS</a>` : ''}
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                        <b>Advisor: ${advLabelWithMob}</b>
+                        <button type="button" onclick="closeAllOpenActionModals()" style="background:#0f766e; color:#fff; border:none; border-radius:4px; padding:4px 10px; font-size:11.5px; font-weight:700; cursor:pointer;">✅ Done &amp; Close</button>
+                    </div>
+                    ${advMsg ? `<b>1. Advisor Message:</b><br>${(advMsg || '').replace(/\n/g, '<br>')}<br><a href="${advWaHref}" target="_blank" data-pd-msg-link="1" onclick="markPdPairActionSent(this)" class="wa-btn" style="margin-top:6px;">Send Advisor WA</a><br><br>` : ''}
+                    ${custMsg ? `<b>2. Customer Pickup Message:</b><br>${(custMsg || '').replace(/\n/g, '<br>')}<br><a href="https://wa.me/91${cMob}?text=${encodeURIComponent(custMsg || '')}" target="_blank" data-pd-msg-link="1" onclick="markPdPairActionSent(this)" class="wa-btn" style="margin-top:6px;">Cust WA</a> <a href="sms:${cMob}?body=${encodeURIComponent(custMsg || '')}" onclick="markPdPairActionSent(this)" class="call-btn" style="margin-top:6px;">Cust SMS</a><br><br>` : ''}
+                    ${dropPersonMsg ? `<b>3. Dropping Person Message (Location + Map):</b><br>${(dropPersonMsg || '').replace(/\n/g, '<br>')}<br><a href="${dropWaHref}" target="_blank" data-pd-msg-link="1" onclick="markPdPairActionSent(this)" class="wa-btn" style="margin-top:6px; background:#5b21b6;">📲 Send Dropping Location (WA)</a><br><br>` : ''}
+                    ${custDeliveryMsg ? `<b>4. Customer Delivery &amp; Drop OTP Message:</b><br>${(custDeliveryMsg || '').replace(/\n/g, '<br>')}<br><a href="https://wa.me/91${cMob}?text=${encodeURIComponent(custDeliveryMsg || '')}" target="_blank" data-pd-msg-link="1" onclick="markPdPairActionSent(this)" class="wa-btn" style="margin-top:6px; background:#0f766e;">📦 Send Delivery + OTP (WA)</a> <a href="sms:${cMob}?body=${encodeURIComponent(custDeliveryMsg || '')}" onclick="markPdPairActionSent(this)" class="call-btn" style="margin-top:6px;">Delivery SMS</a>` : ''}
                 </div>
             `;
         }
@@ -5816,14 +5861,14 @@
                 : ((activeCustomerObj && activeCustomerObj.mobile) ? [activeCustomerObj.mobile] : []);
             const enc = encodeURIComponent(msgText || '');
             if (!mobs.length) {
-                return `<a href="https://wa.me/?text=${enc}" target="_blank" style="background: #25d366; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; display: inline-block;">Send via WhatsApp</a>`;
+                return `<a href="https://wa.me/?text=${enc}" target="_blank" onclick="setTimeout(() => closeAllOpenActionModals(), 350)" style="background: #25d366; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; display: inline-block;">Send via WhatsApp</a>`;
             }
             return mobs.map((m, idx) => {
                 const d = String(m || '').replace(/\D/g, '');
                 const lbl = mobs.length > 1 ? ` (${idx + 1}: ${d})` : '';
                 return `
-                    <a href="https://wa.me/91${d}?text=${enc}" target="_blank" style="background: #25d366; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; display: inline-block;">WhatsApp${lbl}</a>
-                    <a href="sms:${d}?body=${enc}" style="background: #319795; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; display: inline-block;">SMS${lbl}</a>
+                    <a href="https://wa.me/91${d}?text=${enc}" target="_blank" onclick="setTimeout(() => closeAllOpenActionModals(), 350)" style="background: #25d366; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; display: inline-block;">WhatsApp${lbl}</a>
+                    <a href="sms:${d}?body=${enc}" onclick="setTimeout(() => closeAllOpenActionModals(), 350)" style="background: #319795; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-weight: bold; display: inline-block;">SMS${lbl}</a>
                 `;
             }).join('');
         }
@@ -9917,6 +9962,57 @@
             } catch (e) {}
         }
 
+        function dismiss5pmPdReminderBar() {
+            sessionStorage.setItem('tvs_dismiss_5pm_pd', getTodayIsoLocal());
+            const bar = document.getElementById('cce5pmPdReminderBar');
+            if (bar) bar.style.display = 'none';
+        }
+
+        function dismissCceUnallocatedPdModal(markHandled = true) {
+            if (markHandled) {
+                sessionStorage.setItem('tvs_dismiss_unalloc_pd_' + getTodayIsoLocal(), '1');
+            }
+            const m = document.getElementById('cceUnallocatedPdModal');
+            if (m) m.remove();
+        }
+
+        async function checkCceUnallocatedPickupAlert() {
+            const role = getCurrentRole();
+            if (role !== 'cce') return;
+            const todayKey = 'tvs_dismiss_unalloc_pd_' + getTodayIsoLocal();
+            if (sessionStorage.getItem(todayKey) === '1') return;
+            try {
+                const res = await fetch(`/api/cce/unallocated_pickup_alert?cce_name=${encodeURIComponent(localStorage.getItem('userName') || '')}`);
+                const d = await res.json();
+                if (!res.ok || !d.show_alert) return;
+                if (sessionStorage.getItem(todayKey) === '1') return;
+                const oldM = document.getElementById('cceUnallocatedPdModal');
+                if (oldM) oldM.remove();
+                const itemsHtml = (d.items || []).map(x => `<li><b>${escHtml(x.reg_no || '')}</b> — ${escHtml(x.customer_name || '')} (${escHtml(x.when || '')})</li>`).join('');
+                const adminBtns = (d.admin_contacts || []).map(a => `<a href="${a.wa_url}" target="_blank" onclick="setTimeout(() => dismissCceUnallocatedPdModal(true), 200)" class="top-btn" style="background:#ea580c; text-decoration:none; font-size:12px;">📲 Inform ${escHtml(a.name || 'Admin')} (WA)</a>`).join(' ');
+                const wrap = document.createElement('div');
+                wrap.id = 'cceUnallocatedPdModal';
+                wrap.style.cssText = 'position:fixed; inset:0; background:rgba(15,23,42,0.6); z-index:99999; display:flex; align-items:center; justify-content:center; padding:16px;';
+                wrap.innerHTML = `
+                    <div style="background:#fff; border-radius:12px; max-width:500px; width:100%; padding:18px; box-shadow:0 20px 40px rgba(0,0,0,0.28); border:2px solid #dc2626;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                            <h3 style="margin:0; font-size:15.5px; color:#b91c1c;">🚨 Unallocated Pickup &amp; Drop Alert (${d.count || 0})</h3>
+                            <button type="button" onclick="dismissCceUnallocatedPdModal(true)" style="border:none; background:none; font-size:18px; cursor:pointer;">✖</button>
+                        </div>
+                        <div style="font-size:13px; font-weight:700; color:#7f1d1d; background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:10px; margin-bottom:10px;">
+                            ${escHtml(d.message || 'Pickup/Drop allotment has not been allocated yet. Immediately inform the Admin and get it allocated.')}
+                        </div>
+                        ${itemsHtml ? `<ul style="margin:0 0 12px 18px; font-size:12px; color:#334155;">${itemsHtml}</ul>` : ''}
+                        <div style="display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px;">
+                            ${adminBtns}
+                            <button type="button" class="top-btn" style="background:#15803d;" onclick="dismissCceUnallocatedPdModal(true)">✅ Informed &amp; Close</button>
+                        </div>
+                    </div>
+                `;
+                document.body.appendChild(wrap);
+            } catch (e) {}
+        }
+
         async function check5pmPdCceReminder() {
             const role = getCurrentRole();
             const bar = document.getElementById('cce5pmPdReminderBar');
@@ -9925,10 +10021,10 @@
                 const res = await fetch(`/api/pickup_drop/manpower_state?cce_name=${encodeURIComponent(localStorage.getItem('userName') || 'CCE')}`);
                 const d = await res.json();
                 if (res.ok && d.show_5pm_cce_reminder) {
-                    const waBtns = (d.admin_wa_links || []).map(a => `<a href="${a.wa_url}" target="_blank" class="top-btn" style="background:#ea580c; font-size:11px;">📲 Alert ${a.name} (WA)</a>`).join(' ');
+                    const waBtns = (d.admin_wa_links || []).map(a => `<a href="${a.wa_url}" target="_blank" onclick="setTimeout(() => dismiss5pmPdReminderBar(), 200)" class="top-btn" style="background:#ea580c; font-size:11px;">📲 Alert ${escHtml(a.name)} (WA)</a>`).join(' ');
                     if (sessionStorage.getItem('tvs_dismiss_5pm_pd') !== getTodayIsoLocal()) {
                         bar.style.display = 'flex';
-                        bar.innerHTML = `<span>⏰ <b>5:00 PM Reminder:</b> ${d.cce_reminder_text}</span><span style="display:flex;align-items:center;gap:6px;">${waBtns}<button type="button" onclick="sessionStorage.setItem('tvs_dismiss_5pm_pd', getTodayIsoLocal()); document.getElementById('cce5pmPdReminderBar').style.display='none';" title="Close Reminder" style="background:#ffedd5;border:1px solid #fb923c;color:#9a3412;border-radius:5px;padding:2px 8px;font-weight:800;cursor:pointer;">✕</button></span>`;
+                        bar.innerHTML = `<span>⏰ <b>5:00 PM Reminder:</b> ${escHtml(d.cce_reminder_text)}</span><span style="display:flex;align-items:center;gap:6px;">${waBtns}<button type="button" onclick="dismiss5pmPdReminderBar()" title="Close Reminder" style="background:#ffedd5;border:1px solid #fb923c;color:#9a3412;border-radius:5px;padding:2px 8px;font-weight:800;cursor:pointer;">✕</button></span>`;
                     } else {
                         bar.style.display = 'none';
                     }
@@ -10142,6 +10238,7 @@
             loadCceLiveTicker();
             setInterval(loadCceLiveTicker, 60000);
             check5pmPdCceReminder();
+            checkCceUnallocatedPickupAlert();
         });
 
         window._effectiveFeaturePerms = {};
