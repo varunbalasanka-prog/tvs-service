@@ -370,7 +370,7 @@ def _is_blank(val):
 def _has_appointment_created(cust_row):
     for col in ("appointment_date", "appointment_through", "reentry_due_date", "resched_1_date"):
         val = str(cust_row[col] or "").strip()
-        if val and val.lower() not in {"nan", "nat", "none", "n/a", "0"}:
+        if val and val.lower() not in {"-", "nan", "nat", "none", "n/a", "null", "no", "0"}:
             return True
     return False
 
@@ -465,8 +465,8 @@ def backfill_latest_service_branch_and_reroute_unstarted(conn, target_keys=None)
                 conn.execute(
                     f"""
                     SELECT {sv_cols} FROM service_vehicles
-                    WHERE REPLACE(LOWER(COALESCE(reg_no, '')), ' ', '') IN ({ph})
-                       OR REPLACE(LOWER(COALESCE(frame_no, '')), ' ', '') IN ({ph})
+                    WHERE REPLACE(REPLACE(LOWER(COALESCE(reg_no, '')), ' ', ''), '-', '') IN ({ph})
+                       OR REPLACE(REPLACE(LOWER(COALESCE(frame_no, '')), ' ', ''), '-', '') IN ({ph})
                     ORDER BY job_card_date DESC, id DESC
                     """,
                     chunk + chunk,
@@ -943,8 +943,8 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
                     f"""
                     SELECT {cust_cols}
                     FROM customers
-                    WHERE REPLACE(LOWER(COALESCE(reg_no, '')), ' ', '') IN ({ph})
-                       OR REPLACE(LOWER(COALESCE(frame_no, '')), ' ', '') IN ({ph})
+                    WHERE REPLACE(REPLACE(LOWER(COALESCE(reg_no, '')), ' ', ''), '-', '') IN ({ph})
+                       OR REPLACE(REPLACE(LOWER(COALESCE(frame_no, '')), ' ', ''), '-', '') IN ({ph})
                     """,
                     chunk + chunk,
                 ).fetchall():
@@ -1070,7 +1070,8 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
                     or (f1_dt_only and sv["jc_date"] >= f1_dt_only)
                 )
                 if prev_cust_lsd and sv["jc_date"] <= prev_cust_lsd:
-                    if is_deferred_90d or not (is_post_due_or_fu and _is_blank(crow["actual_service_date"])):
+                    fu_started_early = has_followup_started(crow)
+                    if is_deferred_90d or not ((is_post_due_or_fu or fu_started_early) and _is_blank(crow["actual_service_date"])):
                         continue
                 if is_blacklisted_row and bl_action_dt and sv["jc_date"] < bl_action_dt:
                     continue
@@ -1105,19 +1106,17 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
             sv_br_norm = normalize_branch_label(matched_entry.get("resolved_branch") or "")
             is_cross_branch = bool(c_br_norm and sv_br_norm and c_br_norm.lower() != sv_br_norm.lower())
             cross_note = ""
-            if is_cross_branch:
-                target_status = f"Service Done (Serviced at {sv_br_norm})"
-                cross_note = f"Assigned: {c_br_norm} -> Serviced at: {sv_br_norm}"
-                breakdown["service_done"] += 1
-            elif serviced_before_fu:
+            if serviced_before_fu:
                 target_status = "Service Done Without Follow-up"
                 breakdown["sd_without_fu"] += 1
             elif has_appt:
-                target_status = "Service Done"
+                target_status = f"Service Done (Serviced at {sv_br_norm})" if is_cross_branch else "Service Done"
                 breakdown["service_done"] += 1
             else:
                 target_status = "Service Done Without Appointment"
                 breakdown["sd_without_appt"] += 1
+            if is_cross_branch:
+                cross_note = f"Assigned: {c_br_norm} -> Serviced at: {sv_br_norm}"
 
             existing_st = str(crow["current_status"] or "").strip()
             existing_act_dt = str(crow["actual_service_date"] or "").strip()
@@ -2587,8 +2586,8 @@ def pull_30d_not_followup_return(conn=None, skip_promote=False):
                     f"""
                     SELECT reg_no, frame_no, job_card_date, service_type
                     FROM service_vehicles
-                    WHERE REPLACE(LOWER(COALESCE(reg_no, '')), ' ', '') IN ({ph})
-                       OR REPLACE(LOWER(COALESCE(frame_no, '')), ' ', '') IN ({ph})
+                    WHERE REPLACE(REPLACE(LOWER(COALESCE(reg_no, '')), ' ', ''), '-', '') IN ({ph})
+                       OR REPLACE(REPLACE(LOWER(COALESCE(frame_no, '')), ' ', ''), '-', '') IN ({ph})
                     """,
                     chunk + chunk,
                 ).fetchall():

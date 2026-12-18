@@ -1824,7 +1824,16 @@ def get_followup_customers():
                 ).fetchone()[0]
                 or 0
             )
-            if role_filter == "cce" and user_name_filter:
+            if role_filter == "cce":
+                if not user_name_filter and not cce_filter:
+                    return jsonify({
+                        "status": "success",
+                        "data": [],
+                        "deferred_90d_hold_count": 0,
+                        "service_done_without_followup_count": 0,
+                        "service_done_without_appointment_count": 0,
+                    })
+                target_cce = user_name_filter or cce_filter.lower()
                 cust_rows = conn.execute(
                     """
                     SELECT * FROM customers
@@ -1832,7 +1841,7 @@ def get_followup_customers():
                       AND (LOWER(TRIM(COALESCE(cce_name, ''))) = ? OR LOWER(TRIM(COALESCE(temp_assigned_cce, ''))) = ?)
                     ORDER BY id ASC
                     """,
-                    (user_name_filter, user_name_filter),
+                    (target_cce, target_cce),
                 ).fetchall()
             elif role_filter == "advisor":
                 hold_90d_count = 0
@@ -1928,14 +1937,18 @@ def get_followup_customers():
                 temp_cce_name = str(r["temp_assigned_cce"] or "").strip() if "temp_assigned_cce" in r.keys() else ""
                 is_temp_leave_cover = bool(temp_cce_name)
                 cce_name = temp_cce_name or orig_cce_name
-                appt_date_val = str(r["appointment_date"] or "").strip()
-                appt_through = str(r["appointment_through"] or "").strip()
+                def _clean_appt_token(v):
+                    s = str(v or "").strip()
+                    return "" if s.lower() in ("", "-", "nan", "nat", "none", "n/a", "null", "0") else s
+
+                appt_date_val = _clean_appt_token(r["appointment_date"])
+                appt_through = _clean_appt_token(r["appointment_through"])
 
                 has_appt_flag = bool(
                     appt_date_val
                     or appt_through
-                    or str(r["reentry_due_date"] or "").strip()
-                    or str(r["resched_1_date"] or "").strip()
+                    or _clean_appt_token(r["reentry_due_date"])
+                    or _clean_appt_token(r["resched_1_date"])
                 )
                 fu_started_flag = has_followup_started(r)
                 st_low = current_status.lower()

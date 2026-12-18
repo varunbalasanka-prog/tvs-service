@@ -3432,12 +3432,13 @@
             if (!curSt || curSt === 'follow-up not started') {
                 const blFallback = (cust['Blacklist Status'] || '').trim();
                 const drpFallback = (cust['Dropped Reason'] || '').trim();
+                const fuHasAttempt = Boolean((cust['1st Follow-up Status'] || '').trim() || (cust['1st Follow-up Date'] || '').trim());
                 if (compSt && compSt !== 'satisfied') return 'dissatisfied';
                 if (blFallback) return 'blacklisted';
                 if (drpFallback) return 'dropped';
-                if ((cust['Re Entry Appointment Due Date'] || '').trim()) return 'reentry';
-                if ((cust['2nd Reschedule Date'] || cust['1st Reschedule Date'] || cust['Appointment Date'] || '').trim() || cSt.includes('appointment fixed')) return 'appointment';
-                if ((cust['3rd Call Back Date'] || cust['2nd Call Back Date'] || cust['1st Call Back Date'] || '').trim() || cSt.includes('call back')) return 'callback';
+                if (fuHasAttempt && (cust['Re Entry Appointment Due Date'] || '').trim()) return 'reentry';
+                if (fuHasAttempt && ((cust['2nd Reschedule Date'] || cust['1st Reschedule Date'] || cust['Appointment Date'] || '').trim() || cSt.includes('appointment fixed'))) return 'appointment';
+                if (fuHasAttempt && ((cust['3rd Call Back Date'] || cust['2nd Call Back Date'] || cust['1st Call Back Date'] || '').trim() || cSt.includes('call back'))) return 'callback';
                 if ((cust['3rd Follow-up Due'] || cust['2nd Follow-up Due'] || cust['1st Follow-up Status'] || '').trim()) return 'in_followup';
                 return 'not_started';
             }
@@ -3453,7 +3454,7 @@
             }
             if (curSt.includes('re-entry')) return 'reentry';
             if (curSt.includes('appointment fixed') || cSt.includes('appointment fixed') || curSt.includes('reschedule')) return 'appointment';
-            if (curSt.includes('call back') || cSt.includes('call back')) return 'callback';
+            if (curSt.includes('call back') || curSt.includes('callback')) return 'callback';
             if (curSt.includes('follow-up due') || curSt.includes('in follow-up') || curSt.startsWith('contacted') || curSt.includes('not reachable') || curSt.includes('switch off') || curSt.includes('ringing') || curSt.includes('rnr') || curSt.includes('cut the call') || curSt.includes('incoming call cut')) return 'in_followup';
 
             const slugKey = 'dyn_' + rawSt.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
@@ -7731,6 +7732,15 @@
             } catch (e) {}
         }
 
+        function escHtml(v) {
+            return String(v == null ? '' : v)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
         function showPdNearbySuggestionModal(clusters) {
             const existing = document.getElementById('pdNearbyModal');
             if (existing) existing.remove();
@@ -7837,10 +7847,21 @@
 
             try {
                 const todayIso = getTodayIsoLocal();
-                const dTom = new Date(todayIso + 'T00:00:00');
-                dTom.setDate(dTom.getDate() + 1);
-                if (dTom.getDay() === 0) dTom.setDate(dTom.getDate() + 1);
-                const tomIso = dTom.toISOString().slice(0, 10);
+                const [tY, tM, tD] = todayIso.split('-').map(n => parseInt(n, 10));
+                const dTom = new Date(tY, tM - 1, tD + 1);
+                const fmtLocalIso = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+                const tomIso = fmtLocalIso(dTom);
+
+                const parseSafeJson = async (res, label) => {
+                    const txt = await res.text();
+                    let parsed = null;
+                    try { parsed = txt ? JSON.parse(txt) : {}; } catch (_) { parsed = null; }
+                    if (!res.ok) {
+                        throw new Error(`${label} failed (HTTP ${res.status}): ${(parsed && parsed.message) || txt.slice(0, 120) || 'Server error'}`);
+                    }
+                    if (!parsed) throw new Error(`${label} returned invalid JSON`);
+                    return parsed;
+                };
 
                 const [cmdRes, todayMpRes, tomMpRes, advRes, todayCardsRes, tomCardsRes] = await Promise.all([
                     fetch(`/api/pickup_drop/command_center?branch=${encodeURIComponent(br)}&date=${encodeURIComponent(todayIso)}`),
@@ -7850,15 +7871,17 @@
                     fetch(`/api/pickup_drop/day_cards?branch=${encodeURIComponent(br)}&date=${encodeURIComponent(todayIso)}`),
                     fetch(`/api/pickup_drop/day_cards?branch=${encodeURIComponent(br)}&date=${encodeURIComponent(tomIso)}`)
                 ]);
-                const cmdData = await cmdRes.json();
-                const todayMp = await todayMpRes.json();
-                const tomMp = await tomMpRes.json();
-                const advJson = await advRes.json();
-                const todayCardsData = await todayCardsRes.json();
-                const tomCardsData = await tomCardsRes.json();
+                const [cmdData, todayMp, tomMp, advJson, todayCardsData, tomCardsData] = await Promise.all([
+                    parseSafeJson(cmdRes, 'Command Center'),
+                    parseSafeJson(todayMpRes, 'Today Manpower'),
+                    parseSafeJson(tomMpRes, 'Tomorrow Manpower'),
+                    parseSafeJson(advRes, 'Advisor List'),
+                    parseSafeJson(todayCardsRes, 'Today P&D Cards'),
+                    parseSafeJson(tomCardsRes, 'Tomorrow P&D Cards')
+                ]);
 
-                if (!todayMpRes.ok || todayMp.status !== 'success') {
-                    bodyEl.innerHTML = `<div style="color:red;">${todayMp.message || 'Error loading P&D staff.'}</div>`;
+                if (todayMp.status !== 'success') {
+                    bodyEl.innerHTML = `<div style="color:red;">${escHtml(todayMp.message || 'Error loading P&D staff.')}</div>`;
                     return;
                 }
                 if (cfEl) {
@@ -7867,7 +7890,7 @@
 
                 const canEditPd = canManagePd();
                 const getUniquePool = (mpObj) => {
-                    const names = [...(mpObj.pickup_drop_staff || []), ...(mpObj.technicians || [])].map(s => s.name).filter(Boolean);
+                    const names = [...(mpObj.pd_staff || []), ...(mpObj.assistant_techs || []), ...((mpObj.add_pools && mpObj.add_pools.step3_tech) || [])].map(s => s.name).filter(Boolean);
                     return Array.from(new Set(names));
                 };
                 const todayPool = getUniquePool(todayMp);
@@ -7997,7 +8020,8 @@
                     </div>
                 `;
             } catch (e) {
-                bodyEl.innerHTML = '<div style="color:red;">Error loading P&amp;D Assignment!</div>';
+                console.error('loadPdCommandCenter error:', e);
+                bodyEl.innerHTML = `<div style="color:#b91c1c; background:#fef2f2; border:1px solid #fecaca; padding:10px; border-radius:8px; font-weight:700;">❌ Error loading P&amp;D Assignment: ${escHtml(e && e.message ? e.message : String(e))}</div>`;
             }
         }
 
