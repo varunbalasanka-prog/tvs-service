@@ -1132,23 +1132,23 @@
             </div>
 
             <!-- ADVISOR PSF CARDS PANEL (S702 DISSATISFIED PSF) -->
-            <div id="psfCardsPanel" class="tool-panel" style="display:none; background:#fff; border:1px solid #fecdd3; border-radius:10px; padding:14px; margin-bottom:14px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
-                    <h2 style="margin:0; font-size:15px; color:#9f1239;">📋 Advisor PSF Dissatisfied Cards (72h SLA | Dec 1+ Cutoff)</h2>
-                    <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-                        <div id="psfPanelAdvisorWrap" style="display:none; align-items:center; gap:5px;">
-                            <span style="font-size:11.5px; font-weight:700; color:#475569;">Advisor:</span>
-                            <select id="psfPanelAdvisorSelect" class="form-control-select" style="width:auto; min-width:155px;" onchange="loadAdvisorPsfCards()">
+            <div id="psfCardsPanel" class="tool-panel" style="display:none; background:#fff; border:1px solid #fecdd3; border-radius:10px; padding:16px; margin-bottom:16px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:12px;">
+                    <h2 style="margin:0; font-size:15.5px; color:#9f1239;">📋 Advisor PSF Dissatisfied Cards (72h SLA | Dec 1+ Cutoff)</h2>
+                    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                        <div id="psfPanelAdvisorWrap" style="display:none; align-items:center; gap:6px;">
+                            <span style="font-size:12px; font-weight:700; color:#475569;">Advisor:</span>
+                            <select id="psfPanelAdvisorSelect" class="form-control-select" style="width:auto; min-width:165px;" onchange="loadAdvisorPsfCards()">
                                 <option value="">-- All Advisors --</option>
                             </select>
                         </div>
-                        <input type="search" id="psfPanelSearchInput" class="search-input" style="width:190px;" placeholder="Search Regn / Cust / Tech..." oninput="renderPsfCardsList()">
-                        <button type="button" class="top-btn" style="background:#475569; font-size:11px;" onclick="setPsfFilter('all')">All Open</button>
-                        <button type="button" class="top-btn" style="background:#9f1239;" onclick="loadAdvisorPsfCards()">🔄 Refresh PSF Cards</button>
+                        <input type="search" id="psfPanelSearchInput" class="search-input" style="width:200px;" placeholder="Search Regn / Cust / Tech..." oninput="renderPsfCardsList()">
+                        <button type="button" class="top-btn" style="background:#475569; font-size:11.5px; padding:6px 12px;" onclick="setPsfFilter('all')">All Open</button>
+                        <button type="button" class="top-btn" style="background:#9f1239; font-size:11.5px; padding:6px 12px;" onclick="loadAdvisorPsfCards()">🔄 Refresh PSF Cards</button>
                     </div>
                 </div>
-                <div id="psfSlaBar" style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;"></div>
-                <div id="psfCardsGrid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(330px, 1fr)); gap:10px;"></div>
+                <div id="psfSlaBar" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; margin-bottom:14px;"></div>
+                <div id="psfCardsGrid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); gap:12px;"></div>
             </div>
 
             <!-- ADVISOR PSF RE-FOLLOWUP (HEAD OFFICE NPS 10th & 25th BATCH) -->
@@ -3816,6 +3816,7 @@
                 curSt.includes('awaiting s604') ||
                 curSt.includes('appointment done') ||
                 curSt.includes('pending veda audit') ||
+                curSt.includes('pending admin audit') ||
                 curSt.includes('other dealer') ||
                 curSt.includes('local service') ||
                 curSt.includes('out of station') ||
@@ -8427,34 +8428,33 @@
                 return;
             }
             const user = localStorage.getItem('userName') || '';
-            const advFilter = (role === 'advisor') ? '' : (document.getElementById('psfPanelAdvisorSelect')?.value || '');
+            const advSelEl = document.getElementById('psfPanelAdvisorSelect');
+            const advFilter = (role === 'advisor') ? '' : (advSelEl?.value || '');
             const advQ = advFilter ? `&advisor=${encodeURIComponent(advFilter)}` : '';
             grid.innerHTML = '<div style="padding:12px; color:#475569;">Loading Advisor PSF Cards...</div>';
             try {
-                const [res, slaRes] = await Promise.all([
-                    fetch(`/api/psf_cards?role=${encodeURIComponent(role)}&user=${encodeURIComponent(user)}${advQ}`),
-                    fetch(`/api/psf_cards/sla_analytics?role=${encodeURIComponent(role)}&user=${encodeURIComponent(user)}${advQ}`)
-                ]);
+                const res = await fetch(`/api/psf_cards?role=${encodeURIComponent(role)}&user=${encodeURIComponent(user)}${advQ}`);
                 const data = await res.json();
-                const slaData = await slaRes.json().catch(() => ({}));
                 _psfCardsCache = data.cards || [];
-                if (role !== 'advisor' && Array.isArray(data.advisors) && data.advisors.length) {
-                    populateAdvisorSelectEl(document.getElementById('psfPanelAdvisorSelect'), data.advisors);
+                if (role !== 'advisor' && advSelEl && Array.isArray(data.advisors) && data.advisors.length) {
+                    populateAdvisorSelectEl(advSelEl, data.advisors);
+                    if (advFilter) advSelEl.value = advFilter;
                 }
-                const cnts = slaData.counts || {};
+                const stCnts = data.status_counts || { not_started: 0, in_process: 0, appointment_fixed: 0, completed: 0 };
                 const slaBar = document.getElementById('psfSlaBar');
                 if (slaBar) {
-                    const mkPill = (key, lbl, bg, col) => `<button type="button" onclick="setPsfFilter('${key}')" style="background:${_psfFilterKey===key?'#1e293b':bg}; color:${_psfFilterKey===key?'#fff':col}; border:1px solid ${col}; border-radius:999px; padding:4px 10px; font-size:11px; font-weight:700; cursor:pointer;">${lbl}: ${cnts[key] || 0}</button>`;
+                    const mkStatCard = (key, lbl, bg, col) => {
+                        const active = _psfFilterKey === key;
+                        return `<button type="button" onclick="setPsfFilter('${key}')" style="background:${active ? col : bg}; color:${active ? '#fff' : col}; border:1.5px solid ${col}; border-radius:8px; padding:8px 12px; font-size:12px; font-weight:800; cursor:pointer; display:flex; justify-content:space-between; align-items:center; gap:8px; transition:all .15s;">
+                            <span>${lbl}</span>
+                            <span style="background:${active ? 'rgba(255,255,255,0.22)' : '#fff'}; color:${active ? '#fff' : col}; padding:2px 8px; border-radius:999px; font-size:12px;">${stCnts[key] || 0}</span>
+                        </button>`;
+                    };
                     slaBar.innerHTML = [
-                        mkPill('not_started_3h', '⏱ 3h Not Started', '#fef3c7', '#92400e'),
-                        mkPill('not_started_15h', '🚨 15h Not Started', '#fee2e2', '#991b1b'),
-                        mkPill('age_1d', '1-Day', '#ecfeff', '#0e7490'),
-                        mkPill('age_2d', '2-Day', '#eff6ff', '#1d4ed8'),
-                        mkPill('age_3d', '3-Day', '#fef9c3', '#a16207'),
-                        mkPill('age_4d_plus', '4-Day+', '#ffe4e6', '#be123c'),
-                        mkPill('sla_breached', '🔥 72h SLA Breached', '#fef2f2', '#dc2626'),
-                        mkPill('pending_admin', '🛡️ Pending Admin Close', '#f3e8ff', '#6b21a8'),
-                        mkPill('closed', '✅ Closed (List-Out)', '#dcfce7', '#166534')
+                        mkStatCard('not_started', '⏳ Follow-up Not Started', '#fff1f2', '#be123c'),
+                        mkStatCard('in_process', '📞 In Process', '#fef3c7', '#b45309'),
+                        mkStatCard('appointment_fixed', '📅 Appointment Fixed', '#eff6ff', '#1d4ed8'),
+                        mkStatCard('completed', '✅ Completed', '#dcfce7', '#15803d')
                     ].join('');
                 }
                 renderPsfCardsList();
@@ -8474,18 +8474,14 @@
                     const hay = `${c.reg_no || ''} ${c.frame_no || ''} ${c.customer_name || ''} ${c.model || ''} ${c.advisor_name || ''} ${c.technician_name || ''} ${c.complaint_text || ''} ${c.mobile || ''}`.toLowerCase();
                     if (!hay.includes(psfSearch)) return false;
                 }
-                const isCl = String(c.status || '').toLowerCase().startsWith('closed');
+                const stLow = String(c.status || '').toLowerCase();
+                const isCl = !!c.is_completed || stLow.startsWith('closed') || stLow.includes('complet') || stLow.includes('resolv');
                 if (_psfFilterKey === 'all') return !isCl;
-                if (_psfFilterKey === 'closed') return isCl;
-                if (_psfFilterKey === 'not_started_3h') return !!c.not_started_3h;
-                if (_psfFilterKey === 'not_started_15h') return !!c.not_started_15h;
-                if (_psfFilterKey === 'age_1d') return c.age_days === 1 && !isCl;
-                if (_psfFilterKey === 'age_2d') return c.age_days === 2 && !isCl;
-                if (_psfFilterKey === 'age_3d') return c.age_days === 3 && !isCl;
-                if (_psfFilterKey === 'age_4d_plus') return c.age_days >= 4 && !isCl;
-                if (_psfFilterKey === 'sla_breached') return !!c.sla_breached;
-                if (_psfFilterKey === 'pending_admin') return String(c.admin_approval_status || '').toLowerCase() === 'pending';
-                return true;
+                if (_psfFilterKey === 'completed') return isCl;
+                if (_psfFilterKey === 'not_started') return !isCl && c.psf_stage === 'not_started';
+                if (_psfFilterKey === 'in_process') return !isCl && c.psf_stage === 'in_process';
+                if (_psfFilterKey === 'appointment_fixed') return !isCl && c.psf_stage === 'appointment_fixed';
+                return !isCl;
             });
             if (!filtered.length) {
                 grid.innerHTML = '<div style="padding:14px; background:#f8fafc; border-radius:8px; color:#64748b;">No PSF Cards match this filter.</div>';
@@ -8528,7 +8524,7 @@
                         ${jcBadge}
                         <div class="card-complaint-box"><b>📝 PSF Complaint:</b> ${c.complaint_text || '-'}</div>
                         ${adminApproveHtml}
-                        <div class="card-actions-bar" style="border-top-color:#fecdd3;">
+                        <div class="card-actions-bar" style="border-top:1px solid #fecdd3; display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; padding-top:8px;">
                             <button type="button" class="pill-btn pill-call" onclick="openPsfActionModal(${c.id})">📋 Follow-up / Action</button>
                             ${tMob ? `<a href="${waTech1}" target="_blank" class="pill-btn pill-wa">1️⃣ Tech WA</a>` : ''}
                             ${tMob ? `<a href="${waTech2}" target="_blank" class="pill-btn pill-sms">2️⃣ Appt Tech WA</a>` : ''}
@@ -10363,11 +10359,11 @@
             window.location.href = `/api/followup/appointment_list/export?date=${encodeURIComponent(d)}&cce=${encodeURIComponent(c)}`;
         }
     </script>
-    <!-- 4. 1st Free Service Veda / Uploader Audit Queue Modal -->
+    <!-- 4. 1st Free Service Admin / Uploader Audit Queue Modal -->
     <div id="vedaAuditModal" class="modal" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.55); z-index:9999; align-items:center; justify-content:center;">
         <div style="background:#fff; border-radius:10px; max-width:950px; width:96%; max-height:86vh; display:flex; flex-direction:column; padding:20px; box-shadow:0 12px 32px rgba(0,0,0,0.25);">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-                <h3 style="margin:0; font-size:16px; color:#9f1239;">🔍 1st Free Service Audit Queue (Veda / Uploader Confirmation)</h3>
+                <h3 style="margin:0; font-size:16px; color:#9f1239;">🔍 1st Free Service Audit Queue (Admin / Uploader Confirmation)</h3>
                 <button type="button" onclick="document.getElementById('vedaAuditModal').style.display='none'" style="border:none; background:none; font-size:18px; cursor:pointer;">✖</button>
             </div>
             <div style="overflow:auto; flex:1; border:1px solid #e2e8f0; border-radius:6px;">
@@ -10426,7 +10422,7 @@
             const data = await res.json();
             const rows = data.data || [];
             if (!rows.length) {
-                tbody.innerHTML = '<tr><td colspan="6" style="padding:14px; text-align:center; color:#64748b;">No 1st Free Service items pending Veda/Uploader confirmation.</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="6" style="padding:14px; text-align:center; color:#64748b;">No 1st Free Service items pending Admin/Uploader confirmation.</td></tr>';
                 return;
             }
             tbody.innerHTML = rows.map(r => `
@@ -10445,7 +10441,7 @@
         }
 
         async function submitVedaAuditAction(cid, decision) {
-            const actor = localStorage.getItem('userName') || 'Veda / Uploader';
+            const actor = localStorage.getItem('userName') || 'Admin / Uploader';
             const res = await fetch('/api/followup/first_free_audit_action', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },

@@ -2730,6 +2730,7 @@ def api_first_free_audit_queue():
                        other_dealer_service_status, remarks, updated_at, mobile_1
                 FROM customers
                 WHERE LOWER(COALESCE(current_status, '')) LIKE 'pending veda audit%'
+                   OR LOWER(COALESCE(current_status, '')) LIKE 'pending admin audit%'
                 ORDER BY updated_at DESC, id DESC
                 """
             ).fetchall()
@@ -2744,7 +2745,7 @@ def api_first_free_audit_action():
     data = request.get_json(silent=True) or {}
     cid = data.get("customer_id") or data.get("id")
     decision = str(data.get("decision") or "").strip().lower()  # 'approve' or 'reject'
-    actor = str(data.get("actor_name") or "Veda / Uploader").strip()
+    actor = str(data.get("actor_name") or "Admin / Uploader").strip()
     note = str(data.get("note") or "").strip()
     if not cid or decision not in ("approve", "reject"):
         return jsonify({"status": "error", "message": "customer_id and valid decision (approve/reject) are required"}), 400
@@ -2756,16 +2757,16 @@ def api_first_free_audit_action():
                 return jsonify({"status": "error", "message": "Customer not found"}), 404
             old_rem = str(row["remarks"] or "").strip()
             if decision == "approve":
-                drp = str(row["dropped_reason"] or "").strip() or "Dropped (Veda Confirmed)"
+                drp = str(row["dropped_reason"] or "").strip() or "Dropped (Audit Confirmed)"
                 final_st = drp if any(k in drp.lower() for k in ("vehicle sold", "other dealer", "blacklisted")) else "Appointment Dropped / Cancelled"
-                new_rem = f"{old_rem} | [{now_str}] Veda Audit Approved by {actor}" + (f": {note}" if note else "")
+                new_rem = f"{old_rem} | [{now_str}] Audit Approved by {actor}" + (f": {note}" if note else "")
                 conn.execute(
                     "UPDATE customers SET current_status = ?, remarks = ?, updated_at = ? WHERE id = ?",
                     (final_st, new_rem.strip(" |"), now_str, cid),
                 )
                 msg = f"Approved & Closed as '{final_st}'."
             else:
-                new_rem = f"{old_rem} | [{now_str}] Veda Audit Rejected by {actor} -> Returned to CCE" + (f": {note}" if note else "")
+                new_rem = f"{old_rem} | [{now_str}] Audit Rejected by {actor} -> Returned to CCE" + (f": {note}" if note else "")
                 conn.execute(
                     "UPDATE customers SET current_status = 'Follow-up Not Started', dropped_reason = '', remarks = ?, updated_at = ? WHERE id = ?",
                     (new_rem.strip(" |"), now_str, cid),
@@ -3276,7 +3277,7 @@ def dropped_appointment():
             svc_low_drp = str(cust_row["service_type"] or "").lower()
             is_1st_free_drp = ("first" in svc_low_drp or "1st" in svc_low_drp) and ("free" in svc_low_drp or "periodic" in svc_low_drp)
             target_st_drp = (
-                f"Pending Veda Audit (Dropped: {remarks or 'Dropped / Cancelled'})"
+                f"Pending Admin Audit (Dropped: {remarks or 'Dropped / Cancelled'})"
                 if is_1st_free_drp
                 else "Appointment Dropped / Cancelled"
             )
@@ -7672,25 +7673,44 @@ def api_get_psf_cards():
             tpl_t2 = get_active_message_template("psf_tech_appt", "Technician")
             host_base = request.host_url.rstrip("/")
 
+            adv_cmap, _ = _build_staff_canon_map(conn, "advisors")
+            adv_filter_canon = _canon_staff_name(advisor_filter, adv_cmap, fallback=advisor_filter).lower() if advisor_filter else ""
             adv_names_set = {
                 str(ar["name"] or "").strip()
                 for ar in conn.execute("SELECT name FROM advisors ORDER BY name ASC").fetchall()
                 if str(ar["name"] or "").strip()
             }
             cards = []
+            status_counts = {"not_started": 0, "in_process": 0, "appointment_fixed": 0, "completed": 0}
             for r in conn.execute(sql, params).fetchall():
                 d = _enrich_psf_card_dict(dict(r), maps)
-                if d.get("advisor_name"):
-                    adv_names_set.add(str(d["advisor_name"]).strip())
-                if advisor_filter and str(d.get("advisor_name") or "").strip().lower() != advisor_filter.lower():
+                canon_adv = _canon_staff_name(d.get("advisor_name"), adv_cmap, fallback=str(d.get("advisor_name") or "").strip())
+                if canon_adv:
+                    d["advisor_name"] = canon_adv
+                    adv_names_set.add(canon_adv)
+                if adv_filter_canon and canon_adv.lower() != adv_filter_canon:
                     continue
                 st_low = str(d.get("status") or "").strip().lower()
-                is_closed = st_low.startswith("closed")
+                is_closed = st_low.startswith("closed") or ("complet" in st_low) or ("resolv" in st_low)
+                is_appt = ("appoint" in st_low) or bool(str(d.get("psf_appointment_date") or "").strip())
                 created_dt = parse_dt_flexible(d.get("created_at")) or now_dt
                 hours_elapsed = max(0.0, (now_dt - created_dt).total_seconds() / 3600.0)
                 age_days = max(1, int(hours_elapsed // 24) + 1)
                 age_bucket = "4-Day+" if age_days >= 4 else f"{age_days}-Day"
                 has_fu = bool(str(d.get("first_followup_at") or "").strip()) or (st_low not in ("", "open"))
+                if is_closed:
+                    status_counts["completed"] += 1
+                    d["psf_stage"] = "completed"
+                elif is_appt:
+                    status_counts["appointment_fixed"] += 1
+                    d["psf_stage"] = "appointment_fixed"
+                elif has_fu:
+                    status_counts["in_process"] += 1
+                    d["psf_stage"] = "in_process"
+                else:
+                    status_counts["not_started"] += 1
+                    d["psf_stage"] = "not_started"
+                d["is_completed"] = is_closed
                 d["hours_elapsed"] = round(hours_elapsed, 1)
                 d["sla_remaining_hours"] = 0.0 if is_closed else max(0.0, round(72.0 - hours_elapsed, 1))
                 d["sla_breached"] = bool((not is_closed) and hours_elapsed > 72.0)
@@ -7723,7 +7743,7 @@ def api_get_psf_cards():
                 d["cust_appt_msg"] = render_template_placeholders(tpl_ap, ctx) if tpl_ap else ""
                 d["technician_wa_message"] = d["technician_wa_complaint_msg"]
                 cards.append(d)
-        return jsonify({"status": "success", "cards": cards, "advisors": sorted(adv_names_set)})
+        return jsonify({"status": "success", "cards": cards, "advisors": sorted(adv_names_set), "status_counts": status_counts})
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
 
@@ -7962,12 +7982,17 @@ def api_psf_sla_analytics():
         return jsonify({"status": "error", "message": "Access restricted to Advisor / Admin / Super Admin"}), 403
     now_dt = datetime.now()
     with db_session() as conn:
-        sql = "SELECT * FROM psf_cards WHERE COALESCE(NULLIF(TRIM(delivery_date), ''), NULLIF(TRIM(psf_date), ''), TRIM(jc_date), '') >= ? AND LOWER(COALESCE(status, '')) NOT LIKE 'closed%'"
+        adv_cmap, _ = _build_staff_canon_map(conn, "advisors")
+        adv_filter_canon = _canon_staff_name(advisor_filter, adv_cmap, fallback=advisor_filter).lower() if advisor_filter else ""
+        sql = "SELECT * FROM psf_cards WHERE COALESCE(NULLIF(TRIM(delivery_date), ''), NULLIF(TRIM(psf_date), ''), TRIM(jc_date), '') >= ? AND LOWER(COALESCE(status, '')) NOT LIKE 'closed%' AND LOWER(COALESCE(status, '')) NOT LIKE '%complet%' AND LOWER(COALESCE(status, '')) NOT LIKE '%resolv%'"
         maps = _build_psf_vehicle_enrichment_maps(conn)
         rows = []
         for r in conn.execute(sql, [PSF_COMPLAINT_CUTOFF_DATE]).fetchall():
             d = _enrich_psf_card_dict(dict(r), maps)
-            if advisor_filter and str(d.get("advisor_name") or "").strip().lower() != advisor_filter.lower():
+            canon_adv = _canon_staff_name(d.get("advisor_name"), adv_cmap, fallback=str(d.get("advisor_name") or "").strip())
+            if canon_adv:
+                d["advisor_name"] = canon_adv
+            if adv_filter_canon and canon_adv.lower() != adv_filter_canon:
                 continue
             rows.append(d)
     buckets = {"not_started_3h": [], "not_started_15h": [], "age_1d": [], "age_2d": [], "age_3d": [], "age_4d_plus": [], "sla_breached": [], "pending_admin": []}

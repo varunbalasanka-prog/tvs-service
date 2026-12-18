@@ -1033,7 +1033,7 @@ def save_calling_status():
                         updates["dropped_reason"] = lbl
                         svc_l_c = str(cust_row["service_type"] or "").lower()
                         is_1st_f_c = ("first" in svc_l_c or "1st" in svc_l_c) and ("free" in svc_l_c or "periodic" in svc_l_c)
-                        updates["current_status"] = f"Pending Veda Audit (Other Dealer: {ods_iso or 'N/A'})" if is_1st_f_c else lbl
+                        updates["current_status"] = f"Pending Admin Audit (Other Dealer: {ods_iso or 'N/A'})" if is_1st_f_c else lbl
                         remarks = f"{remarks} | [Other Dealer Service -> Not Returning -> Blacklisted]".strip(" |")
                     else:
                         updates["other_dealer_service_status"] = "Other Dealer Service"

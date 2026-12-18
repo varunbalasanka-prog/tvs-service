@@ -1895,6 +1895,7 @@ TERMINAL_CARD_STATUS_TOKENS = (
     "appointment dropped",
     "customer not interested",
     "pending veda audit",
+    "pending admin audit",
     "complaint dropped",
 )
 
