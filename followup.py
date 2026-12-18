@@ -502,11 +502,38 @@ def confirm_online_pickup_drop_booking():
             }
             _, saved_pd = sync_pickup_drop_row(conn, cust_row, pd_updates, allow_external_geo=True)
 
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            cur_st_low = str(cust_row["current_status"] or "").strip().lower()
+            p_req_val = str(saved_pd.get("pickup_req_time") or pd_row["pickup_req_time"] or now_str[:10]).strip()
+            src_val = str(saved_pd.get("source") or pd_row["source"] or "Online Booking").strip()
+            c_set = ["updated_at = ?"]
+            c_params = [now_str]
             if branch_val:
-                conn.execute(
-                    "UPDATE customers SET branch = ?, updated_at = ? WHERE id = ?",
-                    (branch_val, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), cust_row["id"]),
-                )
+                c_set.append("branch = ?")
+                c_params.append(branch_val)
+            if not str(cust_row["f1_date"] or "").strip():
+                c_set.append("f1_date = ?")
+                c_params.append(now_str)
+            if not str(cust_row["f1_status"] or "").strip():
+                c_set.append("f1_status = ?")
+                c_params.append("Contacted")
+            if not str(cust_row["contacted_status"] or "").strip():
+                c_set.append("contacted_status = ?")
+                c_params.append("Appointment Fixed")
+            if not str(cust_row["appointment_calling_date"] or "").strip():
+                c_set.append("appointment_calling_date = ?")
+                c_params.append(now_str)
+            if not str(cust_row["appointment_date"] or "").strip():
+                c_set.append("appointment_date = ?")
+                c_params.append(p_req_val)
+            if not str(cust_row["appointment_through"] or "").strip():
+                c_set.append("appointment_through = ?")
+                c_params.append(src_val)
+            if not cur_st_low or cur_st_low in ("follow-up not started", "not started"):
+                c_set.append("current_status = ?")
+                c_params.append(f"Appointment Fixed (P&D: {p_req_val})")
+            c_params.append(cust_row["id"])
+            conn.execute(f"UPDATE customers SET {', '.join(c_set)} WHERE id = ?", c_params)
 
         return jsonify({
             "status": "success",
@@ -822,6 +849,36 @@ def save_pickup_drop_allocation_status():
             customer_msg = ""
 
             if pd_row or allocated_person or allocated_drop_person or updated_pickup_loc or updated_drop_loc or reschedule_dt or pd_mode in ("single", "pair"):
+                # Strict branch & duplicate validation for card-level staff selection
+                card_branch_norm = normalize_branch_label(
+                    (pd_row["branch"] if pd_row else "") or cust_row["branch"] or ""
+                )
+                if allocated_person:
+                    p_parts = [x.strip() for x in allocated_person.replace("(Bus)", "").split(",") if x.strip()]
+                    if len(p_parts) >= 2 and p_parts[0].lower() == p_parts[1].lower():
+                        return jsonify({"status": "error", "message": "Same person cannot be selected in both Slot 1 and Slot 2!"}), 400
+                    if card_branch_norm:
+                        tech_br_rows = conn.execute("SELECT name, branch FROM technicians").fetchall()
+                        tech_br_map = {str(tr["name"] or "").strip().lower(): normalize_branch_label(tr["branch"] or "") for tr in tech_br_rows}
+                        for pname in p_parts:
+                            tbr = tech_br_map.get(pname.lower(), "")
+                            if tbr and tbr.lower() != card_branch_norm.lower():
+                                return jsonify({
+                                    "status": "error",
+                                    "message": f"Branch mismatch: '{pname}' belongs to {tbr}, cannot assign to {card_branch_norm} vehicle!",
+                                }), 400
+                if allocated_drop_person and card_branch_norm:
+                    d_parts = [x.strip() for x in allocated_drop_person.replace("(Bus)", "").split(",") if x.strip()]
+                    tech_br_rows = conn.execute("SELECT name, branch FROM technicians").fetchall()
+                    tech_br_map = {str(tr["name"] or "").strip().lower(): normalize_branch_label(tr["branch"] or "") for tr in tech_br_rows}
+                    for dname in d_parts:
+                        tbr = tech_br_map.get(dname.lower(), "")
+                        if tbr and tbr.lower() != card_branch_norm.lower():
+                            return jsonify({
+                                "status": "error",
+                                "message": f"Branch mismatch: '{dname}' belongs to {tbr}, cannot assign drop to {card_branch_norm} vehicle!",
+                            }), 400
+
                 pd_updates = {}
                 if allocated_person:
                     pd_updates["allocated_technician"] = allocated_person
@@ -1708,6 +1765,39 @@ def get_followup_customers():
             cce_mapping = get_cce_mobile_mapping(conn)
             adv_mob_map = get_advisor_mobile_mapping(conn)
             tech_lookup = get_tech_mobile_lookup(conn)
+
+            # Auto-heal any contradictory rows: P&D Confirmed but Customer still 'Follow-up Not Started'
+            contradict_rows = conn.execute(
+                """
+                SELECT pd.customer_id, pd.pickup_req_time, pd.source, pd.branch AS pd_branch,
+                       c.id AS cid, c.current_status, c.f1_date, c.f1_status, c.contacted_status,
+                       c.appointment_date, c.appointment_through, c.appointment_calling_date
+                FROM pickup_drop pd
+                JOIN customers c ON c.id = pd.customer_id
+                WHERE LOWER(TRIM(COALESCE(pd.booking_confirmation_status, ''))) = 'confirmed'
+                  AND (TRIM(COALESCE(c.current_status, '')) = '' OR LOWER(TRIM(c.current_status)) IN ('follow-up not started', 'not started'))
+                """
+            ).fetchall()
+            if contradict_rows:
+                heal_now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                for cr_h in contradict_rows:
+                    p_req_h = str(cr_h["pickup_req_time"] or heal_now[:10]).strip()
+                    src_h = str(cr_h["source"] or "Online Booking").strip()
+                    conn.execute(
+                        """
+                        UPDATE customers
+                        SET current_status = ?,
+                            f1_date = CASE WHEN TRIM(COALESCE(f1_date,''))='' THEN ? ELSE f1_date END,
+                            f1_status = CASE WHEN TRIM(COALESCE(f1_status,''))='' THEN 'Contacted' ELSE f1_status END,
+                            contacted_status = CASE WHEN TRIM(COALESCE(contacted_status,''))='' THEN 'Appointment Fixed' ELSE contacted_status END,
+                            appointment_calling_date = CASE WHEN TRIM(COALESCE(appointment_calling_date,''))='' THEN ? ELSE appointment_calling_date END,
+                            appointment_date = CASE WHEN TRIM(COALESCE(appointment_date,''))='' THEN ? ELSE appointment_date END,
+                            appointment_through = CASE WHEN TRIM(COALESCE(appointment_through,''))='' THEN ? ELSE appointment_through END,
+                            updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (f"Appointment Fixed (P&D: {p_req_h})", heal_now, heal_now, p_req_h, src_h, heal_now, cr_h["cid"]),
+                    )
 
             # Build P&D lookup strictly from SQLite WITHOUT external Nominatim HTTP calls
             pd_by_cid = {}
@@ -8373,22 +8463,34 @@ def api_pd_save_day_manpower():
                 (tech_scope_key, branch_f or "All", ", ".join(selected_names), now_str),
             )
 
-            # Build 2-person pairs (double trips -> pairs; 1 staff -> single)
-            pairs = []
-            if len(selected_names) >= 2:
-                for i in range(0, len(selected_names), 2):
-                    p1 = selected_names[i]
-                    p2 = selected_names[i + 1] if (i + 1) < len(selected_names) else selected_names[0]
-                    pairs.append((f"{p1}, {p2}" if p1.lower() != p2.lower() else p1, "pair" if p1.lower() != p2.lower() else "single"))
-            elif len(selected_names) == 1:
-                pairs.append((selected_names[0], "single"))
+            # Build strictly branch-isolated 2-person pairs (NEVER mix Rathinam Nagar & Palanichettipatti)
+            tech_rows_br = conn.execute("SELECT name, branch FROM technicians WHERE LOWER(COALESCE(status,'Active'))='active'").fetchall()
+            tech_br_lookup = {str(tr["name"] or "").strip().lower(): normalize_branch_label(tr["branch"] or "") for tr in tech_rows_br}
+            names_by_branch = {}
+            for sn in selected_names:
+                sbr = tech_br_lookup.get(sn.lower(), "") or branch_f or "unassigned"
+                names_by_branch.setdefault(sbr.lower(), []).append(sn)
+
+            def _make_pairs(name_list):
+                out_p = []
+                if len(name_list) >= 2:
+                    for i in range(0, len(name_list), 2):
+                        p1 = name_list[i]
+                        p2 = name_list[i + 1] if (i + 1) < len(name_list) else name_list[0]
+                        out_p.append((f"{p1}, {p2}" if p1.lower() != p2.lower() else p1, "pair" if p1.lower() != p2.lower() else "single"))
+                elif len(name_list) == 1:
+                    out_p.append((name_list[0], "single"))
+                return out_p
+
+            pairs_by_branch = {bk: _make_pairs(nl) for bk, nl in names_by_branch.items()}
+            flat_pairs = _make_pairs(selected_names) if branch_f else []
 
             allocated_trips = 0
             nearby_candidates = []
             is_explicit_reshuffle = (action == "reshuffle")
             is_tomorrow_target = (target_date == next_day_iso)
 
-            if pairs:
+            if pairs_by_branch:
                 pd_trips = conn.execute(
                     """
                     SELECT id, customer_id, reg_no, frame_no, customer_name, branch,
@@ -8402,10 +8504,14 @@ def api_pd_save_day_manpower():
                     """,
                     (target_date, target_date),
                 ).fetchall()
-                ptr = 0
+                ptr_by_br = {}
                 for tr in pd_trips:
                     tr_br = normalize_branch_label(tr["branch"] or "")
                     if branch_f and tr_br and tr_br.lower() != branch_f.lower():
+                        continue
+                    br_key = (tr_br or branch_f or "unassigned").lower()
+                    br_pairs = pairs_by_branch.get(br_key) or (flat_pairs if branch_f and tr_br.lower() == branch_f.lower() else [])
+                    if not br_pairs:
                         continue
                     p_st_l = str(tr["pickup_status"] or "").strip().lower()
                     d_st_l = str(tr["drop_status"] or "").strip().lower()
@@ -8417,11 +8523,12 @@ def api_pd_save_day_manpower():
                     d_dt_iso = normalize_date_iso(tr["drop_req_time"])
                     existing_tech = str(tr["allocated_technician"] or "").strip()
 
-                    chosen_lbl, mode_lbl = pairs[ptr % len(pairs)]
+                    cur_ptr = ptr_by_br.get(br_key, 0)
+                    chosen_lbl, mode_lbl = br_pairs[cur_ptr % len(br_pairs)]
                     if p_dt_iso == target_date and not p_locked:
                         # Auto-settle on Tomorrow save, or explicit Reshuffle, or unallocated Today trips
                         if is_tomorrow_target or is_explicit_reshuffle or not existing_tech:
-                            ptr += 1
+                            ptr_by_br[br_key] = cur_ptr + 1
                             conn.execute(
                                 "UPDATE pickup_drop SET allocated_technician = ?, allocated_drop_person = ?, pd_mode = ?, updated_at = ? WHERE id = ?",
                                 (chosen_lbl, chosen_lbl if not d_locked else tr["allocated_drop_person"], mode_lbl, now_str, tr["id"]),
@@ -8431,7 +8538,7 @@ def api_pd_save_day_manpower():
                     elif d_dt_iso == target_date and not d_locked:
                         existing_dp = str(tr["allocated_drop_person"] or "").strip()
                         if is_tomorrow_target or is_explicit_reshuffle or not existing_dp:
-                            ptr += 1
+                            ptr_by_br[br_key] = cur_ptr + 1
                             conn.execute(
                                 "UPDATE pickup_drop SET allocated_drop_person = ?, updated_at = ? WHERE id = ?",
                                 (chosen_lbl, now_str, tr["id"]),
@@ -12362,7 +12469,8 @@ def api_pd_day_cards():
                    type_of_request, pickup_req_time, drop_req_time,
                    pickup_status, drop_status, pickup_otp_status, drop_otp_status,
                    allocated_technician, allocated_drop_person, allocated_advisor,
-                   pickup_place_name, pickup_km, pd_mode
+                   pickup_place_name, pickup_km, pd_mode,
+                   source, revised_created_through
             FROM pickup_drop
             WHERE SUBSTR(COALESCE(pickup_req_time, ''), 1, 10) = ?
                OR SUBSTR(COALESCE(drop_req_time, ''), 1, 10) = ?
@@ -12379,6 +12487,14 @@ def api_pd_day_cards():
             p_otp_l = str(r["pickup_otp_status"] or "").strip().lower()
             is_locked = any(tok in p_st_l for tok in ("done", "picked", "complet", "deliver", "cancel", "drop")) or p_otp_l == "verified"
             tech_parts = [x.strip() for x in str(r["allocated_technician"] or "").replace("(Bus)", "").split(",") if x.strip()]
+            raw_src = str(r["revised_created_through"] or r["source"] or "").strip()
+            src_low = raw_src.lower()
+            if "online" in src_low or "customer" in src_low or "web" in src_low:
+                bk_src = "Online Booking (Customer)"
+            elif raw_src:
+                bk_src = f"CCE Booking ({raw_src})"
+            else:
+                bk_src = "CCE Booking"
             cards.append({
                 "pd_id": r["id"],
                 "customer_id": r["customer_id"],
@@ -12395,6 +12511,8 @@ def api_pd_day_cards():
                 "slot2": tech_parts[1] if len(tech_parts) >= 2 else "",
                 "allocated_technician": r["allocated_technician"] or "",
                 "allocated_advisor": r["allocated_advisor"] or "-",
+                "booking_source": bk_src,
+                "raw_source": raw_src,
                 "is_locked": is_locked,
             })
     return jsonify({"status": "success", "date": target_date, "cards": cards})
@@ -12440,24 +12558,45 @@ def api_pd_admin_update_dual_staff():
         br_norm = normalize_branch_label(target_row["branch"] or "")
         old_parts = [x.strip() for x in str(target_row["allocated_technician"] or "").replace("(Bus)", "").split(",") if x.strip()]
         new_parts = [staff_1] + ([staff_2] if staff_2 else [])
+
+        # Strict branch validation: NEVER allow other-branch technicians on this card
+        tech_rows_all = conn.execute("SELECT name, branch, status FROM technicians WHERE LOWER(COALESCE(status,'Active'))='active' ORDER BY id ASC").fetchall()
+        tech_br_map = {str(t["name"] or "").strip().lower(): normalize_branch_label(t["branch"] or "") for t in tech_rows_all}
+        if br_norm:
+            for sp in new_parts:
+                sbr = tech_br_map.get(sp.lower(), "")
+                if sbr and sbr.lower() != br_norm.lower():
+                    return jsonify({
+                        "status": "error",
+                        "message": f"Strict Branch Rule: '{sp}' belongs to {sbr} and cannot be assigned to {br_norm}!",
+                    }), 400
+
         new_label = ", ".join(new_parts)
         new_mode = "pair" if len(new_parts) == 2 else "single"
 
-        # Displaced staff from this card (available to rebalance onto other cards)
-        displaced = [p for p in old_parts if p.lower() not in {n.lower() for n in new_parts}]
+        # Displaced staff from this card (only same-branch staff are eligible to rebalance onto other cards)
+        displaced = [
+            p for p in old_parts
+            if p.lower() not in {n.lower() for n in new_parts}
+            and (not br_norm or not tech_br_map.get(p.lower(), "") or tech_br_map.get(p.lower(), "").lower() == br_norm.lower())
+        ]
 
-        # Load eligible presentees for this date/branch for fallback rebalancing
+        # Load eligible presentees strictly for this date/branch for fallback rebalancing
         scope_k = f"pd_manpower:{br_norm or 'All'}:{target_date}"
         sel_r = conn.execute("SELECT selected_names FROM allocation_selections WHERE scope_key = ?", (scope_k,)).fetchone()
-        pool_names = _parse_saved_names_raw(sel_r["selected_names"]) if sel_r else []
+        raw_pool = _parse_saved_names_raw(sel_r["selected_names"]) if sel_r else []
+        pool_names = [
+            pn for pn in raw_pool
+            if not br_norm or not tech_br_map.get(pn.lower(), "") or tech_br_map.get(pn.lower(), "").lower() == br_norm.lower()
+        ]
         if not pool_names:
             pool_names = [
                 str(t["name"]).strip()
-                for t in conn.execute("SELECT name, branch FROM technicians WHERE LOWER(COALESCE(status,'Active'))='active' ORDER BY id ASC").fetchall()
+                for t in tech_rows_all
                 if str(t["name"] or "").strip() and (not br_norm or not t["branch"] or normalize_branch_label(t["branch"]).lower() == br_norm.lower())
             ]
 
-        # Auto-swap / Rebalance other open cards on the same date that hold staff_1 or staff_2
+        # Auto-swap / Rebalance other open cards STRICTLY within the SAME branch on the same date
         other_rows = conn.execute(
             """
             SELECT id, reg_no, branch, pickup_req_time, pickup_status, pickup_otp_status, allocated_technician
@@ -12471,6 +12610,9 @@ def api_pd_admin_update_dual_staff():
 
         swaps = []
         for otr in other_rows:
+            otr_br = normalize_branch_label(otr["branch"] or "")
+            if br_norm and otr_br and otr_br.lower() != br_norm.lower():
+                continue
             o_st_l = str(otr["pickup_status"] or "").strip().lower()
             o_otp_l = str(otr["pickup_otp_status"] or "").strip().lower()
             if any(tok in o_st_l for tok in ("done", "picked", "complet", "deliver", "cancel", "drop")) or o_otp_l == "verified":

@@ -1787,10 +1787,16 @@
             <div id="pdPostConfirmSection">
                 <div class="profile-grid-2">
                     <div id="pdAllocFieldWrap">
-                        <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">Allocated Pickup Person(s):</label>
+                        <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">Allocated Pickup Person 1 (Slot 1):</label>
                         <select id="pdAllocatedPersonInput" class="form-input">
-                            <option value="">-- Select Pickup Person --</option>
+                            <option value="">-- Select Pickup Person 1 --</option>
                         </select>
+                        <div id="pdAllocatedPerson2Wrap" style="margin-top:6px;">
+                            <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">Allocated Pickup Person 2 (Slot 2 — Pair Mode):</label>
+                            <select id="pdAllocatedPerson2Input" class="form-input">
+                                <option value="">-- Select Pickup Person 2 --</option>
+                            </select>
+                        </div>
                     </div>
                     <div id="pdAllocDropFieldWrap">
                         <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">Allocated Dropping Person:</label>
@@ -1802,7 +1808,7 @@
                 <div class="profile-grid-2">
                     <div id="pdModeFieldWrap">
                         <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">Trip Rider Mode:</label>
-                        <select id="pdModeSelect" class="form-input">
+                        <select id="pdModeSelect" class="form-input" onchange="togglePdModalSlot2Visibility()">
                             <option value="pair">Pair (Two Persons)</option>
                             <option value="single">Single Rider (Admin Override / Bus)</option>
                         </select>
@@ -4594,7 +4600,12 @@
                         cardClass = cardClass.replace('appointment-fixed', '') + ' pickup-done-card';
                     }
 
-                    pdExtraHtml += `<div class="pd-badge">${pTypeText}${viaText ? ` (${viaText})` : ''}</div>`;
+                    const viaLow = (viaText || cust.pd_source || '').toLowerCase();
+                    const isOnlineBk = viaLow.includes('online') || viaLow.includes('customer') || viaLow.includes('web');
+                    const bookingSourceLabel = isOnlineBk
+                        ? '🌐 Online Booking (Customer)'
+                        : `📞 CCE Booking${viaText ? ` (${viaText})` : ''}`;
+                    pdExtraHtml += `<div class="pd-badge">${pTypeText} • <b>${escHtml(bookingSourceLabel)}</b></div>`;
                     if (pickedFlag) {
                         pdExtraHtml += `<span class="pd-picked-badge">OTP Verified</span>`;
                     } else if (confStatus.toLowerCase() === 'confirmed') {
@@ -5410,7 +5421,7 @@
                 • <b>கிளை:</b> ${cust.branch || 'N/A'} | <b>Status:</b> ${cust.pd_booking_confirmation_status || 'Pending'}<br>
                 • <b>Customer:</b> ${cust.customer_name} | <b>Mobile(s):</b> ${(cust.all_mobiles || []).join(', ') || cust.mobile}<br>
                 • <b>Vehicle:</b> ${cust.model || 'N/A'} | <b>Regn / Frame:</b> ${cust.vehicle_id || 'N/A'}<br>
-                • <b>Request Type:</b> ${reqType} (${cust.pd_created_by || 'N/A'})<br>
+                • <b>Request Type:</b> ${reqType} | <b>Booking Source:</b> ${(String(cust.pd_created_by || cust.pd_source || '').toLowerCase().includes('online') || String(cust.pd_created_by || cust.pd_source || '').toLowerCase().includes('customer')) ? '🌐 Online Booking (Customer)' : `📞 CCE Booking (${cust.pd_created_by || cust.pd_source || 'CCE'})`}<br>
                 • <b>Pickup Place:</b> <span style="color:#0f766e; font-weight:bold;">${pAreaText}</span><br>
                 ${!isPickupOnly ? `• <b>Dropping Place:</b> <span style="color:#0f766e; font-weight:bold;">${dAreaText}</span><br>` : ''}
                 • <b>Technician:</b> ${cust.pd_allocated_person || 'Not Assigned'} | <b>Advisor:</b> ${advDisplay}<br>
@@ -5434,9 +5445,10 @@
             document.getElementById('pdDropLocInput').value = isPickupOnly ? '' : existingDLoc;
 
             document.getElementById('pdModalMapPanel').style.display = 'none';
-            await populateFuPdStaffSelects(cust.pd_allocated_person || '', cust.pd_allocated_drop_person || '');
+            await populateFuPdStaffSelects(cust.pd_allocated_person || '', cust.pd_allocated_drop_person || '', cust.branch || '');
             const modeSelEl = document.getElementById('pdModeSelect');
             if (modeSelEl) modeSelEl.value = (cust.pd_mode || 'pair').toLowerCase() === 'single' ? 'single' : 'pair';
+            togglePdModalSlot2Visibility();
             document.getElementById('pdAllowRevisedSelect').value = (cust.pd_allow_revised || 'Yes').toLowerCase() === 'no' ? 'No' : 'Yes';
             document.getElementById('pdPickupStatusSelect').value = cust.pd_pickup_status || 'Pending';
             document.getElementById('pdDropStatusSelect').value = cust.pd_drop_status || 'Pending';
@@ -5569,6 +5581,16 @@
                 return;
             }
 
+            const pModeVal = document.getElementById('pdModeSelect')?.value || 'pair';
+            const s1Val = document.getElementById('pdAllocatedPersonInput').value.trim();
+            const s2Val = pModeVal === 'pair' ? (document.getElementById('pdAllocatedPerson2Input')?.value.trim() || '') : '';
+            if (s1Val && s2Val && s1Val.toLowerCase() === s2Val.toLowerCase()) {
+                msgEl.style.color = 'red';
+                msgEl.innerText = 'ஒரே நபரை Slot 1 மற்றும் Slot 2 இரண்டிலும் தேர்ந்தெடுக்க முடியாது!';
+                return;
+            }
+            const combinedAllocPerson = s2Val ? `${s1Val}, ${s2Val}` : s1Val;
+
             try {
                 const res = await fetch('/api/pickup_drop/save_allocation_status', {
                     method: 'POST',
@@ -5577,9 +5599,9 @@
                         row_index: activeRowIndex,
                         pickup_location: pLoc,
                         dropping_location: dLoc,
-                        allocated_person: document.getElementById('pdAllocatedPersonInput').value.trim(),
+                        allocated_person: combinedAllocPerson,
                         allocated_drop_person: document.getElementById('pdAllocatedDropPersonInput')?.value.trim() || '',
-                        pd_mode: document.getElementById('pdModeSelect')?.value || 'pair',
+                        pd_mode: pModeVal,
                         role: getCurrentRole(),
                         permissions: getUserPermissionsList(),
                         allow_revised_pickup_drop: document.getElementById('pdAllowRevisedSelect').value,
@@ -7889,9 +7911,23 @@
                 }
 
                 const canEditPd = canManagePd();
-                const getUniquePool = (mpObj) => {
-                    const names = [...(mpObj.pd_staff || []), ...(mpObj.assistant_techs || []), ...((mpObj.add_pools && mpObj.add_pools.step3_tech) || [])].map(s => s.name).filter(Boolean);
-                    return Array.from(new Set(names));
+                const _normBrJs = (b) => {
+                    const s = String(b || '').trim().toLowerCase();
+                    if (!s || s === 'all') return '';
+                    if (s.includes('rathinam') || s === 'rn') return 'rathinam nagar';
+                    if (s.includes('palani') || s.includes('palli') || s === 'ps' || s === 'pc') return 'palanichettipatti';
+                    return s;
+                };
+                const getUniquePool = (mpObj, cardBranch = '') => {
+                    const cBr = _normBrJs(cardBranch);
+                    const all = [...(mpObj.pd_staff || []), ...(mpObj.assistant_techs || []), ...((mpObj.add_pools && mpObj.add_pools.step3_tech) || [])];
+                    const filtered = all.filter(s => {
+                        if (!s || !s.name) return false;
+                        const sBr = _normBrJs(s.branch);
+                        if (cBr && sBr && sBr !== cBr) return false;
+                        return true;
+                    });
+                    return Array.from(new Set(filtered.map(s => s.name)));
                 };
                 const todayPool = getUniquePool(todayMp);
                 const tomPool = getUniquePool(tomMp);
@@ -7965,8 +8001,8 @@
                 }).join('') || '<tr><td colspan="3" style="padding:8px; text-align:center;">No Advisors found.</td></tr>';
 
                 const allCards = [
-                    ...(todayCardsData.cards || []).map(c => ({...c, dayLabel: 'Today', pool: todayPool, targetDate: todayIso})),
-                    ...(tomCardsData.cards || []).map(c => ({...c, dayLabel: 'Tomorrow', pool: tomPool, targetDate: tomIso}))
+                    ...(todayCardsData.cards || []).map(c => ({...c, dayLabel: 'Today', pool: getUniquePool(todayMp, c.branch), targetDate: todayIso})),
+                    ...(tomCardsData.cards || []).map(c => ({...c, dayLabel: 'Tomorrow', pool: getUniquePool(tomMp, c.branch), targetDate: tomIso}))
                 ];
                 const cardsEditorHtml = `
                     <div id="pdDualCardEditorBox" style="background:#fff; border:1px solid #cbd5e1; border-radius:10px; padding:12px; margin-bottom:14px;">
@@ -7991,7 +8027,7 @@
                                             const opts2 = ['<option value="">-- None (Single) --</option>', ...c.pool.map(n => `<option value="${escHtml(n)}" ${c.slot2 === n ? 'selected' : ''}>${escHtml(n)}</option>`)].join('');
                                             return `<tr style="border-bottom:1px solid #f1f5f9;">
                                                 <td style="padding:7px;"><span style="font-weight:700; color:${c.dayLabel==='Today'?'#0f766e':'#1d4ed8'};">${c.dayLabel}</span><br><span style="font-size:11px; color:#64748b;">${escHtml(c.pickup_req_time || '-')}</span></td>
-                                                <td style="padding:7px;"><b>${escHtml(c.reg_no || '')}</b><br><span style="font-size:11px; color:#475569;">${escHtml(c.customer_name || '')}</span></td>
+                                                <td style="padding:7px;"><b>${escHtml(c.reg_no || '')}</b><br><span style="font-size:11px; color:#475569;">${escHtml(c.customer_name || '')}</span><br><span style="font-size:10px; font-weight:700; color:#6d28d9;">${escHtml(c.booking_source || 'CCE Booking')} | ${escHtml(c.branch || '')}</span></td>
                                                 <td style="padding:7px;">${escHtml(c.pickup_place_name || '-')} ${c.pickup_km ? `(${c.pickup_km} km)` : ''}</td>
                                                 <td style="padding:7px;"><span style="font-size:11px; font-weight:700; padding:2px 6px; border-radius:4px; background:${c.is_locked ? '#fef3c7' : '#e0f2fe'}; color:${c.is_locked ? '#92400e' : '#0369a1'};">${escHtml(c.pickup_status || 'Pending')}${c.is_locked ? ' 🔒' : ''}</span></td>
                                                 <td style="padding:7px;"><select id="pdSlot1_${c.pd_id}" ${(!canEditPd || c.is_locked) ? 'disabled' : ''} style="padding:4px 6px; border:1px solid #cbd5e1; border-radius:5px;">${opts1}</select></td>
@@ -10001,22 +10037,52 @@
             } catch (e) {}
         }
 
-        async function populateFuPdStaffSelects(pickupVal = '', dropVal = '') {
+        function togglePdModalSlot2Visibility() {
+            const modeVal = (document.getElementById('pdModeSelect')?.value || 'pair').toLowerCase();
+            const wrap2 = document.getElementById('pdAllocatedPerson2Wrap');
+            if (wrap2) wrap2.style.display = (modeVal === 'single') ? 'none' : 'block';
+        }
+
+        function _normPdBranchJs(b) {
+            const s = String(b || '').trim().toLowerCase();
+            if (!s || s === 'all') return '';
+            if (s.includes('rathinam') || s === 'rn') return 'rathinam nagar';
+            if (s.includes('palani') || s.includes('palli') || s === 'ps' || s === 'pc') return 'palanichettipatti';
+            return s;
+        }
+
+        async function populateFuPdStaffSelects(pickupVal = '', dropVal = '', branchFilter = '') {
             if (!_fuMasterStaffCache.technicians.length && !_fuMasterStaffCache.advisors.length) {
                 await populateFuMasterStaffLists();
             }
-            const techs = (_fuMasterStaffCache.technicians || []).filter(t => String(t.status || 'Active').toLowerCase() !== 'inactive');
-            const optsHtml = techs.map(t => `<option value="${t.name}">${t.name}${t.role ? ' (' + t.role + ')' : ''}</option>`).join('');
+            const targetBr = _normPdBranchJs(branchFilter);
+            const techs = (_fuMasterStaffCache.technicians || []).filter(t => {
+                if (String(t.status || 'Active').toLowerCase() === 'inactive') return false;
+                const tBr = _normPdBranchJs(t.branch);
+                if (targetBr && tBr && tBr !== targetBr) return false;
+                return true;
+            });
+            const optsHtml = techs.map(t => `<option value="${escHtml(t.name)}">${escHtml(t.name)}${t.role ? ' (' + escHtml(t.role) + ')' : ''}</option>`).join('');
+            const pParts = String(pickupVal || '').replace(/\(Bus\)/gi, '').split(',').map(x => x.trim()).filter(Boolean);
+            const slot1Val = pParts[0] || '';
+            const slot2Val = pParts[1] || '';
+
             const pSel = document.getElementById('pdAllocatedPersonInput');
+            const pSel2 = document.getElementById('pdAllocatedPerson2Input');
             const dSel = document.getElementById('pdAllocatedDropPersonInput');
             if (pSel) {
-                pSel.innerHTML = '<option value="">-- Select Pickup Person --</option>' + optsHtml;
-                _ensureSelectHasValue(pSel, pickupVal);
+                pSel.innerHTML = '<option value="">-- Select Pickup Person 1 --</option>' + optsHtml;
+                _ensureSelectHasValue(pSel, slot1Val);
+            }
+            if (pSel2) {
+                pSel2.innerHTML = '<option value="">-- Select Pickup Person 2 --</option>' + optsHtml;
+                _ensureSelectHasValue(pSel2, slot2Val);
             }
             if (dSel) {
                 dSel.innerHTML = '<option value="">-- Select Dropping Person --</option>' + optsHtml;
                 _ensureSelectHasValue(dSel, dropVal);
             }
+            togglePdModalSlot2Visibility();
         }
 
         let _activeMessageTemplates = {};

@@ -2944,12 +2944,25 @@ def save_selection_list(conn, list_type, branch, names):
     )
 
 
+def _norm_pd_branch(br):
+    b = str(br or "").strip().lower()
+    if not b or b == "all":
+        return ""
+    if "rathinam" in b or b in ("rn", "theni - rn"):
+        return "rathinam nagar"
+    if "palani" in b or "palli" in b or b in ("ps", "pc", "theni - ps"):
+        return "palanichettipatti"
+    return b
+
+
 def auto_pick_technician_pair(conn, branch="", exclude_names=None, busy_counts=None):
-    """Pick 2 technicians balanced by current workload from selected/active list."""
+    """Pick up to 2 technicians strictly within the same branch, balanced by current workload."""
     excl = {str(x).strip().lower() for x in (exclude_names or []) if str(x).strip()}
+    br_target = _norm_pd_branch(branch)
     selected = get_saved_selection_list(conn, "technician", branch)
     if not selected:
         selected = get_saved_selection_list(conn, "pickup_tech", branch)
+    sel_low = {str(x).strip().lower() for x in (selected or []) if str(x).strip()}
 
     rows = conn.execute(
         "SELECT name, branch, status FROM technicians ORDER BY id ASC"
@@ -2961,18 +2974,24 @@ def auto_pick_technician_pair(conn, branch="", exclude_names=None, busy_counts=N
             continue
         if str(r["status"] or "Active").strip().lower() in {"inactive", "absent", "leave", "off"}:
             continue
-        if selected and name not in selected:
+        r_br = _norm_pd_branch(r["branch"])
+        if br_target and r_br != br_target:
             continue
-        if branch and branch.strip().upper() != "ALL" and r["branch"]:
-            if r["branch"].strip().lower() != branch.strip().lower() and not selected:
-                continue
+        if sel_low and name.lower() not in sel_low:
+            continue
         candidates.append(name)
 
-    if len(candidates) < 2:
+    if len(candidates) < 2 and sel_low:
         for r in rows:
             name = str(r["name"] or "").strip()
-            if name and name not in candidates and name.lower() not in excl:
-                candidates.append(name)
+            if not name or name in candidates or name.lower() in excl:
+                continue
+            if str(r["status"] or "Active").strip().lower() in {"inactive", "absent", "leave", "off"}:
+                continue
+            r_br = _norm_pd_branch(r["branch"])
+            if br_target and r_br != br_target:
+                continue
+            candidates.append(name)
 
     counts = dict(busy_counts or {})
     candidates.sort(key=lambda n: (counts.get(n.lower(), 0), n.lower()))
@@ -2994,8 +3013,10 @@ def _advisor_eligible_for_vehicle(pd_cat_val, is_ev_veh):
 
 
 def pick_next_advisor_round_robin(conn, branch="", model_str=""):
-    """Pick the next active service advisor in the branch with balanced workload and EV/ICE/Both eligibility."""
+    """Pick the next active service advisor strictly in the same branch with EV/ICE/Both eligibility."""
+    br_target = _norm_pd_branch(branch)
     selected = get_saved_selection_list(conn, "advisor", branch)
+    sel_low = {str(x).strip().lower() for x in (selected or []) if str(x).strip()}
     is_ev_veh = _is_ev_model_name(model_str)
     rows = conn.execute(
         "SELECT name, branch, COALESCE(NULLIF(official_mobile, ''), mobile) AS eff_mob, status, COALESCE(pd_category, 'Both') AS pd_category FROM advisors ORDER BY id ASC"
@@ -3008,11 +3029,11 @@ def pick_next_advisor_round_robin(conn, branch="", model_str=""):
             continue
         if str(r["status"] or "Active").strip().lower() in {"inactive", "absent", "leave", "off"}:
             continue
-        if selected and name not in selected:
+        r_br = _norm_pd_branch(r["branch"])
+        if br_target and r_br != br_target:
             continue
-        if branch and branch.strip().upper() != "ALL" and r["branch"]:
-            if r["branch"].strip().lower() != branch.strip().lower() and not selected:
-                continue
+        if sel_low and name.lower() not in sel_low:
+            continue
         if model_str and not _advisor_eligible_for_vehicle(r["pd_category"], is_ev_veh):
             continue
         pool.append({"name": name, "mobile": clean_mobile_str(r["eff_mob"])})
@@ -3022,16 +3043,22 @@ def pick_next_advisor_round_robin(conn, branch="", model_str=""):
             name = str(r["name"] or "").strip()
             if not name or str(r["status"] or "Active").strip().lower() in {"inactive", "absent", "leave", "off"}:
                 continue
-            if branch and branch.strip().upper() != "ALL" and r["branch"]:
-                if r["branch"].strip().lower() != branch.strip().lower():
-                    continue
+            r_br = _norm_pd_branch(r["branch"])
+            if br_target and r_br != br_target:
+                continue
+            if sel_low and name.lower() not in sel_low:
+                continue
             pool.append({"name": name, "mobile": clean_mobile_str(r["eff_mob"])})
 
     if not pool:
         for r in rows:
             name = str(r["name"] or "").strip()
-            if name:
-                pool.append({"name": name, "mobile": clean_mobile_str(r["eff_mob"])})
+            if not name or str(r["status"] or "Active").strip().lower() in {"inactive", "absent", "leave", "off"}:
+                continue
+            r_br = _norm_pd_branch(r["branch"])
+            if br_target and r_br != br_target:
+                continue
+            pool.append({"name": name, "mobile": clean_mobile_str(r["eff_mob"])})
 
     if not pool:
         return ("", "")
