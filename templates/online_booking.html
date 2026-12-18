@@ -6,6 +6,7 @@
     <title>Shri Murugesan Motor LLP - Online Service Booking</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="/static/free_map_autocomplete.js"></script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
         body { background-color: #f0f4f8; padding: 20px; display: flex; justify-content: center; align-items: center; min-height: 100vh; }
@@ -380,6 +381,20 @@
                     bMarker.setLatLng([center.lat, center.lng]);
                     bMap.invalidateSize();
                 }
+                if (window.attachFreeMapAutocomplete) {
+                    window.attachFreeMapAutocomplete({
+                        inputId: 'bookingMapSearch',
+                        mapCanvasId: 'bookingMapCanvas',
+                        getMap: () => bMap,
+                        getMarker: () => bMarker,
+                        onSelect: (it) => {
+                            const placeTitle = it.name || (it.label || '').split(',').slice(0, 2).join(', ').trim();
+                            const pp = document.getElementById(bTarget === 'drop' ? 'drop_place_name' : 'pickup_place_name');
+                            if (pp) pp.value = placeTitle;
+                            previewBookingMarkerDist();
+                        }
+                    });
+                }
             }, 120);
         }
 
@@ -399,21 +414,13 @@
             const q = (document.getElementById('bookingMapSearch')?.value || '').trim();
             if (!q) return;
             try {
-                const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q + ' Theni Tamil Nadu')}&limit=1`);
-                const list = await res.json();
+                const list = window.queryFreePlaces ? await window.queryFreePlaces(q) : [];
                 if (Array.isArray(list) && list.length > 0 && bMap && bMarker) {
-                    const lat = parseFloat(list[0].lat);
-                    const lon = parseFloat(list[0].lon);
-                    const placeTitle = (list[0].display_name || q).split(',').slice(0, 2).join(', ').trim();
-                    if (bTarget === 'drop') {
-                        const dp = document.getElementById('drop_place_name');
-                        if (dp) dp.value = placeTitle;
-                    } else {
-                        const pp = document.getElementById('pickup_place_name');
-                        if (pp) pp.value = placeTitle;
-                    }
-                    bMap.setView([lat, lon], 15);
-                    bMarker.setLatLng([lat, lon]);
+                    const placeTitle = list[0].name || (list[0].label || q).split(',').slice(0, 2).join(', ').trim();
+                    const pp = document.getElementById(bTarget === 'drop' ? 'drop_place_name' : 'pickup_place_name');
+                    if (pp) pp.value = placeTitle;
+                    bMap.setView([list[0].lat, list[0].lng], 15);
+                    bMarker.setLatLng([list[0].lat, list[0].lng]);
                     await previewBookingMarkerDist();
                 }
             } catch (e) {}

@@ -53,6 +53,7 @@ from db import (
     get_booked_slots_for_date,
     get_cce_mobile_mapping,
     get_customer_by_ref,
+    get_dynamic_super_admin_whatsapp,
     get_existing_pickup_row,
     get_pd_charge_config,
     get_place_display_for_location,
@@ -854,6 +855,14 @@ def save_pickup_drop_allocation_status():
                     pd_updates["pickup_commitment_time"] = p_comm
                     drop_resched_dt = str(data.get("drop_reschedule_dt") or "").strip()
                     if drop_resched_dt:
+                        p_dt_obj = parse_dt_flexible(reschedule_dt)
+                        d_dt_obj = parse_dt_flexible(drop_resched_dt)
+                        earliest_drop = compute_earliest_drop_dt(p_dt_obj)
+                        if p_dt_obj and d_dt_obj and earliest_drop and d_dt_obj < earliest_drop:
+                            return jsonify({
+                                "status": "error",
+                                "message": f"Dropping date/time must be at or after {earliest_drop.strftime('%Y-%m-%d')} {format_time_12h(earliest_drop)}!",
+                            }), 400
                         pd_updates["drop_req_time"] = drop_resched_dt
                         pd_updates["drop_commitment_time"] = format_commitment_window(drop_resched_dt)
                 if pickup_status:
@@ -871,7 +880,8 @@ def save_pickup_drop_allocation_status():
                         assigned_adv_name = existing_adv
                         assigned_adv_mob = get_advisor_mobile_mapping(conn).get(existing_adv.lower(), "")
                     else:
-                        assigned_adv_name, assigned_adv_mob = pick_next_advisor_round_robin(conn, branch_nm)
+                        model_pd = str((pd_row["model"] if pd_row else "") or cust_row["model"] or "").strip()
+                        assigned_adv_name, assigned_adv_mob = pick_next_advisor_round_robin(conn, branch_nm, model_str=model_pd)
                         if assigned_adv_name:
                             pd_updates["allocated_advisor"] = assigned_adv_name
                             pd_updates["advisor_assigned_status"] = "Pending Job Card"
@@ -946,7 +956,7 @@ def revised_booking_page(row_index):
         cce_mob_map = get_cce_mobile_mapping(conn)
         cust_data = customer_row_to_sheet_dict(cust_row, cce_mobile_map=cce_mob_map)
         cce_name = str(cust_data.get("CCE Name") or "").strip()
-        cce_mobile = str(cust_data.get("CCE Mobile") or cce_mob_map.get(cce_name.lower(), "") or "9842610910").strip()
+        cce_mobile = str(cust_data.get("CCE Mobile") or cce_mob_map.get(cce_name.lower(), "") or get_dynamic_super_admin_whatsapp(conn)).strip()
         cust_data["CCE Mobile"] = cce_mobile
 
         mobiles = extract_customer_mobiles(cust_data)
@@ -1022,6 +1032,11 @@ def revised_booking_page(row_index):
                         return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg=f"{selected_branch} ({d_date} - {d_time}) டிராப்பிங் நேரம் ஏற்கனவே புக் செய்யப்பட்டுவிட்டது.")
                     p_req_time = f"{p_date} {p_time}"
                     d_req_time = f"{d_date} {d_time}"
+                    p_dt_obj = parse_dt_flexible(p_req_time)
+                    d_dt_obj = parse_dt_flexible(d_req_time)
+                    earliest_drop = compute_earliest_drop_dt(p_dt_obj)
+                    if p_dt_obj and d_dt_obj and earliest_drop and d_dt_obj < earliest_drop:
+                        return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg=f"டிராப்பிங் தேதி/நேரம் {earliest_drop.strftime('%d-%m-%Y')} {format_time_12h(earliest_drop)}-க்குப் பிறகு இருக்க வேண்டும்.")
                     reentry_appt_str = p_req_time
             else:
                 a_date = request.form.get("appointment_date")
@@ -1958,7 +1973,7 @@ def get_followup_customers():
 
                 cce_mobile = cce_mapping.get(cce_name.lower(), "") if cce_name else ""
                 if not cce_mobile or len(cce_mobile) < 5:
-                    cce_mobile = clean_mobile_str(r["cce_mobile"]) or "9842610910"
+                    cce_mobile = clean_mobile_str(r["cce_mobile"]) or get_dynamic_super_admin_whatsapp(conn)
 
                 cust_name = str(r["customer_name"] or "").strip()
                 service_type = str(r["service_type"] or "").strip() or "Paid Service"
@@ -2258,7 +2273,7 @@ def api_get_first_service_message(cid):
             }), 400
         cutoff_km = sched["free_steps"][0][1] if sched["free_steps"] else 750
         cce_name = str(r.get("temp_assigned_cce") or r.get("cce_name") or "").strip() or "சர்வீஸ் குழு"
-        cce_mob = cce_mob_map.get(cce_name.lower(), "") or clean_mobile_str(r.get("cce_mobile")) or "9842610910"
+        cce_mob = cce_mob_map.get(cce_name.lower(), "") or clean_mobile_str(r.get("cce_mobile")) or get_dynamic_super_admin_whatsapp(conn)
         host_base = request.host_url.rstrip("/")
         appt_link = f"{host_base}/revised_booking/{cid}?s={customer_link_sig(cid)}"
         msg = build_first_service_message(
@@ -11853,7 +11868,7 @@ def api_reports_cce_call_discipline():
         if h_key not in hourly_map:
             hourly_map[h_key] = {
                 "slot_key": slot_meta["key"],
-                "slot_label": slot_meta["label"],
+                "slot_label": slot_meta.get("label") or slot_meta["short_label"],
                 "cce_name": cn,
                 "total_entries": 0,
                 "app_dial_mobile": 0,
@@ -11967,5 +11982,245 @@ def api_reports_cce_call_discipline():
         "details": detail_rows[:400],
         "click_logs": raw_click_logs,
     })
+
+
+@followup_bp.route("/api/locations/search", methods=["GET"])
+def api_locations_search():
+    """Search local saved villages/locations (Theni / Tenkasi / Staff Villages + place_cache)."""
+    q = re.sub(r"\s+", " ", str(request.args.get("q") or "").strip())
+    if not q or len(q) < 2:
+        return jsonify({"status": "success", "results": []})
+    init_db()
+    ql = q.lower()
+    like_sub = f"%{ql}%"
+    like_pfx = f"{ql}%"
+    results = []
+    seen = set()
+    with db_session() as conn:
+        rows = conn.execute(
+            """
+            SELECT name, district, state, lat, lng, full_address, source
+            FROM saved_locations
+            WHERE LOWER(name) LIKE ? OR LOWER(district) LIKE ? OR LOWER(full_address) LIKE ?
+            ORDER BY CASE WHEN LOWER(name) LIKE ? THEN 0 ELSE 1 END, LENGTH(name) ASC, name ASC
+            LIMIT 12
+            """,
+            (like_sub, like_sub, like_sub, like_pfx),
+        ).fetchall()
+        for r in rows:
+            key = (round(float(r["lat"]), 4), round(float(r["lng"]), 4))
+            seen.add(key)
+            label = r["full_address"] or f"{r['name']}, {r['district']}, {r['state']}"
+            results.append({
+                "name": r["name"],
+                "district": r["district"],
+                "state": r["state"],
+                "lat": float(r["lat"]),
+                "lng": float(r["lng"]),
+                "label": label,
+                "source": "local",
+            })
+        if len(results) < 10:
+            pc_rows = conn.execute(
+                """
+                SELECT coord_key, place_name
+                FROM place_cache
+                WHERE LOWER(place_name) LIKE ?
+                ORDER BY updated_at DESC
+                LIMIT 8
+                """,
+                (like_sub,),
+            ).fetchall()
+            for pr in pc_rows:
+                parts = str(pr["coord_key"] or "").split(",")
+                if len(parts) != 2:
+                    continue
+                try:
+                    lat_v, lng_v = float(parts[0]), float(parts[1])
+                except ValueError:
+                    continue
+                key = (round(lat_v, 4), round(lng_v, 4))
+                if key in seen:
+                    continue
+                seen.add(key)
+                results.append({
+                    "name": pr["place_name"],
+                    "district": "Local Cache",
+                    "state": "Tamil Nadu",
+                    "lat": lat_v,
+                    "lng": lng_v,
+                    "label": pr["place_name"],
+                    "source": "local",
+                })
+    return jsonify({"status": "success", "results": results[:10]})
+
+
+@followup_bp.route("/api/locations/save", methods=["POST"])
+def api_locations_save():
+    """Save a custom Pin-on-Map or manual lat/lng village/location into saved_locations."""
+    data = request.get_json(silent=True) or {}
+    name = re.sub(r"\s+", " ", str(data.get("name") or "").strip())
+    district = re.sub(r"\s+", " ", str(data.get("district") or "Theni").strip()) or "Theni"
+    full_addr = re.sub(r"\s+", " ", str(data.get("full_address") or "").strip())
+    try:
+        lat = float(data.get("lat"))
+        lng = float(data.get("lng"))
+    except (TypeError, ValueError):
+        return jsonify({"status": "error", "message": "Valid lat and lng are required."}), 400
+    if not name:
+        return jsonify({"status": "error", "message": "Village / Place name is required."}), 400
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        return jsonify({"status": "error", "message": "Coordinates out of range."}), 400
+    if not full_addr:
+        full_addr = f"{name}, {district}, Tamil Nadu"
+
+    init_db()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with db_session() as conn:
+        conn.execute(
+            """
+            INSERT INTO saved_locations (name, district, state, lat, lng, full_address, source, created_at)
+            VALUES (?, ?, 'Tamil Nadu', ?, ?, ?, 'staff_pin', ?)
+            ON CONFLICT(name, district) DO UPDATE SET
+                lat = excluded.lat,
+                lng = excluded.lng,
+                full_address = excluded.full_address,
+                source = 'staff_pin',
+                created_at = excluded.created_at
+            """,
+            (name, district, round(lat, 6), round(lng, 6), full_addr, now_str),
+        )
+        coord_key = f"{lat:.4f},{lng:.4f}"
+        conn.execute(
+            """
+            INSERT INTO place_cache (coord_key, place_name, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(coord_key) DO UPDATE SET place_name = excluded.place_name, updated_at = excluded.updated_at
+            """,
+            (coord_key, name, now_str),
+        )
+    return jsonify({
+        "status": "success",
+        "location": {
+            "name": name,
+            "district": district,
+            "state": "Tamil Nadu",
+            "lat": round(lat, 6),
+            "lng": round(lng, 6),
+            "label": full_addr,
+            "source": "local",
+        },
+    })
+
+
+@followup_bp.route("/api/advisor/set_pd_category", methods=["POST"])
+def api_advisor_set_pd_category():
+    """Update an Advisor's Pickup & Drop vehicle category (EV Only / ICE Only / Both)."""
+    data = request.get_json(silent=True) or {}
+    adv_name = str(data.get("advisor_name") or "").strip()
+    pd_cat = str(data.get("pd_category") or "Both").strip()
+    if pd_cat not in ("EV Only", "ICE Only", "Both"):
+        pd_cat = "Both"
+    if not adv_name:
+        return jsonify({"status": "error", "message": "advisor_name is required"}), 400
+    init_db()
+    with db_session() as conn:
+        conn.execute(
+            "UPDATE advisors SET pd_category = ? WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))",
+            (pd_cat, adv_name),
+        )
+    return jsonify({"status": "success", "advisor_name": adv_name, "pd_category": pd_cat})
+
+
+@followup_bp.route("/api/cce/unallocated_pickup_alert", methods=["GET"])
+def api_cce_unallocated_pickup_alert():
+    """
+    Check Today's presentee/allotment status and 6:00 PM Tomorrow check.
+    If the logged-in CCE has taken/logged a Pickup & Drop that has NOT been allocated yet,
+    return an immediate override alert specifically for that CCE.
+    """
+    sess_role = str(session.get("user_role") or "").strip().lower()
+    cce_name = str(session.get("user_name") or request.args.get("cce_name") or "").strip()
+    if sess_role and sess_role != "cce":
+        return jsonify({"status": "success", "show_alert": False})
+    if not cce_name:
+        return jsonify({"status": "success", "show_alert": False})
+
+    now_dt = datetime.now()
+    today_iso = now_dt.strftime("%Y-%m-%d")
+    tom_iso = skip_sunday_date(now_dt.date() + timedelta(days=1)).strftime("%Y-%m-%d")
+    is_after_6pm = now_dt.hour >= 18
+
+    init_db()
+    with db_session() as conn:
+        today_mp_cnt = conn.execute(
+            "SELECT COUNT(*) AS c FROM allocation_selections WHERE scope_key LIKE ? AND TRIM(COALESCE(selected_names, '')) != ''",
+            (f"pd_manpower:%:{today_iso}",),
+        ).fetchone()["c"]
+        tom_mp_cnt = conn.execute(
+            "SELECT COUNT(*) AS c FROM allocation_selections WHERE scope_key LIKE ? AND TRIM(COALESCE(selected_names, '')) != ''",
+            (f"pd_manpower:%:{tom_iso}",),
+        ).fetchone()["c"]
+
+        rows = conn.execute(
+            """
+            SELECT pd.id, pd.reg_no, pd.frame_no, pd.customer_name, pd.model, pd.branch,
+                   pd.pickup_req_time, pd.pickup_status, pd.allocated_technician, pd.source,
+                   COALESCE(c.cce_name, '') AS cust_cce
+            FROM pickup_drop pd
+            LEFT JOIN customers c ON c.id = pd.customer_id
+            WHERE LOWER(COALESCE(pd.pickup_status, 'pending')) = 'pending'
+              AND LOWER(TRIM(COALESCE(c.cce_name, ''))) = LOWER(TRIM(?))
+            ORDER BY pd.id DESC
+            """,
+            (cce_name,),
+        ).fetchall()
+
+        unalloc_items = []
+        for r in rows:
+            p_date, p_slot = extract_date_and_slot_12h(r["pickup_req_time"])
+            has_tech = bool(str(r["allocated_technician"] or "").strip())
+            if p_date == today_iso and (not has_tech or today_mp_cnt == 0):
+                unalloc_items.append({
+                    "when": f"Today ({today_iso} {p_slot})".strip(),
+                    "reg_no": r["reg_no"] or r["frame_no"] or "-",
+                    "customer_name": r["customer_name"] or "-",
+                    "branch": r["branch"] or "-",
+                })
+            elif is_after_6pm and p_date == tom_iso and (not has_tech or tom_mp_cnt == 0):
+                unalloc_items.append({
+                    "when": f"Tomorrow ({tom_iso} {p_slot}) [6 PM Check]".strip(),
+                    "reg_no": r["reg_no"] or r["frame_no"] or "-",
+                    "customer_name": r["customer_name"] or "-",
+                    "branch": r["branch"] or "-",
+                })
+
+        if not unalloc_items:
+            return jsonify({"status": "success", "show_alert": False})
+
+        admin_rows = conn.execute(
+            "SELECT name, COALESCE(NULLIF(TRIM(official_mobile), ''), mobile) AS mob FROM admins ORDER BY id ASC"
+        ).fetchall()
+        msg_txt = "Pickup/Drop allotment has not been allocated yet. Immediately inform the Admin and get it allocated."
+        admin_contacts = [
+            {
+                "name": a["name"],
+                "mobile": clean_mobile_str(a["mob"]),
+                "wa_url": f"https://wa.me/91{clean_mobile_str(a['mob'])[-10:]}?text={quote(msg_txt + ' — ' + cce_name)}",
+            }
+            for a in admin_rows
+            if clean_mobile_str(a["mob"])
+        ]
+
+        return jsonify({
+            "status": "success",
+            "show_alert": True,
+            "message": msg_txt,
+            "count": len(unalloc_items),
+            "items": unalloc_items[:10],
+            "admin_contacts": admin_contacts,
+        })
+
+
 
 

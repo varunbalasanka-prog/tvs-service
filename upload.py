@@ -622,6 +622,7 @@ def promote_due_90d_customers(conn=None, skip_repair=False):
         today = datetime.now().date()
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         cce_list = _load_cce_list(c)
+        cce_type_by_name = {cc["name"].strip().lower(): cc["type"].strip().lower() for cc in cce_list}
         sv_latest = build_sv_latest_date_map(c)
         rows = c.execute(
             """
@@ -656,6 +657,30 @@ def promote_due_90d_customers(conn=None, skip_repair=False):
                 upd["current_status"] = restored_st
                 upd["deferred_until"] = ""
                 upd["excluded_90d_reason"] = ""
+                if restored_st.lower() == "service done without follow-up":
+                    for _bk in (
+                        "f1_date", "f1_status", "f2_due", "f2_actual", "f2_status",
+                        "f3_due", "f3_actual", "f3_status", "cb1_date", "cb1_actual", "cb1_status",
+                        "cb2_date", "cb2_actual", "cb2_status", "cb3_date", "cb3_actual", "cb3_status",
+                        "appointment_date", "appointment_through", "appointment_status",
+                        "resched_1_date", "resched_1_status", "resched_2_date",
+                        "reentry_due_date", "reentry_status", "contacted_status",
+                    ):
+                        upd[_bk] = ""
+                elif "service done" not in restored_st.lower() and cce_list:
+                    old_cce_p = str(rd.get("cce_name") or "").strip()
+                    cur_ft_p = cce_type_by_name.get(old_cce_p.lower(), "")
+                    st_low_p = str(rd.get("service_type") or "").strip().lower()
+                    is_paid_p = "paid" in st_low_p
+                    is_free_p = ("free" in st_low_p) or ("periodic" in st_low_p)
+                    free_only_p = ("free" in cur_ft_p) and ("paid" not in cur_ft_p) and ("both" not in cur_ft_p) and ("all" not in cur_ft_p)
+                    paid_only_p = ("paid" in cur_ft_p) and ("free" not in cur_ft_p) and ("both" not in cur_ft_p) and ("all" not in cur_ft_p)
+                    if not old_cce_p or old_cce_p.lower() in {"unassigned", "deferred (within 90d)"} or (cur_ft_p and ((is_paid_p and free_only_p) or (is_free_p and paid_only_p))):
+                        matching_p = pick_matching_cces(cce_list, rd.get("service_type") or "Paid Service", branch=str(rd.get("branch") or ""))
+                        if matching_p:
+                            chosen_p = matching_p[r["id"] % len(matching_p)]
+                            upd["cce_name"] = chosen_p["name"]
+                            upd["cce_mobile"] = chosen_p["mobile"]
                 set_sql = ", ".join(f"{k} = ?" for k in upd.keys())
                 c.execute(
                     f"UPDATE customers SET {set_sql}, updated_at = ? WHERE id = ?",
@@ -1033,21 +1058,25 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
                 if sv_sale_dt:
                     c.execute("UPDATE customers SET sale_date = ? WHERE id = ?", (sv_sale_dt, crow["id"]))
 
-            # Pick the latest within ±90 days (requiring jc_date > prev_cust_lsd so pre-existing last_service_date is never matched as new Service Done)
+            # Pick the latest within cycle (>= anchor - 90 days; allow overdue visits >90 days after due date)
             bl_action_dt = parse_date_obj(crow["f1_date"]) or parse_date_obj(crow["updated_at"])
+            c_up_dt = parse_date_obj(crow["uploaded_at"]) or parse_date_obj(crow["created_at"])
+            f1_dt_only = parse_date_obj(crow["f1_date"])
             matched_entry = None
             for sv in candidates:
+                is_post_due_or_fu = bool(
+                    (c_anchor and sv["jc_date"] >= c_anchor)
+                    or (c_up_dt and sv["jc_date"] >= c_up_dt)
+                    or (f1_dt_only and sv["jc_date"] >= f1_dt_only)
+                )
                 if prev_cust_lsd and sv["jc_date"] <= prev_cust_lsd:
-                    continue
+                    if is_deferred_90d or not (is_post_due_or_fu and _is_blank(crow["actual_service_date"])):
+                        continue
                 if is_blacklisted_row and bl_action_dt and sv["jc_date"] < bl_action_dt:
                     continue
                 anchor_date = c_anchor or sv["ref_date"]
                 delta_days = (sv["jc_date"] - anchor_date).days
-                if is_wrong_no_row or is_blacklisted_row:
-                    if delta_days >= -SERVICE_WINDOW_DAYS:
-                        matched_entry = sv
-                        break
-                elif abs(delta_days) <= SERVICE_WINDOW_DAYS:
+                if delta_days >= -SERVICE_WINDOW_DAYS:
                     matched_entry = sv
                     break
 
@@ -1071,6 +1100,7 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
 
             has_appt = _has_appointment_created(crow)
             fu_started = has_followup_started(crow)
+            serviced_before_fu = (not fu_started) or bool(f1_dt_only and matched_entry["jc_date"] < f1_dt_only)
             c_br_norm = normalize_branch_label(crow["branch"] or "")
             sv_br_norm = normalize_branch_label(matched_entry.get("resolved_branch") or "")
             is_cross_branch = bool(c_br_norm and sv_br_norm and c_br_norm.lower() != sv_br_norm.lower())
@@ -1079,15 +1109,15 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
                 target_status = f"Service Done (Serviced at {sv_br_norm})"
                 cross_note = f"Assigned: {c_br_norm} -> Serviced at: {sv_br_norm}"
                 breakdown["service_done"] += 1
+            elif serviced_before_fu:
+                target_status = "Service Done Without Follow-up"
+                breakdown["sd_without_fu"] += 1
             elif has_appt:
                 target_status = "Service Done"
                 breakdown["service_done"] += 1
-            elif fu_started:
+            else:
                 target_status = "Service Done Without Appointment"
                 breakdown["sd_without_appt"] += 1
-            else:
-                target_status = "Service Done Without Follow-up"
-                breakdown["sd_without_fu"] += 1
 
             existing_st = str(crow["current_status"] or "").strip()
             existing_act_dt = str(crow["actual_service_date"] or "").strip()
@@ -1201,8 +1231,34 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
                     "remarks": new_rem,
                     "cross_branch_note": cross_note,
                 }
-                c.execute(
+                blank_fu_sql = ""
+                if serviced_before_fu:
+                    if not is_wrong_no_row and not is_blacklisted_row:
+                        new_cs = ""
+                        upd_map["contacted_status"] = ""
+                    blank_fu_sql = """
+                        , f1_date = '', f1_status = ''
+                        , f2_due = '', f2_actual = '', f2_status = ''
+                        , f3_due = '', f3_actual = '', f3_status = ''
+                        , cb1_date = '', cb1_actual = '', cb1_status = ''
+                        , cb2_date = '', cb2_actual = '', cb2_status = ''
+                        , cb3_date = '', cb3_actual = '', cb3_status = ''
+                        , appointment_date = '', appointment_through = '', appointment_status = ''
+                        , resched_1_date = '', resched_1_status = ''
+                        , resched_2_date = ''
+                        , reentry_due_date = '', reentry_status = ''
                     """
+                    for _bk in (
+                        "f1_date", "f1_status", "f2_due", "f2_actual", "f2_status",
+                        "f3_due", "f3_actual", "f3_status", "cb1_date", "cb1_actual", "cb1_status",
+                        "cb2_date", "cb2_actual", "cb2_status", "cb3_date", "cb3_actual", "cb3_status",
+                        "appointment_date", "appointment_through", "appointment_status",
+                        "resched_1_date", "resched_1_status", "resched_2_date",
+                        "reentry_due_date", "reentry_status",
+                    ):
+                        upd_map[_bk] = ""
+                c.execute(
+                    f"""
                     UPDATE customers
                     SET current_status = ?,
                         actual_service_date = ?,
@@ -1216,6 +1272,7 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
                         remarks = ?,
                         cross_branch_note = ?,
                         updated_at = ?
+                        {blank_fu_sql}
                     WHERE id = ?
                     """,
                     (
@@ -2859,54 +2916,53 @@ def sync_v301_ad_cleanup_and_own_pull(conn, now_dt_str=""):
             continue
 
         started = has_followup_started(crd) or bool(str(crd.get("first_msg_sent_date") or "").strip())
-        if started:
-            continue
-
-        has_sv = (fk in sv_hist_by_frame) or (rk in sv_hist_by_reg)
-        vs_info = vs_by_frame.get(fk)
-        if vs_info and int(vs_info.get("is_ad") or 0) == 1 and not has_sv:
-            conn.execute("DELETE FROM customers WHERE id = ?", (crd["id"],))
-            ad_removed += 1
-            if fk:
-                open_cust_frames.discard(fk)
-            continue
-
-        # Safe Rollback / Reschedule for untouched rows
-        eff_sale = (
-            (str(vs_info["invoice_date"] or "").strip() if vs_info else "")
-            or str(crd.get("sale_date") or "").strip()
-            or sv_sale_by_frame.get(fk, "")
-        )
-        eff_model = str(crd.get("model") or "").strip() or (str(vs_info["model_color"] or "").strip() if vs_info else "")
-        hist = list(sv_hist_by_frame.get(fk) or sv_hist_by_reg.get(rk) or [])
-        crd_lsd = parse_date_obj(crd.get("last_service_date"))
-        if crd_lsd:
-            max_sv_dt = max((h["jc_date"] for h in hist), default=None)
-            if not max_sv_dt or crd_lsd > max_sv_dt:
-                hist.append({
-                    "jc_date": crd_lsd,
-                    "service_type": str(crd.get("last_service_type") or "Paid Service").strip(),
-                    "km": str(crd.get("last_service_km") or "").split(".")[0].strip(),
-                })
-        is_dms_paid_src = ("paid" in str(crd.get("source") or "").lower()) and ("paid" in str(crd.get("service_type") or "").lower())
-        is_last_paid = "paid" in str(crd.get("last_service_type") or "").lower()
-        dms_paid_locked = (fk in paid_locked_frames) or (rk in paid_locked_regs) or is_dms_paid_src or is_last_paid
         final_st = str(crd.get("service_type") or "").strip()
-        if eff_sale or hist or dms_paid_locked:
-            plan = compute_vehicle_service_plan(
-                eff_model, eff_sale, hist, today_dt=today_dt, dms_paid_locked=dms_paid_locked, frame_no=fk,
-            )
-            new_st = plan["service_type"]
-            new_due = plan["service_due_date"]
-            final_st = new_st
-            if new_st != str(crd.get("service_type") or "").strip() or new_due != str(crd.get("service_due_date") or "").strip() or (eff_sale and eff_sale != str(crd.get("sale_date") or "").strip()):
-                conn.execute(
-                    "UPDATE customers SET service_type = ?, service_due_date = ?, sale_date = ?, model = ?, updated_at = ? WHERE id = ?",
-                    (new_st, new_due, eff_sale, eff_model, now_str, crd["id"]),
-                )
-                rescheduled_count += 1
 
-        # Auto-Reassign untouched rows if CCE's followup_type mismatches service_type (e.g. Free-only CCE holding Paid Service)
+        if not started:
+            has_sv = (fk in sv_hist_by_frame) or (rk in sv_hist_by_reg)
+            vs_info = vs_by_frame.get(fk)
+            if vs_info and int(vs_info.get("is_ad") or 0) == 1 and not has_sv:
+                conn.execute("DELETE FROM customers WHERE id = ?", (crd["id"],))
+                ad_removed += 1
+                if fk:
+                    open_cust_frames.discard(fk)
+                continue
+
+            # Safe Rollback / Reschedule for untouched rows
+            eff_sale = (
+                (str(vs_info["invoice_date"] or "").strip() if vs_info else "")
+                or str(crd.get("sale_date") or "").strip()
+                or sv_sale_by_frame.get(fk, "")
+            )
+            eff_model = str(crd.get("model") or "").strip() or (str(vs_info["model_color"] or "").strip() if vs_info else "")
+            hist = list(sv_hist_by_frame.get(fk) or sv_hist_by_reg.get(rk) or [])
+            crd_lsd = parse_date_obj(crd.get("last_service_date"))
+            if crd_lsd:
+                max_sv_dt = max((h["jc_date"] for h in hist), default=None)
+                if not max_sv_dt or crd_lsd > max_sv_dt:
+                    hist.append({
+                        "jc_date": crd_lsd,
+                        "service_type": str(crd.get("last_service_type") or "Paid Service").strip(),
+                        "km": str(crd.get("last_service_km") or "").split(".")[0].strip(),
+                    })
+            is_dms_paid_src = ("paid" in str(crd.get("source") or "").lower()) and ("paid" in str(crd.get("service_type") or "").lower())
+            is_last_paid = "paid" in str(crd.get("last_service_type") or "").lower()
+            dms_paid_locked = (fk in paid_locked_frames) or (rk in paid_locked_regs) or is_dms_paid_src or is_last_paid
+            if eff_sale or hist or dms_paid_locked:
+                plan = compute_vehicle_service_plan(
+                    eff_model, eff_sale, hist, today_dt=today_dt, dms_paid_locked=dms_paid_locked, frame_no=fk,
+                )
+                new_st = plan["service_type"]
+                new_due = plan["service_due_date"]
+                final_st = new_st
+                if new_st != str(crd.get("service_type") or "").strip() or new_due != str(crd.get("service_due_date") or "").strip() or (eff_sale and eff_sale != str(crd.get("sale_date") or "").strip()):
+                    conn.execute(
+                        "UPDATE customers SET service_type = ?, service_due_date = ?, sale_date = ?, model = ?, updated_at = ? WHERE id = ?",
+                        (new_st, new_due, eff_sale, eff_model, now_str, crd["id"]),
+                    )
+                    rescheduled_count += 1
+
+        # Auto-Reassign open rows (started or untouched) if CCE's followup_type mismatches service_type (e.g. Free-only CCE holding Paid Service)
         old_cce = str(crd.get("cce_name") or "").strip()
         cur_ft = cce_type_by_name.get(old_cce.lower(), "")
         if cur_ft:

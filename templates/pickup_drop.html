@@ -6,6 +6,7 @@
     <title>Shri Murugesan Motor LLP - Pickup & Drop Sheet & Allocation</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="/static/free_map_autocomplete.js"></script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
         body { background-color: #e2e8f0; padding: 16px; color: #0f172a; }
@@ -360,6 +361,14 @@
                     pdMarker.setLatLng([focusLat, focusLng]);
                     pdMap.invalidateSize();
                 }
+                if (window.attachFreeMapAutocomplete) {
+                    window.attachFreeMapAutocomplete({
+                        inputId: 'pdMapSearchInput',
+                        mapCanvasId: 'pdMapCanvas',
+                        getMap: () => pdMap,
+                        getMarker: () => pdMarker
+                    });
+                }
             }, 120);
         }
 
@@ -385,13 +394,10 @@
             const q = (document.getElementById('pdMapSearchInput').value || '').trim();
             if (!q) return;
             try {
-                const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q + ' Theni Tamil Nadu')}&limit=1`);
-                const list = await res.json();
+                const list = window.queryFreePlaces ? await window.queryFreePlaces(q) : [];
                 if (Array.isArray(list) && list.length > 0 && pdMap && pdMarker) {
-                    const lat = parseFloat(list[0].lat);
-                    const lon = parseFloat(list[0].lon);
-                    pdMap.setView([lat, lon], 15);
-                    pdMarker.setLatLng([lat, lon]);
+                    pdMap.setView([list[0].lat, list[0].lng], 15);
+                    pdMarker.setLatLng([list[0].lat, list[0].lng]);
                 }
             } catch (e) {}
         }
@@ -422,7 +428,7 @@
             const cName = pdData.customer_name || 'Customer';
             const model = pdData.model || 'Vehicle';
             const regNo = pdData.vehicle_id || '';
-            const cceMobile = pdData.cce_mobile || '9842610910';
+            const cceMobile = pdData.cce_mobile || '';
             const isPickupOnly = isPickupOnlyRequest();
             const br = document.getElementById('pdBranchSelect').value || pdData.branch || '';
             const pPlaceName = pdPlaceLabels.pickup || '';

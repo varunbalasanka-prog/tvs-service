@@ -24,6 +24,7 @@ from db import (
     generate_4digit_otp,
     get_booked_slots_for_date,
     get_cce_mobile_mapping,
+    get_dynamic_super_admin_whatsapp,
     get_customer_by_ref,
     get_pd_charge_config,
     record_card_open_event,
@@ -171,7 +172,7 @@ def public_online_booking(row_index):
         cce_mob_map = get_cce_mobile_mapping(conn)
         cust_data = customer_row_to_sheet_dict(cust_row, cce_mobile_map=cce_mob_map)
         cce_name = str(cust_data.get("CCE Name") or "").strip()
-        cce_mobile = str(cust_data.get("CCE Mobile") or cce_mob_map.get(cce_name.lower(), "") or "9842610910").strip()
+        cce_mobile = str(cust_data.get("CCE Mobile") or cce_mob_map.get(cce_name.lower(), "") or get_dynamic_super_admin_whatsapp(conn)).strip()
         cust_data["CCE Mobile"] = cce_mobile
 
         mobiles = extract_customer_mobiles(cust_data)
@@ -486,7 +487,7 @@ def get_customer_details():
                     if not str(cust_data.get("Previous Service Technician") or "").strip():
                         cust_data["Previous Service Technician"] = str(sv_latest["technician_name"] or "").strip()
             cce_name = str(cust_data.get("CCE Name") or "").strip()
-            cce_mob = str(cust_data.get("CCE Mobile") or cce_mob_map.get(cce_name.lower(), "") or "9842610910").strip()
+            cce_mob = str(cust_data.get("CCE Mobile") or cce_mob_map.get(cce_name.lower(), "") or get_dynamic_super_admin_whatsapp(conn)).strip()
             cust_data["CCE Mobile"] = cce_mob
             cust_data["extracted_mobiles"] = extract_customer_mobiles(cust_data)
             cust_data["branch_locations"] = BRANCH_LOCATIONS

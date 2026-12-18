@@ -4,6 +4,7 @@ from flask import Blueprint, jsonify, render_template, request, session
 from db import (
     BRANCH_LOCATIONS,
     auto_pick_technician_pair,
+    compute_earliest_drop_dt,
     compute_next_working_day_10am,
     customer_row_to_sheet_dict,
     db_session,
@@ -13,15 +14,18 @@ from db import (
     extract_date_and_slot_12h,
     find_sibling_customer_with_active_appointment,
     format_commitment_window,
+    format_time_12h,
     generate_4digit_otp,
     get_booked_slots_for_date,
     get_cce_mobile_mapping,
+    get_dynamic_super_admin_whatsapp,
     get_customer_by_ref,
     get_pd_charge_config,
     init_db,
     is_valid_location_link,
     log_followup_transition,
     normalize_date_iso,
+    parse_dt_flexible,
     parse_dt_flexible,
     record_card_open_event,
     sanitize_4digit_otp,
@@ -65,7 +69,7 @@ def get_callback_customer_details():
             cce_mob = str(cust_data.get("CCE Mobile") or "").strip()
             if not cce_mob and cce_name:
                 cce_mob = cce_mob_map.get(cce_name.lower(), "")
-            cust_data["CCE Mobile"] = cce_mob or "9842610910"
+            cust_data["CCE Mobile"] = cce_mob or get_dynamic_super_admin_whatsapp(conn)
             cust_data["open_event_id"] = record_card_open_event(
                 conn,
                 cust_row["id"],
@@ -273,6 +277,15 @@ def save_callback_status():
                         booked_d = get_booked_slots_for_date(conn, drop_date, selected_branch, exclude_customer_id=cust_row["id"])
                         if drop_time in booked_d:
                             return jsonify({"status": "error", "message": f"{selected_branch} ({drop_date} - {drop_time}) Dropping slot is already booked!"}), 400
+                        if type_of_request == "Pickup & Drop" and pickup_req_time:
+                            p_dt_obj = parse_dt_flexible(pickup_req_time)
+                            d_dt_obj = parse_dt_flexible(f"{drop_date} {drop_time}")
+                            earliest_drop = compute_earliest_drop_dt(p_dt_obj)
+                            if p_dt_obj and d_dt_obj and earliest_drop and d_dt_obj < earliest_drop:
+                                return jsonify({
+                                    "status": "error",
+                                    "message": f"Dropping date/time must be at or after {earliest_drop.strftime('%Y-%m-%d')} {format_time_12h(earliest_drop)}!",
+                                }), 400
                         drop_req_time = f"{drop_date} {drop_time}".strip()
                         drop_commitment = format_commitment_window(drop_req_time)
                         if not final_appt_dt:

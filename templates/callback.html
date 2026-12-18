@@ -6,6 +6,7 @@
     <title>Customer Call Back Management</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="/static/free_map_autocomplete.js"></script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
         body { background-color: #f0f4f8; padding: 20px; }
@@ -245,6 +246,15 @@
                     cbMarker.setLatLng([center.lat, center.lng]);
                     cbMap.invalidateSize();
                 }
+                if (window.attachFreeMapAutocomplete) {
+                    window.attachFreeMapAutocomplete({
+                        inputId: 'cbMapSearchInput',
+                        mapCanvasId: 'cbMapCanvas',
+                        getMap: () => cbMap,
+                        getMarker: () => cbMarker,
+                        onSelect: () => { previewCbMarkerDist(); }
+                    });
+                }
             }, 120);
         }
 
@@ -282,13 +292,10 @@
             const q = (document.getElementById('cbMapSearchInput')?.value || '').trim();
             if (!q) return;
             try {
-                const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q + ' Theni Tamil Nadu')}&limit=1`);
-                const list = await res.json();
+                const list = window.queryFreePlaces ? await window.queryFreePlaces(q) : [];
                 if (Array.isArray(list) && list.length > 0 && cbMap && cbMarker) {
-                    const lat = parseFloat(list[0].lat);
-                    const lon = parseFloat(list[0].lon);
-                    cbMap.setView([lat, lon], 15);
-                    cbMarker.setLatLng([lat, lon]);
+                    cbMap.setView([list[0].lat, list[0].lng], 15);
+                    cbMarker.setLatLng([list[0].lat, list[0].lng]);
                     await previewCbMarkerDist();
                 }
             } catch (e) {}
@@ -514,7 +521,7 @@
                         <p>Vehicle Model: <span>${customerData['Model'] || 'N/A'}</span></p>
                         <p>Regn. No: <span>${customerData['Regn. No'] || 'N/A'}</span></p>
                         <p>Assigned CCE: <span>${customerData['CCE Name'] || 'N/A'}</span></p>
-                        <p>CCE Mobile: <span style="color: #2b6cb0;">${customerData['CCE Mobile'] || '9842610910'}</span></p>
+                        <p>CCE Mobile: <span style="color: #2b6cb0;">${customerData['CCE Mobile'] || '-'}</span></p>
                     `;
 
                     const fStatus = customerData['1st Follow-up Status'] || 'Contacted';
@@ -585,7 +592,7 @@
             const cName = customerData['Customer Name'] || 'Customer';
             const model = customerData['Model'] || 'Vehicle';
             const regNo = customerData['Regn. No'] || customerData['Frame Number'] || '';
-            const cceMobile = customerData['CCE Mobile'] || "9842610910";
+            const cceMobile = customerData['CCE Mobile'] || "";
 
             const f1Actual = customerData['1st Follow-up Date'] ? formatReadableDate(customerData['1st Follow-up Date']) : '';
             const cb1Actual = customerData['1st Call Back Actual'] ? formatReadableDate(customerData['1st Call Back Actual']) : '';
@@ -1047,7 +1054,7 @@
             const cName = customerData['Customer Name'] || 'Customer';
             const model = customerData['Model'] || 'Vehicle';
             const regNo = customerData['Regn. No'] || customerData['Frame Number'] || '';
-            const cceMobile = customerData['CCE Mobile'] || "9842610910";
+            const cceMobile = customerData['CCE Mobile'] || "";
             const selectedBranch = getCbSelectedBranch();
 
             let detailsBlock = selectedBranch ? `\n🏢 கிளை: ${selectedBranch}` : "";

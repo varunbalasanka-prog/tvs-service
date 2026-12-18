@@ -447,7 +447,14 @@ def compute_vehicle_service_plan(raw_model, sale_date_val, sv_history, today_dt=
         [h for h in (sv_history or []) if _parse_date(h.get("jc_date"))],
         key=lambda x: _parse_date(x.get("jc_date")),
     )
-    last_jc_dt = _parse_date(sorted_hist[-1]["jc_date"]) if sorted_hist else None
+    def _is_non_periodic(st_val):
+        tl = str(st_val or "").strip().lower()
+        return any(tok in tl for tok in ("rework", "re-work", "re work", "running repair", "psf", "accident", "pdi"))
+
+    periodic_hist = [h for h in sorted_hist if not _is_non_periodic(h.get("service_type"))]
+    # Paid/Free service date is the true anchor; Rework/Running Repair must NEVER reset the Paid Service clock
+    anchor_hist = periodic_hist if periodic_hist else sorted_hist
+    last_jc_dt = _parse_date(anchor_hist[-1]["jc_date"]) if anchor_hist else None
     done_free_ord = 0
     has_paid_done = bool(dms_paid_locked)
     for h in sorted_hist:

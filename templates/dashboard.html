@@ -458,6 +458,14 @@
                         </div>
                     </div>
                     <div class="form-group">
+                        <label>Pickup &amp; Drop Vehicle Category (EV / ICE / Both)</label>
+                        <select id="advisorPdCategory" class="form-control">
+                            <option value="Both">EV &amp; ICE (Both)</option>
+                            <option value="EV Only">EV Only (iQube / Orbiter)</option>
+                            <option value="ICE Only">ICE Only (Petrol)</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
                         <label>DMS Alias Names (Comma-separated, auto re-maps S604/S605/S702)</label>
                         <input type="text" id="advisorDmsAliases" class="form-control" placeholder="e.g. KARTHICK R, K.KARTHIK">
                     </div>
@@ -475,6 +483,7 @@
                                     <th>Advisor Name</th>
                                     <th>Branch</th>
                                     <th>Mobile Number</th>
+                                    <th>P&amp;D Category</th>
                                     <th>Login ID</th>
                                     <th>Action</th>
                                 </tr>
@@ -666,6 +675,14 @@
                         <select id="techStatus" class="form-control">
                             <option value="Active">Active</option>
                             <option value="Inactive">Inactive</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label>Pickup &amp; Drop Vehicle Category (EV / ICE / Both)</label>
+                        <select id="advisorPdCategory" class="form-control">
+                            <option value="Both">EV &amp; ICE (Both)</option>
+                            <option value="EV Only">EV Only (iQube / Orbiter)</option>
+                            <option value="ICE Only">ICE Only (Petrol)</option>
                         </select>
                     </div>
                     <div class="form-group">
@@ -2315,6 +2332,7 @@
             const login_id = document.getElementById('advisorLoginId').value.trim();
             const password = document.getElementById('advisorPassword').value.trim();
             const dms_aliases = (document.getElementById('advisorDmsAliases') || {}).value?.trim() || '';
+            const pd_category = (document.getElementById('advisorPdCategory') || {}).value || 'Both';
             const msgDiv = document.getElementById('advisorMsg');
 
             if (!name || !mobile) {
@@ -2327,7 +2345,7 @@
                 const res = await fetch('/api/advisor/save', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ original_name, name, branch, branch_effective_from, branch_effective_to, mobile, login_id, password, dms_aliases })
+                    body: JSON.stringify({ original_name, name, branch, branch_effective_from, branch_effective_to, mobile, login_id, password, dms_aliases, pd_category })
                 });
                 const data = await res.json();
                 if (res.ok) {
@@ -2360,15 +2378,17 @@
                         const mob = item['Mobile Number'] || '';
                         const lid = item['Login ID'] || name;
                         const pwd = item['Password'] || name.slice(0, 3);
+                        const pdCat = item['P&D Category'] || 'Both';
                         if (name) {
                             cachedUsersByRole.advisor.push({ name, login_id: lid });
                             advisorTbody.innerHTML += `<tr>
                                 <td>${name}</td>
                                 <td>${branch || '-'}</td>
                                 <td>${mob}</td>
+                                <td><span style="background:#e0f2fe; color:#0369a1; padding:2px 6px; border-radius:4px; font-size:11px; font-weight:700;">${pdCat}</span></td>
                                 <td>${lid}</td>
                                 <td>
-                                    <button class="action-btn" onclick="editAdvisor('${name}', '${branch}', '${mob}', '${lid}', '${pwd}')">Edit</button>
+                                    <button class="action-btn" onclick="editAdvisor('${name}', '${branch}', '${mob}', '${lid}', '${pwd}', '${pdCat}')">Edit</button>
                                     <button class="action-btn delete-btn" onclick="deleteAdvisor('${name}')">Delete</button>
                                 </td>
                             </tr>`;
@@ -2452,13 +2472,14 @@
             if (res.ok) loadUnmappedDmsNames();
         }
 
-        function editAdvisor(name, branch, mobile, loginId, password) {
+        function editAdvisor(name, branch, mobile, loginId, password, pdCat) {
             document.getElementById('advisorOriginalName').value = name;
             document.getElementById('advisorName').value = name;
             document.getElementById('advisorBranch').value = branch || '';
             document.getElementById('advisorMobile').value = mobile;
             document.getElementById('advisorLoginId').value = loginId;
             document.getElementById('advisorPassword').value = password;
+            if (document.getElementById('advisorPdCategory')) document.getElementById('advisorPdCategory').value = pdCat || 'Both';
             window.scrollTo({ top: 0, behavior: 'smooth' });
         }
 

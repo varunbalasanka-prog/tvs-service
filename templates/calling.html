@@ -6,6 +6,7 @@
     <title>Customer Calling & Follow-up Pipeline</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="/static/free_map_autocomplete.js"></script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
         body { background-color: #f0f4f8; padding: 20px; }
@@ -258,6 +259,15 @@
                     leafletMarker.setLatLng([center.lat, center.lng]);
                     leafletMap.invalidateSize();
                 }
+                if (window.attachFreeMapAutocomplete) {
+                    window.attachFreeMapAutocomplete({
+                        inputId: 'mapPlaceSearchInput',
+                        mapCanvasId: 'callMapCanvas',
+                        getMap: () => leafletMap,
+                        getMarker: () => leafletMarker,
+                        onSelect: () => { previewCurrentMarkerDistance(); }
+                    });
+                }
             }, 120);
         }
 
@@ -296,13 +306,10 @@
             const q = qEl ? qEl.value.trim() : '';
             if (!q) return;
             try {
-                const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q + ' Theni Tamil Nadu')}&limit=1`);
-                const list = await res.json();
+                const list = window.queryFreePlaces ? await window.queryFreePlaces(q) : [];
                 if (Array.isArray(list) && list.length > 0 && leafletMap && leafletMarker) {
-                    const lat = parseFloat(list[0].lat);
-                    const lon = parseFloat(list[0].lon);
-                    leafletMap.setView([lat, lon], 15);
-                    leafletMarker.setLatLng([lat, lon]);
+                    leafletMap.setView([list[0].lat, list[0].lng], 15);
+                    leafletMarker.setLatLng([list[0].lat, list[0].lng]);
                     await previewCurrentMarkerDistance();
                 }
             } catch (e) {}
@@ -485,7 +492,7 @@
             const cName = customerData['Customer Name'] || 'Customer';
             const model = customerData['Model'] || 'Vehicle';
             const regNo = customerData['Regn. No'] || customerData['Frame Number'] || '';
-            const cceMobile = customerData['CCE Mobile'] || "9842610910";
+            const cceMobile = customerData['CCE Mobile'] || "";
             const _origCur = window.location.origin || '';
             const bookingLink = (_origCur.includes('127.0.0.1') || _origCur.includes('localhost'))
                 ? ''
@@ -581,7 +588,7 @@
                         <p>Last Technician: <span>${customerData['Previous Service Technician'] || 'N/A'}</span></p>
                         <p>Source: <span>${customerData['Follow-up Source'] || 'N/A'}</span></p>
                         <p>Assigned CCE: <span>${customerData['CCE Name'] || 'N/A'}</span></p>
-                        <p>CCE Mobile: <span style="color: #2b6cb0;">${customerData['CCE Mobile'] || '9842610910'}</span></p>
+                        <p>CCE Mobile: <span style="color: #2b6cb0;">${customerData['CCE Mobile'] || '-'}</span></p>
                     `;
 
                     let histLines = [];
@@ -1198,7 +1205,7 @@
             const cName = customerData['Customer Name'] || 'Customer';
             const model = customerData['Model'] || 'Vehicle';
             const regNo = customerData['Regn. No'] || customerData['Frame Number'] || '';
-            const cceMobile = customerData['CCE Mobile'] || "9842610910";
+            const cceMobile = customerData['CCE Mobile'] || "";
             const primaryMob = customerData.extracted_mobiles && customerData.extracted_mobiles.length > 0 ? customerData.extracted_mobiles[0] : '';
             const _origCur = window.location.origin || '';
             const bookingLink = (_origCur.includes('127.0.0.1') || _origCur.includes('localhost'))
@@ -1225,7 +1232,7 @@
             const model = customerData['Model'] || 'Vehicle';
             const regNo = customerData['Regn. No'] || customerData['Frame Number'] || '';
             const cceName = customerData['CCE Name'] || 'CCE';
-            const cceMobile = customerData['CCE Mobile'] || "9842610910";
+            const cceMobile = customerData['CCE Mobile'] || "";
             const primaryMob = customerData.extracted_mobiles && customerData.extracted_mobiles.length > 0 ? customerData.extracted_mobiles[0] : '';
             const selectedBranch = getSelectedBranchValue();
 

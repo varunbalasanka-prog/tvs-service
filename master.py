@@ -281,6 +281,9 @@ def save_advisor_master():
     eff_from = str(data.get("branch_effective_from") or "").strip()
     eff_to = str(data.get("branch_effective_to") or "").strip()
     dms_aliases = str(data.get("dms_aliases") or "").strip()
+    pd_category = str(data.get("pd_category") or "Both").strip() or "Both"
+    if pd_category not in ("EV Only", "ICE Only", "Both"):
+        pd_category = "Both"
 
     if not name or not mobile:
         return jsonify({"status": "error", "message": "Advisor Name and Official Mobile Number are required!"}), 400
@@ -298,10 +301,10 @@ def save_advisor_master():
                 conn.execute(
                     """
                     UPDATE advisors
-                    SET name = ?, branch = ?, mobile = ?, official_mobile = ?, login_id = ?, password = COALESCE(NULLIF(?, ''), password), dms_aliases = ?
+                    SET name = ?, branch = ?, mobile = ?, official_mobile = ?, login_id = ?, password = COALESCE(NULLIF(?, ''), password), dms_aliases = ?, pd_category = ?
                     WHERE id = ?
                     """,
-                    (name, branch, mobile, mobile, login_id, password, dms_aliases, existing["id"]),
+                    (name, branch, mobile, mobile, login_id, password, dms_aliases, pd_category, existing["id"]),
                 )
                 if branch and (eff_from or normalize_branch_label(old_br) != normalize_branch_label(branch)):
                     use_from = eff_from or datetime.now().strftime("%Y-%m-%d")
@@ -318,10 +321,10 @@ def save_advisor_master():
             else:
                 conn.execute(
                     """
-                    INSERT INTO advisors (name, branch, mobile, official_mobile, login_id, password, dms_aliases)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO advisors (name, branch, mobile, official_mobile, login_id, password, dms_aliases, pd_category)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (name, branch, mobile, mobile, login_id, password or hash_password(name[:3] if name else ""), dms_aliases),
+                    (name, branch, mobile, mobile, login_id, password or hash_password(name[:3] if name else ""), dms_aliases, pd_category),
                 )
                 if branch:
                     use_from = eff_from or datetime.now().strftime("%Y-%m-%d")
@@ -356,6 +359,7 @@ def get_advisor_master():
                     "Login ID": str(r["login_id"] or r["name"] or ""),
                     "Password": "",
                     "Status": str(r["status"] or "Active"),
+                    "P&D Category": str(r["pd_category"] or "Both") if "pd_category" in r.keys() else "Both",
                 }
                 for r in rows
             ]
@@ -743,6 +747,9 @@ def save_technician_master():
     eff_from = str(data.get("branch_effective_from") or "").strip()
     eff_to = str(data.get("branch_effective_to") or "").strip()
     dms_aliases = str(data.get("dms_aliases") or "").strip()
+    pd_category = str(data.get("pd_category") or "Both").strip() or "Both"
+    if pd_category not in ("EV Only", "ICE Only", "Both"):
+        pd_category = "Both"
     raw_status = str(data.get("status") or "Active").strip().lower()
     status = "Inactive" if raw_status == "inactive" else "Active"
 
@@ -819,6 +826,7 @@ def get_technicians_master():
                     "Login ID": str(r["login_id"] or r["name"] or ""),
                     "Password": "",
                     "Status": str(r["status"] or "Active"),
+                    "P&D Category": str(r["pd_category"] or "Both") if "pd_category" in r.keys() else "Both",
                 }
                 for r in rows
             ]

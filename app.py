@@ -99,6 +99,7 @@ _PUBLIC_API_PATHS = {
     '/api/technician_otp/verify',
     '/api/pickup_drop/calculate_charge',
     '/api/pickup_drop/booked_slots',
+    '/api/locations/search',
 }
 
 # Pages only staff may open (they show customer data).

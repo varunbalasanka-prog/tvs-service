@@ -791,6 +791,20 @@ CREATE TABLE IF NOT EXISTS place_cache (
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS saved_locations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    district TEXT DEFAULT 'Theni',
+    state TEXT DEFAULT 'Tamil Nadu',
+    lat REAL NOT NULL,
+    lng REAL NOT NULL,
+    full_address TEXT DEFAULT '',
+    source TEXT DEFAULT 'local_seed',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(name, district)
+);
+CREATE INDEX IF NOT EXISTS idx_saved_loc_name ON saved_locations(name);
+
 CREATE TABLE IF NOT EXISTS sync_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     action_type TEXT NOT NULL,
@@ -1428,6 +1442,8 @@ def _init_db_impl():
             d_cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl_dms})").fetchall()}
             if "dms_aliases" not in d_cols:
                 conn.execute(f"ALTER TABLE {tbl_dms} ADD COLUMN dms_aliases TEXT DEFAULT ''")
+            if tbl_dms == "advisors" and "pd_category" not in d_cols:
+                conn.execute("ALTER TABLE advisors ADD COLUMN pd_category TEXT DEFAULT 'Both'")
         cce_cols = {r["name"] for r in conn.execute("PRAGMA table_info(cces)").fetchall()}
         if "is_left" not in cce_cols:
             conn.execute("ALTER TABLE cces ADD COLUMN is_left INTEGER DEFAULT 0")
@@ -1764,6 +1780,63 @@ def _init_db_impl():
                 "UPDATE super_admin SET personal_mobile = ? WHERE TRIM(COALESCE(personal_mobile, '')) = ''",
                 (SUPER_ADMIN_WHATSAPP,),
             )
+
+        _seed_default_saved_locations(conn)
+
+
+DEFAULT_SAVED_VILLAGES = [
+    # Theni & Palanichettipatti / Rathinam Nagar local villages
+    ("Rathinam Nagar (Showroom)", "Theni", 10.0104, 77.4768, "Rathinam Nagar, Theni, Tamil Nadu 625531"),
+    ("Palanichettipatti (Showroom)", "Theni", 9.9885, 77.4568, "Palanichettipatti, Theni, Tamil Nadu 625531"),
+    ("Kodangipatti", "Theni", 9.9562, 77.4342, "Kodangipatti, Theni, Tamil Nadu 625531"),
+    ("Veerapandi", "Theni", 9.9695, 77.4394, "Veerapandi, Theni, Tamil Nadu 625534"),
+    ("Koduvilarpatti", "Theni", 9.9852, 77.4285, "Koduvilarpatti, Theni, Tamil Nadu 625534"),
+    ("Upparpatti", "Theni", 9.9615, 77.4210, "Upparpatti, Theni, Tamil Nadu 625534"),
+    ("Boothipuram", "Theni", 10.0080, 77.4260, "Boothipuram, Theni, Tamil Nadu 625531"),
+    ("Kunnur", "Theni", 9.9720, 77.4980, "Kunnur, Theni, Tamil Nadu 625531"),
+    ("Govindanagaram", "Theni", 9.9785, 77.4720, "Govindanagaram, Theni, Tamil Nadu 625531"),
+    ("Unjampatti", "Theni", 10.0040, 77.5030, "Unjampatti, Theni, Tamil Nadu 625531"),
+    ("Aranmanaipudur", "Theni", 10.0165, 77.4680, "Aranmanaipudur, Theni, Tamil Nadu 625531"),
+    ("Ammatchiapuram", "Theni", 9.9920, 77.5230, "Ammatchiapuram, Theni, Tamil Nadu 625531"),
+    ("Bommayagoundanpatti", "Theni", 10.0320, 77.4650, "Bommayagoundanpatti, Theni, Tamil Nadu 625531"),
+    ("Annanji", "Theni", 10.0385, 77.4790, "Annanji, Theni, Tamil Nadu 625531"),
+    ("Thappugundu", "Theni", 9.9460, 77.4520, "Thappugundu, Theni, Tamil Nadu 625534"),
+    ("Poosanampatti", "Theni", 9.9510, 77.4680, "Poosanampatti, Theni, Tamil Nadu 625534"),
+    ("Vazhaiyathupatti", "Theni", 9.9680, 77.4790, "Vazhaiyathupatti, Theni, Tamil Nadu 625531"),
+    ("Adhipatti", "Theni", 9.9420, 77.4850, "Adhipatti, Theni, Tamil Nadu 625531"),
+    ("Theni Allinagaram", "Theni", 10.0104, 77.4768, "Allinagaram, Theni, Tamil Nadu 625531"),
+    ("Bodinayakanur", "Theni", 10.0107, 77.3490, "Bodinayakanur, Theni, Tamil Nadu 625513"),
+    ("Periyakulam", "Theni", 10.1235, 77.5471, "Periyakulam, Theni, Tamil Nadu 625601"),
+    ("Chinnamanur", "Theni", 9.8378, 77.3822, "Chinnamanur, Theni, Tamil Nadu 625515"),
+    ("Uthamapalayam", "Theni", 9.8068, 77.3292, "Uthamapalayam, Theni, Tamil Nadu 625533"),
+    ("Cumbum", "Theni", 9.7367, 77.2836, "Cumbum, Theni, Tamil Nadu 625516"),
+    ("Andipatti", "Theni", 10.0020, 77.6195, "Andipatti, Theni, Tamil Nadu 625512"),
+    ("Vaigai Dam", "Theni", 10.0545, 77.5890, "Vaigai Dam, Theni, Tamil Nadu 625562"),
+    ("Devadanapatti", "Theni", 10.1636, 77.6425, "Devadanapatti, Theni, Tamil Nadu 625602"),
+    # Tenkasi & surrounding towns/villages
+    ("Tenkasi", "Tenkasi", 8.9594, 77.3161, "Tenkasi, Tamil Nadu 627811"),
+    ("Courtallam", "Tenkasi", 8.9341, 77.2775, "Courtallam, Tenkasi, Tamil Nadu 627802"),
+    ("Shencottai", "Tenkasi", 8.9756, 77.2478, "Shencottai, Tenkasi, Tamil Nadu 627809"),
+    ("Kadayanallur", "Tenkasi", 9.0762, 77.3484, "Kadayanallur, Tenkasi, Tamil Nadu 627751"),
+    ("Sankarankovil", "Tenkasi", 9.1726, 77.5370, "Sankarankovil, Tenkasi, Tamil Nadu 627756"),
+    ("Puliyangudi", "Tenkasi", 9.1765, 77.3962, "Puliyangudi, Tenkasi, Tamil Nadu 627855"),
+    ("Alangulam", "Tenkasi", 8.8705, 77.4981, "Alangulam, Tenkasi, Tamil Nadu 627851"),
+    ("Pavoorchatram", "Tenkasi", 8.9056, 77.3879, "Pavoorchatram, Tenkasi, Tamil Nadu 627808"),
+    ("Surandai", "Tenkasi", 8.9788, 77.4192, "Surandai, Tenkasi, Tamil Nadu 627859"),
+    ("Kuthukalvalasai", "Tenkasi", 8.9522, 77.2950, "Kuthukalvalasai, Tenkasi, Tamil Nadu 627803"),
+]
+
+
+def _seed_default_saved_locations(conn):
+    """Ensure saved_locations has local Theni / Tenkasi / Staff villages seeded."""
+    for name, dist, lat, lng, addr in DEFAULT_SAVED_VILLAGES:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO saved_locations (name, district, state, lat, lng, full_address, source)
+            VALUES (?, ?, 'Tamil Nadu', ?, ?, ?, 'local_seed')
+            """,
+            (name, dist, lat, lng, addr),
+        )
 
 
 def _initial_super_admin_password():
@@ -2395,6 +2468,21 @@ def parse_previous_history(raw_json):
         return None
 
 
+def get_dynamic_super_admin_whatsapp(conn):
+    """Fetch Super Admin / Admin WhatsApp number dynamically from DB (no hardcoding)."""
+    row = conn.execute(
+        "SELECT COALESCE(NULLIF(TRIM(official_mobile), ''), NULLIF(TRIM(personal_mobile), ''), '') AS mob FROM super_admin ORDER BY id ASC LIMIT 1"
+    ).fetchone()
+    if row and clean_mobile_str(row["mob"]):
+        return clean_mobile_str(row["mob"])
+    adm = conn.execute(
+        "SELECT COALESCE(NULLIF(TRIM(official_mobile), ''), NULLIF(TRIM(mobile), ''), '') AS mob FROM admins ORDER BY id ASC LIMIT 1"
+    ).fetchone()
+    if adm and clean_mobile_str(adm["mob"]):
+        return clean_mobile_str(adm["mob"])
+    return ""
+
+
 def get_cce_mobile_mapping(conn):
     """Return lowercase CCE name -> Official mobile dict."""
     rows = conn.execute("SELECT name, COALESCE(NULLIF(official_mobile, ''), mobile) AS eff_mob FROM cces").fetchall()
@@ -2890,11 +2978,26 @@ def auto_pick_technician_pair(conn, branch="", exclude_names=None, busy_counts=N
     return candidates[:2]
 
 
-def pick_next_advisor_round_robin(conn, branch=""):
-    """Pick the next active service advisor in the branch with balanced workload."""
+def _is_ev_model_name(model_str):
+    m = str(model_str or "").strip().lower()
+    return any(tok in m for tok in ("iqube", "i-qube", "orbiter", "ev ")) or m == "ev"
+
+
+def _advisor_eligible_for_vehicle(pd_cat_val, is_ev_veh):
+    cat = str(pd_cat_val or "Both").strip().lower()
+    if "ev" in cat and "ice" not in cat and "both" not in cat:
+        return bool(is_ev_veh)
+    if "ice" in cat and "ev" not in cat and "both" not in cat:
+        return not bool(is_ev_veh)
+    return True
+
+
+def pick_next_advisor_round_robin(conn, branch="", model_str=""):
+    """Pick the next active service advisor in the branch with balanced workload and EV/ICE/Both eligibility."""
     selected = get_saved_selection_list(conn, "advisor", branch)
+    is_ev_veh = _is_ev_model_name(model_str)
     rows = conn.execute(
-        "SELECT name, branch, mobile, status FROM advisors ORDER BY id ASC"
+        "SELECT name, branch, COALESCE(NULLIF(official_mobile, ''), mobile) AS eff_mob, status, COALESCE(pd_category, 'Both') AS pd_category FROM advisors ORDER BY id ASC"
     ).fetchall()
 
     pool = []
@@ -2909,13 +3012,25 @@ def pick_next_advisor_round_robin(conn, branch=""):
         if branch and branch.strip().upper() != "ALL" and r["branch"]:
             if r["branch"].strip().lower() != branch.strip().lower() and not selected:
                 continue
-        pool.append({"name": name, "mobile": str(r["mobile"] or "").strip()})
+        if model_str and not _advisor_eligible_for_vehicle(r["pd_category"], is_ev_veh):
+            continue
+        pool.append({"name": name, "mobile": clean_mobile_str(r["eff_mob"])})
+
+    if not pool and model_str:
+        for r in rows:
+            name = str(r["name"] or "").strip()
+            if not name or str(r["status"] or "Active").strip().lower() in {"inactive", "absent", "leave", "off"}:
+                continue
+            if branch and branch.strip().upper() != "ALL" and r["branch"]:
+                if r["branch"].strip().lower() != branch.strip().lower():
+                    continue
+            pool.append({"name": name, "mobile": clean_mobile_str(r["eff_mob"])})
 
     if not pool:
         for r in rows:
             name = str(r["name"] or "").strip()
             if name:
-                pool.append({"name": name, "mobile": str(r["mobile"] or "").strip()})
+                pool.append({"name": name, "mobile": clean_mobile_str(r["eff_mob"])})
 
     if not pool:
         return ("", "")

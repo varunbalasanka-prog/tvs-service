@@ -6,6 +6,7 @@
     <title>Shri Murugesan Motor LLP - Followup Dashboard</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="/static/free_map_autocomplete.js"></script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
         body { background-color: #eef2f6; padding: 0; color: #1e293b; }
@@ -147,24 +148,32 @@
             font-size: 12px;
             background: #ffffff;
             border: 1px solid #cbd5e1;
+            font-variant-numeric: tabular-nums;
+            border-radius: 6px;
+            overflow: hidden;
         }
         .boxed-report-table th,
         .boxed-report-table td {
-            border: 1px solid #cbd5e1;
-            padding: 7px 9px;
+            border: 1px solid #e2e8f0;
+            padding: 8px 10px;
             text-align: center;
             vertical-align: middle;
         }
         .boxed-report-table th {
             font-weight: 700;
             white-space: nowrap;
+            letter-spacing: 0.2px;
         }
         .boxed-report-table th:first-child,
         .boxed-report-table td:first-child {
             text-align: left;
+            padding-left: 12px;
         }
         .boxed-report-table tbody tr:nth-child(even) {
             background: #f8fafc;
+        }
+        .boxed-report-table tbody tr:hover {
+            background: #eff6ff;
         }
         .top-icon-btn {
             display: inline-flex;
@@ -3894,12 +3903,12 @@
                 if (cb1D && _isOpenStageStatus(cust['1st Call Back Status'])) return { category: 'callback', dateIso: cb1D, label: 'Call Back Due', futureLabel: '1st Call Back', rawDt: cust['1st Call Back Date'] };
             }
 
-            // 1st Free Service 7-Day Advance (strictly today < due_date <= today+7d) & Call Follow-up (Next Day or Overdue)
+            // 1st Free Service 7-Day Advance (strictly today < due_date <= today+7d) & Due/Overdue Not Started Follow-ups
             if (sec === 'not_started') {
                 const svcLow = String(cust.service_type || '').trim().toLowerCase();
                 const is1stFree = (svcLow.includes('first') || svcLow.includes('1st')) && (svcLow.includes('free') || svcLow.includes('periodic'));
+                const dueIso = _extractIsoDatePrefix(cust['Service Due Date'] || cust.service_due_date);
                 if (is1stFree) {
-                    const dueIso = _extractIsoDatePrefix(cust['Service Due Date'] || cust.service_due_date);
                     const msgSentIso = _extractIsoDatePrefix(cust.first_msg_sent_date);
                     const baseDt = new Date(tIso + 'T00:00:00');
                     baseDt.setDate(baseDt.getDate() + 7);
@@ -3913,6 +3922,8 @@
                     if (!msgSentIso && dueIso && dueIso <= tIso) {
                         return { category: 'in_followup', dateIso: dueIso, label: '1st Call Follow-up (Due/Overdue)' };
                     }
+                } else if (dueIso && dueIso <= tIso) {
+                    return { category: 'in_followup', dateIso: dueIso, label: 'Service Follow-up Due' };
                 }
             }
             return null;
@@ -4977,7 +4988,7 @@
                 vehicle_no: getCustomerVehicleText(cust),
                 reg_no: getCustomerVehicleText(cust),
                 cce_name: cust.cce_name || 'CCE',
-                cce_mobile: cust.cce_mobile || '9842610910',
+                cce_mobile: cust.cce_mobile || '',
                 appointment_link: buildRevisedBookingUrl(cust.row_index, cust.link_sig)
             }, 'Hello from Shri Murugesan Motor LLP');
             const modalCallBox = document.getElementById('modalCallActions');
@@ -5051,6 +5062,14 @@
                     pdModalMarker.setLatLng([focusLat, focusLng]);
                     pdModalMap.invalidateSize();
                 }
+                if (window.attachFreeMapAutocomplete) {
+                    window.attachFreeMapAutocomplete({
+                        inputId: 'pdModalMapSearch',
+                        mapCanvasId: 'pdModalMapCanvas',
+                        getMap: () => pdModalMap,
+                        getMarker: () => pdModalMarker
+                    });
+                }
             }, 120);
         }
 
@@ -5076,13 +5095,10 @@
             const q = (document.getElementById('pdModalMapSearch').value || '').trim();
             if (!q) return;
             try {
-                const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q + ' Theni Tamil Nadu')}&limit=1`);
-                const list = await res.json();
+                const list = window.queryFreePlaces ? await window.queryFreePlaces(q) : [];
                 if (Array.isArray(list) && list.length > 0 && pdModalMap && pdModalMarker) {
-                    const lat = parseFloat(list[0].lat);
-                    const lon = parseFloat(list[0].lon);
-                    pdModalMap.setView([lat, lon], 15);
-                    pdModalMarker.setLatLng([lat, lon]);
+                    pdModalMap.setView([list[0].lat, list[0].lng], 15);
+                    pdModalMarker.setLatLng([list[0].lat, list[0].lng]);
                 }
             } catch (e) {}
         }
@@ -5124,7 +5140,7 @@
             const cName = cust.customer_name || 'Customer';
             const model = cust.model || 'Vehicle';
             const regNo = cust.vehicle_id || '';
-            const cceMobile = cust.cce_mobile || '9842610910';
+            const cceMobile = cust.cce_mobile || '';
             const isPickupOnly = isPickupOnlyCustomer(cust);
             const br = document.getElementById('pdBranchModalSelect').value || cust.branch || '';
             const pPlaceName = pdModalPlaceLabels.pickup || cust.pd_pickup_place_label || '';
@@ -5852,7 +5868,7 @@
             const cName = activeCustomerObj['customer_name'] || 'Customer';
             const model = activeCustomerObj['model'] || 'Vehicle';
             const regNo = getCustomerVehicleText(activeCustomerObj);
-            const cceMobile = activeCustomerObj['cce_mobile'] || '9842610910';
+            const cceMobile = activeCustomerObj['cce_mobile'] || '';
             const customerMobile = activeCustomerObj.all_mobiles && activeCustomerObj.all_mobiles.length > 0 ? activeCustomerObj.all_mobiles[0] : '';
             const revisedLink = buildRevisedBookingUrl(activeCustomerObj.row_index, activeCustomerObj.link_sig);
 
@@ -6037,6 +6053,19 @@
                     reschedMarker.setLatLng([center.lat, center.lng]);
                     reschedMap.invalidateSize();
                 }
+                if (window.attachFreeMapAutocomplete) {
+                    window.attachFreeMapAutocomplete({
+                        inputId: 'reschedMapSearch',
+                        mapCanvasId: 'reschedMapCanvas',
+                        getMap: () => reschedMap,
+                        getMarker: () => reschedMarker,
+                        onSelect: (it) => {
+                            const linkVal = `https://maps.google.com/?q=${it.lat.toFixed(6)},${it.lng.toFixed(6)}`;
+                            const tgtEl = document.getElementById(reschedMapTarget === 'drop' ? 'reschedPdDropLocation' : 'reschedPdLocation');
+                            if (tgtEl) tgtEl.value = linkVal;
+                        }
+                    });
+                }
             }, 120);
         }
 
@@ -6044,13 +6073,10 @@
             const q = (document.getElementById('reschedMapSearch')?.value || '').trim();
             if (!q) return;
             try {
-                const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q + ' Theni Tamil Nadu')}&limit=1`);
-                const list = await res.json();
+                const list = window.queryFreePlaces ? await window.queryFreePlaces(q) : [];
                 if (Array.isArray(list) && list.length > 0 && reschedMap && reschedMarker) {
-                    const lat = parseFloat(list[0].lat);
-                    const lon = parseFloat(list[0].lon);
-                    reschedMap.setView([lat, lon], 15);
-                    reschedMarker.setLatLng([lat, lon]);
+                    reschedMap.setView([list[0].lat, list[0].lng], 15);
+                    reschedMarker.setLatLng([list[0].lat, list[0].lng]);
                 }
             } catch (e) {}
         }
@@ -6135,7 +6161,7 @@
             const regNo = getCustomerVehicleText(activeCustomerObj);
             const origAppt = formatReadableDate(activeCustomerObj['Appointment Date'] || '');
             const firstResched = formatReadableDate(activeCustomerObj['1st Reschedule Date'] || '');
-            const cceMobile = activeCustomerObj['cce_mobile'] || '9842610910';
+            const cceMobile = activeCustomerObj['cce_mobile'] || '';
             const customerMobile = activeCustomerObj.all_mobiles && activeCustomerObj.all_mobiles.length > 0 ? activeCustomerObj.all_mobiles[0] : '';
             const revisedLink = buildRevisedBookingUrl(activeCustomerObj.row_index, activeCustomerObj.link_sig);
 
@@ -6342,7 +6368,7 @@
             const regNo = getCustomerVehicleText(activeCustomerObj);
             const origAppt = formatReadableDate(activeCustomerObj['Appointment Date'] || '');
             const firstResched = formatReadableDate(activeCustomerObj['1st Reschedule Date'] || '');
-            const cceMobile = activeCustomerObj['cce_mobile'] || '9842610910';
+            const cceMobile = activeCustomerObj['cce_mobile'] || '';
             const customerMobile = activeCustomerObj.all_mobiles && activeCustomerObj.all_mobiles.length > 0 ? activeCustomerObj.all_mobiles[0] : '';
 
             const pReq = (!isSecondRescheduleMode && document.getElementById('reschedPickupRequired')) ? document.getElementById('reschedPickupRequired').value : 'No';
@@ -6924,6 +6950,21 @@
                     enqMarker.setLatLng([center.lat, center.lng]);
                     enqMap.invalidateSize();
                 }
+                if (window.attachFreeMapAutocomplete) {
+                    window.attachFreeMapAutocomplete({
+                        inputId: 'enqMapSearch',
+                        mapCanvasId: 'enqMapCanvas',
+                        getMap: () => enqMap,
+                        getMarker: () => enqMarker,
+                        onSelect: (it) => {
+                            const linkVal = `https://maps.google.com/?q=${it.lat.toFixed(6)},${it.lng.toFixed(6)}`;
+                            const tgtEl = document.getElementById(enqMapTarget === 'drop' ? 'enqPdDropLocation' : 'enqPdLocation');
+                            if (tgtEl) tgtEl.value = linkVal;
+                            const addrEl = document.getElementById('enqAddress');
+                            if (addrEl && !addrEl.value.trim()) addrEl.value = it.label || it.name || '';
+                        }
+                    });
+                }
             }, 120);
         }
 
@@ -6931,13 +6972,10 @@
             const q = (document.getElementById('enqMapSearch')?.value || '').trim();
             if (!q) return;
             try {
-                const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q + ' Theni Tamil Nadu')}&limit=1`);
-                const list = await res.json();
+                const list = window.queryFreePlaces ? await window.queryFreePlaces(q) : [];
                 if (Array.isArray(list) && list.length > 0 && enqMap && enqMarker) {
-                    const lat = parseFloat(list[0].lat);
-                    const lon = parseFloat(list[0].lon);
-                    enqMap.setView([lat, lon], 15);
-                    enqMarker.setLatLng([lat, lon]);
+                    enqMap.setView([list[0].lat, list[0].lng], 15);
+                    enqMarker.setLatLng([list[0].lat, list[0].lng]);
                 }
             } catch (e) {}
         }
@@ -7692,254 +7730,159 @@
             } catch (e) {}
         }
 
+        async function savePdDaySelection(targetDate, chkSelector, statusElId) {
+            const br = document.getElementById('pdCmdBranch')?.value || '';
+            const selectedNames = Array.from(document.querySelectorAll(chkSelector + ':checked')).map(el => el.value).filter(Boolean);
+            const stEl = document.getElementById(statusElId);
+            if (selectedNames.length === 0) {
+                alert('Select at least 1 active staff member!');
+                return;
+            }
+            if (stEl) { stEl.style.color = '#d97706'; stEl.innerText = 'Saving...'; }
+            try {
+                const res = await fetch('/api/pickup_drop/save_day_manpower', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ date: targetDate, branch: br, action: 'save', selected_names: selectedNames })
+                });
+                const d = await res.json();
+                if (stEl) {
+                    stEl.style.color = res.ok ? '#047857' : '#b91c1c';
+                    stEl.innerText = res.ok ? '✅ Saved!' : (d.message || 'Save failed');
+                }
+                if (res.ok) loadPdCommandCenter();
+            } catch (e) {
+                if (stEl) { stEl.style.color = '#b91c1c'; stEl.innerText = 'Network error'; }
+            }
+        }
+
+        async function updateAdvisorPdCategory(advName, pdCategory) {
+            try {
+                await fetch('/api/advisor/set_pd_category', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ advisor_name: advName, pd_category: pdCategory })
+                });
+            } catch (e) {}
+        }
+
         async function loadPdCommandCenter() {
             const br = document.getElementById('pdCmdBranch')?.value || '';
-            const dt = document.getElementById('pdCmdDate')?.value || getTodayIsoLocal();
             const bodyEl = document.getElementById('pdCmdBody');
             const cfEl = document.getElementById('pdCmdCarryForwardBanner');
             if (!bodyEl) return;
-            bodyEl.innerHTML = '⏳ Loading P&amp;D Command Window...';
+            bodyEl.innerHTML = '⏳ Loading Pickup &amp; Drop Staff Assignment...';
 
             try {
-                const params = new URLSearchParams({ branch: br, date: dt });
-                const [res, mpRes] = await Promise.all([
-                    fetch(`/api/pickup_drop/command_center?${params.toString()}`),
-                    fetch(`/api/pickup_drop/manpower_state?branch=${encodeURIComponent(br)}&date=${encodeURIComponent(dt)}`)
+                const todayIso = getTodayIsoLocal();
+                const dTom = new Date(todayIso + 'T00:00:00');
+                dTom.setDate(dTom.getDate() + 1);
+                if (dTom.getDay() === 0) dTom.setDate(dTom.getDate() + 1);
+                const tomIso = dTom.toISOString().slice(0, 10);
+
+                const [cmdRes, todayMpRes, tomMpRes, advRes] = await Promise.all([
+                    fetch(`/api/pickup_drop/command_center?branch=${encodeURIComponent(br)}&date=${encodeURIComponent(todayIso)}`),
+                    fetch(`/api/pickup_drop/manpower_state?branch=${encodeURIComponent(br)}&date=${encodeURIComponent(todayIso)}`),
+                    fetch(`/api/pickup_drop/manpower_state?branch=${encodeURIComponent(br)}&date=${encodeURIComponent(tomIso)}`),
+                    fetch('/api/advisor/get')
                 ]);
-                const data = await res.json();
-                const mpData = await mpRes.json();
-                if (!res.ok || data.status !== 'success') {
-                    bodyEl.innerHTML = `<div style="color:red;">${data.message || 'Error loading command window.'}</div>`;
+                const cmdData = await cmdRes.json();
+                const todayMp = await todayMpRes.json();
+                const tomMp = await tomMpRes.json();
+                const advJson = await advRes.json();
+
+                if (!todayMpRes.ok || todayMp.status !== 'success') {
+                    bodyEl.innerHTML = `<div style="color:red;">${todayMp.message || 'Error loading P&D staff.'}</div>`;
                     return;
                 }
-                window._pdMpData = mpData;
                 if (cfEl) {
-                    cfEl.innerText = data.carry_forwarded
-                        ? `📋 Inbuilt Manpower carried forward from ${data.carry_forward_from_date}`
-                        : (data.date_saved ? `✅ Day P&D List Saved for ${dt}` : `⚠️ Not Yet Saved for ${dt}`);
+                    cfEl.innerText = `Today (${todayIso}) & Tomorrow (${tomIso}) — Simple Pickup & Drop Assignment`;
                 }
-                const c = data.counts || {};
-                const adviceHtml = (data.manpower_advice || []).map(a => `<li style="margin-bottom:4px;">${a}</li>`).join('');
+
                 const canEditPd = canManagePd();
-                const isAdm = canEditPd;
-
-                const adminContacts = data.admin_contacts || [];
-                const unsavedAlertHtml = !data.date_saved ? `
-                    <div style="background:#fff7ed; border:2px solid #f97316; color:#9a3412; border-radius:8px; padding:10px 12px; margin-bottom:10px;">
-                        <b>⚠️ Pickup &amp; Drop Staff List (${dt}) இன்னும் Save செய்யப்படவில்லை!</b><br>
-                        <span style="font-size:11.5px;">Admin இன்று/இந்தத் தேதிக்கான P&amp;D பணியாளர்களை Confirm செய்து Save &amp; Allocate செய்ய வேண்டும்.</span>
-                        ${adminContacts.length ? `<div style="margin-top:6px; display:flex; gap:6px; flex-wrap:wrap;">${adminContacts.map(a => {
-                            const m = String(a.mobile || '').replace(/\D/g, '');
-                            const txt = encodeURIComponent(`Admin அவர்களே, ${dt} தேதிக்கான Pickup & Drop பணியாளர்கள் (Staff) பட்டியல் இன்னும் Save செய்யப்படவில்லை. P&D Command Window-வில் Save செய்யவும்.`);
-                            return m ? `<a href="https://wa.me/91${m}?text=${txt}" target="_blank" class="wa-btn" style="background:#ea580c; padding:5px 9px;">📲 Alert ${a.name} (WA)</a>` : '';
-                        }).join('')}</div>` : ''}
-                    </div>
-                ` : '';
-
-                const inbuiltSet = new Set((data.inbuilt_selected_names || []).map(x => String(x || '').trim()));
-                const activeLeaves = data.active_leaves || [];
-                const leaveMap = {};
-                activeLeaves.forEach(l => { leaveMap[String(l.staff_name || '').trim()] = l; });
-                const allStaffOptions = (data.technician_loads || []).map(t => t.name);
-                const backupTechs = data.available_backup_techs || [];
-                backupTechs.forEach(b => { if (!allStaffOptions.includes(b.name)) allStaffOptions.push(b.name); });
-
-                const leaveChipsHtml = activeLeaves.length
-                    ? activeLeaves.map(l => `
-                        <span style="display:inline-flex; align-items:center; gap:5px; background:#fee2e2; color:#991b1b; border:1px solid #fca5a5; border-radius:12px; padding:2px 8px; font-size:11px; font-weight:700;">
-                            ${l.staff_name} (${l.leave_slot === 'afternoon' ? 'Afternoon Leave' : 'Full Day'})${l.reason ? ` - ${l.reason}` : ''}
-                            ${canEditPd ? `<button type="button" style="border:none; background:none; color:#7f1d1d; font-weight:900; cursor:pointer;" onclick="removePdLeaveDate('${String(l.staff_name || '').replace(/'/g, '')}', '${dt}')">✕</button>` : ''}
-                        </span>
-                    `).join(' ')
-                    : '<span style="color:#64748b; font-size:11px;">No staff leaves marked on this date.</span>';
-
-                const mp = mpData || {};
-                const pdPool = mp.pd_staff || [];
-                const asstPool = mp.assistant_techs || [];
-                const techPool = mp.technicians || [];
-                const exclSet = new Set((mp.excluded_today || []).map(x => String(x || '').trim()));
-                const savedMpSet = new Set((mp.saved_names || []).map(x => String(x || '').trim()));
-                const renderMpChk = (st, badgeCol) => {
-                    const isSaved = savedMpSet.size ? savedMpSet.has(st.name) : st.designation === 'Pickup & Drop';
-                    const isExcl = exclSet.has(st.name);
-                    return `<div style="display:inline-flex; align-items:center; gap:4px; background:${isExcl ? '#fee2e2' : '#fff'}; border:1px solid ${isExcl ? '#ef4444' : badgeCol}; border-radius:6px; padding:4px 8px; font-size:11px;">
-                        <label style="display:inline-flex; align-items:center; gap:4px; cursor:pointer; margin:0;">
-                            <input type="checkbox" class="pd-mp-chk" value="${st.name}" ${isSaved && !isExcl ? 'checked' : ''} ${isExcl ? 'disabled' : ''}>
-                            <b>${st.name}</b> <span style="color:#475569;">(${st.branch || '-'})</span>
-                        </label>
-                        ${isExcl ? `<span style="color:#b91c1c; font-weight:700;">[Removed Today]</span>` : `<button type="button" style="border:none; background:#fee2e2; color:#991b1b; border-radius:4px; padding:1px 5px; font-size:10px; cursor:pointer;" onclick="removePdStaffToday('${String(st.name || '').replace(/'/g, '')}')">Remove Today</button>`}
-                    </div>`;
-                };
-                const dayChecklistHtml = canEditPd ? `
-                    <div style="background:#f0fdfa; border:1px solid #5eead4; border-radius:8px; padding:10px; margin-bottom:10px;">
-                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
-                            <b style="color:#0f766e;">👥 Day P&amp;D Manpower Selection (${dt})</b>
-                            <span style="font-size:11px; color:#475569;">${mp.saved ? '✅ Saved' : '⚠️ Not Saved yet'} | Next day auto-restores removed staff</span>
-                        </div>
-                        <div style="margin-bottom:4px; font-size:11px; font-weight:700; color:#1e3a8a;">1. Pickup &amp; Drop Staff:</div>
-                        <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
-                            ${pdPool.map(s => renderMpChk(s, '#99f6e4')).join('') || '<span style="color:#64748b;">No P&amp;D staff in branch</span>'}
-                        </div>
-                        <div style="margin-bottom:4px; font-size:11px; font-weight:700; color:#92400e;">2. Assistant Technicians (Backup):</div>
-                        <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
-                            ${asstPool.map(s => renderMpChk(s, '#fcd34d')).join('') || '<span style="color:#64748b;">No Assistant Technicians</span>'}
-                        </div>
-                        ${techPool.length ? `
-                            <div style="margin-bottom:8px;">
-                                <button type="button" class="top-btn" style="background:#475569; font-size:11px; padding:4px 8px;" onclick="const el=document.getElementById('cmdStepwiseTechBox'); if(el) el.style.display=el.style.display==='none'?'flex':'none';">+ Add Backup Technician (${techPool.length})</button>
-                                <div id="cmdStepwiseTechBox" style="display:none; flex-wrap:wrap; gap:6px; margin-top:6px;">
-                                    ${techPool.map(s => renderMpChk(s, '#cbd5e1')).join('')}
+                const renderDayPool = (mpObj, clsName, dateIso, title, statusId, accentColor) => {
+                    const pool = [...(mpObj.pd_staff || []), ...(mpObj.assistant_techs || []), ...((mpObj.add_pools && mpObj.add_pools.step3_tech) || [])];
+                    const seen = new Set();
+                    const uniquePool = pool.filter(s => {
+                        const k = String(s.name || '').toLowerCase();
+                        if (!k || seen.has(k)) return false;
+                        seen.add(k);
+                        return true;
+                    });
+                    const anyChecked = uniquePool.some(s => s.checked);
+                    return `
+                        <div style="background:#ffffff; border:1px solid #cbd5e1; border-top:4px solid ${accentColor}; border-radius:10px; padding:12px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                                <b style="font-size:13.5px; color:#0f172a;">${title}</b>
+                                <span style="font-size:11px; font-weight:700; color:${anyChecked ? '#047857' : '#b91c1c'};">${anyChecked ? '✅ Allotted' : '⚠️ Not Allotted'}</span>
+                            </div>
+                            <div style="font-size:11px; color:#64748b; margin-bottom:8px;">Available Presentees (${uniquePool.length}):</div>
+                            <div style="display:flex; flex-direction:column; gap:6px; max-height:260px; overflow-y:auto; margin-bottom:10px;">
+                                ${uniquePool.map(s => `
+                                    <label style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 9px; background:${s.checked ? '#f0fdf4' : '#f8fafc'}; border:1px solid ${s.checked ? '#86efac' : '#e2e8f0'}; border-radius:6px; cursor:pointer; font-size:12px;">
+                                        <span style="display:flex; align-items:center; gap:7px;">
+                                            <input type="checkbox" class="${clsName}" value="${s.name}" ${s.checked ? 'checked' : ''} ${canEditPd ? '' : 'disabled'}>
+                                            <b>${s.name}</b>
+                                        </span>
+                                        <span style="font-size:10.5px; color:#475569;">${s.designation || 'Staff'} · ${s.branch || '-'}</span>
+                                    </label>
+                                `).join('') || '<div style="color:#64748b; font-size:12px;">No active staff found.</div>'}
+                            </div>
+                            ${canEditPd ? `
+                                <div style="display:flex; align-items:center; gap:8px;">
+                                    <button type="button" class="top-btn" style="background:${accentColor}; padding:7px 14px;" onclick="savePdDaySelection('${dateIso}', '.${clsName}', '${statusId}')">💾 Save Assignment</button>
+                                    <span id="${statusId}" style="font-size:11.5px; font-weight:700;"></span>
                                 </div>
-                            </div>
-                        ` : ''}
-                        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-                            <button type="button" class="top-btn" style="background:#047857; padding:7px 14px;" onclick="savePdManpowerCheckboxes()">💾 Save &amp; Allocate (${dt})</button>
+                            ` : ''}
                         </div>
-                    </div>
-                ` : `<div style="margin-bottom:8px;"><b>Active Leaves (${dt}):</b> ${leaveChipsHtml}</div>`;
+                    `;
+                };
 
-                const clusters = data.nearby_clusters || [];
-                const clusterHtml = clusters.length ? `
-                    <div style="background:#eff6ff; border:1px solid #60a5fa; border-radius:8px; padding:10px; margin-bottom:10px;">
-                        <b style="color:#1e3a8a;">🚌 Smart Long-Distance Nearby Clusters (&ge; 10 km from branch, within 4 km surrounding):</b>
-                        <div style="font-size:11px; color:#1e40af; margin:3px 0 6px;">ஒரே பகுதியில் (3–4 km சுற்றளவு) 2+ தொலைதூர வாகனங்கள் உள்ளதால், 1 நபர் பஸ் வழியாகப் பிக்கப் எடுக்க Admin <b>Set Single Rider</b> மாற்றலாம்.</div>
-                        ${clusters.map((cl, idx) => `
-                            <div style="background:#ffffff; border:1px solid #bfdbfe; border-radius:6px; padding:7px; margin-bottom:6px;">
-                                <b>Cluster #${idx + 1}:</b> ${cl.trip_count} trips (~${cl.avg_distance_km} km from branch) —
-                                ${(cl.trips || []).map(tr => `
-                                    <span style="display:inline-flex; align-items:center; gap:4px; margin-right:6px; margin-top:3px;">
-                                        <b>${tr.reg_no || tr.customer_name}</b> (${tr.pickup_km} km, ${tr.pd_mode || 'pair'})
-                                        ${canEditPd ? `<button type="button" style="background:#1d4ed8; color:#fff; border:none; border-radius:4px; padding:2px 6px; font-size:10px; cursor:pointer;" onclick="adminOverridePdTrip(${tr.pd_id || 'null'}, ${tr.row_index || 'null'}, {pd_mode: 'single'})">Set Single (Bus)</button>` : ''}
-                                    </span>
-                                `).join('')}
-                            </div>
-                        `).join('')}
-                        <div id="pdCmdClusterMap" style="height:185px; width:100%; border-radius:6px; border:1px solid #93c5fd; margin-top:6px;"></div>
-                    </div>
-                ` : '';
-
-                const schedRows = (data.schedule_items || []).map(s => {
-                    const dropOpts = [''].concat(allStaffOptions).map(n => `<option value="${n}" ${(s.allocated_drop_person || '') === n ? 'selected' : ''}>${n || '-- Same / Select Drop --'}</option>`).join('');
-                    const nextMode = (s.pd_mode || 'pair') === 'single' ? 'pair' : 'single';
+                const advList = (advJson.data || []).filter(a => !br || !a.Branch || a.Branch.toLowerCase() === br.toLowerCase());
+                const advRowsHtml = advList.map(a => {
+                    const nm = a['Advisor Name'] || '';
+                    const cat = a['P&D Category'] || 'Both';
+                    const st = a['Status'] || 'Active';
                     return `
                         <tr style="border-bottom:1px solid #e2e8f0;">
-                            <td style="padding:5px;"><b>${s.schedule_bucket}</b><br><span style="color:#475569;">${s.branch}</span></td>
-                            <td style="padding:5px;"><b>${s.reg_no || '-'}</b><br>${s.customer_name}</td>
-                            <td style="padding:5px;">${s.pickup_req_time || '-'}<br><span style="color:#047857;">St: ${s.pickup_status}</span><br><span style="color:#5b21b6;">Drop: ${s.drop_req_time || '-'} (${s.drop_status || 'Pending'})</span></td>
-                            <td style="padding:5px;"><b>${s.pickup_km} km</b> (~${s.pickup_round_trip_mins}m up-down)<br><span style="color:#1e40af;">Next Free: ${s.predicted_next_available_pickup || '-'}</span><br><span style="background:${s.pd_mode === 'single' ? '#dbeafe' : '#f1f5f9'}; padding:1px 5px; border-radius:4px; font-size:10px;">Mode: <b>${s.pd_mode || 'pair'}</b></span> ${canEditPd ? `<button type="button" style="border:1px solid #2563eb; background:#fff; color:#1d4ed8; font-size:9.5px; padding:1px 4px; border-radius:4px; cursor:pointer;" onclick="adminOverridePdTrip(${s.pd_id || 'null'}, ${s.row_index || 'null'}, {pd_mode: '${nextMode}'})">→ ${nextMode}</button>` : ''}</td>
-                            <td style="padding:5px;">Pickup: <b>${s.allocated_technician || 'Unassigned'}</b><br>Drop: ${canEditPd ? `<select style="font-size:10.5px; padding:2px;" onchange="adminOverridePdTrip(${s.pd_id || 'null'}, ${s.row_index || 'null'}, {allocated_drop_person: this.value})">${dropOpts}</select>` : `<b>${s.allocated_drop_person || '-'}</b>`}</td>
-                            <td style="padding:5px;">${s.allocated_advisor || '-'} (${s.advisor_assigned_status || 'Pending'})</td>
-                            <td style="padding:5px; color:#991b1b;">${s.delay_reason || '-'}</td>
+                            <td style="padding:6px;"><b>${nm}</b> <small style="color:#64748b;">(${a.Branch || '-'})</small></td>
+                            <td style="padding:6px;">
+                                ${canEditPd ? `
+                                    <select onchange="updateAdvisorPdCategory('${nm.replace(/'/g, '')}', this.value)" style="padding:3px 6px; font-size:11.5px; border-radius:4px; border:1px solid #cbd5e1;">
+                                        <option value="Both" ${cat === 'Both' ? 'selected' : ''}>EV &amp; ICE (Both)</option>
+                                        <option value="EV Only" ${cat === 'EV Only' ? 'selected' : ''}>EV Only</option>
+                                        <option value="ICE Only" ${cat === 'ICE Only' ? 'selected' : ''}>ICE Only</option>
+                                    </select>
+                                ` : `<b>${cat}</b>`}
+                            </td>
+                            <td style="padding:6px;">
+                                ${canEditPd ? `
+                                    <select onchange="toggleAdvisorAvailability('${nm.replace(/'/g, '')}', this.value)" style="padding:3px 6px; font-size:11.5px; border-radius:4px; border:1px solid #cbd5e1;">
+                                        <option value="Active" ${st === 'Active' ? 'selected' : ''}>Active</option>
+                                        <option value="Busy" ${st === 'Busy' ? 'selected' : ''}>Busy</option>
+                                        <option value="Leave" ${st === 'Leave' ? 'selected' : ''}>Leave</option>
+                                    </select>
+                                ` : `<b>${st}</b>`}
+                            </td>
                         </tr>
                     `;
-                }).join('') || '<tr><td colspan="7" style="padding:8px; text-align:center;">No Today/Tomorrow/Open P&amp;D trips.</td></tr>';
-
-                const techRows = (data.technician_loads || []).map(t => `
-                    <tr style="border-bottom:1px solid #e2e8f0; ${t.on_leave ? 'background:#fef2f2;' : ''}">
-                        <td style="padding:5px;"><b>${t.name}</b> (${t.designation})${t.on_leave ? ` <span style="color:#b91c1c; font-weight:700;">[${t.leave_slot} leave]</span>` : ''}</td>
-                        <td style="padding:5px;">${t.branch || '-'}</td>
-                        <td style="padding:5px;">${t.today_trips} today / ${t.pending_trips} open</td>
-                        <td style="padding:5px;">${t.next_available_time || 'Free Now'}</td>
-                        ${isAdm ? `<td style="padding:5px;"><button type="button" style="background:#fee2e2; color:#991b1b; border:1px solid #ef4444; border-radius:4px; padding:2px 6px; cursor:pointer;" onclick="managePdManpowerFromCmd('remove', '${t.name.replace(/'/g, '')}')">Remove</button></td>` : ''}
-                    </tr>
-                `).join('') || '<tr><td colspan="5" style="padding:6px;">No P&amp;D technicians listed.</td></tr>';
-
-                const advRows = (data.advisor_status_list || []).map(a => `
-                    <tr style="border-bottom:1px solid #e2e8f0;">
-                        <td style="padding:5px;"><b>${a.name}</b> (${a.branch || '-'})</td>
-                        <td style="padding:5px;"><b style="color:${a.status === 'Active' ? '#047857' : '#b45309'};">${a.status}</b></td>
-                        <td style="padding:5px;">Pending JC: <b>${(a.pending_job_cards || []).length}</b>${(a.pending_job_cards || []).length > 0 ? '<br><span style="font-size:10.5px; color:#475569;">' + a.pending_job_cards.map(j => `${j.reg_no} (${j.customer_name})`).join(', ') + '</span>' : ''}</td>
-                        ${isAdm ? `<td style="padding:5px;">
-                            <select onchange="toggleAdvisorAvailability('${a.name.replace(/'/g, '')}', this.value)" style="padding:2px 4px; font-size:11px;">
-                                <option value="Active" ${a.status === 'Active' ? 'selected' : ''}>Active</option>
-                                <option value="Busy" ${a.status === 'Busy' ? 'selected' : ''}>Busy</option>
-                                <option value="Leave" ${a.status === 'Leave' ? 'selected' : ''}>Leave</option>
-                            </select>
-                        </td>` : ''}
-                    </tr>
-                `).join('') || '<tr><td colspan="4" style="padding:6px;">No Advisors found.</td></tr>';
-
-                const addManpowerBar = isAdm ? `
-                    <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; background:#ecfeff; border:1px solid #a5f3fc; padding:8px; border-radius:6px; margin-bottom:10px;">
-                        <b>Add P&amp;D Staff:</b>
-                        <select id="cmdAddManpowerName" class="form-control-select" style="max-width:190px;" onchange="onCmdAddManpowerStaffChange(this)">
-                            <option value="">-- Select Staff --</option>
-                            ${[...(_fuMasterStaffCache.technicians || []), ...(_fuMasterStaffCache.advisors || [])].map(s => `<option value="${s.name}" data-mobile="${s.mobile||''}" data-branch="${s.branch||'Rathinam Nagar'}" data-role="${s.designation||s.role||'Technician'}">${s.name}</option>`).join('')}
-                        </select>
-                        <select id="cmdAddManpowerRole" class="form-control-select" style="width:auto;">
-                            <option value="Pickup & Drop">Pickup &amp; Drop</option>
-                            <option value="Technician">Technician</option>
-                            <option value="Assistant Technician">Assistant Technician</option>
-                            <option value="Mechanic">Mechanic</option>
-                            <option value="Breakdown">Breakdown</option>
-                        </select>
-                        <select id="cmdAddManpowerBranch" class="form-control-select" style="width:auto;">
-                            <option value="Rathinam Nagar">Rathinam Nagar</option>
-                            <option value="Palanichettipatti">Palanichettipatti</option>
-                        </select>
-                        <input type="text" id="cmdAddManpowerMob" placeholder="Mobile" readonly class="form-input" style="max-width:120px; background:#f1f5f9;">
-                        <button type="button" class="top-btn" style="background:#0e7490;" onclick="managePdManpowerFromCmd('add')">+ Add Staff</button>
-                    </div>
-                ` : '';
+                }).join('') || '<tr><td colspan="3" style="padding:8px; text-align:center;">No Advisors found.</td></tr>';
 
                 bodyEl.innerHTML = `
-                    ${unsavedAlertHtml}
-                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:8px; margin-bottom:10px;">
-                        <div style="background:#eff6ff; border:1px solid #bfdbfe; padding:8px; border-radius:6px;">Today Pickups<br><b>${c.today_pending_pickups || 0} Pending</b> / ${c.today_done_pickups || 0} Done</div>
-                        <div style="background:#ecfdf5; border:1px solid #a7f3d0; padding:8px; border-radius:6px;">Today Drops<br><b>${c.today_pending_drops || 0} Pending</b> / ${c.today_done_drops || 0} Done</div>
-                        <div style="background:#fef3c7; border:1px solid #fcd34d; padding:8px; border-radius:6px;">Tomorrow Schedule<br><b>${c.tomorrow_scheduled_pickups || 0} P</b> / <b>${c.tomorrow_scheduled_drops || 0} D</b></div>
-                        <div style="background:#fef2f2; border:1px solid #fecaca; padding:8px; border-radius:6px;">Pending Job Cards<br><b>${c.pending_job_cards || 0}</b> Waiting</div>
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(290px, 1fr)); gap:12px; margin-bottom:14px;">
+                        ${renderDayPool(todayMp, 'pd-today-chk', todayIso, `1) Today's Pickup & Drop (${todayIso})`, 'pdTodaySaveMsg', '#0f766e')}
+                        ${renderDayPool(tomMp, 'pd-tom-chk', tomIso, `2) Tomorrow's Pickup & Drop (${tomIso})`, 'pdTomSaveMsg', '#1d4ed8')}
                     </div>
-                    ${dayChecklistHtml}
-                    ${clusterHtml}
-                    <div style="background:#fffbeb; border:1px solid #fcd34d; padding:8px 12px; border-radius:6px; margin-bottom:10px;">
-                        <b>💡 Manpower Allocation &amp; Distance Advice:</b>
-                        <ul style="margin:4px 0 0 16px; padding:0;">${adviceHtml}</ul>
-                    </div>
-                    ${addManpowerBar}
-                    <h4 style="margin:6px 0 4px; color:#1a365d;">Today &amp; Tomorrow P&amp;D Schedule + Distance Up/Down ETA + Drop Assign</h4>
-                    <div style="overflow-x:auto; border:1px solid #e2e8f0; border-radius:6px; margin-bottom:10px;">
-                        <table style="width:100%; border-collapse:collapse; font-size:11px;">
-                            <thead><tr style="background:#1a365d; color:#fff;"><th style="padding:5px;">When / Branch</th><th style="padding:5px;">Vehicle / Customer</th><th style="padding:5px;">Pickup &amp; Drop Time / St</th><th style="padding:5px;">Distance &amp; Mode</th><th style="padding:5px;">Pickup &amp; Drop Tech</th><th style="padding:5px;">Advisor / JC</th><th style="padding:5px;">Delay Reason</th></tr></thead>
-                            <tbody>${schedRows}</tbody>
+                    <div style="background:#ffffff; border:1px solid #cbd5e1; border-radius:10px; padding:12px;">
+                        <b style="font-size:13px; color:#5b21b6; display:block; margin-bottom:8px;">🧑‍💼 Advisor Pickup &amp; Drop Eligibility (EV Only / ICE Only / Both)</b>
+                        <table style="width:100%; border-collapse:collapse; font-size:12px;">
+                            <thead><tr style="background:#5b21b6; color:#fff;"><th style="padding:6px; text-align:left;">Advisor</th><th style="padding:6px; text-align:left;">Vehicle Category</th><th style="padding:6px; text-align:left;">Availability</th></tr></thead>
+                            <tbody>${advRowsHtml}</tbody>
                         </table>
                     </div>
-                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:10px;">
-                        <div>
-                            <h4 style="margin:4px 0; color:#0f766e;">P&amp;D / Mechanic Manpower Load</h4>
-                            <table style="width:100%; border-collapse:collapse; font-size:11px; border:1px solid #e2e8f0;">
-                                <thead><tr style="background:#0f766e; color:#fff;"><th style="padding:4px;">Staff (Role)</th><th style="padding:4px;">Branch</th><th style="padding:4px;">Load</th><th style="padding:4px;">Next Free</th>${isAdm ? '<th style="padding:4px;">Act</th>' : ''}</tr></thead>
-                                <tbody>${techRows}</tbody>
-                            </table>
-                        </div>
-                        <div>
-                            <h4 style="margin:4px 0; color:#5b21b6;">Advisor Availability &amp; Job Card Queue</h4>
-                            <table style="width:100%; border-collapse:collapse; font-size:11px; border:1px solid #e2e8f0;">
-                                <thead><tr style="background:#5b21b6; color:#fff;"><th style="padding:4px;">Advisor</th><th style="padding:4px;">Status</th><th style="padding:4px;">Job Card Queue</th>${isAdm ? '<th style="padding:4px;">Toggle</th>' : ''}</tr></thead>
-                                <tbody>${advRows}</tbody>
-                            </table>
-                        </div>
-                    </div>
                 `;
-
-                if (clusters.length && typeof L !== 'undefined') {
-                    const mapDiv = document.getElementById('pdCmdClusterMap');
-                    if (mapDiv) {
-                        if (_pdCmdClusterMap) { try { _pdCmdClusterMap.remove(); } catch (e) {} }
-                        const allPts = [];
-                        clusters.forEach(cl => (cl.trips || []).forEach(tr => {
-                            if (tr.lat && tr.lng) allPts.push([tr.lat, tr.lng, `${tr.reg_no || tr.customer_name} (${tr.pickup_km} km)`]);
-                        }));
-                        const center = allPts.length ? [allPts[0][0], allPts[0][1]] : [10.0104, 77.4768];
-                        _pdCmdClusterMap = L.map(mapDiv).setView(center, 11);
-                        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18 }).addTo(_pdCmdClusterMap);
-                        L.circleMarker([10.0104, 77.4768], { radius: 8, color: '#1a365d', fillOpacity: 0.9 }).addTo(_pdCmdClusterMap).bindPopup('Showroom Branch');
-                        allPts.forEach(pt => L.marker([pt[0], pt[1]]).addTo(_pdCmdClusterMap).bindPopup(pt[2]));
-                        setTimeout(() => { try { _pdCmdClusterMap.invalidateSize(); } catch (e) {} }, 250);
-                    }
-                }
             } catch (e) {
-                bodyEl.innerHTML = '<div style="color:red;">Error loading P&amp;D Command Window!</div>';
+                bodyEl.innerHTML = '<div style="color:red;">Error loading P&amp;D Assignment!</div>';
             }
         }
 

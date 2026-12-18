@@ -1011,9 +1011,22 @@
                                 <div class="fin-cell fin-val">${fmtInr(rev.today.gross)}</div>
                                 <div class="fin-cell fin-val">${fmtInr(rev.mtd.gross)}</div>
 
-                                <div class="fin-cell" style="color:#b91c1c;"><b>Total Discount</b> <small style="color:#64748b;">(Lab + Parts + Header)</small></div>
-                                <div class="fin-cell fin-val" style="color:#b91c1c;">-${fmtInr(rev.today.discount)}</div>
-                                <div class="fin-cell fin-val" style="color:#b91c1c;">-${fmtInr(rev.mtd.discount)}</div>
+                                <div class="fin-cell" style="color:#b91c1c;"><b>Labour Discount</b></div>
+                                <div class="fin-cell fin-val" style="color:#b91c1c;">-${fmtInr(rev.today.labour_disc)}</div>
+                                <div class="fin-cell fin-val" style="color:#b91c1c;">-${fmtInr(rev.mtd.labour_disc)}</div>
+
+                                <div class="fin-cell" style="color:#b91c1c;"><b>Spares / Parts Discount</b></div>
+                                <div class="fin-cell fin-val" style="color:#b91c1c;">-${fmtInr(rev.today.spares_disc)}</div>
+                                <div class="fin-cell fin-val" style="color:#b91c1c;">-${fmtInr(rev.mtd.spares_disc)}</div>
+
+                                ${(rev.today.header_disc || rev.mtd.header_disc) ? `
+                                <div class="fin-cell" style="color:#b91c1c;"><b>Header Discount</b></div>
+                                <div class="fin-cell fin-val" style="color:#b91c1c;">-${fmtInr(rev.today.header_disc)}</div>
+                                <div class="fin-cell fin-val" style="color:#b91c1c;">-${fmtInr(rev.mtd.header_disc)}</div>` : ''}
+
+                                <div class="fin-cell" style="color:#991b1b; background:#fff1f2;"><b>Total Discount</b></div>
+                                <div class="fin-cell fin-val" style="color:#991b1b; background:#fff1f2;"><b>-${fmtInr(rev.today.discount)}</b></div>
+                                <div class="fin-cell fin-val" style="color:#991b1b; background:#fff1f2;"><b>-${fmtInr(rev.mtd.discount)}</b></div>
 
                                 <div class="fin-cell fin-grand">Grand Total (Net Revenue)</div>
                                 <div class="fin-cell fin-val fin-grand">${fmtInr(rev.today.grand_total)}</div>
@@ -1023,12 +1036,12 @@
                     </section>`;
                 }
                 if (hr) {
-                    const maxIn = Math.max(1, ...hr.slots.map(s => s.in_count));
-                    const maxDel = Math.max(1, ...hr.slots.map(s => s.del_count));
+                    const maxInAvg = Math.max(0.1, ...hr.slots.map(s => Number(s.in_avg || 0)));
+                    const maxDelAvg = Math.max(0.1, ...hr.slots.map(s => Number(s.del_avg || 0)));
                     html += `
                     <section class="exec-card">
                         <div class="card-hdr teal">
-                            <h2>⏱️ Hourly Workshop Inflow &amp; Delivery Average (S904 / S605)</h2>
+                            <h2>⏱️ Hourly Workshop Inflow &amp; Delivery (Today vs Monthly Average)</h2>
                             <span class="hdr-note">${hr.active_days} Active Day(s) · Peak In: ${hr.peak_in ? esc(hr.peak_in.short_label) : '-'} | Peak Del: ${hr.peak_del ? esc(hr.peak_del.short_label) : '-'}</span>
                         </div>
                         <div class="card-body">
@@ -1037,20 +1050,27 @@
                                     <thead>
                                         <tr>
                                             <th>Time Slot</th>
-                                            <th>Inflow Total</th>
-                                            <th>Avg In / Day</th>
-                                            <th>Delivery Total</th>
-                                            <th>Avg Del / Day</th>
+                                            <th>Today Inflow</th>
+                                            <th>Monthly Avg In / Day</th>
+                                            <th>Today Delivery</th>
+                                            <th>Monthly Avg Del / Day</th>
                                         </tr>
                                     </thead>
                                     <tbody>
                                         ${hr.slots.map(s => `<tr>
                                             <td><b>${esc(s.label)}</b></td>
-                                            <td>${numBtn(s.in_count, `hr_in_${s.key}`, `Inflow ${s.label}`)}</td>
-                                            <td><b>${s.in_avg}</b><div class="bar-track"><div class="bar-fill-in" style="width:${Math.round(s.in_count * 100 / maxIn)}%"></div></div></td>
-                                            <td>${numBtn(s.del_count, `hr_del_${s.key}`, `Delivery ${s.label}`, 'ok')}</td>
-                                            <td><b>${s.del_avg}</b><div class="bar-track"><div class="bar-fill-del" style="width:${Math.round(s.del_count * 100 / maxDel)}%"></div></div></td>
+                                            <td>${numBtn(s.today_in || 0, `hr_in_today_${s.key}`, `Today Inflow ${s.label}`)}</td>
+                                            <td><b>${s.in_avg}</b> <small style="color:#64748b;">(${s.in_count} MTD)</small><div class="bar-track"><div class="bar-fill-in" style="width:${Math.round((s.in_avg || 0) * 100 / maxInAvg)}%"></div></div></td>
+                                            <td>${numBtn(s.today_del || 0, `hr_del_today_${s.key}`, `Today Delivery ${s.label}`, 'ok')}</td>
+                                            <td><b>${s.del_avg}</b> <small style="color:#64748b;">(${s.del_count} MTD)</small><div class="bar-track"><div class="bar-fill-del" style="width:${Math.round((s.del_avg || 0) * 100 / maxDelAvg)}%"></div></div></td>
                                         </tr>`).join('')}
+                                        <tr class="row-total">
+                                            <td>Total</td>
+                                            <td>${numBtn(hr.total_today_in || 0, 'hr_in_today_all', 'Total Today Inflow')}</td>
+                                            <td><b>${hr.total_in_avg || 0} / day</b> <small>(${hr.total_in || 0} MTD)</small></td>
+                                            <td>${numBtn(hr.total_today_del || 0, 'hr_del_today_all', 'Total Today Delivery', 'ok')}</td>
+                                            <td><b>${hr.total_del_avg || 0} / day</b> <small>(${hr.total_del || 0} MTD)</small></td>
+                                        </tr>
                                     </tbody>
                                 </table>
                             </div>
@@ -1129,19 +1149,29 @@
 
                         <div class="grid-2">
                             <div class="sub-panel">
-                                <div class="sub-title"><span>🧑‍💼 Advisor-wise PSF Complaints</span></div>
-                                <div style="max-height:260px; overflow-y:auto;" class="table-wrap">
+                                <div class="sub-title"><span>🧑‍💼 Advisor PSF Complaints (அட்வைசர் பிஎஸ்எஃப் கம்ப்ளைன்ட்)</span></div>
+                                <div style="max-height:280px; overflow-y:auto;" class="table-wrap">
                                     <table class="corp-table">
-                                        <thead><tr><th>Advisor</th><th>Total</th><th>Not Started</th><th>In Follow-up</th><th>Closed</th><th>Pending</th></tr></thead>
+                                        <thead><tr><th>Advisor</th><th>Today Complaint</th><th>As On Date</th><th>Pending: In Process</th><th>Pending: Not Started</th><th>Total Pending</th><th>Closed</th></tr></thead>
                                         <tbody>
                                             ${psf.by_advisor.length ? psf.by_advisor.map(r => `<tr>
                                                 <td>${esc(r.name)}</td>
-                                                <td>${numBtn(r.total, `psf_adv_${r.name}_total`, `PSF Total — ${r.name}`)}</td>
-                                                <td>${numBtn(r.not_started, `psf_adv_${r.name}_not_started`, `PSF Not Started — ${r.name}`, 'danger')}</td>
-                                                <td>${numBtn(r.in_followup, `psf_adv_${r.name}_in_followup`, `PSF In Follow-up — ${r.name}`, 'warn')}</td>
+                                                <td>${numBtn(r.today || 0, `psf_adv_${r.name}_today`, `Today PSF — ${r.name}`)}</td>
+                                                <td>${numBtn(r.total, `psf_adv_${r.name}_total`, `As On Date PSF — ${r.name}`)}</td>
+                                                <td>${numBtn(r.in_followup, `psf_adv_${r.name}_in_followup`, `PSF In Process — ${r.name}`, 'warn')}</td>
+                                                <td>${numBtn(r.not_started, `psf_adv_${r.name}_not_started`, `PSF Follow-up Not Started — ${r.name}`, 'danger')}</td>
+                                                <td>${numBtn(r.pending, `psf_adv_${r.name}_pending`, `PSF Total Pending — ${r.name}`, 'danger')}</td>
                                                 <td>${numBtn(r.closed, `psf_adv_${r.name}_closed`, `PSF Closed — ${r.name}`, 'ok')}</td>
-                                                <td>${numBtn(r.pending, `psf_adv_${r.name}_pending`, `PSF Pending — ${r.name}`, 'danger')}</td>
-                                            </tr>`).join('') : '<tr><td colspan="6" style="color:#64748b;">No PSF complaints found</td></tr>'}
+                                            </tr>`).join('') : '<tr><td colspan="7" style="color:#64748b;">No PSF complaints found</td></tr>'}
+                                            ${psf.by_advisor.length ? `<tr class="row-total">
+                                                <td>Total (All Advisors)</td>
+                                                <td>${numBtn(psf.by_advisor.reduce((s, r) => s + Number(r.today || 0), 0), 'psf_till_total', 'Total Today PSF')}</td>
+                                                <td>${numBtn(psf.till.total, 'psf_till_total', 'Total As On Date PSF')}</td>
+                                                <td>${numBtn(psf.till.in_followup, 'psf_till_in_followup', 'Total PSF In Process', 'warn')}</td>
+                                                <td>${numBtn(psf.till.not_started, 'psf_till_not_started', 'Total PSF Not Started', 'danger')}</td>
+                                                <td>${numBtn(psf.till.pending, 'psf_till_pending', 'Total PSF Pending', 'danger')}</td>
+                                                <td>${numBtn(psf.till.closed, 'psf_till_closed', 'Total PSF Closed', 'ok')}</td>
+                                            </tr>` : ''}
                                         </tbody>
                                     </table>
                                 </div>
@@ -1149,18 +1179,28 @@
 
                             <div class="sub-panel">
                                 <div class="sub-title"><span>🔧 Mechanic-wise (Technician) PSF Complaints</span></div>
-                                <div style="max-height:260px; overflow-y:auto;" class="table-wrap">
+                                <div style="max-height:280px; overflow-y:auto;" class="table-wrap">
                                     <table class="corp-table">
-                                        <thead><tr><th>Mechanic</th><th>Total</th><th>Not Started</th><th>In Follow-up</th><th>Closed</th><th>Pending</th></tr></thead>
+                                        <thead><tr><th>Mechanic</th><th>Today</th><th>As On Date</th><th>In Process</th><th>Not Started</th><th>Pending</th><th>Closed</th></tr></thead>
                                         <tbody>
                                             ${psf.by_technician.length ? psf.by_technician.map(r => `<tr>
                                                 <td>${esc(r.name)}</td>
+                                                <td>${numBtn(r.today || 0, `psf_tech_${r.name}_today`, `Today PSF — ${r.name}`)}</td>
                                                 <td>${numBtn(r.total, `psf_tech_${r.name}_total`, `PSF Total — ${r.name}`)}</td>
+                                                <td>${numBtn(r.in_followup, `psf_tech_${r.name}_in_followup`, `PSF In Process — ${r.name}`, 'warn')}</td>
                                                 <td>${numBtn(r.not_started, `psf_tech_${r.name}_not_started`, `PSF Not Started — ${r.name}`, 'danger')}</td>
-                                                <td>${numBtn(r.in_followup, `psf_tech_${r.name}_in_followup`, `PSF In Follow-up — ${r.name}`, 'warn')}</td>
-                                                <td>${numBtn(r.closed, `psf_tech_${r.name}_closed`, `PSF Closed — ${r.name}`, 'ok')}</td>
                                                 <td>${numBtn(r.pending, `psf_tech_${r.name}_pending`, `PSF Pending — ${r.name}`, 'danger')}</td>
-                                            </tr>`).join('') : '<tr><td colspan="6" style="color:#64748b;">No PSF complaints found</td></tr>'}
+                                                <td>${numBtn(r.closed, `psf_tech_${r.name}_closed`, `PSF Closed — ${r.name}`, 'ok')}</td>
+                                            </tr>`).join('') : '<tr><td colspan="7" style="color:#64748b;">No PSF complaints found</td></tr>'}
+                                            ${psf.by_technician.length ? `<tr class="row-total">
+                                                <td>Total (All Mechanics)</td>
+                                                <td>${numBtn(psf.by_technician.reduce((s, r) => s + Number(r.today || 0), 0), 'psf_till_total', 'Total Today PSF')}</td>
+                                                <td>${numBtn(psf.till.total, 'psf_till_total', 'Total As On Date PSF')}</td>
+                                                <td>${numBtn(psf.till.in_followup, 'psf_till_in_followup', 'Total PSF In Process', 'warn')}</td>
+                                                <td>${numBtn(psf.till.not_started, 'psf_till_not_started', 'Total PSF Not Started', 'danger')}</td>
+                                                <td>${numBtn(psf.till.pending, 'psf_till_pending', 'Total PSF Pending', 'danger')}</td>
+                                                <td>${numBtn(psf.till.closed, 'psf_till_closed', 'Total PSF Closed', 'ok')}</td>
+                                            </tr>` : ''}
                                         </tbody>
                                     </table>
                                 </div>
@@ -1200,35 +1240,57 @@
                         </div>
                         <div class="grid-2">
                             <div class="sub-panel">
-                                <div class="sub-title"><span>🧑‍💼 Advisor-wise Dissatisfied</span></div>
-                                <div style="max-height:240px; overflow-y:auto;" class="table-wrap">
+                                <div class="sub-title"><span>🧑‍💼 Advisor Service Follow-up Dissatisfied (அட்வைசர் வாரியான நிலை)</span></div>
+                                <div style="max-height:260px; overflow-y:auto;" class="table-wrap">
                                     <table class="corp-table">
-                                        <thead><tr><th>Advisor</th><th>Total</th><th>Open</th><th>In Follow-up</th><th>Closed</th></tr></thead>
+                                        <thead><tr><th>Advisor</th><th>Today</th><th>As On Date</th><th>Open (Not Started)</th><th>In Advisor FU</th><th>Pending Total</th><th>Closed</th></tr></thead>
                                         <tbody>
                                             ${sfu.by_advisor.length ? sfu.by_advisor.map(r => `<tr>
                                                 <td>${esc(r.name)}</td>
+                                                <td>${numBtn(r.today || 0, `sfu_adv_${r.name}_today`, `Today Dissatisfied — ${r.name}`)}</td>
                                                 <td>${numBtn(r.total, `sfu_adv_${r.name}_total`, `Dissatisfied Total — ${r.name}`)}</td>
                                                 <td>${numBtn(r.open_not_started, `sfu_adv_${r.name}_open_not_started`, `Dissatisfied Open — ${r.name}`, 'danger')}</td>
                                                 <td>${numBtn(r.in_followup, `sfu_adv_${r.name}_in_followup`, `Dissatisfied In Follow-up — ${r.name}`, 'warn')}</td>
+                                                <td>${numBtn(r.pending || 0, `sfu_adv_${r.name}_pending`, `Dissatisfied Pending — ${r.name}`, 'danger')}</td>
                                                 <td>${numBtn(r.closed, `sfu_adv_${r.name}_closed`, `Dissatisfied Closed — ${r.name}`, 'ok')}</td>
-                                            </tr>`).join('') : '<tr><td colspan="5" style="color:#64748b;">No Service Dissatisfied records</td></tr>'}
+                                            </tr>`).join('') : '<tr><td colspan="7" style="color:#64748b;">No Service Dissatisfied records</td></tr>'}
+                                            ${sfu.by_advisor.length ? `<tr class="row-total">
+                                                <td>Total (All Advisors)</td>
+                                                <td>${numBtn(sfu.by_advisor.reduce((s, r) => s + Number(r.today || 0), 0), 'sfu_till_total', 'Today Dissatisfied')}</td>
+                                                <td>${numBtn(sfu.till.total, 'sfu_till_total', 'Total Dissatisfied')}</td>
+                                                <td>${numBtn(sfu.till.open_not_started, 'sfu_till_open_not_started', 'Total Dissatisfied Open', 'danger')}</td>
+                                                <td>${numBtn(sfu.till.in_followup, 'sfu_till_in_followup', 'Total Dissatisfied In FU', 'warn')}</td>
+                                                <td>${numBtn((sfu.till.open_not_started || 0) + (sfu.till.in_followup || 0), 'sfu_till_total', 'Total Pending', 'danger')}</td>
+                                                <td>${numBtn(sfu.till.closed, 'sfu_till_closed', 'Total Closed', 'ok')}</td>
+                                            </tr>` : ''}
                                         </tbody>
                                     </table>
                                 </div>
                             </div>
                             <div class="sub-panel">
                                 <div class="sub-title"><span>🔧 Mechanic-wise Dissatisfied</span></div>
-                                <div style="max-height:240px; overflow-y:auto;" class="table-wrap">
+                                <div style="max-height:260px; overflow-y:auto;" class="table-wrap">
                                     <table class="corp-table">
-                                        <thead><tr><th>Mechanic</th><th>Total</th><th>Open</th><th>In Follow-up</th><th>Closed</th></tr></thead>
+                                        <thead><tr><th>Mechanic</th><th>Today</th><th>As On Date</th><th>Open</th><th>In Follow-up</th><th>Pending</th><th>Closed</th></tr></thead>
                                         <tbody>
                                             ${sfu.by_technician.length ? sfu.by_technician.map(r => `<tr>
                                                 <td>${esc(r.name)}</td>
+                                                <td>${numBtn(r.today || 0, `sfu_tech_${r.name}_today`, `Today Dissatisfied — ${r.name}`)}</td>
                                                 <td>${numBtn(r.total, `sfu_tech_${r.name}_total`, `Dissatisfied Total — ${r.name}`)}</td>
                                                 <td>${numBtn(r.open_not_started, `sfu_tech_${r.name}_open_not_started`, `Dissatisfied Open — ${r.name}`, 'danger')}</td>
                                                 <td>${numBtn(r.in_followup, `sfu_tech_${r.name}_in_followup`, `Dissatisfied In Follow-up — ${r.name}`, 'warn')}</td>
+                                                <td>${numBtn(r.pending || 0, `sfu_tech_${r.name}_pending`, `Dissatisfied Pending — ${r.name}`, 'danger')}</td>
                                                 <td>${numBtn(r.closed, `sfu_tech_${r.name}_closed`, `Dissatisfied Closed — ${r.name}`, 'ok')}</td>
-                                            </tr>`).join('') : '<tr><td colspan="5" style="color:#64748b;">No Service Dissatisfied records</td></tr>'}
+                                            </tr>`).join('') : '<tr><td colspan="7" style="color:#64748b;">No Service Dissatisfied records</td></tr>'}
+                                            ${sfu.by_technician.length ? `<tr class="row-total">
+                                                <td>Total (All Mechanics)</td>
+                                                <td>${numBtn(sfu.by_technician.reduce((s, r) => s + Number(r.today || 0), 0), 'sfu_till_total', 'Today Dissatisfied')}</td>
+                                                <td>${numBtn(sfu.till.total, 'sfu_till_total', 'Total Dissatisfied')}</td>
+                                                <td>${numBtn(sfu.till.open_not_started, 'sfu_till_open_not_started', 'Total Dissatisfied Open', 'danger')}</td>
+                                                <td>${numBtn(sfu.till.in_followup, 'sfu_till_in_followup', 'Total Dissatisfied In FU', 'warn')}</td>
+                                                <td>${numBtn((sfu.till.open_not_started || 0) + (sfu.till.in_followup || 0), 'sfu_till_total', 'Total Pending', 'danger')}</td>
+                                                <td>${numBtn(sfu.till.closed, 'sfu_till_closed', 'Total Closed', 'ok')}</td>
+                                            </tr>` : ''}
                                         </tbody>
                                     </table>
                                 </div>
@@ -1238,37 +1300,37 @@
                 </section>`;
             }
 
-            // 4. CCE Follow-up & Appointment Conversion Funnel (%)
+            // 4. CCE Follow-up & Appointment Report (Simplified Executive View + Legend)
             if (cce) {
                 const ct = cce.totals;
-                const totalFuToday = Number(ct.fresh_today || 0) + Number(ct.prev_today || 0);
+                const totalFuToday = Number(ct.spoke_today || (Number(ct.fresh_today || 0) + Number(ct.prev_today || 0)));
                 html += `
                 <section class="exec-card">
                     <div class="card-hdr indigo">
-                        <h2>📞 CCE Follow-up, Appointment Creation &amp; Arrival Punctuality (%)</h2>
-                        <span class="hdr-note">Fresh vs Previous Done · Pending · Creation % · Conversion % · Same-Day % · Drop %</span>
+                        <h2>📞 CCE Follow-up, Appointment Creation &amp; Arrival Summary</h2>
+                        <span class="hdr-note">Today Spoke (Fresh / Old) · Pending · Today Reschedule &amp; Commitment · Appt Creation &amp; Arrival</span>
                     </div>
                     <div class="card-body">
                         <div class="mini-kpi-grid">
                             <div class="mini-kpi-box">
-                                <div class="m-lbl">Calls Done Today</div>
-                                <div class="m-main">${totalFuToday.toLocaleString('en-IN')}</div>
-                                <div class="m-sub">Fresh: ${numBtn(ct.fresh_today, 'cce_fresh_today_all', 'Fresh Follow-up Done Today', 'ok')} · Prev: ${numBtn(ct.prev_today, 'cce_prev_today_all', 'Previous Follow-up Done Today')}</div>
+                                <div class="m-lbl">Today Spoke Customers (இன்று பேசியவை)</div>
+                                <div class="m-main">${numBtn(totalFuToday, 'cce_spoke_today_all', 'Total Customers Spoken Today')}</div>
+                                <div class="m-sub">Fresh Customer: ${numBtn(ct.fresh_today, 'cce_fresh_today_all', 'Fresh Customer Spoken Today', 'ok')} · Old Customer: ${numBtn(ct.prev_today, 'cce_prev_today_all', 'Old Customer Spoken Today')}</div>
                             </div>
                             <div class="mini-kpi-box">
-                                <div class="m-lbl">Pending &amp; Contactability</div>
-                                <div class="m-main">${numBtn(ct.pending_today, 'cce_pend_all', 'Remaining Pending Follow-ups Today', 'danger')}</div>
-                                <div class="m-sub">Not Contacted (MTD): ${numBtn(ct.not_contacted_period, 'cce_fu_all_nc', 'Not Contacted Calls', 'warn')} <b>(${ct.not_contacted_pct}%)</b></div>
+                                <div class="m-lbl">Follow-up Pending (நிலுவை)</div>
+                                <div class="m-main">${numBtn(ct.pending_today, 'cce_pend_all', 'Total Pending Follow-ups', 'danger')}</div>
+                                <div class="m-sub">Old Pending: ${numBtn(ct.old_pending || 0, 'cce_old_pend_all', 'Old Pending Follow-ups', 'danger')} · Today Pending: ${numBtn(ct.today_due_pending || 0, 'cce_today_pend_all', 'Today Due Pending', 'warn')}</div>
                             </div>
                             <div class="mini-kpi-box">
-                                <div class="m-lbl">Appointments &amp; Create %</div>
-                                <div class="m-main">${ct.creation_pct}%</div>
-                                <div class="m-sub">Today: ${numBtn(ct.appt_created_today, 'appt_today_all', 'Appts Created Today')} · MTD: ${numBtn(ct.appt_created_period, 'appt_period_all', 'Appts Created MTD')} · Till: ${numBtn(ct.appt_created_till, 'appt_till_all', 'Appts Created Till Date')}</div>
+                                <div class="m-lbl">Appointments &amp; Commitments</div>
+                                <div class="m-main">${numBtn(ct.appt_created_today, 'appt_today_all', 'Today Appointment Creation')} <small style="font-size:12px; color:#64748b;">Today</small> / ${numBtn(ct.appt_created_period, 'appt_period_all', 'MTD Appointment Creation')} <small style="font-size:12px; color:#64748b;">MTD</small></div>
+                                <div class="m-sub">Today Reschedule: ${numBtn(ct.resched_today || 0, 'appt_resched_today_all', 'Today Rescheduled', 'warn')} · Today Commitment: ${numBtn(ct.commitment_today || 0, 'appt_commit_today_all', 'Today Scheduled Commitment')} · Today Appt (Open): ${numBtn(ct.appt_open_today || 0, 'appt_open_today_all', 'Today Open Appointments')}</div>
                             </div>
                             <div class="mini-kpi-box">
-                                <div class="m-lbl">Arrivals &amp; Same-Day %</div>
-                                <div class="m-main">${numBtn(ct.appt_arrived_period, 'appt_arr_all', 'Appointments Arrived / Service Done', 'ok')} <small style="font-size:13px; color:#047857;">(${ct.conversion_pct}%)</small></div>
-                                <div class="m-sub">Same-Day: ${numBtn(ct.exact_same_day_period, 'appt_exact_all', 'Exact Scheduled-Date Arrivals', 'ok')} (${ct.same_day_pct}%) · Drop: ${numBtn(ct.appt_dropped_period, 'appt_drop_all', 'Dropped Appointments', 'danger')} (${ct.drop_pct}%) · Open: ${numBtn(ct.appt_pending_now, 'appt_pend_all', 'Open Appts Pending', 'warn')}</div>
+                                <div class="m-lbl">Appointment Done / Arrived (வந்த வண்டிகள்)</div>
+                                <div class="m-main">${numBtn(ct.appt_arrived_today || 0, 'appt_arr_today_all', 'Arrived Today', 'ok')} <small style="font-size:12px; color:#64748b;">Today</small> / ${numBtn(ct.appt_arrived_period, 'appt_arr_all', 'Arrived MTD', 'ok')} <small style="font-size:12px; color:#047857;">MTD (${ct.conversion_pct}%)</small></div>
+                                <div class="m-sub">Open Appts Pending Now: ${numBtn(ct.appt_pending_now, 'appt_pend_all', 'Open Appts Pending', 'warn')}</div>
                             </div>
                         </div>
 
@@ -1277,56 +1339,62 @@
                                 <thead>
                                     <tr>
                                         <th>CCE Name</th>
-                                        <th>Fresh Today</th>
-                                        <th>Prev Today</th>
-                                        <th>FU Pend</th>
-                                        <th>Period FU</th>
-                                        <th>Not Cont (%)</th>
-                                        <th>Appt Today</th>
-                                        <th>Appt MTD</th>
-                                        <th>Appt Till</th>
-                                        <th>Create %</th>
-                                        <th>Arrived (%)</th>
-                                        <th>Same-Day (%)</th>
-                                        <th>Drop (%)</th>
-                                        <th>Open Pend</th>
+                                        <th>Fresh Customer<small>(Today Spoke)</small></th>
+                                        <th>Old Customer<small>(Today Spoke)</small></th>
+                                        <th>Total Spoke<small>(Today)</small></th>
+                                        <th>Old Pending</th>
+                                        <th>Today Pending</th>
+                                        <th>Today Appt Creation</th>
+                                        <th>MTD Appt Creation</th>
+                                        <th>Today Reschedule</th>
+                                        <th>Today Commitment</th>
+                                        <th>Today Appt<small>(Open)</small></th>
+                                        <th>Arrived Today</th>
+                                        <th>Arrived MTD</th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     ${cce.by_cce.map(r => `<tr>
                                         <td>${esc(r.cce_name)}</td>
-                                        <td>${numBtn(r.fresh_today, `cce_fresh_today_${r.cce_name}`, `Fresh FU Today — ${r.cce_name}`, 'ok')}</td>
-                                        <td>${numBtn(r.prev_today, `cce_prev_today_${r.cce_name}`, `Previous FU Today — ${r.cce_name}`)}</td>
-                                        <td>${numBtn(r.pending_today, `cce_pend_${r.cce_name}`, `Pending Follow-ups — ${r.cce_name}`, 'danger')}</td>
-                                        <td>${numBtn(r.fu_total_period, `cce_fu_${r.cce_name}_total`, `Period Follow-ups — ${r.cce_name}`)}</td>
-                                        <td>${numBtn(r.not_contacted_period, `cce_fu_${r.cce_name}_nc`, `Not Contacted — ${r.cce_name}`, 'warn')} <small>(${r.not_contacted_pct}%)</small></td>
-                                        <td>${numBtn(r.appt_created_today, `appt_today_${r.cce_name}`, `Appts Today — ${r.cce_name}`)}</td>
-                                        <td>${numBtn(r.appt_created_period, `appt_period_${r.cce_name}`, `Appts MTD — ${r.cce_name}`)}</td>
-                                        <td>${numBtn(r.appt_created_till, `appt_till_${r.cce_name}`, `Appts Till Date — ${r.cce_name}`)}</td>
-                                        <td><b>${r.creation_pct}%</b></td>
-                                        <td>${numBtn(r.appt_arrived_period, `appt_arr_${r.cce_name}`, `Arrived — ${r.cce_name}`, 'ok')} <small>(${r.conversion_pct}%)</small></td>
-                                        <td>${numBtn(r.exact_same_day_period, `appt_exact_${r.cce_name}`, `Exact Same-Day — ${r.cce_name}`, 'ok')} <small>(${r.same_day_pct}%)</small></td>
-                                        <td>${numBtn(r.appt_dropped_period, `appt_drop_${r.cce_name}`, `Dropped — ${r.cce_name}`, 'danger')} <small>(${r.drop_pct}%)</small></td>
-                                        <td>${numBtn(r.appt_pending_now, `appt_pend_${r.cce_name}`, `Open Appts Pending — ${r.cce_name}`, 'warn')}</td>
+                                        <td>${numBtn(r.fresh_today, `cce_fresh_today_${r.cce_name}`, `Fresh Customer Today — ${r.cce_name}`, 'ok')}</td>
+                                        <td>${numBtn(r.prev_today, `cce_prev_today_${r.cce_name}`, `Old Customer Today — ${r.cce_name}`)}</td>
+                                        <td>${numBtn(r.spoke_today || (r.fresh_today + r.prev_today), `cce_spoke_today_${r.cce_name}`, `Total Spoke Today — ${r.cce_name}`)}</td>
+                                        <td>${numBtn(r.old_pending || 0, `cce_old_pend_${r.cce_name}`, `Old Pending — ${r.cce_name}`, 'danger')}</td>
+                                        <td>${numBtn(r.today_due_pending || 0, `cce_today_pend_${r.cce_name}`, `Today Pending — ${r.cce_name}`, 'warn')}</td>
+                                        <td>${numBtn(r.appt_created_today, `appt_today_${r.cce_name}`, `Today Appt Creation — ${r.cce_name}`)}</td>
+                                        <td>${numBtn(r.appt_created_period, `appt_period_${r.cce_name}`, `MTD Appt Creation — ${r.cce_name}`)}</td>
+                                        <td>${numBtn(r.resched_today || 0, `appt_resched_today_${r.cce_name}`, `Today Reschedule — ${r.cce_name}`, 'warn')}</td>
+                                        <td>${numBtn(r.commitment_today || 0, `appt_commit_today_${r.cce_name}`, `Today Commitment — ${r.cce_name}`)}</td>
+                                        <td>${numBtn(r.appt_open_today || 0, `appt_open_today_${r.cce_name}`, `Today Open Appt — ${r.cce_name}`)}</td>
+                                        <td>${numBtn(r.appt_arrived_today || 0, `appt_arr_today_${r.cce_name}`, `Arrived Today — ${r.cce_name}`, 'ok')}</td>
+                                        <td>${numBtn(r.appt_arrived_period, `appt_arr_${r.cce_name}`, `Arrived MTD — ${r.cce_name}`, 'ok')} <small>(${r.conversion_pct}%)</small></td>
                                     </tr>`).join('')}
                                     <tr class="row-total">
                                         <td>Total</td>
-                                        <td>${numBtn(ct.fresh_today, 'cce_fresh_today_all', 'Total Fresh FU Today', 'ok')}</td>
-                                        <td>${numBtn(ct.prev_today, 'cce_prev_today_all', 'Total Previous FU Today')}</td>
-                                        <td>${numBtn(ct.pending_today, 'cce_pend_all', 'Total Pending Follow-ups', 'danger')}</td>
-                                        <td>${numBtn(ct.fu_total_period, 'cce_fu_all_total', 'Total Period Follow-ups')}</td>
-                                        <td>${numBtn(ct.not_contacted_period, 'cce_fu_all_nc', 'Total Not Contacted', 'warn')} <small>(${ct.not_contacted_pct}%)</small></td>
-                                        <td>${numBtn(ct.appt_created_today, 'appt_today_all', 'Total Appts Today')}</td>
-                                        <td>${numBtn(ct.appt_created_period, 'appt_period_all', 'Total Appts MTD')}</td>
-                                        <td>${numBtn(ct.appt_created_till, 'appt_till_all', 'Total Appts Till Date')}</td>
-                                        <td><b>${ct.creation_pct}%</b></td>
-                                        <td>${numBtn(ct.appt_arrived_period, 'appt_arr_all', 'Total Arrived', 'ok')} <small>(${ct.conversion_pct}%)</small></td>
-                                        <td>${numBtn(ct.exact_same_day_period, 'appt_exact_all', 'Total Exact Same-Day', 'ok')} <small>(${ct.same_day_pct}%)</small></td>
-                                        <td>${numBtn(ct.appt_dropped_period, 'appt_drop_all', 'Total Dropped', 'danger')} <small>(${ct.drop_pct}%)</small></td>
-                                        <td>${numBtn(ct.appt_pending_now, 'appt_pend_all', 'Total Open Appts Pending', 'warn')}</td>
+                                        <td>${numBtn(ct.fresh_today, 'cce_fresh_today_all', 'Total Fresh Customer Today', 'ok')}</td>
+                                        <td>${numBtn(ct.prev_today, 'cce_prev_today_all', 'Total Old Customer Today')}</td>
+                                        <td>${numBtn(totalFuToday, 'cce_spoke_today_all', 'Total Spoke Today')}</td>
+                                        <td>${numBtn(ct.old_pending || 0, 'cce_old_pend_all', 'Total Old Pending', 'danger')}</td>
+                                        <td>${numBtn(ct.today_due_pending || 0, 'cce_today_pend_all', 'Total Today Pending', 'warn')}</td>
+                                        <td>${numBtn(ct.appt_created_today, 'appt_today_all', 'Total Today Appt Creation')}</td>
+                                        <td>${numBtn(ct.appt_created_period, 'appt_period_all', 'Total MTD Appt Creation')}</td>
+                                        <td>${numBtn(ct.resched_today || 0, 'appt_resched_today_all', 'Total Today Reschedule', 'warn')}</td>
+                                        <td>${numBtn(ct.commitment_today || 0, 'appt_commit_today_all', 'Total Today Commitment')}</td>
+                                        <td>${numBtn(ct.appt_open_today || 0, 'appt_open_today_all', 'Total Today Open Appt')}</td>
+                                        <td>${numBtn(ct.appt_arrived_today || 0, 'appt_arr_today_all', 'Total Arrived Today', 'ok')}</td>
+                                        <td>${numBtn(ct.appt_arrived_period, 'appt_arr_all', 'Total Arrived MTD', 'ok')} <small>(${ct.conversion_pct}%)</small></td>
                                     </tr>
                                 </tbody>
                             </table>
+                        </div>
+                        <div style="margin-top:10px; padding:10px 14px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; font-size:11.5px; color:#475569; line-height:1.6;">
+                            <b>விளக்கம் (Legend):</b>
+                            <b>Fresh Customer:</b> இன்று முதன்முறையாகப் பேசிய புதிய கஸ்டமர்கள் |
+                            <b>Old Customer:</b> ஏற்கனவே Follow-up-ல் இருந்து இன்று மீண்டும் பேசியவர்கள் |
+                            <b>Old Pending:</b> பழைய நாட்களில் இருந்து நிலுவையில் உள்ளவை |
+                            <b>Today Pending:</b> இன்று பேச வேண்டியதில் இன்னும் நிலுவையில் உள்ளவை |
+                            <b>Today Commitment:</b> இன்று வருவதாக கஸ்டமர் நேரம் கொடுத்த மொத்த வண்டிகள் |
+                            <b>MTD:</b> இந்த மாதம் 1-ம் தேதி முதல் இன்று வரை (Month-to-Date).
                         </div>
                     </div>
                 </section>`;

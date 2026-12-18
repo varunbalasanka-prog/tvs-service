@@ -147,17 +147,16 @@ def _resolve_md_permissions(conn):
 
 
 def _classify_open_jc_stage(jc_status, tech_name=""):
-    """Map service_vehicles jc_status -> 'not_started' | 'in_process' | 'job_completed'."""
+    """Map service_vehicles jc_status -> 'not_started' | 'in_process' | 'job_completed'.
+    Rule: No technician allotted -> ALWAYS 'not_started' (even if DMS says Allocated/WIP)."""
     st = re.sub(r"\s+", " ", str(jc_status or "").strip().lower())
     if "job completed" in st or "ready for del" in st or "completed" in st:
         return "job_completed"
+    if not str(tech_name or "").strip():
+        return "not_started"
     if "unalloc" in st or "not start" in st:
         return "not_started"
-    if "alloc" in st or "wip" in st or "progress" in st:
-        return "in_process"
-    if str(tech_name or "").strip():
-        return "in_process"
-    return "not_started"
+    return "in_process"
 
 
 def _age_bucket_7(age_days):
@@ -229,7 +228,9 @@ def _compute_workshop_and_revenue(
         ("Paid Service", "Paid Service (ICE)"),
         ("Running Repair / Rework", "Running Repair / Rework (ICE)"),
         ("PSF", "PSF (ICE)"),
-        ("EV", "EV (iQube / Orbiter)"),
+        ("EV - Paid Service", "EV — Paid Service (iQube / Orbiter)"),
+        ("EV - Running Repair / Rework", "EV — Running Repair / Rework"),
+        ("EV - PSF", "EV — PSF"),
         ("Accident Work", "Accident Work"),
     )
     svc_summary = {
@@ -291,7 +292,15 @@ def _compute_workshop_and_revenue(
             fuel = e["fuel"]
             jt = e["job_type"]
             md_cat = "Accident Work" if jt == "Accident Work" else ("EV" if fuel == "EV" else "ICE")
-            svc_key = "Accident Work" if jt == "Accident Work" else ("EV" if fuel == "EV" else jt)
+            if jt == "Accident Work":
+                svc_key = "Accident Work"
+            elif fuel == "EV":
+                if jt in ("Running Repair / Rework", "PSF"):
+                    svc_key = f"EV - {jt}"
+                else:
+                    svc_key = "EV - Paid Service"
+            else:
+                svc_key = jt
             if svc_key not in svc_summary:
                 svc_key = "Paid Service"
             svc_slug = svc_summary[svc_key]["slug"]
@@ -465,6 +474,8 @@ def _compute_workshop_and_revenue(
     hours_list = list(range(8, 20))
     hourly_in = {h: 0 for h in hours_list}
     hourly_del = {h: 0 for h in hours_list}
+    hourly_in_today = {h: 0 for h in hours_list}
+    hourly_del_today = {h: 0 for h in hours_list}
     hourly_active_days = set()
     rev = {
         "today": {"count": 0, "labour": 0.0, "spares": 0.0, "gross": 0.0, "labour_disc": 0.0, "spares_disc": 0.0, "header_disc": 0.0, "discount": 0.0, "grand_total": 0.0},
@@ -534,6 +545,11 @@ def _compute_workshop_and_revenue(
                         if 8 <= vin_dt.hour < 20:
                             hourly_in[vin_dt.hour] += 1
                             _append_drill(drilldowns, f"hr_in_{vin_dt.hour:02d}", row_detail)
+                            _append_drill(drilldowns, "hr_in_all", row_detail)
+                    if vin_d_iso == ref_end_iso and 8 <= vin_dt.hour < 20:
+                        hourly_in_today[vin_dt.hour] += 1
+                        _append_drill(drilldowns, f"hr_in_today_{vin_dt.hour:02d}", row_detail)
+                        _append_drill(drilldowns, "hr_in_today_all", row_detail)
                 vout_dt = _parse_any_dt_safe(sr["veh_out_time"] or sr["jc_closed_time"]) if (has_s605 or is_delivered) else None
                 if vout_dt:
                     vout_d_iso = vout_dt.strftime("%Y-%m-%d")
@@ -542,6 +558,11 @@ def _compute_workshop_and_revenue(
                         if 8 <= vout_dt.hour < 20:
                             hourly_del[vout_dt.hour] += 1
                             _append_drill(drilldowns, f"hr_del_{vout_dt.hour:02d}", row_detail)
+                            _append_drill(drilldowns, "hr_del_all", row_detail)
+                    if vout_d_iso == ref_end_iso and 8 <= vout_dt.hour < 20:
+                        hourly_del_today[vout_dt.hour] += 1
+                        _append_drill(drilldowns, f"hr_del_today_{vout_dt.hour:02d}", row_detail)
+                        _append_drill(drilldowns, "hr_del_today_all", row_detail)
 
             if include_revenue and has_s605 and del_iso:
                 in_mtd = from_date <= del_iso <= to_date
@@ -603,13 +624,17 @@ def _compute_workshop_and_revenue(
         short_lbl = f"{hr if hr <= 12 else hr - 12}-{(hr + 1) if (hr + 1) <= 12 else (hr + 1) - 12} {'AM' if hr < 12 else 'PM'}"
         ic = hourly_in[hr]
         dc = hourly_del[hr]
+        it_c = hourly_in_today[hr]
+        dt_c = hourly_del_today[hr]
         slot_obj = {
             "hour": hr,
             "key": f"{hr:02d}",
             "label": lbl,
             "short_label": short_lbl,
+            "today_in": it_c,
             "in_count": ic,
             "in_avg": round(ic / n_days, 1),
+            "today_del": dt_c,
             "del_count": dc,
             "del_avg": round(dc / n_days, 1),
         }
@@ -638,8 +663,12 @@ def _compute_workshop_and_revenue(
         },
         "hourly_avg": {
             "active_days": n_days,
+            "total_today_in": sum(hourly_in_today.values()),
+            "total_today_del": sum(hourly_del_today.values()),
             "total_in": sum(hourly_in.values()),
             "total_del": sum(hourly_del.values()),
+            "total_in_avg": round(sum(hourly_in.values()) / n_days, 1),
+            "total_del_avg": round(sum(hourly_del.values()) / n_days, 1),
             "peak_in": peak_in_slot,
             "peak_del": peak_del_slot,
             "slots": hourly_slots,
@@ -753,11 +782,14 @@ def _compute_complaints_data(conn, from_date, to_date, branch_filter="", advisor
 
         for mp, pfx in ((psf_by_adv, "psf_adv"), (psf_by_tech, "psf_tech")):
             nm = adv if pfx == "psf_adv" else tech
-            row_s = mp.setdefault(nm, {"name": nm, "total": 0, "not_started": 0, "in_followup": 0, "closed": 0, "pending": 0})
+            row_s = mp.setdefault(nm, {"name": nm, "today": 0, "total": 0, "not_started": 0, "in_followup": 0, "closed": 0, "pending": 0})
             row_s["total"] += 1
             row_s[bucket] += 1
             _append_drill(drilldowns, f"{pfx}_{nm}_total", det)
             _append_drill(drilldowns, f"{pfx}_{nm}_{bucket}", det)
+            if ref_iso == ref_end_iso:
+                row_s["today"] += 1
+                _append_drill(drilldowns, f"{pfx}_{nm}_today", det)
             if not is_closed:
                 row_s["pending"] += 1
                 _append_drill(drilldowns, f"{pfx}_{nm}_pending", det)
@@ -832,11 +864,14 @@ def _compute_complaints_data(conn, from_date, to_date, branch_filter="", advisor
 
         for mp, pfx in ((sfu_by_adv, "sfu_adv"), (sfu_by_tech, "sfu_tech")):
             nm = adv if pfx == "sfu_adv" else tech
-            row_s = mp.setdefault(nm, {"name": nm, "total": 0, "open_not_started": 0, "in_followup": 0, "closed": 0, "pending": 0})
+            row_s = mp.setdefault(nm, {"name": nm, "today": 0, "total": 0, "open_not_started": 0, "in_followup": 0, "closed": 0, "pending": 0})
             row_s["total"] += 1
             row_s[bucket] += 1
             _append_drill(drilldowns, f"{pfx}_{nm}_total", det)
             _append_drill(drilldowns, f"{pfx}_{nm}_{bucket}", det)
+            if ref_iso == ref_end_iso:
+                row_s["today"] += 1
+                _append_drill(drilldowns, f"{pfx}_{nm}_today", det)
             if not is_closed:
                 row_s["pending"] += 1
                 _append_drill(drilldowns, f"{pfx}_{nm}_pending", det)
@@ -876,13 +911,20 @@ def _compute_cce_followup_and_appts(conn, from_date, to_date, branch_filter=""):
                 "branch": br or (cce_info.get(cn.lower()) or {}).get("branch") or "",
                 "fresh_today": 0,
                 "prev_today": 0,
+                "spoke_today": 0,
                 "fu_total_period": 0,
                 "not_contacted_period": 0,
                 "contacted_period": 0,
+                "old_pending": 0,
+                "today_due_pending": 0,
                 "pending_today": 0,
                 "appt_created_today": 0,
                 "appt_created_period": 0,
                 "appt_created_till": 0,
+                "resched_today": 0,
+                "commitment_today": 0,
+                "appt_open_today": 0,
+                "appt_arrived_today": 0,
                 "appt_arrived_period": 0,
                 "exact_same_day_period": 0,
                 "appt_dropped_period": 0,
@@ -970,6 +1012,9 @@ def _compute_cce_followup_and_appts(conn, from_date, to_date, branch_filter=""):
             cid_k = (d.get("customer_id"), cn, cls["bucket"])
             if cid_k not in seen_log_cust_day:
                 seen_log_cust_day.add(cid_k)
+                ent["spoke_today"] += 1
+                _append_drill(drilldowns, f"cce_spoke_today_{cn}", det)
+                _append_drill(drilldowns, "cce_spoke_today_all", det)
                 if cls["bucket"] == "new":
                     ent["fresh_today"] += 1
                     _append_drill(drilldowns, f"cce_fresh_today_{cn}", det)
@@ -987,7 +1032,7 @@ def _compute_cce_followup_and_appts(conn, from_date, to_date, branch_filter=""):
                cb1_date, cb1_actual, cb2_date, cb2_actual, cb3_date, cb3_actual,
                f2_due, f2_actual, f3_due, f3_actual,
                appointment_date, first_appointment_date, first_appt_created_at, appointment_calling_date,
-               resched_1_date, resched_2_date, reentry_due_date,
+               resched_1_date, resched_1_calling_date, resched_2_date, resched_2_calling_date, reentry_due_date,
                actual_service_date, dropped_reason, appointment_not_done_reason
         FROM customers
         """
@@ -1015,8 +1060,8 @@ def _compute_cce_followup_and_appts(conn, from_date, to_date, branch_filter=""):
             "remarks": str(cr["dropped_reason"] or cr["appointment_not_done_reason"] or ""),
         }
 
-        # Remaining Pending Today (Not Started due <= today OR active due callback / f2 / f3 <= today)
-        is_closed = any(tok in st_l for tok in CLOSED_OR_DONE_STATUS_TOKENS) or ("dissatisfied" in st_l) or ("local service" in st_l) or ("other dealer" in st_l)
+        # Remaining Pending Today: split into Old Pending (< today) vs Today Pending (== today or unscheduled due)
+        is_closed = any(tok in st_l for tok in CLOSED_OR_DONE_STATUS_TOKENS) or ("dissatisfied" in st_l) or ("local service" in st_l) or ("other dealer" in st_l) or st_l == "deferred - within 90 days"
         if not is_closed:
             due_iso = normalize_date_iso(cr["service_due_date"])
             if st_l in ("", "pending", "not started", "follow-up not started"):
@@ -1024,13 +1069,32 @@ def _compute_cce_followup_and_appts(conn, from_date, to_date, branch_filter=""):
                     ent["pending_today"] += 1
                     _append_drill(drilldowns, f"cce_pend_{cn}", det_c)
                     _append_drill(drilldowns, "cce_pend_all", det_c)
-            elif any(
-                (normalize_date_iso(cr[dc]) and normalize_date_iso(cr[dc]) <= ref_end_iso and not str(cr[ac] or "").strip())
-                for dc, ac in (("cb1_date", "cb1_actual"), ("cb2_date", "cb2_actual"), ("cb3_date", "cb3_actual"), ("f2_due", "f2_actual"), ("f3_due", "f3_actual"))
-            ):
-                ent["pending_today"] += 1
-                _append_drill(drilldowns, f"cce_pend_{cn}", det_c)
-                _append_drill(drilldowns, "cce_pend_all", det_c)
+                    if due_iso and due_iso < ref_end_iso:
+                        ent["old_pending"] += 1
+                        _append_drill(drilldowns, f"cce_old_pend_{cn}", det_c)
+                        _append_drill(drilldowns, "cce_old_pend_all", det_c)
+                    else:
+                        ent["today_due_pending"] += 1
+                        _append_drill(drilldowns, f"cce_today_pend_{cn}", det_c)
+                        _append_drill(drilldowns, "cce_today_pend_all", det_c)
+            else:
+                due_dates_active = [
+                    normalize_date_iso(cr[dc])
+                    for dc, ac in (("cb1_date", "cb1_actual"), ("cb2_date", "cb2_actual"), ("cb3_date", "cb3_actual"), ("f2_due", "f2_actual"), ("f3_due", "f3_actual"))
+                    if normalize_date_iso(cr[dc]) and normalize_date_iso(cr[dc]) <= ref_end_iso and not str(cr[ac] or "").strip()
+                ]
+                if due_dates_active:
+                    ent["pending_today"] += 1
+                    _append_drill(drilldowns, f"cce_pend_{cn}", det_c)
+                    _append_drill(drilldowns, "cce_pend_all", det_c)
+                    if min(due_dates_active) < ref_end_iso:
+                        ent["old_pending"] += 1
+                        _append_drill(drilldowns, f"cce_old_pend_{cn}", det_c)
+                        _append_drill(drilldowns, "cce_old_pend_all", det_c)
+                    else:
+                        ent["today_due_pending"] += 1
+                        _append_drill(drilldowns, f"cce_today_pend_{cn}", det_c)
+                        _append_drill(drilldowns, "cce_today_pend_all", det_c)
 
         # Appointment tracking
         has_appt = any(
@@ -1055,7 +1119,32 @@ def _compute_cce_followup_and_appts(conn, from_date, to_date, branch_filter=""):
             _append_drill(drilldowns, f"appt_today_{cn}", det_c)
             _append_drill(drilldowns, "appt_today_all", det_c)
 
+        rs1_call_iso = normalize_date_iso(cr["resched_1_calling_date"])
+        rs2_call_iso = normalize_date_iso(cr["resched_2_calling_date"])
+        rs1_dt_iso = normalize_date_iso(cr["resched_1_date"])
+        rs2_dt_iso = normalize_date_iso(cr["resched_2_date"])
+        if ref_end_iso in (rs1_call_iso, rs2_call_iso) or ("resched" in st_l and ref_end_iso in (rs1_dt_iso, rs2_dt_iso)):
+            ent["resched_today"] += 1
+            _append_drill(drilldowns, f"appt_resched_today_{cn}", det_c)
+            _append_drill(drilldowns, "appt_resched_today_all", det_c)
+
         sched_iso = normalize_date_iso(cr["resched_2_date"] or cr["resched_1_date"] or cr["reentry_due_date"] or cr["appointment_date"] or cr["first_appointment_date"])
+        if sched_iso == ref_end_iso and not is_drop_appt:
+            ent["commitment_today"] += 1
+            _append_drill(drilldowns, f"appt_commit_today_{cn}", det_c)
+            _append_drill(drilldowns, "appt_commit_today_all", det_c)
+
+        if not is_arrived and not is_drop_appt and "service done" not in st_l and (sched_iso == ref_end_iso or "appointment" in st_l or "resched" in st_l):
+            if sched_iso == ref_end_iso:
+                ent["appt_open_today"] += 1
+                _append_drill(drilldowns, f"appt_open_today_{cn}", det_c)
+                _append_drill(drilldowns, "appt_open_today_all", det_c)
+
+        act_iso = normalize_date_iso(act_d or cr["actual_service_date"])
+        if is_arrived and act_iso == ref_end_iso:
+            ent["appt_arrived_today"] += 1
+            _append_drill(drilldowns, f"appt_arr_today_{cn}", det_c)
+            _append_drill(drilldowns, "appt_arr_today_all", det_c)
         in_period = (created_iso and from_date <= created_iso <= to_date) or (not created_iso and sched_iso and from_date <= sched_iso <= to_date)
         if in_period:
             ent["appt_created_period"] += 1
@@ -1096,13 +1185,20 @@ def _compute_cce_followup_and_appts(conn, from_date, to_date, branch_filter=""):
     tot = {
         "fresh_today": sum(r["fresh_today"] for r in rows_out),
         "prev_today": sum(r["prev_today"] for r in rows_out),
+        "spoke_today": sum(r["spoke_today"] for r in rows_out),
         "fu_total_period": sum(r["fu_total_period"] for r in rows_out),
         "not_contacted_period": sum(r["not_contacted_period"] for r in rows_out),
         "contacted_period": sum(r["contacted_period"] for r in rows_out),
+        "old_pending": sum(r["old_pending"] for r in rows_out),
+        "today_due_pending": sum(r["today_due_pending"] for r in rows_out),
         "pending_today": sum(r["pending_today"] for r in rows_out),
         "appt_created_today": sum(r["appt_created_today"] for r in rows_out),
         "appt_created_period": sum(r["appt_created_period"] for r in rows_out),
         "appt_created_till": sum(r["appt_created_till"] for r in rows_out),
+        "resched_today": sum(r["resched_today"] for r in rows_out),
+        "commitment_today": sum(r["commitment_today"] for r in rows_out),
+        "appt_open_today": sum(r["appt_open_today"] for r in rows_out),
+        "appt_arrived_today": sum(r["appt_arrived_today"] for r in rows_out),
         "appt_arrived_period": sum(r["appt_arrived_period"] for r in rows_out),
         "exact_same_day_period": sum(r["exact_same_day_period"] for r in rows_out),
         "appt_dropped_period": sum(r["appt_dropped_period"] for r in rows_out),
