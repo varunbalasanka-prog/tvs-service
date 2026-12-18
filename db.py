@@ -945,6 +945,16 @@ CREATE TABLE IF NOT EXISTS dismissed_notifications (
     UNIQUE(user_key, notif_key)
 );
 
+CREATE TABLE IF NOT EXISTS user_feature_permissions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_role TEXT NOT NULL,
+    user_name TEXT NOT NULL,
+    permissions_json TEXT DEFAULT '{}',
+    updated_by TEXT DEFAULT '',
+    updated_at TEXT DEFAULT '',
+    UNIQUE(user_role, user_name)
+);
+
 CREATE TABLE IF NOT EXISTS pd_staff_leaves (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     staff_name TEXT NOT NULL,
@@ -2942,6 +2952,102 @@ def save_selection_list(conn, list_type, branch, names):
         """,
         (scope_key, list_type, b_key, json.dumps(clean_names, ensure_ascii=False), now_str),
     )
+
+
+ROLE_DEFAULT_FEATURE_PERMS = {
+    "super_admin": {
+        "master_uploading": True,
+        "staff_entry": True,
+        "audit_queue": True,
+        "logs_view": True,
+        "reports": True,
+        "pd_admin": True,
+        "transfer_requests": True,
+        "self_check": True,
+    },
+    "admin": {
+        "master_uploading": True,
+        "staff_entry": True,
+        "audit_queue": True,
+        "logs_view": False,
+        "reports": True,
+        "pd_admin": True,
+        "transfer_requests": False,
+        "self_check": True,
+    },
+    "uploader": {
+        "master_uploading": True,
+        "staff_entry": False,
+        "audit_queue": True,
+        "logs_view": False,
+        "reports": True,
+        "pd_admin": False,
+        "transfer_requests": False,
+        "self_check": True,
+    },
+    "cce": {
+        "master_uploading": False,
+        "staff_entry": False,
+        "audit_queue": False,
+        "logs_view": False,
+        "reports": False,
+        "pd_admin": False,
+        "transfer_requests": False,
+        "self_check": False,
+    },
+    "advisor": {
+        "master_uploading": False,
+        "staff_entry": False,
+        "audit_queue": False,
+        "logs_view": False,
+        "reports": False,
+        "pd_admin": False,
+        "transfer_requests": False,
+        "self_check": False,
+    },
+    "technician": {
+        "master_uploading": False,
+        "staff_entry": False,
+        "audit_queue": False,
+        "logs_view": False,
+        "reports": False,
+        "pd_admin": False,
+        "transfer_requests": False,
+        "self_check": False,
+    },
+}
+
+
+def get_effective_user_permissions(conn, role, user_name):
+    """Return effective feature permission dict for a specific (role, user_name), falling back to role defaults."""
+    r_low = str(role or "").strip().lower().replace(" ", "_")
+    if r_low == "superadmin":
+        r_low = "super_admin"
+    u_low = str(user_name or "").strip().lower()
+    base = dict(ROLE_DEFAULT_FEATURE_PERMS.get(r_low, ROLE_DEFAULT_FEATURE_PERMS["cce"]))
+    is_custom = False
+    if r_low and u_low:
+        row = conn.execute(
+            "SELECT permissions_json FROM user_feature_permissions WHERE LOWER(TRIM(user_role)) = ? AND LOWER(TRIM(user_name)) = ? LIMIT 1",
+            (r_low, u_low),
+        ).fetchone()
+        if row and row["permissions_json"]:
+            try:
+                ov = json.loads(row["permissions_json"])
+                if isinstance(ov, dict):
+                    for k, v in ov.items():
+                        if k in base:
+                            base[k] = bool(v)
+                    is_custom = True
+            except Exception:
+                pass
+    return base, is_custom
+
+
+def user_has_feature_perm(conn, role, user_name, perm_key):
+    """Check if specific user has feature permission (custom override or role default)."""
+    perms, _ = get_effective_user_permissions(conn, role, user_name)
+    return bool(perms.get(perm_key, False))
 
 
 def _norm_pd_branch(br):

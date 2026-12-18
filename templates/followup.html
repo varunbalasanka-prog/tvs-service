@@ -550,7 +550,6 @@
                     <img src="{{ url_for('static', filename='balasanka_logo.png') }}" alt="Balasanga" class="mobile-only-logo">
                     <h1 id="activeSectionTitle">Follow-up Not Started</h1>
                 </div>
-                <div class="center-main-heading">Service Follow-up</div>
                 <div style="display:flex; justify-content:flex-end; align-items:center; gap:6px; font-size:11.5px; color:#475569;">
                     <span id="headerTodayBadge" style="background:#f1f5f9; border:1px solid #cbd5e1; padding:3px 9px; border-radius:999px; font-weight:700;">SMM Portal</span>
                 </div>
@@ -595,11 +594,14 @@
                 <button type="button" class="top-btn" id="topInboundApptBtn" style="background:#0284c7;" onclick="openInboundApptModal()" title="Book Inbound Appointment for any vehicle (even if allotted to another CCE)">
                     <span>📞 Inbound Appt</span>
                 </button>
-                <button type="button" class="top-btn" id="topVedaAuditBtn" style="background:#9f1239; display:none;" onclick="openVedaAuditModal()" title="1st Free Service Dropped / Other Dealer / Sold Audit Queue">
+                <button type="button" class="top-btn" id="topVedaAuditBtn" style="background:#9f1239; display:none;" onclick="openVedaAuditModal()" title="1st Free Service Drop Audit Queue (Admin / Super Admin / Uploader)">
                     <span>🔍 1st Free Audit</span>
                 </button>
-                <button type="button" class="top-btn" id="topTransferReqBtn" style="background:#b45309; display:none;" onclick="openTransferRequestsQueueModal()" title="CCE Transfer Request Approval Queue">
+                <button type="button" class="top-btn" id="topTransferReqBtn" style="background:#b45309; display:none;" onclick="openTransferRequestsQueueModal()" title="Super Admin: CCE Transfer Request Approval Queue">
                     <span>🔄 Transfer Requests</span>
+                </button>
+                <button type="button" class="top-btn" id="topUserPermMatrixBtn" style="background:#312e81; display:none;" onclick="openUserPermMatrixModal()" title="Super Admin Only: Per-User Feature Permission Matrix">
+                    <span>🔐 User Access</span>
                 </button>
                 <a href="/guide" target="_blank" class="top-btn" id="portalGuideBtn" style="background:#0f766e;" title="Open Visual Sample Guide &amp; SOP">📖 Portal Guide / SOP</a>
                 <button type="button" class="top-btn" id="topSelfCheckBtn" style="background:#475569; display:none;" onclick="openSelfCheckModal()" title="Self Error Check (Card View &amp; Stock Difference)">🛠️ Self Check</button>
@@ -3371,8 +3373,11 @@
                 if (fhInp) setTimeout(() => fhInp.focus(), 100);
             }
 
-            const needsData = ['morning_queue', 'next_date_works', 'not_started', 'in_followup', 'callback', 'appointment', 'pickup_drop', 'reentry', 'dissatisfied', 'blacklisted', 'dropped', 'service_skipped', 'sd_with_appt', 'sd_without_appt', 'sd_without_fu'].includes(secKey);
-            if (needsData && currentCustomersData.length === 0) {
+            const needsData = ['morning_queue', 'next_date_works', 'not_started', 'in_followup', 'callback', 'appointment', 'reentry', 'dissatisfied', 'blacklisted', 'dropped', 'service_skipped', 'sd_with_appt', 'sd_without_appt', 'sd_without_fu'].includes(secKey);
+            if (secKey === 'pickup_drop' && currentCustomersData.length === 0) {
+                if (typeof openPdCommandCenterPanel === 'function') openPdCommandCenterPanel();
+                renderActiveView();
+            } else if (needsData && currentCustomersData.length === 0) {
                 loadCustomersForSource('', document.getElementById('cceSelect').value, false);
             } else {
                 renderActiveView();
@@ -4666,11 +4671,11 @@
                     : '';
 
                 const hasApptForTransfer = String(cust.current_status || '').toLowerCase().includes('appointment') || String(cust['Contacted Status'] || '').toLowerCase().includes('appointment');
-                const transferBtnHtml = (!isClosedCard && !isDissatCard && ['cce', 'super_admin'].includes(roleNow) && hasApptForTransfer)
+                const transferBtnHtml = (!isClosedCard && !isDissatCard && roleNow === 'super_admin' && hasApptForTransfer)
                     ? `<button type="button" class="pill-btn pill-primary" onclick="event.stopPropagation(); openTransferFollowupModal(${cust.row_index}, '${String(cust.customer_name || '').replace(/'/g, '')}', '${String(cust.cce_name || '').replace(/'/g, '')}')">🔄 Transfer Appt</button>`
                     : '';
                 const isStartedForTransfer = !['', 'not started', 'follow-up not started'].includes(String(cust.current_status || '').trim().toLowerCase());
-                const transferReqBtnHtml = (!isClosedCard && !isDissatCard && ['cce', 'super_admin'].includes(roleNow) && isStartedForTransfer)
+                const transferReqBtnHtml = (!isClosedCard && !isDissatCard && roleNow === 'super_admin' && isStartedForTransfer)
                     ? `<button type="button" class="pill-btn" style="background:#b45309; color:#fff;" onclick="event.stopPropagation(); openRequestTransferModal(${cust.row_index}, '${String(cust.customer_name || '').replace(/'/g, '')}', '${String(cust.cce_name || '').replace(/'/g, '')}')">📩 Transfer</button>`
                     : '';
                 const svcLowCard = String(cust.service_type || '').toLowerCase();
@@ -4977,6 +4982,11 @@
             const sec = classifyCustomerSection(cust);
             const currentSt = (cust['current_status'] || '').toLowerCase();
             const cStatus = (cust['Contacted Status'] || '').toLowerCase();
+
+            if (currentSt.includes('pending') && currentSt.includes('audit') && (hasFeaturePerm('audit_queue') || ['super_admin', 'admin', 'uploader'].includes(getCurrentRole()))) {
+                openSingleAuditDecisionModal(cust);
+                return;
+            }
 
             if (isClosedSectionKey(sec) || currentSt.includes('service done')) {
                 const histKey = (cust.reg_no || cust.frame_no || cust.mobile || '').replace(/'/g, '');
@@ -10119,15 +10129,213 @@
                 auditBtn.style.display = 'inline-flex';
             }
             const trReqBtn = document.getElementById('topTransferReqBtn');
-            if (trReqBtn && ['uploader', 'admin', 'super_admin'].includes(role)) {
+            if (trReqBtn && role === 'super_admin') {
                 trReqBtn.style.display = 'inline-flex';
             }
+            const permMatrixBtn = document.getElementById('topUserPermMatrixBtn');
+            if (permMatrixBtn && role === 'super_admin') {
+                permMatrixBtn.style.display = 'inline-flex';
+            }
+            loadEffectiveUserPermissions();
             populateFuMasterStaffLists();
             selectCleanReportCategory('overview', document.querySelector('#businessReportPanel .pd-tab-btn'));
             loadCceLiveTicker();
             setInterval(loadCceLiveTicker, 60000);
             check5pmPdCceReminder();
         });
+
+        window._effectiveFeaturePerms = {};
+        function hasFeaturePerm(key) {
+            if (window._effectiveFeaturePerms && typeof window._effectiveFeaturePerms[key] === 'boolean') {
+                return window._effectiveFeaturePerms[key];
+            }
+            const r = getCurrentRole();
+            if (r === 'super_admin') return true;
+            if (r === 'admin') return ['master_uploading', 'staff_entry', 'audit_queue', 'reports', 'pd_admin', 'self_check'].includes(key);
+            if (r === 'uploader') return ['master_uploading', 'audit_queue', 'reports', 'self_check'].includes(key);
+            return false;
+        }
+
+        async function loadEffectiveUserPermissions() {
+            const role = getCurrentRole();
+            const uname = localStorage.getItem('userName') || '';
+            try {
+                const res = await fetch(`/api/user/my_permissions?role=${encodeURIComponent(role)}&user_name=${encodeURIComponent(uname)}`);
+                const d = await res.json();
+                if (res.ok && d.permissions) {
+                    window._effectiveFeaturePerms = d.permissions;
+                    const p = d.permissions;
+                    const dashBtn = document.getElementById('superAdminDashboardBtn');
+                    if (dashBtn) dashBtn.style.display = (p.master_uploading || p.staff_entry) ? 'inline-flex' : 'none';
+                    const audBtn = document.getElementById('topVedaAuditBtn');
+                    if (audBtn) audBtn.style.display = p.audit_queue ? 'inline-flex' : 'none';
+                    const logBtn = document.getElementById('topMisuseLogBtn');
+                    if (logBtn) logBtn.style.display = p.logs_view ? 'inline-flex' : 'none';
+                    const mdBtn = document.getElementById('mdLiveScreenBtn');
+                    if (mdBtn) mdBtn.style.display = p.reports ? 'inline-flex' : 'none';
+                    const scBtn = document.getElementById('topSelfCheckBtn');
+                    if (scBtn) scBtn.style.display = p.self_check ? 'inline-flex' : 'none';
+                    const trBtn = document.getElementById('topTransferReqBtn');
+                    if (trBtn) trBtn.style.display = p.transfer_requests ? 'inline-flex' : 'none';
+                }
+            } catch (e) {}
+        }
+
+        function openSingleAuditDecisionModal(cust) {
+            const existing = document.getElementById('singleAuditDecisionModal');
+            if (existing) existing.remove();
+            const wrap = document.createElement('div');
+            wrap.id = 'singleAuditDecisionModal';
+            wrap.style.cssText = 'position:fixed; inset:0; background:rgba(15,23,42,0.55); z-index:99999; display:flex; align-items:center; justify-content:center; padding:16px;';
+            wrap.innerHTML = `
+                <div style="background:#fff; border-radius:12px; max-width:480px; width:100%; padding:18px; box-shadow:0 20px 40px rgba(0,0,0,0.25); border-top:4px solid #9f1239;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                        <h3 style="margin:0; font-size:15.5px; color:#9f1239;">🔍 Pending Audit — Drop / Closure Approval</h3>
+                        <button type="button" onclick="document.getElementById('singleAuditDecisionModal').remove()" style="border:none; background:none; font-size:18px; cursor:pointer;">✖</button>
+                    </div>
+                    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px; font-size:12.5px; line-height:1.6; margin-bottom:12px;">
+                        <b>Customer:</b> ${escHtml(cust.customer_name || '-')} (${escHtml(cust.vehicle_id || '-')})<br>
+                        <b>Model / Branch:</b> ${escHtml(cust.model || '-')} | ${escHtml(cust.branch || '-')}<br>
+                        <b>CCE:</b> ${escHtml(cust.cce_name || '-')}<br>
+                        <b>Current Status:</b> <span style="color:#9f1239; font-weight:700;">${escHtml(cust.current_status || 'Pending Audit')}</span><br>
+                        <b>Drop Reason:</b> ${escHtml(cust['Dropped Reason'] || cust.remarks || '-')}
+                    </div>
+                    <label style="display:block; font-size:12px; font-weight:700; color:#475569; margin-bottom:4px;">Audit Remark (Optional):</label>
+                    <input type="text" id="singleAuditNoteInp" class="form-input" placeholder="Enter approval / reopen note..." style="width:100%; margin-bottom:12px;">
+                    <div style="display:flex; justify-content:flex-end; gap:8px;">
+                        <button type="button" class="top-btn" style="background:#b91c1c;" onclick="submitSingleAuditDecision(${cust.row_index}, 'reject')">↩ Reopen / Send Back</button>
+                        <button type="button" class="top-btn" style="background:#15803d;" onclick="submitSingleAuditDecision(${cust.row_index}, 'approve')">✅ Confirm &amp; Close</button>
+                    </div>
+                </div>
+            `;
+            document.body.appendChild(wrap);
+        }
+
+        async function submitSingleAuditDecision(cid, decision) {
+            const note = document.getElementById('singleAuditNoteInp')?.value.trim() || '';
+            const res = await fetch('/api/followup/first_free_audit_action', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    customer_id: cid,
+                    decision,
+                    note,
+                    role: getCurrentRole(),
+                    actor_name: localStorage.getItem('userName') || 'Admin'
+                })
+            });
+            const d = await res.json();
+            alert(d.message || 'Done');
+            if (res.ok) {
+                document.getElementById('singleAuditDecisionModal')?.remove();
+                loadCustomersForSource(document.getElementById('sourceSelect')?.value || '', document.getElementById('cceSelect')?.value || '', true);
+            }
+        }
+
+        function openUserPermMatrixModal() {
+            const existing = document.getElementById('userPermMatrixModal');
+            if (existing) existing.remove();
+            const wrap = document.createElement('div');
+            wrap.id = 'userPermMatrixModal';
+            wrap.style.cssText = 'position:fixed; inset:0; background:rgba(15,23,42,0.55); z-index:99999; display:flex; align-items:center; justify-content:center; padding:16px;';
+            wrap.innerHTML = `
+                <div style="background:#fff; border-radius:12px; max-width:520px; width:100%; padding:18px; box-shadow:0 20px 40px rgba(0,0,0,0.25); border-top:4px solid #312e81;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                        <h3 style="margin:0; font-size:16px; color:#312e81;">🔐 User-Specific Access / Permission Matrix</h3>
+                        <button type="button" onclick="document.getElementById('userPermMatrixModal').remove()" style="border:none; background:none; font-size:18px; cursor:pointer;">✖</button>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px;">
+                        <div>
+                            <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">1. Select Role:</label>
+                            <select id="upmRoleSelect" class="form-input" onchange="loadUpmUsersForRole()">
+                                <option value="cce">CCE</option>
+                                <option value="advisor">Service Advisor</option>
+                                <option value="uploader">Uploader</option>
+                                <option value="admin">Admin</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">2. Select Specific User:</label>
+                            <select id="upmUserSelect" class="form-input" onchange="loadUpmUserChecks()">
+                                <option value="">-- Loading... --</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div id="upmStatusBadge" style="font-size:11.5px; font-weight:700; color:#475569; margin-bottom:8px;">Select a user to view/edit permissions.</div>
+                    <div id="upmChecksBox" style="display:grid; grid-template-columns:1fr 1fr; gap:7px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px; margin-bottom:12px; font-size:12.5px;">
+                        <label><input type="checkbox" class="upm-chk" value="master_uploading"> Master Uploading</label>
+                        <label><input type="checkbox" class="upm-chk" value="staff_entry"> Mechanic / CCE Entry</label>
+                        <label><input type="checkbox" class="upm-chk" value="audit_queue"> 1st Free Audit Queue</label>
+                        <label><input type="checkbox" class="upm-chk" value="logs_view"> Misuse &amp; Activity Logs</label>
+                        <label><input type="checkbox" class="upm-chk" value="reports"> Business &amp; MD Reports</label>
+                        <label><input type="checkbox" class="upm-chk" value="pd_admin"> Pickup &amp; Drop Admin</label>
+                        <label><input type="checkbox" class="upm-chk" value="transfer_requests"> Transfer Requests</label>
+                        <label><input type="checkbox" class="upm-chk" value="self_check"> Self Error Check</label>
+                    </div>
+                    <div style="display:flex; justify-content:space-between; gap:8px;">
+                        <button type="button" class="top-btn" style="background:#64748b;" onclick="saveUpmPermissions(true)">↩ Reset to Role Default</button>
+                        <button type="button" class="top-btn" style="background:#312e81;" onclick="saveUpmPermissions(false)">💾 Save User Access</button>
+                    </div>
+                </div>
+            `;
+            document.body.appendChild(wrap);
+            loadUpmUsersForRole();
+        }
+
+        async function loadUpmUsersForRole() {
+            const role = document.getElementById('upmRoleSelect')?.value || 'cce';
+            const uSel = document.getElementById('upmUserSelect');
+            if (!uSel) return;
+            uSel.innerHTML = '<option value="">Loading...</option>';
+            const res = await fetch(`/api/admin/user_permissions/users?role=${encodeURIComponent(role)}&caller_role=${encodeURIComponent(getCurrentRole())}`);
+            const d = await res.json();
+            const list = d.users || [];
+            uSel.innerHTML = list.length
+                ? list.map(u => `<option value="${escHtml(u.name)}">${escHtml(u.name)}${u.branch ? ' (' + escHtml(u.branch) + ')' : ''}</option>`).join('')
+                : '<option value="">No users found</option>';
+            if (list.length) loadUpmUserChecks();
+        }
+
+        async function loadUpmUserChecks() {
+            const role = document.getElementById('upmRoleSelect')?.value || 'cce';
+            const uname = document.getElementById('upmUserSelect')?.value || '';
+            const badge = document.getElementById('upmStatusBadge');
+            if (!uname) return;
+            const res = await fetch(`/api/admin/user_permissions?role=${encodeURIComponent(role)}&user_name=${encodeURIComponent(uname)}&caller_role=${encodeURIComponent(getCurrentRole())}`);
+            const d = await res.json();
+            if (res.ok && d.permissions) {
+                document.querySelectorAll('.upm-chk').forEach(chk => {
+                    chk.checked = Boolean(d.permissions[chk.value]);
+                });
+                if (badge) {
+                    badge.style.color = d.is_custom ? '#312e81' : '#047857';
+                    badge.innerText = d.is_custom ? `⚙️ Custom Override Active for ${uname}` : `✅ Using Default Role Permissions for ${uname}`;
+                }
+            }
+        }
+
+        async function saveUpmPermissions(resetToDefault) {
+            const role = document.getElementById('upmRoleSelect')?.value || 'cce';
+            const uname = document.getElementById('upmUserSelect')?.value || '';
+            if (!uname) return alert('Select a user first!');
+            const perms = {};
+            document.querySelectorAll('.upm-chk').forEach(chk => { perms[chk.value] = chk.checked; });
+            const res = await fetch('/api/admin/user_permissions', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    caller_role: getCurrentRole(),
+                    actor_name: localStorage.getItem('userName') || 'Super Admin',
+                    role,
+                    user_name: uname,
+                    permissions: perms,
+                    reset_to_default: Boolean(resetToDefault)
+                })
+            });
+            const d = await res.json();
+            alert(d.message || 'Saved');
+            if (res.ok) loadUpmUserChecks();
+        }
     </script>
     <!-- 1. CCE Follow-up Transfer Modal -->
     <div id="transferFollowupModal" class="modal" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.55); z-index:9999; align-items:center; justify-content:center;">

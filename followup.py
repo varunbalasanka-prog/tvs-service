@@ -34,6 +34,7 @@ from db import (
     compute_earliest_drop_dt,
     compute_service_gap_info,
     compute_vehicle_age_info,
+    create_cce_overtake_alert,
     customer_row_to_sheet_dict,
     db_session,
     derive_customer_stage,
@@ -54,7 +55,10 @@ from db import (
     get_cce_mobile_mapping,
     get_customer_by_ref,
     get_dynamic_super_admin_whatsapp,
+    get_effective_user_permissions,
     get_existing_pickup_row,
+    ROLE_DEFAULT_FEATURE_PERMS,
+    user_has_feature_perm,
     get_pd_charge_config,
     get_place_display_for_location,
     get_service_category,
@@ -2484,6 +2488,12 @@ def api_create_transfer_request():
 
 @followup_bp.route("/api/followup/transfer_requests", methods=["GET"])
 def api_list_transfer_requests():
+    role_chk = str(session.get("user_role") or request.args.get("role") or "").strip().lower().replace(" ", "_")
+    name_chk = str(session.get("user_name") or request.args.get("user_name") or "").strip()
+    init_db()
+    with db_session() as conn:
+        if not user_has_feature_perm(conn, role_chk, name_chk, "transfer_requests"):
+            return jsonify({"status": "error", "message": "Only Super Admin (or authorized user) can view Transfer Requests."}), 403
     status_q = str(request.args.get("status") or "pending").strip().lower()
     try:
         with db_session() as conn:
@@ -2505,6 +2515,12 @@ def api_list_transfer_requests():
 @followup_bp.route("/api/followup/transfer_request_action", methods=["POST"])
 def api_action_transfer_request():
     data = request.get_json(silent=True) or {}
+    role_chk = str(session.get("user_role") or data.get("role") or "").strip().lower().replace(" ", "_")
+    name_chk = str(session.get("user_name") or data.get("actor_name") or "").strip()
+    init_db()
+    with db_session() as conn_p:
+        if not user_has_feature_perm(conn_p, role_chk, name_chk, "transfer_requests"):
+            return jsonify({"status": "error", "message": "Only Super Admin can approve/reject Transfer Requests."}), 403
     req_id = data.get("request_id") or data.get("id")
     decision = str(data.get("decision") or "").strip().lower()
     reviewer = str(data.get("actor_name") or "Admin").strip()
@@ -2554,6 +2570,12 @@ def api_action_transfer_request():
 @followup_bp.route("/api/followup/transfer_cce", methods=["POST"])
 def api_transfer_cce():
     data = request.get_json(silent=True) or {}
+    role_chk = str(session.get("user_role") or data.get("role") or "").strip().lower().replace(" ", "_")
+    name_chk = str(session.get("user_name") or data.get("actor_name") or "").strip()
+    init_db()
+    with db_session() as conn_p:
+        if not user_has_feature_perm(conn_p, role_chk, name_chk, "transfer_requests"):
+            return jsonify({"status": "error", "message": "Follow-up Transfer is restricted to Super Admin only."}), 403
     cid = data.get("customer_id") or data.get("id")
     target_cce = str(data.get("target_cce_name") or "").strip()
     actor = str(data.get("actor_name") or "CCE").strip()
@@ -2823,9 +2845,14 @@ def api_export_appointment_list():
 
 @followup_bp.route("/api/followup/first_free_audit_queue", methods=["GET"])
 def api_first_free_audit_queue():
-    """Return 1st Free Service records marked Dropped / Other Dealer / Vehicle Sold awaiting Veda/Uploader confirmation."""
+    """Return 1st Free Service records marked Dropped / Other Dealer / Vehicle Sold awaiting Admin/Super Admin/Uploader confirmation."""
+    role_chk = str(session.get("user_role") or request.args.get("role") or "").strip().lower().replace(" ", "_")
+    name_chk = str(session.get("user_name") or request.args.get("user_name") or "").strip()
+    init_db()
     try:
         with db_session() as conn:
+            if role_chk and not user_has_feature_perm(conn, role_chk, name_chk, "audit_queue"):
+                return jsonify({"status": "error", "message": "Access denied: Audit Queue permission required."}), 403
             rows = conn.execute(
                 """
                 SELECT id, reg_no, frame_no, customer_name, model, sale_date, service_type,
@@ -2844,8 +2871,10 @@ def api_first_free_audit_queue():
 
 @followup_bp.route("/api/followup/first_free_audit_action", methods=["POST"])
 def api_first_free_audit_action():
-    """Veda / Uploader confirms (final close) or rejects (returns to CCE) a 1st Free Service audit item."""
+    """Admin / Super Admin / Uploader confirms (final close) or rejects (returns to CCE) a 1st Free Service audit item."""
     data = request.get_json(silent=True) or {}
+    role_chk = str(session.get("user_role") or data.get("role") or "").strip().lower().replace(" ", "_")
+    name_chk = str(session.get("user_name") or data.get("actor_name") or "").strip()
     cid = data.get("customer_id") or data.get("id")
     decision = str(data.get("decision") or "").strip().lower()  # 'approve' or 'reject'
     actor = str(data.get("actor_name") or "Admin / Uploader").strip()
@@ -2853,8 +2882,11 @@ def api_first_free_audit_action():
     if not cid or decision not in ("approve", "reject"):
         return jsonify({"status": "error", "message": "customer_id and valid decision (approve/reject) are required"}), 400
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    init_db()
     try:
         with db_session() as conn:
+            if role_chk and not user_has_feature_perm(conn, role_chk, name_chk, "audit_queue"):
+                return jsonify({"status": "error", "message": "Access denied: Audit Queue permission required."}), 403
             row = conn.execute("SELECT * FROM customers WHERE id = ?", (cid,)).fetchone()
             if not row:
                 return jsonify({"status": "error", "message": "Customer not found"}), 404
@@ -2869,13 +2901,13 @@ def api_first_free_audit_action():
                 )
                 msg = f"Approved & Closed as '{final_st}'."
             else:
-                new_rem = f"{old_rem} | [{now_str}] Audit Rejected by {actor} -> Returned to CCE" + (f": {note}" if note else "")
+                new_rem = f"{old_rem} | [{now_str}] Audit Reopened by {actor} -> Returned to CCE" + (f": {note}" if note else "")
                 conn.execute(
                     "UPDATE customers SET current_status = 'Follow-up Not Started', dropped_reason = '', remarks = ?, updated_at = ? WHERE id = ?",
                     (new_rem.strip(" |"), now_str, cid),
                 )
-                msg = "Rejected & Returned to CCE active follow-up queue."
-            log_followup_transition(conn, row, action_type=f"veda_audit_{decision}", actor_name=actor, notes=note)
+                msg = "Reopened & Returned to CCE active follow-up queue."
+            log_followup_transition(conn, row, action_type=f"audit_{decision}", actor_name=actor, notes=note)
         return jsonify({"status": "success", "message": msg})
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
@@ -9791,49 +9823,100 @@ def api_inbound_book_appointment():
             return jsonify({"status": "error", "message": f"Appointment already exists for this vehicle on #{sib['id']} under {sib.get('cce_name') or 'CCE'}!"}), 400
         old_cce = str(r.get("cce_name") or "").strip()
         is_cross_cce = bool(old_cce and old_cce.lower() != booking_cce.lower())
-        note = f"Inbound Appt by {booking_cce} (Pending Uploader/Admin Transfer Approval from {old_cce})" if is_cross_cce else "Booked on Inbound Call"
+        fu_already_started = has_followup_started(r)
+        auto_transferred = bool(is_cross_cce and not fu_already_started)
+
+        canon_target = booking_cce
+        target_mob = str(r.get("cce_mobile") or "").strip()
+        if auto_transferred:
+            cce_r = conn.execute(
+                "SELECT name, COALESCE(NULLIF(TRIM(official_mobile), ''), mobile) AS mob FROM cces WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1",
+                (booking_cce,),
+            ).fetchone()
+            if cce_r:
+                canon_target = str(cce_r["name"]).strip()
+                target_mob = clean_mobile_str(cce_r["mob"])
+
+        if auto_transferred:
+            note = f"Auto-Transferred via Inbound Call: {old_cce} -> {canon_target} (Follow-up not started)"
+        elif is_cross_cce:
+            note = f"Inbound Appt by {booking_cce} (Pending Super Admin Transfer Approval from {old_cce})"
+        else:
+            note = "Booked on Inbound Call"
         old_rem = str(r.get("remarks") or "").strip()
         final_rem = f"{old_rem} | {note}" + (f" ({remarks})" if remarks else "") if old_rem else (note + (f" ({remarks})" if remarks else ""))
         new_st = f"Appointment Fixed ({appt_dt}) - Inbound Call"
-        conn.execute(
-            """
-            UPDATE customers
-            SET cce_transfer_note = ?,
-                contacted_status = 'Appointment Fixed', appointment_date = ?,
-                first_appointment_date = COALESCE(NULLIF(TRIM(first_appointment_date), ''), ?),
-                first_appt_created_at = COALESCE(NULLIF(TRIM(first_appt_created_at), ''), ?),
-                appointment_calling_date = COALESCE(NULLIF(TRIM(appointment_calling_date), ''), ?),
-                appointment_through = 'Inbound Call', appointment_status = 'Pending',
-                current_status = ?, f1_status = COALESCE(NULLIF(TRIM(f1_status), ''), 'Contacted'),
-                f1_date = COALESCE(NULLIF(TRIM(f1_date), ''), ?),
-                remarks = ?, updated_at = ?
-            WHERE id = ?
-            """,
-            (note, appt_dt, appt_dt, now_str, now_str, new_st, now_str, final_rem, now_str, int(cid)),
-        )
-        if is_cross_cce:
+        if auto_transferred:
             conn.execute(
                 """
-                INSERT INTO transfer_requests (customer_id, from_cce, to_cce, reason, requested_by, status)
-                VALUES (?, ?, ?, ?, ?, 'pending')
+                UPDATE customers
+                SET cce_name = ?, cce_mobile = ?,
+                    cce_transfer_note = ?,
+                    contacted_status = 'Appointment Fixed', appointment_date = ?,
+                    first_appointment_date = COALESCE(NULLIF(TRIM(first_appointment_date), ''), ?),
+                    first_appt_created_at = COALESCE(NULLIF(TRIM(first_appt_created_at), ''), ?),
+                    appointment_calling_date = COALESCE(NULLIF(TRIM(appointment_calling_date), ''), ?),
+                    appointment_through = 'Inbound Call', appointment_status = 'Pending',
+                    current_status = ?, f1_status = COALESCE(NULLIF(TRIM(f1_status), ''), 'Contacted'),
+                    f1_date = COALESCE(NULLIF(TRIM(f1_date), ''), ?),
+                    remarks = ?, updated_at = ?
+                WHERE id = ?
                 """,
-                (int(cid), old_cce, booking_cce, f"Inbound Appointment booked for {appt_dt}" + (f" ({remarks})" if remarks else ""), booking_cce),
+                (canon_target, target_mob, note, appt_dt, appt_dt, now_str, now_str, new_st, now_str, final_rem, now_str, int(cid)),
             )
+            veh_lbl = r.get("reg_no") or r.get("frame_no") or f"#{cid}"
+            info_msg = f"Vehicle {veh_lbl} was moved from {old_cce} to {canon_target} via Inbound Call (previous follow-up not started)."
+            for recip in {old_cce, "Admin", "Super Admin", "Uploader"}:
+                if recip:
+                    create_cce_overtake_alert(
+                        conn, recip, "inbound_auto_transfer", cust_row=r,
+                        title="ℹ️ Inbound Auto-Transfer", message=info_msg,
+                        payload={"from_cce": old_cce, "to_cce": canon_target, "appt_dt": appt_dt},
+                    )
+        else:
+            conn.execute(
+                """
+                UPDATE customers
+                SET cce_transfer_note = ?,
+                    contacted_status = 'Appointment Fixed', appointment_date = ?,
+                    first_appointment_date = COALESCE(NULLIF(TRIM(first_appointment_date), ''), ?),
+                    first_appt_created_at = COALESCE(NULLIF(TRIM(first_appt_created_at), ''), ?),
+                    appointment_calling_date = COALESCE(NULLIF(TRIM(appointment_calling_date), ''), ?),
+                    appointment_through = 'Inbound Call', appointment_status = 'Pending',
+                    current_status = ?, f1_status = COALESCE(NULLIF(TRIM(f1_status), ''), 'Contacted'),
+                    f1_date = COALESCE(NULLIF(TRIM(f1_date), ''), ?),
+                    remarks = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (note, appt_dt, appt_dt, now_str, now_str, new_st, now_str, final_rem, now_str, int(cid)),
+            )
+            if is_cross_cce:
+                conn.execute(
+                    """
+                    INSERT INTO transfer_requests (customer_id, from_cce, to_cce, reason, requested_by, status)
+                    VALUES (?, ?, ?, ?, ?, 'pending')
+                    """,
+                    (int(cid), old_cce, booking_cce, f"Inbound Appointment booked for {appt_dt}" + (f" ({remarks})" if remarks else ""), booking_cce),
+                )
         log_followup_transition(
             conn, r,
             action_type="inbound_appointment_book",
             actor_name=booking_cce,
             actor_role="cce",
-            updates_applied={"appointment_date": appt_dt, "current_status": new_st, "transfer_request_to": booking_cce if is_cross_cce else ""},
+            updates_applied={"appointment_date": appt_dt, "current_status": new_st, "cce_name": canon_target if auto_transferred else old_cce},
             to_stage_override="Appointment Fixed",
             notes=note,
         )
     msg_out = (
-        f"Appointment booked for {appt_dt}! Transfer request from {old_cce} to {booking_cce} sent to Uploader/Admin for approval."
-        if is_cross_cce
-        else f"Appointment booked for {appt_dt} under {booking_cce}!"
+        f"Appointment booked for {appt_dt} & Auto-Transferred from {old_cce} to {canon_target} (silent info sent)."
+        if auto_transferred
+        else (
+            f"Appointment booked for {appt_dt}! Transfer request from {old_cce} to {booking_cce} sent to Super Admin for approval."
+            if is_cross_cce
+            else f"Appointment booked for {appt_dt} under {booking_cce}!"
+        )
     )
-    return jsonify({"status": "success", "message": msg_out, "transfer_requested": is_cross_cce})
+    return jsonify({"status": "success", "message": msg_out, "auto_transferred": auto_transferred, "transfer_requested": bool(is_cross_cce and not auto_transferred)})
 
 
 @followup_bp.route("/api/followup/cherry_pick_audit", methods=["GET", "POST"])
@@ -12663,6 +12746,105 @@ def api_pd_admin_update_dual_staff():
         "message": summary,
         "swaps": swaps,
     })
+
+
+@followup_bp.route("/api/user/my_permissions", methods=["GET"])
+def api_user_my_permissions():
+    """Return effective feature permissions for the current user (custom overrides merged over role defaults)."""
+    role = str(session.get("user_role") or request.args.get("role") or "").strip().lower().replace(" ", "_")
+    uname = str(session.get("user_name") or request.args.get("user_name") or "").strip()
+    init_db()
+    with db_session() as conn:
+        perms, is_custom = get_effective_user_permissions(conn, role, uname)
+    return jsonify({"status": "success", "role": role, "user_name": uname, "permissions": perms, "is_custom": is_custom})
+
+
+@followup_bp.route("/api/admin/user_permissions/users", methods=["GET"])
+def api_admin_user_permissions_users():
+    """Super Admin only: list active individual user names for a given role."""
+    req_role = str(session.get("user_role") or request.args.get("caller_role") or "").strip().lower().replace(" ", "_")
+    if req_role not in ("super_admin", "superadmin"):
+        return jsonify({"status": "error", "message": "Only Super Admin can manage User Access Permissions!"}), 403
+    target_role = str(request.args.get("role") or "cce").strip().lower().replace(" ", "_")
+    init_db()
+    names = []
+    with db_session() as conn:
+        if target_role == "cce":
+            rows = conn.execute("SELECT name, branch FROM cces WHERE COALESCE(is_left, 0) = 0 ORDER BY name ASC").fetchall()
+            names = [{"name": str(r["name"]).strip(), "branch": str(r["branch"] or "").strip()} for r in rows if str(r["name"] or "").strip()]
+        elif target_role == "advisor":
+            rows = conn.execute("SELECT name, branch FROM advisors WHERE LOWER(COALESCE(status,'Active'))='active' ORDER BY name ASC").fetchall()
+            names = [{"name": str(r["name"]).strip(), "branch": str(r["branch"] or "").strip()} for r in rows if str(r["name"] or "").strip()]
+        elif target_role == "admin":
+            rows = conn.execute("SELECT name, branch FROM admins ORDER BY name ASC").fetchall()
+            names = [{"name": str(r["name"]).strip(), "branch": str(r["branch"] or "").strip()} for r in rows if str(r["name"] or "").strip()]
+        elif target_role == "uploader":
+            rows = conn.execute("SELECT DISTINCT name, branch FROM staff_accounts WHERE LOWER(TRIM(role)) = 'uploader' ORDER BY name ASC").fetchall() if conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='staff_accounts'").fetchone() else []
+            names = [{"name": str(r["name"]).strip(), "branch": str(r["branch"] or "").strip()} for r in rows if str(r["name"] or "").strip()]
+            if not names:
+                names = [{"name": "Uploader", "branch": "All"}]
+    return jsonify({"status": "success", "role": target_role, "users": names})
+
+
+@followup_bp.route("/api/admin/user_permissions", methods=["GET", "POST"])
+def api_admin_user_permissions():
+    """Super Admin only: get or save per-user feature permission checkboxes."""
+    data = request.get_json(silent=True) or {}
+    caller_role = str(session.get("user_role") or data.get("caller_role") or request.args.get("caller_role") or "").strip().lower().replace(" ", "_")
+    if caller_role not in ("super_admin", "superadmin"):
+        return jsonify({"status": "error", "message": "Only Super Admin can manage User Access Permissions!"}), 403
+
+    init_db()
+    if request.method == "GET":
+        t_role = str(request.args.get("role") or "cce").strip().lower().replace(" ", "_")
+        t_name = str(request.args.get("user_name") or "").strip()
+        if not t_name:
+            return jsonify({"status": "error", "message": "user_name is required"}), 400
+        with db_session() as conn:
+            perms, is_custom = get_effective_user_permissions(conn, t_role, t_name)
+        return jsonify({"status": "success", "role": t_role, "user_name": t_name, "permissions": perms, "is_custom": is_custom})
+
+    t_role = str(data.get("role") or "").strip().lower().replace(" ", "_")
+    t_name = str(data.get("user_name") or "").strip()
+    perms_in = data.get("permissions") or {}
+    reset_default = bool(data.get("reset_to_default", False))
+    actor = str(session.get("user_name") or data.get("actor_name") or "Super Admin").strip()
+    if not t_role or not t_name:
+        return jsonify({"status": "error", "message": "role and user_name are required"}), 400
+
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with db_session() as conn:
+        if reset_default:
+            conn.execute(
+                "DELETE FROM user_feature_permissions WHERE LOWER(TRIM(user_role)) = ? AND LOWER(TRIM(user_name)) = ?",
+                (t_role, t_name.lower()),
+            )
+            eff, _ = get_effective_user_permissions(conn, t_role, t_name)
+            return jsonify({"status": "success", "message": f"Reset {t_name} ({t_role}) to role defaults.", "permissions": eff, "is_custom": False})
+
+        clean_perms = {}
+        allowed_keys = set(ROLE_DEFAULT_FEATURE_PERMS.get(t_role, ROLE_DEFAULT_FEATURE_PERMS["cce"]).keys())
+        for k in allowed_keys:
+            if k in perms_in:
+                clean_perms[k] = bool(perms_in[k])
+        conn.execute(
+            """
+            INSERT INTO user_feature_permissions (user_role, user_name, permissions_json, updated_by, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(user_role, user_name) DO UPDATE SET
+                permissions_json = excluded.permissions_json,
+                updated_by = excluded.updated_by,
+                updated_at = excluded.updated_at
+            """,
+            (t_role, t_name, json.dumps(clean_perms), actor, now_str),
+        )
+        eff, is_cust = get_effective_user_permissions(conn, t_role, t_name)
+        conn.execute(
+            "INSERT INTO sync_logs (action_type, status, summary, details_json, created_at) VALUES ('user_perm_update', 'success', ?, ?, ?)",
+            (f"Super Admin ({actor}) updated permissions for {t_name} ({t_role})", json.dumps(eff), now_str),
+        )
+    return jsonify({"status": "success", "message": f"Saved custom permissions for {t_name} ({t_role}).", "permissions": eff, "is_custom": is_cust})
+
 
 
 

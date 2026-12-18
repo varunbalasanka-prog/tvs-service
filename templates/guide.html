@@ -262,7 +262,7 @@
             <h1>📖 Shri Murugesan Motor LLP — போர்ட்டல் செயல்பாட்டுப் பயிற்சி கையேடு (A-to-Z SOP)</h1>
             <div class="topbar-sub">புதிய மற்றும் தற்போதைய பணியாளர்களுக்கான முழுமையான தினசரி வழிகாட்டி</div>
         </div>
-        <a href="/followup_dashboard" id="guideBackPortalBtn" onclick="return handleGuideBackToPortal(event)">← போர்ட்டலுக்குத் திரும்பு</a>
+        <a href="/followup_dashboard" id="guideBackPortalBtn" onclick="return handleGuideBackToPortal(event)">✕ Close Guide</a>
     </div>
 
     <div class="role-bar">
@@ -981,6 +981,16 @@
             if (window.self !== window.top) {
                 if (ev) ev.preventDefault();
                 try { window.parent.postMessage('tvs_close_full_guide', '*'); } catch (e) {}
+                return false;
+            }
+            if (window.opener && !window.opener.closed) {
+                if (ev) ev.preventDefault();
+                try { window.close(); } catch (e) {}
+                return false;
+            }
+            if (window.history.length > 1) {
+                if (ev) ev.preventDefault();
+                window.history.back();
                 return false;
             }
             return true;
