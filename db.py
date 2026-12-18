@@ -1904,7 +1904,7 @@ TERMINAL_CARD_STATUS_TOKENS = (
     "dropped -",
     "appointment dropped",
     "customer not interested",
-    "pending veda audit",
+    "pending audit",
     "pending admin audit",
     "complaint dropped",
 )
@@ -6022,7 +6022,7 @@ def audit_and_reverse_same_day_misuse(conn, apply_fix=False):
                 "resched_2_date": "",
                 "resched_1_status": "Pending",
                 "resched_1_not_done_reason": "",
-                "dropped_reason": "" if ("dropped" in st_low or "veda" in st_low) else str(r.get("dropped_reason") or ""),
+                "dropped_reason": str(r.get("dropped_reason") or ""),
                 "current_status": f"1st Reschedule ({r1_dt_show})",
             })
             reversed_to = updates["current_status"]

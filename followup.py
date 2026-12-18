@@ -1527,7 +1527,7 @@ def api_self_check_card():
             if auto_fix:
                 conn.execute("UPDATE customers SET current_status=? WHERE id=?", (bl_st, cid))
                 fixed_actions.append(f"Updated status to '{bl_st}'.")
-        elif bl_st and "blacklisted" not in cur_st_low and "pending veda" not in cur_st_low:
+        elif bl_st and "blacklisted" not in cur_st_low and not ("pending" in cur_st_low and "audit" in cur_st_low):
             issues.append(f"Stale Blacklist flag '{bl_st}' on active status '{cur_st}'.")
             if auto_fix:
                 conn.execute("UPDATE customers SET blacklist_status='' WHERE id=?", (cid,))
@@ -1992,7 +1992,11 @@ def get_followup_customers():
             sd_without_appt_count = 0
 
             for r in cust_rows:
-                current_status = str(r["current_status"] or "").strip()
+                raw_cur_status = str(r["current_status"] or "").strip()
+                if "ved" in raw_cur_status.lower() and "audit" in raw_cur_status.lower():
+                    current_status = re.sub(r"\bvedh?a\s*", "", raw_cur_status, flags=re.IGNORECASE).strip()
+                else:
+                    current_status = raw_cur_status
                 st_init_low = current_status.lower()
                 if st_init_low == "deferred - within 90 days":
                     hold_90d_count += 1
@@ -2281,7 +2285,11 @@ def get_followup_customers():
                     "Re Entry Appointment Creation Through": str(r["reentry_creation_through"] or "").strip(),
                     "Re Entry Appointment Due Date": str(r["reentry_due_date"] or "").strip(),
                     "Re Entry Appointment Status": str(r["reentry_status"] or "").strip(),
+                    "Dropped Reason": str(r["dropped_reason"] or "").strip(),
+                    "Blacklist Status": str(r["blacklist_status"] or "").strip(),
+                    "Other Dealer Service Status": str(r["other_dealer_service_status"] or "").strip() if "other_dealer_service_status" in r_keys else "",
                     "Remarks": str(r["remarks"] or "").strip(),
+                    "remarks": str(r["remarks"] or "").strip(),
                     "previous_history_json": prev_hist_raw,
                     "previous_history": prev_hist_parsed,
                 })
@@ -2857,14 +2865,34 @@ def api_first_free_audit_queue():
                 """
                 SELECT id, reg_no, frame_no, customer_name, model, sale_date, service_type,
                        service_due_date, cce_name, branch, current_status, dropped_reason,
-                       other_dealer_service_status, remarks, updated_at, mobile_1
+                       other_dealer_service_status, contacted_status, blacklist_status,
+                       remarks, updated_at, mobile_1, mobile_2, mobile_3, mobile_4
                 FROM customers
-                WHERE LOWER(COALESCE(current_status, '')) LIKE 'pending veda audit%'
-                   OR LOWER(COALESCE(current_status, '')) LIKE 'pending admin audit%'
+                WHERE LOWER(COALESCE(current_status, '')) LIKE 'pending%audit%'
                 ORDER BY updated_at DESC, id DESC
                 """
             ).fetchall()
-        return jsonify({"status": "success", "count": len(rows), "data": [dict(r) for r in rows]})
+        out_rows = []
+        for r in rows:
+            d = dict(r)
+            raw_st = str(d.get("current_status") or "").strip()
+            if "ved" in raw_st.lower() and "audit" in raw_st.lower():
+                d["current_status"] = re.sub(r"\bvedh?a\s*", "", raw_st, flags=re.IGNORECASE).strip() or "Pending Audit"
+            mobs = []
+            for mc in ("mobile_1", "mobile_2", "mobile_3", "mobile_4"):
+                mv = clean_mobile_str(d.get(mc))
+                if mv and mv not in mobs:
+                    mobs.append(mv)
+            d["all_mobiles"] = mobs
+            d["mobile"] = mobs[0] if mobs else ""
+            d["drop_reason_display"] = (
+                str(d.get("dropped_reason") or "").strip()
+                or str(d.get("other_dealer_service_status") or "").strip()
+                or str(d.get("blacklist_status") or "").strip()
+                or str(d.get("contacted_status") or "").strip()
+            )
+            out_rows.append(d)
+        return jsonify({"status": "success", "count": len(out_rows), "data": out_rows})
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
 
@@ -7300,7 +7328,7 @@ def _count_cce_overdue_pending_map(conn, ref_date_iso, cce_canon_map):
           AND LOWER(COALESCE(current_status, '')) NOT LIKE '%cancel%'
           AND LOWER(COALESCE(current_status, '')) NOT LIKE '%dissatisfied%'
           AND LOWER(COALESCE(current_status, '')) NOT LIKE '%skipped%'
-          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%pending veda%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%pending%audit%'
           AND LOWER(COALESCE(current_status, '')) NOT LIKE '%other dealer%'
           AND LOWER(COALESCE(current_status, '')) NOT LIKE '%local service%'
           AND LOWER(COALESCE(current_status, '')) NOT LIKE '%out of station%'
