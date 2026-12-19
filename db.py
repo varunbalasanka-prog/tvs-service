@@ -66,6 +66,11 @@ NON_IMMEDIATE_SERVICE_TYPES = {
     "re-work",
     "re work",
     "running repair",
+    "running rep",
+    "r repair",
+    "r/repair",
+    "r-repair",
+    "r.repair",
     "accident work",
 }
 
@@ -409,7 +414,7 @@ def classify_service_vehicle_entry(raw_jc_type, filename_str=""):
     if "pdi" in t_low:
         return None
 
-    if "running repair" in t_low:
+    if "running repair" in t_low or re.search(r"\b(running\s*rep\w*|r[\s/.\-]*repair)\b", t_low):
         return {
             "label": "Running Repair",
             "is_service_done": False,
@@ -1634,6 +1639,15 @@ def _init_db_impl():
               AND COALESCE(has_s605, 0) = 0
               AND sheet_type = 'S904'
               AND (TRIM(COALESCE(jc_closed_time, '')) != '' OR TRIM(COALESCE(delivery_date, '')) != '')
+            """
+        )
+        # Normalize abbreviated Running Repair labels ('R Repair', 'R/Repair', etc.) so they never fall into Paid Service
+        conn.execute(
+            """
+            UPDATE service_vehicles
+            SET service_type = 'Running Repair',
+                service_category = 'Paid Service'
+            WHERE LOWER(TRIM(COALESCE(service_type, ''))) IN ('r repair', 'r/repair', 'r-repair', 'r.repair', 'rrepair', 'r / repair', 'running rep')
             """
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sv_upload_batch ON service_vehicles(upload_batch_id)")

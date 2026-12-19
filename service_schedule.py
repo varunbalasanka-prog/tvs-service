@@ -449,7 +449,10 @@ def compute_vehicle_service_plan(raw_model, sale_date_val, sv_history, today_dt=
     )
     def _is_non_periodic(st_val):
         tl = str(st_val or "").strip().lower()
-        return any(tok in tl for tok in ("rework", "re-work", "re work", "running repair", "psf", "accident", "pdi"))
+        return bool(
+            any(tok in tl for tok in ("rework", "re-work", "re work", "running repair", "running rep", "psf", "accident", "pdi"))
+            or re.search(r"\br[\s/.\-]*repair\b", tl)
+        )
 
     periodic_hist = [h for h in sorted_hist if not _is_non_periodic(h.get("service_type"))]
     # Paid/Free service date is the true anchor; Rework/Running Repair must NEVER reset the Paid Service clock

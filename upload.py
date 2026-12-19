@@ -3618,6 +3618,9 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             if pidx is not None:
                 # Duplicate row inside same S604 file: update pending insert tuple in-place
                 pend = insert_rows_604[pidx]
+                if jtype_raw:
+                    pend[18] = cls_info["label"]
+                    pend[19] = cls_info["category"]
                 if jstat_raw:
                     pend[24] = jstat_raw
                 if jc_closed_604:
@@ -3632,12 +3635,12 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                 rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), "Duplicate S604 (Already Exists)"))
                 continue
             if existing_row["has_s604"]:
-                if jstat_raw or jc_closed_604:
-                    dup_upd_params.append((jstat_raw, jc_closed_604, del_604_val, del_604_val, del_604_val, jstat_raw, jc_comp_val_604, jc_comp_val_604, existing_row["id"]))
+                if jtype_raw or jstat_raw or jc_closed_604:
+                    dup_upd_params.append((jstat_raw, jc_closed_604, del_604_val, del_604_val, del_604_val, jstat_raw, jc_comp_val_604, jc_comp_val_604, existing_row["id"], jtype_raw, cls_info["label"], cls_info["category"]))
                 dup += 1
                 rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), "Duplicate S604 (Already Exists)"))
                 continue
-            merge_upd_params.append((inflow_iso, jc_no, jstat_raw, jc_closed_604, del_604_val, del_604_val, adv_name_604, resolved_br_604, jc_comp_val_604, jc_comp_val_604, existing_row["id"]))
+            merge_upd_params.append((inflow_iso, jc_no, jstat_raw, jc_closed_604, del_604_val, del_604_val, adv_name_604, resolved_br_604, jc_comp_val_604, jc_comp_val_604, jtype_raw, cls_info["label"], jtype_raw, cls_info["category"], existing_row["id"]))
             merged += 1
             if jc_no:
                 by_jcno[jc_no] = {"id": existing_row["id"], "has_s604": 1, "jc_no": jc_no}
@@ -3681,7 +3684,15 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                 END,
                 advisor_name = COALESCE(NULLIF(advisor_name, ''), ?),
                 resolved_branch = COALESCE(NULLIF(resolved_branch, ''), ?),
-                job_completed_at = CASE WHEN TRIM(COALESCE(job_completed_at, '')) = '' AND ? != '' THEN ? ELSE job_completed_at END
+                job_completed_at = CASE WHEN TRIM(COALESCE(job_completed_at, '')) = '' AND ? != '' THEN ? ELSE job_completed_at END,
+                service_type = CASE
+                    WHEN TRIM(COALESCE(?, '')) != '' AND (COALESCE(has_s605, 0) = 0 OR LOWER(TRIM(COALESCE(service_type, ''))) IN ('', 'r repair', 'r/repair', 'r-repair', 'r.repair', 'rrepair', 'r / repair', 'running rep'))
+                    THEN ? ELSE service_type
+                END,
+                service_category = CASE
+                    WHEN TRIM(COALESCE(?, '')) != '' AND (COALESCE(has_s605, 0) = 0 OR LOWER(TRIM(COALESCE(service_type, ''))) IN ('', 'r repair', 'r/repair', 'r-repair', 'r.repair', 'rrepair', 'r / repair', 'running rep'))
+                    THEN ? ELSE service_category
+                END
             WHERE id = ?
             """,
             merge_upd_params,
@@ -3701,10 +3712,12 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                     WHEN COALESCE(has_s605, 0) = 0 AND LOWER(TRIM(COALESCE(?, ''))) NOT IN ('', 'closed', 'jc closed', 'job card closed') THEN ''
                     ELSE delivery_date
                 END,
-                job_completed_at = CASE WHEN TRIM(COALESCE(job_completed_at, '')) = '' AND ? != '' THEN ? ELSE job_completed_at END
+                job_completed_at = CASE WHEN TRIM(COALESCE(job_completed_at, '')) = '' AND ? != '' THEN ? ELSE job_completed_at END,
+                service_type = CASE WHEN TRIM(COALESCE(?, '')) != '' AND COALESCE(has_s605, 0) = 0 THEN ? ELSE service_type END,
+                service_category = CASE WHEN TRIM(COALESCE(?, '')) != '' AND COALESCE(has_s605, 0) = 0 THEN ? ELSE service_category END
             WHERE id = ?
             """,
-            [(p[0], p[1], p[1], p[5], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]) for p in dup_upd_params],
+            [(p[0], p[1], p[1], p[5], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[9], p[10], p[9], p[11], p[8]) for p in dup_upd_params],
         )
     if insert_rows_604:
         conn.executemany(

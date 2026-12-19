@@ -1643,6 +1643,16 @@ def api_self_check_stock():
                   AND (TRIM(COALESCE(jc_closed_time, '')) != '' OR TRIM(COALESCE(delivery_date, '')) != '')
                 """
             )
+            # 0b. Normalize abbreviated Running Repair labels ('R Repair', etc.) stored by earlier S904 uploads
+            cur_rr = conn.execute(
+                """
+                UPDATE service_vehicles
+                SET service_type = 'Running Repair',
+                    service_category = 'Paid Service'
+                WHERE LOWER(TRIM(COALESCE(service_type, ''))) IN ('r repair', 'r/repair', 'r-repair', 'r.repair', 'rrepair', 'r / repair', 'running rep')
+                """
+            )
+            rr_healed = cur_rr.rowcount or 0
             # 1. Clear polluted delivery_date on non-closed S604-only rows (Unallocated / Allocated / Job Completed)
             cur_clr = conn.execute(
                 """
@@ -1670,9 +1680,11 @@ def api_self_check_stock():
                 if d_iso_cl and d_iso_cl <= today_iso and (not cur_del_iso or cur_del_iso < d_iso_cl):
                     conn.execute("UPDATE service_vehicles SET delivery_date = ? WHERE id = ?", (d_iso_cl, sr_cl["id"]))
                     upd += 1
-            if clr_cnt or upd:
+            if clr_cnt or upd or rr_healed:
                 conn.commit()
                 invalidate_analytics_cache()
+                if rr_healed:
+                    fixed_actions.append(f"Normalized {rr_healed} abbreviated 'R Repair' row(s) to 'Running Repair'.")
                 if clr_cnt:
                     fixed_actions.append(f"Cleared polluted delivery_date on {clr_cnt} non-closed (Unallocated/Allocated/Job Completed) row(s).")
                 if upd:
@@ -9088,7 +9100,7 @@ def _workshop_job_bucket(raw_st, fuel_type="ICE"):
         return "Accident Work"
     if "psf" in s:
         return "PSF"
-    if "rework" in s or "running" in s:
+    if "rework" in s or "running" in s or re.search(r"\br[\s/.\-]*repair\b", s):
         return "Running Repair / Rework"
     if "free" in s:
         return "Paid Service" if fuel_type == "EV" else "Free Service"
