@@ -453,21 +453,41 @@
                         <span>Waiting for CCE Confirmation</span>
                         <span class="count-pill" id="cnt-pd-waiting_cce">0</span>
                     </button>
-                    <button type="button" class="sub-nav-item" id="subnav-waiting_pickup" onclick="selectPdStageSubFilter('waiting_pickup')">
-                        <span>Waiting for Pickup</span>
-                        <span class="count-pill" id="cnt-pd-waiting_pickup">0</span>
+                    <button type="button" class="sub-nav-item" id="subnav-today_pickup" onclick="selectPdStageSubFilter('today_pickup')">
+                        <span>📅 Today Pickup</span>
+                        <span class="count-pill" id="cnt-pd-today_pickup">0</span>
+                    </button>
+                    <button type="button" class="sub-nav-item" id="subnav-tomorrow_pickup" onclick="selectPdStageSubFilter('tomorrow_pickup')">
+                        <span>📆 Tomorrow Pickup</span>
+                        <span class="count-pill" id="cnt-pd-tomorrow_pickup">0</span>
+                    </button>
+                    <button type="button" class="sub-nav-item" id="subnav-overdue_pickup" onclick="selectPdStageSubFilter('overdue_pickup')">
+                        <span>⏳ Other / Overdue Pickup</span>
+                        <span class="count-pill" id="cnt-pd-overdue_pickup">0</span>
+                    </button>
+                    <button type="button" class="sub-nav-item" id="subnav-pickup_completed" onclick="selectPdStageSubFilter('pickup_completed')">
+                        <span>✅ Pickup Completed (Today)</span>
+                        <span class="count-pill" id="cnt-pd-pickup_completed">0</span>
                     </button>
                     <button type="button" class="sub-nav-item" id="subnav-advisor_pending_jc" onclick="selectPdStageSubFilter('advisor_pending_jc')">
                         <span>Waiting for Job Card</span>
                         <span class="count-pill" id="cnt-pd-adv-jc">0</span>
                     </button>
-                    <button type="button" class="sub-nav-item" id="subnav-waiting_drop" onclick="selectPdStageSubFilter('waiting_dropping')">
-                        <span>Waiting for Dropping</span>
-                        <span class="count-pill" id="cnt-pd-waiting_drop">0</span>
+                    <button type="button" class="sub-nav-item" id="subnav-today_dropping" onclick="selectPdStageSubFilter('today_dropping')">
+                        <span>🚚 Today Dropping</span>
+                        <span class="count-pill" id="cnt-pd-today_dropping">0</span>
                     </button>
-                    <button type="button" class="sub-nav-item" id="subnav-pd_completed" onclick="selectPdStageSubFilter('completed')">
-                        <span>Pickup & Drop Completed</span>
-                        <span class="count-pill" id="cnt-pd-completed">0</span>
+                    <button type="button" class="sub-nav-item" id="subnav-tomorrow_dropping" onclick="selectPdStageSubFilter('tomorrow_dropping')">
+                        <span>📦 Tomorrow Dropping</span>
+                        <span class="count-pill" id="cnt-pd-tomorrow_dropping">0</span>
+                    </button>
+                    <button type="button" class="sub-nav-item" id="subnav-overdue_dropping" onclick="selectPdStageSubFilter('overdue_dropping')">
+                        <span>⏳ Other / Overdue Dropping</span>
+                        <span class="count-pill" id="cnt-pd-overdue_dropping">0</span>
+                    </button>
+                    <button type="button" class="sub-nav-item" id="subnav-dropping_completed" onclick="selectPdStageSubFilter('dropping_completed')">
+                        <span>🏁 Dropping Completed (Today)</span>
+                        <span class="count-pill" id="cnt-pd-dropping_completed">0</span>
                     </button>
                 </div>
 
@@ -700,19 +720,33 @@
             </div>
 
             <!-- PICKUP & DROP TOOLBAR -->
-            <div id="pdSubToolbar" class="pd-sub-toolbar">
-                <div style="font-size:12.5px; font-weight:700; color:#1a365d;">
-                    Pickup & Drop (<span id="cnt-pd-all">0</span>)
+            <div id="pdSubToolbar" class="pd-sub-toolbar" style="flex-direction:column; align-items:stretch; gap:8px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                    <div style="font-size:12.5px; font-weight:700; color:#1a365d;">
+                        Pickup &amp; Drop Active (<span id="cnt-pd-all">0</span>)
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <button type="button" class="top-btn" id="btnPdCommandCenter" style="background:#0f766e;" onclick="openPdCommandCenter()" title="Live P&D Schedule, Manpower Leaves, Clusters & Allocation">🚚 P&amp;D Command Window</button>
+                        <button type="button" class="btn-reshuffle" id="btnAdminReshuffle" onclick="openAdminReshuffleModal()" title="Admin Reshuffle Trips">🔀 Reshuffle</button>
+                        <label for="pdCreatedByFilter" style="font-size: 12px; font-weight: 700; color: #1a365d;">Booked Via:</label>
+                        <select id="pdCreatedByFilter" class="form-control-select" style="width: auto; min-width: 145px;" onchange="currentCardPage=1; renderActiveView()">
+                            <option value="all">All (Online &amp; CCE)</option>
+                            <option value="online">Online Booking</option>
+                            <option value="cce">CCE Created</option>
+                        </select>
+                    </div>
                 </div>
-                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                    <button type="button" class="top-btn" id="btnPdCommandCenter" style="background:#0f766e;" onclick="openPdCommandCenter()" title="Live P&D Schedule, Manpower Leaves, Clusters & Allocation">🚚 P&amp;D Command Window</button>
-                    <button type="button" class="btn-reshuffle" id="btnAdminReshuffle" onclick="openAdminReshuffleModal()" title="Admin Reshuffle Trips">🔀 Reshuffle</button>
-                    <label for="pdCreatedByFilter" style="font-size: 12px; font-weight: 700; color: #1a365d;">Booked Via:</label>
-                    <select id="pdCreatedByFilter" class="form-control-select" style="width: auto; min-width: 145px;" onchange="currentCardPage=1; renderActiveView()">
-                        <option value="all">All (Online & CCE)</option>
-                        <option value="online">Online Booking</option>
-                        <option value="cce">CCE Created</option>
-                    </select>
+                <div id="pdQuickDateTabs" style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                    <button type="button" class="pill-btn" data-pd-tab="today_pickup" onclick="selectPdStageSubFilter('today_pickup')" style="background:#0f766e; color:#fff;">📅 Today Pickup (<span id="bar-cnt-today_pickup">0</span>)</button>
+                    <button type="button" class="pill-btn" data-pd-tab="tomorrow_pickup" onclick="selectPdStageSubFilter('tomorrow_pickup')" style="background:#1d4ed8; color:#fff;">📆 Tomorrow Pickup (<span id="bar-cnt-tomorrow_pickup">0</span>)</button>
+                    <button type="button" class="pill-btn" data-pd-tab="overdue_pickup" onclick="selectPdStageSubFilter('overdue_pickup')" style="background:#b45309; color:#fff;">⏳ Other Pickup (<span id="bar-cnt-overdue_pickup">0</span>)</button>
+                    <button type="button" class="pill-btn" data-pd-tab="pickup_completed" onclick="selectPdStageSubFilter('pickup_completed')" style="background:#15803d; color:#fff;">✅ Pickup Completed Today (<span id="bar-cnt-pickup_completed">0</span>)</button>
+                    <span style="color:#94a3b8;">|</span>
+                    <button type="button" class="pill-btn" data-pd-tab="today_dropping" onclick="selectPdStageSubFilter('today_dropping')" style="background:#0369a1; color:#fff;">🚚 Today Dropping (<span id="bar-cnt-today_dropping">0</span>)</button>
+                    <button type="button" class="pill-btn" data-pd-tab="tomorrow_dropping" onclick="selectPdStageSubFilter('tomorrow_dropping')" style="background:#6d28d9; color:#fff;">📦 Tomorrow Dropping (<span id="bar-cnt-tomorrow_dropping">0</span>)</button>
+                    <button type="button" class="pill-btn" data-pd-tab="overdue_dropping" onclick="selectPdStageSubFilter('overdue_dropping')" style="background:#c2410c; color:#fff;">⏳ Other Dropping (<span id="bar-cnt-overdue_dropping">0</span>)</button>
+                    <button type="button" class="pill-btn" data-pd-tab="dropping_completed" onclick="selectPdStageSubFilter('dropping_completed')" style="background:#047857; color:#fff;">🏁 Dropping Completed Today (<span id="bar-cnt-dropping_completed">0</span>)</button>
+                    <button type="button" class="pill-btn" data-pd-tab="waiting_cce" onclick="selectPdStageSubFilter('waiting_cce')" style="background:#475569; color:#fff;">📞 CCE Confirm (<span id="bar-cnt-waiting_cce">0</span>)</button>
                 </div>
             </div>
 
@@ -1988,7 +2022,7 @@
         let dismissedNotifsSet = new Set();
         let apptSubFilter = 'all';
         let apptBranchFilter = '';
-        let pdCategoryTab = 'all';
+        let pdCategoryTab = 'today_pickup';
         let dynamicExtraSections = [];
         let stagedDayPersons = [];
         let currentAutoAllocAlertedList = [];
@@ -2828,32 +2862,60 @@
             if (grp) grp.classList.toggle('open');
         }
 
+        function syncPdQuickTabStyles(stageKey) {
+            document.querySelectorAll('#pdQuickDateTabs [data-pd-tab]').forEach(btn => {
+                const isAct = btn.getAttribute('data-pd-tab') === stageKey;
+                btn.style.outline = isAct ? '3px solid #0f172a' : 'none';
+                btn.style.transform = isAct ? 'scale(1.03)' : 'none';
+                btn.style.opacity = isAct ? '1' : '0.82';
+            });
+        }
+
         function selectPdStageSubFilter(stageKey) {
-            pdCategoryTab = stageKey;
+            pdCategoryTab = stageKey || 'today_pickup';
             currentCardPage = 1;
             currentSection = 'pickup_drop';
             sessionStorage.setItem('followupActiveSection', 'pickup_drop');
             document.querySelectorAll('.nav-item').forEach(btn => btn.classList.remove('active'));
             document.querySelectorAll('.sub-nav-item').forEach(btn => btn.classList.remove('active'));
             document.getElementById('nav-pickup_drop').classList.add('active');
+            const grp = document.getElementById('pdSubNavGroup');
+            if (grp) grp.classList.add('open');
 
             const subIdMap = {
                 waiting_cce: 'subnav-waiting_cce',
-                waiting_pickup: 'subnav-waiting_pickup',
+                today_pickup: 'subnav-today_pickup',
+                tomorrow_pickup: 'subnav-tomorrow_pickup',
+                overdue_pickup: 'subnav-overdue_pickup',
+                waiting_pickup: 'subnav-today_pickup',
+                pickup_completed: 'subnav-pickup_completed',
                 advisor_pending_jc: 'subnav-advisor_pending_jc',
-                waiting_dropping: 'subnav-waiting_drop',
-                completed: 'subnav-pd_completed'
+                today_dropping: 'subnav-today_dropping',
+                tomorrow_dropping: 'subnav-tomorrow_dropping',
+                overdue_dropping: 'subnav-overdue_dropping',
+                waiting_dropping: 'subnav-today_dropping',
+                dropping_completed: 'subnav-dropping_completed',
+                completed: 'subnav-dropping_completed'
             };
             const titleMap = {
                 waiting_cce: 'Pickup & Drop - Waiting for CCE Confirmation',
+                today_pickup: `Today Pickup (${getTodayIsoLocal()})`,
+                tomorrow_pickup: `Tomorrow Pickup (${getTomorrowIsoLocal()})`,
+                overdue_pickup: 'Other / Overdue Pending Pickups',
                 waiting_pickup: 'Pickup & Drop - Waiting for Pickup',
+                pickup_completed: `Pickup Completed (${getTodayIsoLocal()} Only)`,
                 advisor_pending_jc: 'Waiting for Job Card',
+                today_dropping: `Today Dropping (${getTodayIsoLocal()})`,
+                tomorrow_dropping: `Tomorrow Dropping (${getTomorrowIsoLocal()})`,
+                overdue_dropping: 'Other / Overdue Pending Dropping',
                 waiting_dropping: 'Pickup & Drop - Waiting for Dropping',
-                completed: 'Pickup & Drop Completed'
+                dropping_completed: `Dropping Completed (${getTodayIsoLocal()} Only)`,
+                completed: `Pickup & Drop Completed (${getTodayIsoLocal()} Only)`
             };
 
             const subBtn = document.getElementById(subIdMap[stageKey]);
             if (subBtn) subBtn.classList.add('active');
+            syncPdQuickTabStyles(pdCategoryTab);
             document.getElementById('activeSectionTitle').innerText = titleMap[stageKey] || 'Pickup & Drop';
             document.getElementById('apptBranchBar').style.display = 'none';
             document.getElementById('pdSubToolbar').style.display = 'flex';
@@ -2861,8 +2923,8 @@
             document.getElementById('droppedBreakdownBanner').style.display = 'none';
             document.getElementById('wrongNumPanel').style.display = 'none';
             document.getElementById('adminOtpListPanel').style.display = 'none';
-            if (currentCustomersData.length === 0) {
-                loadCustomersForSource('', document.getElementById('cceSelect').value, false);
+            if (currentCustomersData.length === 0 || !window._loadedPdOnlyMode) {
+                loadCustomersForSource('', document.getElementById('cceSelect').value, false, true);
             } else {
                 renderActiveView();
             }
@@ -3366,7 +3428,9 @@
                 document.querySelectorAll('#todayWorksSubNavGroup .sub-nav-item').forEach(btn => btn.classList.remove('active'));
             }
             if (secKey !== 'pickup_drop') {
-                pdCategoryTab = 'all';
+                pdCategoryTab = 'today_pickup';
+            } else if (!pdCategoryTab || pdCategoryTab === 'all') {
+                pdCategoryTab = 'today_pickup';
             }
             if (secKey !== 'blacklisted') {
                 const blSelReset = document.getElementById('blacklistReasonFilterSelect');
@@ -3399,7 +3463,17 @@
             document.getElementById('activeSectionTitle').innerText = getSectionHeadingText(secKey);
             document.getElementById('apptBranchBar').style.display = (secKey === 'appointment') ? 'flex' : 'none';
             document.getElementById('pdSubToolbar').style.display = (secKey === 'pickup_drop') ? 'flex' : 'none';
-            if (secKey === 'pickup_drop') syncPdRoleButtonsVisibility();
+            if (secKey === 'pickup_drop') {
+                syncPdRoleButtonsVisibility();
+                syncPdQuickTabStyles(pdCategoryTab);
+                const pdSubGrp = document.getElementById('pdSubNavGroup');
+                if (pdSubGrp) pdSubGrp.classList.add('open');
+                const subAct = document.getElementById(`subnav-${pdCategoryTab}`);
+                if (subAct) {
+                    document.querySelectorAll('#pdSubNavGroup .sub-nav-item').forEach(b => b.classList.remove('active'));
+                    subAct.classList.add('active');
+                }
+            }
             document.getElementById('droppedBreakdownBanner').style.display = (secKey === 'dropped') ? 'block' : 'none';
             const blBar = document.getElementById('blacklistedFilterBar');
             if (blBar) blBar.style.display = (secKey === 'blacklisted') ? 'flex' : 'none';
@@ -3452,18 +3526,85 @@
             return Boolean(isPickupDropCustomer(cust) && via.includes('online') && (conf !== 'confirmed' || locMissing));
         }
 
+        function getTomorrowIsoLocal() {
+            const t = getTodayIsoLocal();
+            const [y, m, d] = t.split('-').map(n => parseInt(n, 10));
+            const dt = new Date(y, m - 1, d + 1);
+            return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+        }
+
+        function getPdPickupDateIso(cust) {
+            return _extractIsoDatePrefix(cust.pd_pickup_date || cust.pd_pickup_req || cust['Appointment Date'] || '');
+        }
+
+        function getPdDropDateIso(cust) {
+            return _extractIsoDatePrefix(cust.pd_drop_date || cust.pd_drop_req || '');
+        }
+
+        function getPdPickupDoneDateIso(cust) {
+            return _extractIsoDatePrefix(
+                cust.pd_pickup_completed_date
+                || cust.pd_actual_pickup_time
+                || cust.pd_jc_date
+                || cust.pd_pickup_date
+                || cust.pd_pickup_req
+                || ''
+            );
+        }
+
+        function getPdDropDoneDateIso(cust) {
+            return _extractIsoDatePrefix(
+                cust.pd_drop_completed_date
+                || cust.pd_actual_drop_time
+                || cust.pd_drop_closed_at
+                || cust.actual_service_date
+                || cust.pd_drop_date
+                || cust.pd_drop_req
+                || ''
+            );
+        }
+
         function isPickupDoneOrOtpVerified(cust) {
             const pSt = (cust.pd_pickup_status || '').toLowerCase();
             const otpSt = (cust.pd_pickup_otp_status || '').toLowerCase();
-            return pSt.includes('done') || pSt.includes('picked') || otpSt === 'verified';
+            const curSt = (cust.current_status || '').toLowerCase();
+            return Boolean(
+                pSt.includes('done')
+                || pSt.includes('picked')
+                || pSt.includes('complet')
+                || pSt.includes('jc opened')
+                || otpSt === 'verified'
+                || cust.pd_has_open_jc
+                || cust.pd_is_invoiced
+                || cust.is_invoiced_or_delivered
+                || curSt.includes('service done')
+            );
+        }
+
+        function isDroppingDoneOrClosed(cust) {
+            if (isPickupOnlyCustomer(cust)) return false;
+            const dSt = (cust.pd_drop_status || '').toLowerCase();
+            const dOtp = (cust.pd_drop_otp_status || '').toLowerCase();
+            const curSt = (cust.current_status || '').toLowerCase();
+            return Boolean(
+                cust.pd_drop_closed_without_otp
+                || dOtp === 'verified'
+                || dSt.includes('done')
+                || dSt.includes('deliver')
+                || dSt.includes('complet')
+                || dSt.includes('closed')
+                || cust.pd_is_invoiced
+                || cust.is_invoiced_or_delivered
+                || curSt.includes('service done')
+            );
         }
 
         function isAdvisorAssignedPendingJc(cust) {
             if (isPickupOnlyCustomer(cust)) return false;
             const adv = (cust.pd_allocated_advisor || '').trim();
-            const dSt = (cust.pd_drop_status || '').toLowerCase();
-            const doneDrop = dSt.includes('done') || dSt.includes('delivered');
-            return Boolean(isPickupDropCustomer(cust) && adv && !doneDrop);
+            const curSt = (cust.current_status || '').toLowerCase();
+            if (cust.pd_has_open_jc || cust.pd_is_invoiced || cust.is_invoiced_or_delivered || curSt.includes('service done')) return false;
+            return Boolean(isPickupDropCustomer(cust) && adv && !isDroppingDoneOrClosed(cust));
         }
 
         function getBlacklistReasonCategory(cust) {
@@ -3773,40 +3914,59 @@
         }
 
         function isPdCompletedCustomer(cust) {
-            const pSt = (cust.pd_pickup_status || '').toLowerCase();
-            const dSt = (cust.pd_drop_status || '').toLowerCase();
-            if (cust.pd_drop_closed_without_otp || dSt.includes('closed')) return true;
-            if (isPickupOnlyCustomer(cust)) return pSt.includes('done') || pSt.includes('picked');
-            return (pSt.includes('done') || pSt.includes('picked')) && (dSt.includes('done') || dSt.includes('delivered'));
+            if (isPickupOnlyCustomer(cust)) return isPickupDoneOrOtpVerified(cust);
+            return isPickupDoneOrOtpVerified(cust) && isDroppingDoneOrClosed(cust);
         }
 
         function isWaitingForDroppingCustomer(cust) {
             if (isPickupOnlyCustomer(cust)) return false;
             const pSt = (cust.pd_pickup_status || '').toLowerCase();
             const dSt = (cust.pd_drop_status || '').toLowerCase();
-            const curSt = (cust.current_status || '').toLowerCase();
-            // Auto-exclude already Invoiced / Delivered or Closed-Without-OTP vehicles from Waiting for Dropping
-            if (cust.pd_drop_closed_without_otp || cust.is_invoiced_or_delivered || curSt.includes('service done')) return false;
-            if (pSt.includes('cancel') || dSt.includes('closed') || dSt.includes('cancel')) return false;
-            const pickedDone = pSt.includes('done') || pSt.includes('picked');
-            const dropNotDone = !(dSt.includes('done') || dSt.includes('delivered') || dSt.includes('drop') || dSt.includes('cancel') || dSt.includes('closed'));
-            return pickedDone && dropNotDone;
+            if (isDroppingDoneOrClosed(cust)) return false;
+            if (pSt.includes('cancel') || dSt.includes('cancel')) return false;
+            return isPickupDoneOrOtpVerified(cust);
         }
 
         function isWaitingForPickupCustomer(cust) {
             if (isWaitingForCceConfirmation(cust)) return false;
+            if (isPickupDoneOrOtpVerified(cust)) return false;
             if (isPdCompletedCustomer(cust) || isWaitingForDroppingCustomer(cust)) return false;
             const pSt = (cust.pd_pickup_status || '').toLowerCase();
-            return !(pSt.includes('done') || pSt.includes('picked') || pSt.includes('drop') || pSt.includes('cancel'));
+            return !(pSt.includes('done') || pSt.includes('picked') || pSt.includes('complet') || pSt.includes('jc opened') || pSt.includes('drop') || pSt.includes('cancel'));
         }
 
         function matchesPdCategory(cust, catKey) {
+            const todayIso = getTodayIsoLocal();
+            const tomIso = getTomorrowIsoLocal();
+            const pDt = getPdPickupDateIso(cust);
+            const dDt = getPdDropDateIso(cust);
+            const pDoneDt = getPdPickupDoneDateIso(cust);
+            const dDoneDt = getPdDropDoneDateIso(cust);
+
             if (catKey === 'waiting_cce') return isWaitingForCceConfirmation(cust);
+            if (catKey === 'today_pickup') return isWaitingForPickupCustomer(cust) && pDt === todayIso;
+            if (catKey === 'tomorrow_pickup') return isWaitingForPickupCustomer(cust) && pDt === tomIso;
+            if (catKey === 'overdue_pickup') return isWaitingForPickupCustomer(cust) && pDt !== todayIso && pDt !== tomIso;
             if (catKey === 'waiting_pickup') return isWaitingForPickupCustomer(cust);
+            if (catKey === 'pickup_completed') return isPickupDoneOrOtpVerified(cust) && pDoneDt === todayIso;
             if (catKey === 'advisor_pending_jc') return isAdvisorAssignedPendingJc(cust);
+            if (catKey === 'today_dropping') return isWaitingForDroppingCustomer(cust) && dDt === todayIso;
+            if (catKey === 'tomorrow_dropping') return isWaitingForDroppingCustomer(cust) && dDt === tomIso;
+            if (catKey === 'overdue_dropping') return isWaitingForDroppingCustomer(cust) && dDt !== todayIso && dDt !== tomIso;
             if (catKey === 'waiting_dropping') return isWaitingForDroppingCustomer(cust);
-            if (catKey === 'completed') return isPdCompletedCustomer(cust);
-            return true;
+            if (catKey === 'dropping_completed') return !isPickupOnlyCustomer(cust) && isDroppingDoneOrClosed(cust) && dDoneDt === todayIso;
+            if (catKey === 'completed') {
+                return (isPickupDoneOrOtpVerified(cust) && pDoneDt === todayIso) || (!isPickupOnlyCustomer(cust) && isDroppingDoneOrClosed(cust) && dDoneDt === todayIso);
+            }
+            // 'all' -> Active pending pickups/drops + Only Today's completed items (past-date completed auto-expire)
+            return (
+                isWaitingForCceConfirmation(cust)
+                || isWaitingForPickupCustomer(cust)
+                || isWaitingForDroppingCustomer(cust)
+                || isAdvisorAssignedPendingJc(cust)
+                || (isPickupDoneOrOtpVerified(cust) && pDoneDt === todayIso)
+                || (!isPickupOnlyCustomer(cust) && isDroppingDoneOrClosed(cust) && dDoneDt === todayIso)
+            );
         }
 
         function matchesPdSource(cust, srcFilter) {
@@ -4209,20 +4369,42 @@
             if (barRnEl) barRnEl.innerText = apptRnCount;
             if (barPsEl) barPsEl.innerText = apptPsCount;
 
-            const cceWaitCnt = pdAllItems.filter(x => isWaitingForCceConfirmation(x)).length;
-            const pickupWaitCnt = pdAllItems.filter(x => isWaitingForPickupCustomer(x)).length;
-            const advJcCnt = pdAllItems.filter(x => isAdvisorAssignedPendingJc(x)).length;
-            const dropWaitCnt = pdAllItems.filter(x => isWaitingForDroppingCustomer(x)).length;
-            const compCnt = pdAllItems.filter(x => isPdCompletedCustomer(x)).length;
+            const cceWaitCnt = pdAllItems.filter(x => matchesPdCategory(x, 'waiting_cce')).length;
+            const todayPkCnt = pdAllItems.filter(x => matchesPdCategory(x, 'today_pickup')).length;
+            const tomPkCnt = pdAllItems.filter(x => matchesPdCategory(x, 'tomorrow_pickup')).length;
+            const ovdPkCnt = pdAllItems.filter(x => matchesPdCategory(x, 'overdue_pickup')).length;
+            const pkCompCnt = pdAllItems.filter(x => matchesPdCategory(x, 'pickup_completed')).length;
+            const advJcCnt = pdAllItems.filter(x => matchesPdCategory(x, 'advisor_pending_jc')).length;
+            const todayDrpCnt = pdAllItems.filter(x => matchesPdCategory(x, 'today_dropping')).length;
+            const tomDrpCnt = pdAllItems.filter(x => matchesPdCategory(x, 'tomorrow_dropping')).length;
+            const ovdDrpCnt = pdAllItems.filter(x => matchesPdCategory(x, 'overdue_dropping')).length;
+            const drpCompCnt = pdAllItems.filter(x => matchesPdCategory(x, 'dropping_completed')).length;
+            const activePdTotal = cceWaitCnt + todayPkCnt + tomPkCnt + ovdPkCnt + pkCompCnt + todayDrpCnt + tomDrpCnt + ovdDrpCnt + drpCompCnt;
 
             const pdAllEl = document.getElementById('cnt-pd-all');
-            if (pdAllEl) pdAllEl.innerText = pdAllItems.length;
+            if (pdAllEl) pdAllEl.innerText = activePdTotal;
+            const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = v; };
+            setTxt('cnt-pickup_drop', todayPkCnt + tomPkCnt + ovdPkCnt + todayDrpCnt + tomDrpCnt + ovdDrpCnt + cceWaitCnt);
+            setTxt('cnt-pd-waiting_cce', cceWaitCnt);
+            setTxt('cnt-pd-today_pickup', todayPkCnt);
+            setTxt('cnt-pd-tomorrow_pickup', tomPkCnt);
+            setTxt('cnt-pd-overdue_pickup', ovdPkCnt);
+            setTxt('cnt-pd-pickup_completed', pkCompCnt);
+            setTxt('cnt-pd-adv-jc', advJcCnt);
+            setTxt('cnt-pd-today_dropping', todayDrpCnt);
+            setTxt('cnt-pd-tomorrow_dropping', tomDrpCnt);
+            setTxt('cnt-pd-overdue_dropping', ovdDrpCnt);
+            setTxt('cnt-pd-dropping_completed', drpCompCnt);
 
-            if (document.getElementById('cnt-pd-waiting_cce')) document.getElementById('cnt-pd-waiting_cce').innerText = cceWaitCnt;
-            if (document.getElementById('cnt-pd-waiting_pickup')) document.getElementById('cnt-pd-waiting_pickup').innerText = pickupWaitCnt;
-            if (document.getElementById('cnt-pd-adv-jc')) document.getElementById('cnt-pd-adv-jc').innerText = advJcCnt;
-            if (document.getElementById('cnt-pd-waiting_drop')) document.getElementById('cnt-pd-waiting_drop').innerText = dropWaitCnt;
-            if (document.getElementById('cnt-pd-completed')) document.getElementById('cnt-pd-completed').innerText = compCnt;
+            setTxt('bar-cnt-waiting_cce', cceWaitCnt);
+            setTxt('bar-cnt-today_pickup', todayPkCnt);
+            setTxt('bar-cnt-tomorrow_pickup', tomPkCnt);
+            setTxt('bar-cnt-overdue_pickup', ovdPkCnt);
+            setTxt('bar-cnt-pickup_completed', pkCompCnt);
+            setTxt('bar-cnt-today_dropping', todayDrpCnt);
+            setTxt('bar-cnt-tomorrow_dropping', tomDrpCnt);
+            setTxt('bar-cnt-overdue_dropping', ovdDrpCnt);
+            setTxt('bar-cnt-dropping_completed', drpCompCnt);
 
             updateDroppedBreakdownBanner(searchQuery);
             rebuildDynamicSidebarButtons(searchQuery);
@@ -4682,7 +4864,13 @@
                         : `📞 CCE Booking${viaText ? ` (${viaText})` : ''}`;
                     pdExtraHtml += `<div class="pd-badge">${pTypeText} • <b>${escHtml(bookingSourceLabel)}</b></div>`;
                     if (pickedFlag) {
-                        pdExtraHtml += `<span class="pd-picked-badge">OTP Verified</span>`;
+                        const otpOk = (cust.pd_pickup_otp_status || '').toLowerCase() === 'verified';
+                        const pkBadgeTxt = otpOk
+                            ? 'OTP Verified'
+                            : ((cust.pd_is_invoiced || cust.is_invoiced_or_delivered)
+                                ? 'Serviced / Invoiced'
+                                : (cust.pd_has_open_jc ? `JC Opened${cust.pd_jc_no ? ' #' + escHtml(cust.pd_jc_no) : ''}` : 'Picked Up'));
+                        pdExtraHtml += `<span class="pd-picked-badge">${pkBadgeTxt}</span>`;
                     } else if (confStatus.toLowerCase() === 'confirmed') {
                         pdExtraHtml += `<span class="pd-conf-badge">Confirmed</span>`;
                     } else {
@@ -8351,45 +8539,48 @@
                     `;
                 }).join('') || '<tr><td colspan="3" style="padding:8px; text-align:center;">No Advisors found.</td></tr>';
 
-                const allCards = [
-                    ...(todayCardsData.cards || []).map(c => ({...c, dayLabel: 'Today', pool: getUniquePool(todayMp, c.branch), targetDate: todayIso})),
-                    ...(tomCardsData.cards || []).map(c => ({...c, dayLabel: 'Tomorrow', pool: getUniquePool(tomMp, c.branch), targetDate: tomIso}))
-                ];
+                const todayCardsList = (todayCardsData.cards || []).map(c => ({...c, dayLabel: 'Today', pool: getUniquePool(todayMp, c.branch), targetDate: todayIso}));
+                const tomCardsList = (tomCardsData.cards || []).map(c => ({...c, dayLabel: 'Tomorrow', pool: getUniquePool(tomMp, c.branch), targetDate: tomIso}));
+                const renderCardTable = (rowsList, emptyMsg) => {
+                    if (!rowsList.length) return `<div style="font-size:12px; color:#64748b; padding:6px 0;">${emptyMsg}</div>`;
+                    return `<div style="overflow-x:auto;">
+                        <table style="width:100%; border-collapse:collapse; font-size:12px;">
+                            <thead>
+                                <tr style="background:#f8fafc; text-align:left; border-bottom:1px solid #e2e8f0;">
+                                    <th style="padding:7px;">Time / Type</th>
+                                    <th style="padding:7px;">Vehicle / Customer</th>
+                                    <th style="padding:7px;">Location</th>
+                                    <th style="padding:7px;">Status</th>
+                                    <th style="padding:7px;">Person 1 (Slot 1)</th>
+                                    <th style="padding:7px;">Person 2 (Slot 2)</th>
+                                    <th style="padding:7px;">Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${rowsList.map(c => {
+                                    const opts1 = ['<option value="">-- Select --</option>', ...c.pool.map(n => `<option value="${escHtml(n)}" ${c.slot1 === n ? 'selected' : ''}>${escHtml(n)}</option>`)].join('');
+                                    const opts2 = ['<option value="">-- None (Single) --</option>', ...c.pool.map(n => `<option value="${escHtml(n)}" ${c.slot2 === n ? 'selected' : ''}>${escHtml(n)}</option>`)].join('');
+                                    return `<tr style="border-bottom:1px solid #f1f5f9;">
+                                        <td style="padding:7px;"><span style="font-weight:700; color:${c.dayLabel==='Today'?'#0f766e':'#1d4ed8'};">${c.dayLabel}</span><br><span style="font-size:11px; color:#64748b;">${escHtml(c.pickup_req_time || '-')}</span></td>
+                                        <td style="padding:7px;"><b>${escHtml(c.reg_no || '')}</b><br><span style="font-size:11px; color:#475569;">${escHtml(c.customer_name || '')}</span><br><span style="font-size:10px; font-weight:700; color:#6d28d9;">${escHtml(c.booking_source || 'CCE Booking')} | ${escHtml(c.branch || '')}</span></td>
+                                        <td style="padding:7px;">${escHtml(c.pickup_place_name || '-')} ${c.pickup_km ? `(${c.pickup_km} km)` : ''}</td>
+                                        <td style="padding:7px;"><span style="font-size:11px; font-weight:700; padding:2px 6px; border-radius:4px; background:${c.is_locked ? '#fef3c7' : '#e0f2fe'}; color:${c.is_locked ? '#92400e' : '#0369a1'};">${escHtml(c.pickup_status || 'Pending')}${c.is_locked ? ' 🔒' : ''}</span></td>
+                                        <td style="padding:7px;"><select id="pdSlot1_${c.pd_id}" ${(!canEditPd || c.is_locked) ? 'disabled' : ''} style="padding:4px 6px; border:1px solid #cbd5e1; border-radius:5px;">${opts1}</select></td>
+                                        <td style="padding:7px;"><select id="pdSlot2_${c.pd_id}" ${(!canEditPd || c.is_locked) ? 'disabled' : ''} style="padding:4px 6px; border:1px solid #cbd5e1; border-radius:5px;">${opts2}</select></td>
+                                        <td style="padding:7px;">${(!canEditPd || c.is_locked) ? '<span style="font-size:11px; color:#94a3b8;">Locked</span>' : `<button type="button" class="top-btn" style="background:#0f766e; padding:4px 10px; font-size:11px;" onclick="saveCardDualStaff(${c.pd_id}, '${c.targetDate}')">💾 Save & Swap</button><div id="pdCardMsg_${c.pd_id}" style="font-size:10.5px; margin-top:2px;"></div>`}</td>
+                                    </tr>`;
+                                }).join('')}
+                            </tbody>
+                        </table>
+                    </div>`;
+                };
                 const cardsEditorHtml = `
                     <div id="pdDualCardEditorBox" style="background:#fff; border:1px solid #cbd5e1; border-radius:10px; padding:12px; margin-bottom:14px;">
-                        <div style="font-size:13px; font-weight:800; color:#0f172a; margin-bottom:8px;">🚐 Pickup & Drop Cards — Dual Staff Allotment & Auto-Swap (${allCards.length} cards)</div>
-                        ${allCards.length === 0 ? `<div style="font-size:12px; color:#64748b;">Today / Tomorrow P&amp;D cards எதுவும் இல்லை.</div>` : `
-                            <div style="overflow-x:auto;">
-                                <table style="width:100%; border-collapse:collapse; font-size:12px;">
-                                    <thead>
-                                        <tr style="background:#f8fafc; text-align:left; border-bottom:1px solid #e2e8f0;">
-                                            <th style="padding:7px;">Day / Type</th>
-                                            <th style="padding:7px;">Vehicle / Customer</th>
-                                            <th style="padding:7px;">Location</th>
-                                            <th style="padding:7px;">Status</th>
-                                            <th style="padding:7px;">Person 1 (Slot 1)</th>
-                                            <th style="padding:7px;">Person 2 (Slot 2)</th>
-                                            <th style="padding:7px;">Action</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        ${allCards.map(c => {
-                                            const opts1 = ['<option value="">-- Select --</option>', ...c.pool.map(n => `<option value="${escHtml(n)}" ${c.slot1 === n ? 'selected' : ''}>${escHtml(n)}</option>`)].join('');
-                                            const opts2 = ['<option value="">-- None (Single) --</option>', ...c.pool.map(n => `<option value="${escHtml(n)}" ${c.slot2 === n ? 'selected' : ''}>${escHtml(n)}</option>`)].join('');
-                                            return `<tr style="border-bottom:1px solid #f1f5f9;">
-                                                <td style="padding:7px;"><span style="font-weight:700; color:${c.dayLabel==='Today'?'#0f766e':'#1d4ed8'};">${c.dayLabel}</span><br><span style="font-size:11px; color:#64748b;">${escHtml(c.pickup_req_time || '-')}</span></td>
-                                                <td style="padding:7px;"><b>${escHtml(c.reg_no || '')}</b><br><span style="font-size:11px; color:#475569;">${escHtml(c.customer_name || '')}</span><br><span style="font-size:10px; font-weight:700; color:#6d28d9;">${escHtml(c.booking_source || 'CCE Booking')} | ${escHtml(c.branch || '')}</span></td>
-                                                <td style="padding:7px;">${escHtml(c.pickup_place_name || '-')} ${c.pickup_km ? `(${c.pickup_km} km)` : ''}</td>
-                                                <td style="padding:7px;"><span style="font-size:11px; font-weight:700; padding:2px 6px; border-radius:4px; background:${c.is_locked ? '#fef3c7' : '#e0f2fe'}; color:${c.is_locked ? '#92400e' : '#0369a1'};">${escHtml(c.pickup_status || 'Pending')}${c.is_locked ? ' 🔒' : ''}</span></td>
-                                                <td style="padding:7px;"><select id="pdSlot1_${c.pd_id}" ${(!canEditPd || c.is_locked) ? 'disabled' : ''} style="padding:4px 6px; border:1px solid #cbd5e1; border-radius:5px;">${opts1}</select></td>
-                                                <td style="padding:7px;"><select id="pdSlot2_${c.pd_id}" ${(!canEditPd || c.is_locked) ? 'disabled' : ''} style="padding:4px 6px; border:1px solid #cbd5e1; border-radius:5px;">${opts2}</select></td>
-                                                <td style="padding:7px;">${(!canEditPd || c.is_locked) ? '<span style="font-size:11px; color:#94a3b8;">Locked</span>' : `<button type="button" class="top-btn" style="background:#0f766e; padding:4px 10px; font-size:11px;" onclick="saveCardDualStaff(${c.pd_id}, '${c.targetDate}')">💾 Save & Swap</button><div id="pdCardMsg_${c.pd_id}" style="font-size:10.5px; margin-top:2px;"></div>`}</td>
-                                            </tr>`;
-                                        }).join('')}
-                                    </tbody>
-                                </table>
-                            </div>
-                        `}
+                        <div style="font-size:13px; font-weight:800; color:#0f766e; margin-bottom:6px;">📅 Today P&amp;D Cards (${todayIso}) — ${todayCardsList.length} cards</div>
+                        ${renderCardTable(todayCardsList, `Today (${todayIso}) P&D cards எதுவும் இல்லை.`)}
+                        <hr style="border:none; border-top:1px dashed #cbd5e1; margin:12px 0;">
+                        <div style="font-size:13px; font-weight:800; color:#1d4ed8; margin-bottom:6px;">📆 Tomorrow P&amp;D Cards (${tomIso}) — ${tomCardsList.length} cards</div>
+                        ${renderCardTable(tomCardsList, `Tomorrow (${tomIso}) P&D cards எதுவும் இல்லை.`)}
                     </div>
                 `;
                 bodyEl.innerHTML = `

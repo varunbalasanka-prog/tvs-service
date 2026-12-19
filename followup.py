@@ -1894,6 +1894,7 @@ def get_followup_customers():
             except Exception:
                 pass
 
+            pd_sv_reg, pd_sv_frame = _build_sv_pd_jc_maps(conn)
             pd_rows = conn.execute("SELECT * FROM pickup_drop ORDER BY id ASC").fetchall()
             for pr in pd_rows:
                 raw_src = str(pr["revised_created_through"] or pr["source"] or "").strip()
@@ -1903,6 +1904,7 @@ def get_followup_customers():
 
                 p_req_raw = str(pr["revised_pickup_req_date"] or pr["pickup_req_time"] or "").strip()
                 d_req_raw = "" if is_p_only else str(pr["drop_req_time"] or "").strip()
+                sv_pd = _match_sv_for_pd(pd_sv_reg, pd_sv_frame, pr["reg_no"], pr["frame_no"], p_req_raw or pr["created_at"])
                 p_comm_raw = str(pr["revised_pickup_commitment_date"] or pr["pickup_commitment_time"] or "").strip()
                 d_comm_raw = "" if is_p_only else str(pr["drop_commitment_time"] or "").strip()
 
@@ -2008,8 +2010,26 @@ def get_followup_customers():
                     "pd_drop_close_reason": str(pr["drop_close_reason"] or "").strip() if "drop_close_reason" in pr.keys() else "",
                     "pd_drop_closed_by": str(pr["drop_closed_by"] or "").strip() if "drop_closed_by" in pr.keys() else "",
                     "pd_drop_closed_at": str(pr["drop_closed_at"] or "").strip() if "drop_closed_at" in pr.keys() else "",
+                    "pd_has_open_jc": bool(sv_pd),
+                    "pd_is_invoiced": bool(sv_pd and sv_pd.get("has_605")),
+                    "pd_jc_no": (sv_pd.get("jc_no") or "") if sv_pd else "",
+                    "pd_jc_date": (sv_pd.get("jc_iso") or "") if sv_pd else "",
+                    "pd_pickup_date": normalize_date_iso(p_req_raw),
+                    "pd_drop_date": normalize_date_iso(d_req_raw),
+                    "pd_pickup_completed_date": (
+                        normalize_date_iso(pr["actual_pickup_time"] or pr["pickup_verified_time"])
+                        or ((sv_pd.get("jc_iso") or "") if sv_pd else "")
+                        or (normalize_date_iso(p_req_raw) if any(tok in str(pr["pickup_status"] or "").lower() for tok in ("done", "picked", "complet", "jc opened")) else "")
+                    ),
+                    "pd_drop_completed_date": "" if is_p_only else (
+                        normalize_date_iso(pr["actual_drop_time"] or (pr["drop_closed_at"] if "drop_closed_at" in pr.keys() else ""))
+                        or ((sv_pd.get("del_iso") or "") if (sv_pd and sv_pd.get("has_605")) else "")
+                        or (normalize_date_iso(d_req_raw) if any(tok in str(pr["drop_status"] or "").lower() for tok in ("done", "deliver", "complet", "closed")) else "")
+                    ),
                 }
-                if info_obj.get("is_psf_pd") and str(pr["pickup_status"] or "").strip().lower() != "completed":
+                p_st_chk_psf = str(pr["pickup_status"] or "").strip().lower()
+                p_done_psf = any(tok in p_st_chk_psf for tok in ("done", "picked", "complet", "jc opened", "cancel")) or bool(sv_pd)
+                if info_obj.get("is_psf_pd") and not p_done_psf:
                     psf_pd_list.append(info_obj)
                 if pr["customer_id"]:
                     pd_by_cid[pr["customer_id"]] = info_obj
@@ -2392,7 +2412,15 @@ def get_followup_customers():
                     "pd_drop_close_reason": pd_match.get("pd_drop_close_reason", ""),
                     "pd_drop_closed_by": pd_match.get("pd_drop_closed_by", ""),
                     "pd_drop_closed_at": pd_match.get("pd_drop_closed_at", ""),
-                    "is_invoiced_or_delivered": bool("service done" in st_low or str(r["actual_service_date"] or "").strip()),
+                    "pd_has_open_jc": bool(pd_match.get("pd_has_open_jc")),
+                    "pd_is_invoiced": bool(pd_match.get("pd_is_invoiced")),
+                    "pd_jc_no": pd_match.get("pd_jc_no", ""),
+                    "pd_jc_date": pd_match.get("pd_jc_date", ""),
+                    "pd_pickup_date": pd_match.get("pd_pickup_date") or normalize_date_iso(pd_match.get("pd_pickup_req") or ""),
+                    "pd_drop_date": "" if is_p_only_final else (pd_match.get("pd_drop_date") or normalize_date_iso(pd_match.get("pd_drop_req") or "")),
+                    "pd_pickup_completed_date": pd_match.get("pd_pickup_completed_date") or "",
+                    "pd_drop_completed_date": "" if is_p_only_final else (pd_match.get("pd_drop_completed_date") or ""),
+                    "is_invoiced_or_delivered": bool("service done" in st_low or str(r["actual_service_date"] or "").strip() or pd_match.get("pd_is_invoiced")),
                     "pd_pickup_trip_mins": pd_match.get("pd_pickup_trip_mins", 20),
                     "pd_drop_trip_mins": pd_match.get("pd_drop_trip_mins", 20),
                     "uploaded_at": str(r["uploaded_at"] or "").strip(),
@@ -5031,6 +5059,7 @@ def api_pickup_drop_command_center():
 
             schedule_items = []
             max_km_seen = 0.0
+            cmd_sv_reg, cmd_sv_frame = _build_sv_pd_jc_maps(conn)
 
             for pr in pd_rows:
                 if str(pr["booking_confirmation_status"] or "").strip().lower() == "cancelled":
@@ -5046,11 +5075,18 @@ def api_pickup_drop_command_center():
                 p_st = str(pr["pickup_status"] or "Pending").strip()
                 d_st = str(pr["drop_status"] or "Pending").strip()
                 is_p_only = str(pr["type_of_request"] or "").strip().lower() == "pickup only"
+                sv_cmd = _match_sv_for_pd(cmd_sv_reg, cmd_sv_frame, pr["reg_no"], pr["frame_no"], p_req or pr["created_at"])
 
-                p_done = "done" in p_st.lower()
+                p_otp_ok = str(pr["pickup_otp_status"] or "").strip().lower() == "verified"
+                d_closed_ok = bool(int(pr["drop_closed_without_otp"] or 0)) if "drop_closed_without_otp" in pr.keys() else False
+                p_done = any(tok in p_st.lower() for tok in ("done", "picked", "complet", "jc opened")) or p_otp_ok or bool(sv_cmd)
                 p_drop = "drop" in p_st.lower() or "cancel" in p_st.lower()
-                d_done = "done" in d_st.lower()
+                d_done = any(tok in d_st.lower() for tok in ("done", "deliver", "complet", "closed")) or d_closed_ok or bool(sv_cmd and sv_cmd.get("has_605"))
                 d_drop = "drop" in d_st.lower() or "cancel" in d_st.lower()
+                if p_done and not any(tok in p_st.lower() for tok in ("done", "picked", "complet", "jc opened")):
+                    p_st = "Completed (Serviced)" if (sv_cmd and sv_cmd.get("has_605")) else ("Done (JC Opened - No OTP)" if sv_cmd else "Done")
+                if not is_p_only and d_done and not any(tok in d_st.lower() for tok in ("done", "deliver", "complet", "closed")):
+                    d_st = "Completed (Serviced)" if (sv_cmd and sv_cmd.get("has_605")) else "Done"
 
                 if p_date_iso == target_date:
                     counts["today_total_pickups"] += 1
@@ -5121,7 +5157,7 @@ def api_pickup_drop_command_center():
                 alloc_adv = str(pr["allocated_advisor"] or "").strip()
                 adv_st = str(pr["advisor_assigned_status"] or "").strip()
                 if alloc_adv and alloc_adv.lower() in adv_map:
-                    if p_done and ("pending" in adv_st.lower() or not adv_st):
+                    if p_done and not sv_cmd and ("pending" in adv_st.lower() or not adv_st):
                         counts["pending_job_cards"] += 1
                         adv_map[alloc_adv.lower()]["pending_job_cards"].append({
                             "customer_id": pr["customer_id"],
@@ -6744,10 +6780,10 @@ def api_s605_analytics_report():
                     adv_sd = same_day_by_adv.setdefault(adv_604, {"advisor": adv_604, "total": 0, "same_day": 0, "delivered": 0, "not_delivered": 0})
                     adv_sd["total"] += 1
                     jc_d_604 = normalize_date_iso(r["job_card_date"] or r["inflow_date"])
-                    del_d_604, is_del_604 = _resolve_sv_delivery_status(r)
+                    del_d_604 = normalize_date_iso(r["jc_closed_time"] or r["delivery_date"] or r["veh_out_time"])
                     vin_604 = _parse_any_dt_safe(r["veh_in_time"])
                     vout_604 = _parse_any_dt_safe(r["jc_closed_time"]) or _parse_any_dt_safe(r["veh_out_time"])
-                    is_sd_hit = bool(is_del_604) and (
+                    is_sd_hit = bool(r["has_s605"]) and (
                         (vin_604 and vout_604 and vin_604.date() == vout_604.date())
                         or (jc_d_604 and del_d_604 and del_d_604 == jc_d_604)
                     )
@@ -6759,7 +6795,7 @@ def api_s605_analytics_report():
                         adv_sd["not_delivered"] += 1
 
             s605_rows = conn.execute(
-                "SELECT * FROM service_vehicles WHERE (COALESCE(has_s605, 0) = 1 OR sheet_type = 'S605') AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'"
+                "SELECT * FROM service_vehicles WHERE COALESCE(has_s605, 0) = 1 OR sheet_type = 'S605'"
             ).fetchall()
             amc_stats = {
                 "AMC": {"count": 0, "parts": 0.0, "labour": 0.0, "total": 0.0, "parts_disc": 0.0, "labour_disc": 0.0, "header_disc": 0.0},
@@ -6783,9 +6819,6 @@ def api_s605_analytics_report():
 
             for r in s605_rows:
                 if r["is_pdi"] or "pdi" in str(r["service_type"] or "").lower():
-                    continue
-                _, is_del_605 = _resolve_sv_delivery_status(r)
-                if not is_del_605:
                     continue
                 jc_iso = normalize_date_iso(r["job_card_date"])
                 if from_date and jc_iso and jc_iso < from_date:
@@ -7146,9 +7179,6 @@ def api_s605_analytics_report():
             for r in s605_rows:
                 if r["is_pdi"] or "pdi" in str(r["service_type"] or "").lower():
                     continue
-                _, is_del_605 = _resolve_sv_delivery_status(r)
-                if not is_del_605:
-                    continue
                 jc_iso = normalize_date_iso(r["job_card_date"])
                 if from_date and jc_iso and jc_iso < from_date:
                     continue
@@ -7336,9 +7366,6 @@ def api_s605_analytics_report():
 
             for r in s605_rows:
                 if r["is_pdi"] or "pdi" in str(r["service_type"] or "").lower():
-                    continue
-                _, is_del_605 = _resolve_sv_delivery_status(r)
-                if not is_del_605:
                     continue
                 jc_iso = normalize_date_iso(r["job_card_date"])
                 del_iso = normalize_date_iso(r["jc_closed_time"] or r["delivery_date"] or r["veh_out_time"]) or jc_iso
@@ -7938,7 +7965,7 @@ def _build_psf_vehicle_enrichment_maps(conn):
                mobile, mobile_1, mobile_2, customer_mobile_1, customer_mobile_2, customer_mobile_3, customer_mobile_4
         FROM service_vehicles
         WHERE COALESCE(is_pdi, 0) = 0
-          AND (LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%' OR LOWER(COALESCE(jc_status, '')) LIKE '%reopen%')
+          AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
         ORDER BY COALESCE(has_s605, 0) DESC, job_card_date DESC, id DESC
         """
     ).fetchall():
@@ -9056,55 +9083,98 @@ def _workshop_job_bucket(raw_st, fuel_type="ICE"):
 
 def _resolve_sv_delivery_status(sr):
     """Resolve canonical (del_iso, is_delivered) for a service_vehicles row.
-    Rule: A vehicle counts as Delivered ONLY when Job Card is Closed / Closed Time is present
-    (plus legacy pre-migration S605 invoice rows with delivery/out date & no non-closed status).
-    Unallocated, Allocated, WIP, Reopened, and Job Completed NEVER count as Delivered."""
+    Rule: S605 Invoice (has_s605=1 / sheet_type='S605') counts as Delivered
+    unless cancelled/reopened; S604 Closed with Closed Time also counts as Delivered;
+    Unallocated, Allocated, WIP, and Job Completed without S605 remain in Open Stock."""
     keys = sr.keys() if hasattr(sr, "keys") else ()
     has_605 = bool(sr["has_s605"] or ("sheet_type" in keys and sr["sheet_type"] == "S605"))
-    jc_st_low = re.sub(r"\s+", " ", str(sr["jc_status"] or "").strip().lower()) if "jc_status" in keys else ""
-    if "cancel" in jc_st_low and "reopen" not in jc_st_low:
+    jc_st_low = str(sr["jc_status"] or "").strip().lower() if "jc_status" in keys else ""
+    if "cancel" in jc_st_low or "reopen" in jc_st_low:
         return "", False
-    closed_raw = str(sr["jc_closed_time"] or "").strip() if "jc_closed_time" in keys else ""
-    closed_iso = normalize_date_iso(closed_raw)
-    is_closed_status = jc_st_low in ("closed", "jc closed", "job card closed", "billed", "invoiced")
-    is_explicit_non_closed = bool(
-        jc_st_low
-        and not is_closed_status
-        and any(
-            tok in jc_st_low
-            for tok in (
-                "job completed",
-                "completed",
-                "ready for del",
-                "unallocated",
-                "un allocated",
-                "allocated",
-                "wip",
-                "in process",
-                "open",
-                "reopen",
-            )
-        )
-    )
-    if is_explicit_non_closed:
-        return "", False
-
-    is_closed_604 = is_closed_status and bool(closed_iso)
+    jc_iso = normalize_date_iso(sr["job_card_date"] or (sr["inflow_date"] if "inflow_date" in keys else ""))
+    closed_iso = normalize_date_iso(sr["jc_closed_time"]) if ("jc_closed_time" in keys) else ""
+    is_closed_604 = (jc_st_low in ("closed", "jc closed", "job card closed")) and bool(closed_iso)
     if (not has_605) and (not is_closed_604):
         return "", False
-
-    jc_iso = normalize_date_iso(sr["job_card_date"] or (sr["inflow_date"] if "inflow_date" in keys else ""))
-    if closed_iso:
+    del_iso = normalize_date_iso(
+        sr["delivery_date"]
+        or (sr["jc_closed_time"] if (has_605 or is_closed_604) else "")
+        or sr["veh_out_time"]
+    )
+    if closed_iso and (not del_iso or del_iso < closed_iso):
         del_iso = closed_iso
-    else:
-        del_iso = normalize_date_iso(sr["delivery_date"] or (sr["veh_out_time"] if has_605 else ""))
-
-    if not del_iso or (jc_iso and del_iso < jc_iso):
-        return "", False
-
-    # Require Closed Time or legacy-compatible S605 invoice delivery timestamp (never bare has_s605 without dates)
-    is_delivered = bool(closed_iso or (has_605 and (is_closed_status or not jc_st_low) and del_iso))
+    vout_iso = normalize_date_iso(sr["veh_out_time"]) if has_605 else ""
+    if has_605 and (not is_closed_604) and vout_iso and (not del_iso or del_iso < vout_iso):
+        del_iso = vout_iso
+    if has_605 and not del_iso:
+        del_iso = jc_iso
+    is_delivered = bool((has_605 or is_closed_604) and del_iso and (not jc_iso or del_iso >= jc_iso))
     return (del_iso, True) if is_delivered else ("", False)
+
+
+def _build_sv_pd_jc_maps(conn):
+    """Build lightweight reg/frame lookup of active S604/S904/S605 Job Cards for P&D status resolution."""
+    by_reg = {}
+    by_frame = {}
+    for sr in conn.execute(
+        """
+        SELECT reg_no, frame_no, jc_no, job_card_date, inflow_date, delivery_date,
+               jc_closed_time, veh_in_time, veh_out_time, jc_status, sheet_type,
+               COALESCE(has_s604, 0) AS has_s604,
+               COALESCE(has_s904, 0) AS has_s904,
+               COALESCE(has_s605, 0) AS has_s605
+        FROM service_vehicles
+        WHERE COALESCE(is_pdi, 0) = 0
+          AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
+          AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+          AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%pending%'
+          AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%online%'
+        ORDER BY COALESCE(has_s605, 0) DESC, job_card_date DESC, id DESC
+        """
+    ).fetchall():
+        rk = clean_vehicle_id(sr["reg_no"]).lower()
+        fk = clean_vehicle_id(sr["frame_no"]).lower()
+        jc_d = parse_date_obj(sr["job_card_date"] or sr["inflow_date"])
+        if not jc_d:
+            continue
+        stp = str(sr["sheet_type"] or "").strip().upper()
+        has_605 = bool(sr["has_s605"] or stp == "S605")
+        has_jc = bool(sr["has_s604"] or sr["has_s904"] or has_605 or stp in ("S604", "S904", "S605"))
+        if not has_jc:
+            continue
+        del_iso, is_del = _resolve_sv_delivery_status(sr)
+        jc_d_str = jc_d.strftime("%Y-%m-%d")
+        item = {
+            "jc_date": jc_d,
+            "jc_iso": jc_d_str,
+            "jc_no": str(sr["jc_no"] or "").strip(),
+            "jc_status": str(sr["jc_status"] or "").strip(),
+            "has_605": bool(has_605 or is_del),
+            "veh_in": str(sr["veh_in_time"] or "").strip(),
+            "del_iso": del_iso or jc_d_str,
+        }
+        if rk:
+            by_reg.setdefault(rk, []).append(item)
+        if fk:
+            by_frame.setdefault(fk, []).append(item)
+    return by_reg, by_frame
+
+
+def _match_sv_for_pd(sv_by_reg, sv_by_frame, reg_no, frame_no, pd_anchor_raw):
+    """Return latest matching service_vehicles dict on/after (pd_anchor - 2 days), if any."""
+    rk = clean_vehicle_id(reg_no).lower()
+    fk = clean_vehicle_id(frame_no).lower()
+    cands = (sv_by_reg.get(rk, []) if rk else []) + (sv_by_frame.get(fk, []) if fk else [])
+    if not cands:
+        return None
+    pd_anchor = parse_date_obj(pd_anchor_raw)
+    best = None
+    for c_sv in cands:
+        if pd_anchor and (c_sv["jc_date"] - pd_anchor).days < -2:
+            continue
+        if best is None or (c_sv["has_605"] and not best["has_605"]) or c_sv["jc_date"] > best["jc_date"]:
+            best = c_sv
+    return best
 
 
 def _iter_canonical_stock_entries(
@@ -9165,7 +9235,7 @@ def _iter_canonical_stock_entries(
         WHERE (COALESCE(has_s604, 0) = 1 OR COALESCE(has_s904, 0) = 1 OR COALESCE(has_s605, 0) = 1 OR sheet_type IN ('S604', 'S904', 'S605'))
           AND COALESCE(is_pdi, 0) = 0
           AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
-          AND (LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%' OR LOWER(COALESCE(jc_status, '')) LIKE '%reopen%')
+          AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
           AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%pending%'
           AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%online%'
         ORDER BY job_card_date DESC, id DESC
@@ -9443,7 +9513,6 @@ def api_workshop_6_core():
         s605_rows = conn.execute(
             """
             SELECT jc_no, job_card_date, delivery_date, veh_in_time, veh_out_time, jc_closed_time,
-                   jc_status, has_s605, sheet_type, inflow_date,
                    service_type, model, advisor_name, branch, resolved_branch,
                    invoiced_parts, invoiced_labour, total_bill,
                    parts_discount, labour_disc, header_disc, is_amc, is_pdi
@@ -9451,15 +9520,12 @@ def api_workshop_6_core():
             WHERE (COALESCE(has_s605, 0) = 1 OR sheet_type = 'S605')
               AND COALESCE(is_pdi, 0) = 0
               AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
-              AND (LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%' OR LOWER(COALESCE(jc_status, '')) LIKE '%reopen%')
             """
         ).fetchall()
 
         for r in s605_rows:
-            del_iso, is_del_r = _resolve_sv_delivery_status(r)
-            if not is_del_r or not del_iso:
-                continue
             jc_iso = normalize_date_iso(r["job_card_date"])
+            del_iso = normalize_date_iso(r["jc_closed_time"] or r["delivery_date"] or r["veh_out_time"]) or jc_iso
             eff_br = resolve_branch_by_jc_or_staff(conn, r["jc_no"], "advisor", r["advisor_name"], jc_iso, fallback_branch=r["resolved_branch"] or r["branch"] or "") or "Rathinam Nagar"
             if br_filter_norm and eff_br.lower() != br_filter_norm.lower():
                 continue
@@ -9550,7 +9616,7 @@ def api_workshop_6_core():
             WHERE (COALESCE(has_s604, 0) = 1 OR sheet_type = 'S604')
               AND COALESCE(is_pdi, 0) = 0
               AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
-              AND (LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%' OR LOWER(COALESCE(jc_status, '')) LIKE '%reopen%')
+              AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
             """
         ).fetchall()
         for r in s604_rows:
@@ -9565,10 +9631,10 @@ def api_workshop_6_core():
             adv = _c_adv(r["advisor_name"])
             fuel = _classify_fuel_type(r["model"])
             jc_d = normalize_date_iso(r["job_card_date"] or r["inflow_date"])
-            del_d, is_del_r = _resolve_sv_delivery_status(r)
+            del_d = normalize_date_iso(r["jc_closed_time"] or r["delivery_date"] or r["veh_out_time"])
             vin_d = _parse_any_dt_safe(r["veh_in_time"])
             vout_d = _parse_any_dt_safe(r["jc_closed_time"]) or _parse_any_dt_safe(r["veh_out_time"])
-            is_sd = bool(is_del_r) and ((vin_d and vout_d and vin_d.date() == vout_d.date()) or (jc_d and del_d and del_d == jc_d))
+            is_sd = bool(r["has_s605"]) and ((vin_d and vout_d and vin_d.date() == vout_d.date()) or (jc_d and del_d and del_d == jc_d))
 
             r4_fuel[fuel]["inflow"] += 1
             if is_sd:
@@ -9907,7 +9973,7 @@ def api_dms_stock_verify():
             FROM service_vehicles
             WHERE COALESCE(is_pdi, 0) = 0
               AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
-              AND (LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%' OR LOWER(COALESCE(jc_status, '')) LIKE '%reopen%')
+              AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
             ORDER BY id DESC
             """
         ).fetchall()
@@ -10549,7 +10615,7 @@ def api_technician_ranking():
             FROM service_vehicles
             WHERE COALESCE(is_pdi, 0) = 0
               AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
-              AND (LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%' OR LOWER(COALESCE(jc_status, '')) LIKE '%reopen%')
+              AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
             """
         ).fetchall()
 
@@ -11779,7 +11845,7 @@ def api_advisor_psf_refollowup_cards():
             FROM service_vehicles
             WHERE COALESCE(is_pdi, 0) = 0
               AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
-              AND (LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%' OR LOWER(COALESCE(jc_status, '')) LIKE '%reopen%')
+              AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
             ORDER BY id DESC
             """
         ).fetchall()
@@ -12772,14 +12838,17 @@ def api_cce_unallocated_pickup_alert():
             (f"pd_manpower:%:{tom_iso}",),
         ).fetchone()["c"]
 
+        sv_alert_reg, sv_alert_frame = _build_sv_pd_jc_maps(conn)
         rows = conn.execute(
             """
             SELECT pd.id, pd.reg_no, pd.frame_no, pd.customer_name, pd.model, pd.branch,
-                   pd.pickup_req_time, pd.pickup_status, pd.allocated_technician, pd.source,
-                   COALESCE(c.cce_name, '') AS cust_cce
+                   pd.pickup_req_time, pd.created_at, pd.pickup_status, pd.allocated_technician, pd.source,
+                   COALESCE(c.cce_name, '') AS cust_cce,
+                   COALESCE(c.current_status, '') AS cust_status
             FROM pickup_drop pd
             LEFT JOIN customers c ON c.id = pd.customer_id
-            WHERE LOWER(COALESCE(pd.pickup_status, 'pending')) = 'pending'
+            WHERE LOWER(COALESCE(pd.pickup_status, 'pending')) IN ('', 'pending', 'scheduled', 'revised scheduled')
+              AND LOWER(COALESCE(pd.booking_confirmation_status, '')) != 'cancelled'
               AND LOWER(TRIM(COALESCE(c.cce_name, ''))) = LOWER(TRIM(?))
             ORDER BY pd.id DESC
             """,
@@ -12788,6 +12857,10 @@ def api_cce_unallocated_pickup_alert():
 
         unalloc_items = []
         for r in rows:
+            if "service done" in str(r["cust_status"] or "").lower():
+                continue
+            if _match_sv_for_pd(sv_alert_reg, sv_alert_frame, r["reg_no"], r["frame_no"], r["pickup_req_time"] or r["created_at"]):
+                continue
             p_date, p_slot = extract_date_and_slot_12h(r["pickup_req_time"])
             has_tech = bool(str(r["allocated_technician"] or "").strip())
             if p_date == today_iso and (not has_tech or today_mp_cnt == 0):
