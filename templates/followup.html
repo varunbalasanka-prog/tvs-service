@@ -1897,6 +1897,23 @@
                         <button type="button" class="top-btn" style="width:100%; background:#b91c1c;" onclick="submitPdCancelDefer()">✅ Confirm Cancel / Defer &amp; Release Technician Slot</button>
                     </div>
                 </div>
+
+                <div style="margin-top:8px; border:1px dashed #6ee7b7; background:#ecfdf5; border-radius:8px; padding:10px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                        <b style="font-size:12px; color:#065f46;">📦 Vehicle Invoiced / Self-Pickup Taken? (No Dropping OTP)</b>
+                        <button type="button" class="top-btn" style="background:#059669; font-size:11.5px; padding:5px 10px;" onclick="togglePdCloseNoOtpPanel()">📦 Close Dropping (Self-Pickup / No OTP)</button>
+                    </div>
+                    <div id="pdCloseNoOtpPanel" style="display:none; margin-top:8px; padding-top:8px; border-top:1px solid #a7f3d0;">
+                        <label style="display:block; font-size:11.5px; font-weight:700; color:#065f46; margin-bottom:3px;">Reason for Closing Dropping Without OTP:</label>
+                        <select id="pdCloseNoOtpReasonSel" class="form-input" style="margin-bottom:6px;">
+                            <option value="Customer Self-Pickup (Direct Delivery)">Customer Self-Pickup (Direct Delivery)</option>
+                            <option value="Dropping Declined / Not Required After Invoice">Dropping Declined / Not Required After Invoice</option>
+                            <option value="Other">Other (short note)</option>
+                        </select>
+                        <input type="text" id="pdCloseNoOtpNoteInp" class="form-input" placeholder="Short note (required if Other)..." style="margin-bottom:8px;">
+                        <button type="button" class="top-btn" style="width:100%; background:#047857;" onclick="submitPdCloseNoOtp()">✅ Confirm Close Dropping Without OTP &amp; Free Drop Slot</button>
+                    </div>
+                </div>
                 <div id="pdAdvisorCustomerMsgsBox"></div>
             </div>
             <div id="pdManageMsg"></div>
@@ -3752,6 +3769,7 @@
         function isPdCompletedCustomer(cust) {
             const pSt = (cust.pd_pickup_status || '').toLowerCase();
             const dSt = (cust.pd_drop_status || '').toLowerCase();
+            if (cust.pd_drop_closed_without_otp || dSt.includes('closed')) return true;
             if (isPickupOnlyCustomer(cust)) return pSt.includes('done') || pSt.includes('picked');
             return (pSt.includes('done') || pSt.includes('picked')) && (dSt.includes('done') || dSt.includes('delivered'));
         }
@@ -3761,8 +3779,11 @@
             const pSt = (cust.pd_pickup_status || '').toLowerCase();
             const dSt = (cust.pd_drop_status || '').toLowerCase();
             const curSt = (cust.current_status || '').toLowerCase();
-            const pickedDone = pSt.includes('done') || pSt.includes('picked') || curSt.includes('service done');
-            const dropNotDone = !(dSt.includes('done') || dSt.includes('delivered') || dSt.includes('drop') || dSt.includes('cancel'));
+            // Auto-exclude already Invoiced / Delivered or Closed-Without-OTP vehicles from Waiting for Dropping
+            if (cust.pd_drop_closed_without_otp || cust.is_invoiced_or_delivered || curSt.includes('service done')) return false;
+            if (pSt.includes('cancel') || dSt.includes('closed') || dSt.includes('cancel')) return false;
+            const pickedDone = pSt.includes('done') || pSt.includes('picked');
+            const dropNotDone = !(dSt.includes('done') || dSt.includes('delivered') || dSt.includes('drop') || dSt.includes('cancel') || dSt.includes('closed'));
             return pickedDone && dropNotDone;
         }
 
@@ -4667,6 +4688,9 @@
                     if (locMissing) {
                         pdExtraHtml += `<div class="pd-warn-badge">Location Missing</div>`;
                     }
+                    if (cust.pd_drop_closed_without_otp) {
+                        pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:700; color:#047857; background:#ecfdf5; border:1px solid #a7f3d0; padding:2px 6px; border-radius:4px;">✅ Closed Without OTP: ${escHtml(cust.pd_drop_close_reason || 'Self-Pickup')}</div>`;
+                    }
                 }
 
                 const isClosedCard = isClosedSectionKey(sec);
@@ -5564,6 +5588,8 @@
             document.getElementById('pdManageMsg').innerText = '';
             const cdPan = document.getElementById('pdCancelDeferPanel');
             if (cdPan) cdPan.style.display = 'none';
+            const noOtpPan = document.getElementById('pdCloseNoOtpPanel');
+            if (noOtpPan) noOtpPan.style.display = 'none';
             const cdDt = document.getElementById('pdCancelDeferDateInp');
             if (cdDt) { cdDt.min = getTodayIsoLocal(); cdDt.value = ''; }
             const cdNote = document.getElementById('pdCancelDeferNoteInp');
@@ -10310,6 +10336,49 @@
             if (r === 'admin') return ['master_uploading', 'staff_entry', 'audit_queue', 'reports', 'pd_admin', 'self_check'].includes(key);
             if (r === 'uploader') return ['master_uploading', 'audit_queue', 'reports', 'self_check'].includes(key);
             return false;
+        }
+
+        function togglePdCloseNoOtpPanel() {
+            const p = document.getElementById('pdCloseNoOtpPanel');
+            if (!p) return;
+            p.style.display = (p.style.display === 'none' || !p.style.display) ? 'block' : 'none';
+        }
+
+        async function submitPdCloseNoOtp() {
+            if (!activeRowIndex) return;
+            const reasonSel = document.getElementById('pdCloseNoOtpReasonSel')?.value || 'Customer Self-Pickup (Direct Delivery)';
+            const note = document.getElementById('pdCloseNoOtpNoteInp')?.value.trim() || '';
+            if (reasonSel === 'Other' && !note) {
+                alert('Other தேர்வு செய்தால் குறுகிய குறிப்பை உள்ளிடவும்!');
+                return;
+            }
+            const msgEl = document.getElementById('pdManageMsg');
+            if (msgEl) { msgEl.style.color = '#d97706'; msgEl.innerText = 'Closing dropping without OTP & freeing drop slot...'; }
+            try {
+                const res = await fetch('/api/pickup_drop/close_dropping_no_otp', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        row_index: activeRowIndex,
+                        pd_id: activeCustomerObj?.pd_id || null,
+                        reason: reasonSel,
+                        note,
+                        role: getCurrentRole(),
+                        actor_name: localStorage.getItem('userName') || 'Staff'
+                    })
+                });
+                const d = await res.json();
+                if (!res.ok || d.status !== 'success') {
+                    if (msgEl) { msgEl.style.color = 'red'; msgEl.innerText = d.message || 'Close failed'; }
+                    return;
+                }
+                alert(d.message || 'Dropping closed without OTP & slot released!');
+                closeAllOpenActionModals();
+                if (typeof openPdCommandCenterPanel === 'function' && document.getElementById('pdCmdBody')) loadPdCommandCenter();
+                loadCustomersForSource(document.getElementById('sourceSelect')?.value || '', document.getElementById('cceSelect')?.value || '', true);
+            } catch (e) {
+                if (msgEl) { msgEl.style.color = 'red'; msgEl.innerText = 'Network error closing dropping'; }
+            }
         }
 
         function togglePdCancelDeferPanel() {

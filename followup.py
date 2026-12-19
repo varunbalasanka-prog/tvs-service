@@ -1898,6 +1898,10 @@ def get_followup_customers():
                     "pd_pickup_trip_mins": estimate_pd_trip_minutes(pr["pickup_km"] or 0),
                     "pd_drop_trip_mins": 0 if is_p_only else estimate_pd_trip_minutes(pr["drop_km"] or 0),
                     "is_psf_pd": "psf" in raw_src.lower(),
+                    "pd_drop_closed_without_otp": bool(int(pr["drop_closed_without_otp"] or 0)) if "drop_closed_without_otp" in pr.keys() else False,
+                    "pd_drop_close_reason": str(pr["drop_close_reason"] or "").strip() if "drop_close_reason" in pr.keys() else "",
+                    "pd_drop_closed_by": str(pr["drop_closed_by"] or "").strip() if "drop_closed_by" in pr.keys() else "",
+                    "pd_drop_closed_at": str(pr["drop_closed_at"] or "").strip() if "drop_closed_at" in pr.keys() else "",
                 }
                 if info_obj.get("is_psf_pd") and str(pr["pickup_status"] or "").strip().lower() != "completed":
                     psf_pd_list.append(info_obj)
@@ -2215,6 +2219,11 @@ def get_followup_customers():
                     "pd_delay_reason": pd_match.get("pd_delay_reason", ""),
                     "pd_actual_pickup_time": pd_match.get("pd_actual_pickup_time", ""),
                     "pd_actual_drop_time": pd_match.get("pd_actual_drop_time", ""),
+                    "pd_drop_closed_without_otp": bool(pd_match.get("pd_drop_closed_without_otp")),
+                    "pd_drop_close_reason": pd_match.get("pd_drop_close_reason", ""),
+                    "pd_drop_closed_by": pd_match.get("pd_drop_closed_by", ""),
+                    "pd_drop_closed_at": pd_match.get("pd_drop_closed_at", ""),
+                    "is_invoiced_or_delivered": bool("service done" in st_low or str(r["actual_service_date"] or "").strip()),
                     "pd_pickup_trip_mins": pd_match.get("pd_pickup_trip_mins", 20),
                     "pd_drop_trip_mins": pd_match.get("pd_drop_trip_mins", 20),
                     "uploaded_at": str(r["uploaded_at"] or "").strip(),
@@ -13034,6 +13043,173 @@ def api_pickup_drop_cancel_defer():
         "new_status": new_cust_status,
         "next_followup_date": cb_dt_str,
     })
+
+
+@followup_bp.route("/api/pickup_drop/close_dropping_no_otp", methods=["POST"])
+def api_pd_close_dropping_no_otp():
+    """
+    Close Dropping without requiring Dropping OTP for Invoiced / Delivered vehicles (e.g. Self-Pickup):
+    - Validates vehicle is Invoiced/Delivered (customers Service Done / actual_service_date, S605/JC Closed, or Admin override).
+    - Releases assigned drop technician/pair slot so it is free for other vehicles.
+    - Records closed_without_otp=1, close_reason, closed_by, closed_at in pickup_drop, followup_activity_logs, and sync_logs.
+    """
+    data = request.get_json(silent=True) or {}
+    row_index = data.get("row_index")
+    pd_id = data.get("pd_id")
+    reason_sel = str(data.get("reason") or "").strip()
+    note = str(data.get("note") or "").strip()
+    close_reason = (f"{reason_sel}: {note}".strip(": ") if note and (not reason_sel or "other" in reason_sel.lower()) else (reason_sel or note or "Customer Self-Pickup (Direct Delivery)"))
+    actor = str(session.get("user_name") or data.get("actor_name") or "Staff").strip()
+    actor_role = str(session.get("user_role") or data.get("role") or "staff").strip()
+
+    if not row_index and not pd_id:
+        return jsonify({"status": "error", "message": "row_index or pd_id is required!"}), 400
+
+    init_db()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with db_session() as conn:
+        cust_row = get_customer_by_ref(conn, row_index) if row_index else None
+        pd_row = (
+            conn.execute("SELECT * FROM pickup_drop WHERE id = ?", (int(pd_id),)).fetchone()
+            if pd_id
+            else (get_existing_pickup_row(conn, cust_row) if cust_row else None)
+        )
+        if not pd_row:
+            return jsonify({"status": "error", "message": "Pickup & Drop record not found!"}), 404
+        if not cust_row and pd_row["customer_id"]:
+            cust_row = conn.execute("SELECT * FROM customers WHERE id = ?", (pd_row["customer_id"],)).fetchone()
+
+        is_invoiced_delivered = bool(
+            cust_row and (
+                "service done" in str(cust_row["current_status"] or "").lower()
+                or str(cust_row["actual_service_date"] or "").strip()
+            )
+        )
+        if not is_invoiced_delivered:
+            rk = clean_vehicle_id(pd_row["reg_no"]).lower()
+            fk = clean_vehicle_id(pd_row["frame_no"]).lower()
+            p_iso = normalize_date_iso(pd_row["pickup_req_time"]) or normalize_date_iso(pd_row["created_at"]) or ""
+            sv_hit = conn.execute(
+                """
+                SELECT id FROM service_vehicles
+                WHERE (COALESCE(has_s605, 0) = 1 OR LOWER(COALESCE(jc_status, '')) LIKE '%closed%')
+                  AND ((? != '' AND REPLACE(REPLACE(LOWER(COALESCE(reg_no,'')),' ',''),'-','') = ?)
+                    OR (? != '' AND REPLACE(REPLACE(LOWER(COALESCE(frame_no,'')),' ',''),'-','') = ?))
+                  AND (? = '' OR SUBSTR(COALESCE(job_card_date, ''), 1, 10) >= ?)
+                LIMIT 1
+                """,
+                (rk, rk, fk, fk, p_iso, p_iso),
+            ).fetchone()
+            is_invoiced_delivered = bool(sv_hit)
+
+        is_admin_role = actor_role.lower().replace(" ", "_") in ("admin", "super_admin", "superadmin", "uploader")
+        if not is_invoiced_delivered and not (bool(data.get("allow_invoiced_override")) and is_admin_role):
+            return jsonify({
+                "status": "error",
+                "message": "Vehicle is not marked Invoiced / Delivered yet. Use Cancel/Defer if pickup was cancelled before service.",
+            }), 400
+
+        released_drop = str(pd_row["allocated_drop_person"] or "").strip()
+        conn.execute(
+            """
+            UPDATE pickup_drop
+            SET allocated_drop_person = '',
+                drop_status = 'Closed (No OTP - Direct Delivery)',
+                drop_otp = '',
+                drop_otp_status = 'Closed (No OTP)',
+                drop_closed_without_otp = 1,
+                drop_close_reason = ?,
+                drop_closed_by = ?,
+                drop_closed_at = ?,
+                actual_drop_time = CASE WHEN TRIM(COALESCE(actual_drop_time,''))='' THEN ? ELSE actual_drop_time END,
+                delay_reason = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (close_reason, actor, now_str, now_str, close_reason, now_str, pd_row["id"]),
+        )
+
+        audit_payload = {
+            "pd_id": pd_row["id"],
+            "customer_id": cust_row["id"] if cust_row else None,
+            "closed_without_otp": True,
+            "close_reason": close_reason,
+            "closed_by": actor,
+            "closed_at": now_str,
+            "released_drop_person": released_drop,
+        }
+        if cust_row:
+            log_followup_transition(
+                conn,
+                cust_row,
+                action_type="pd_close_dropping_no_otp",
+                actor_name=actor,
+                actor_role=actor_role,
+                updates_applied=audit_payload,
+                notes=f"Dropping Closed Without OTP ({close_reason}) | Released Drop Slot: {released_drop or 'None'}",
+            )
+        conn.execute(
+            "INSERT INTO sync_logs (action_type, status, summary, details_json, created_at) VALUES ('pd_close_dropping_no_otp', 'success', ?, ?, ?)",
+            (f"Dropping Closed Without OTP (#{pd_row['id']} {pd_row['reg_no']}): {close_reason} by {actor}", json.dumps(audit_payload), now_str),
+        )
+
+    return jsonify({
+        "status": "success",
+        "message": f"Dropping closed without OTP ({close_reason}). Released drop slot ({released_drop or 'None'}).",
+        "audit": audit_payload,
+    })
+
+
+@followup_bp.route("/api/pickup_drop/cleanup_stuck_dropping", methods=["POST"])
+def api_pd_cleanup_stuck_dropping():
+    """Admin/Super Admin safe cleanup: close historical Waiting for Dropping rows that are already Invoiced/Delivered."""
+    role = str(session.get("user_role") or (request.get_json(silent=True) or {}).get("role") or "").strip().lower().replace(" ", "_")
+    actor = str(session.get("user_name") or (request.get_json(silent=True) or {}).get("actor_name") or "Admin").strip()
+    if role not in ("admin", "super_admin", "superadmin", "uploader"):
+        return jsonify({"status": "error", "message": "Only Admin / Super Admin / Uploader can run stuck dropping cleanup!"}), 403
+
+    init_db()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    cleaned_ids = []
+    with db_session() as conn:
+        stuck_rows = conn.execute(
+            """
+            SELECT pd.id, pd.reg_no, pd.customer_id, pd.allocated_drop_person, pd.drop_status,
+                   c.current_status, c.actual_service_date
+            FROM pickup_drop pd
+            LEFT JOIN customers c ON c.id = pd.customer_id
+            WHERE LOWER(COALESCE(pd.type_of_request, 'pickup & drop')) != 'pickup only'
+              AND COALESCE(pd.drop_closed_without_otp, 0) = 0
+              AND LOWER(COALESCE(pd.drop_status, 'pending')) NOT LIKE '%done%'
+              AND LOWER(COALESCE(pd.drop_status, 'pending')) NOT LIKE '%delivered%'
+              AND LOWER(COALESCE(pd.drop_status, 'pending')) NOT LIKE '%closed%'
+              AND LOWER(COALESCE(pd.drop_status, 'pending')) NOT LIKE '%cancel%'
+              AND (LOWER(COALESCE(c.current_status, '')) LIKE '%service done%' OR TRIM(COALESCE(c.actual_service_date, '')) != '')
+            """
+        ).fetchall()
+        for r in stuck_rows:
+            conn.execute(
+                """
+                UPDATE pickup_drop
+                SET allocated_drop_person = '',
+                    drop_status = 'Closed (No OTP - Historical Cleanup)',
+                    drop_otp_status = 'Closed (No OTP)',
+                    drop_closed_without_otp = 1,
+                    drop_close_reason = 'Auto-Closed Historical Invoiced/Delivered Vehicle',
+                    drop_closed_by = ?,
+                    drop_closed_at = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (actor, now_str, now_str, r["id"]),
+            )
+            cleaned_ids.append(r["id"])
+        if cleaned_ids:
+            conn.execute(
+                "INSERT INTO sync_logs (action_type, status, summary, details_json, created_at) VALUES ('pd_cleanup_stuck_dropping', 'success', ?, ?, ?)",
+                (f"Cleaned {len(cleaned_ids)} historical stuck Waiting for Dropping invoiced/delivered card(s)", json.dumps({"cleaned_ids": cleaned_ids, "by": actor}), now_str),
+            )
+    return jsonify({"status": "success", "cleaned_count": len(cleaned_ids), "cleaned_ids": cleaned_ids})
 
 
 

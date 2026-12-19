@@ -1367,6 +1367,14 @@ def _init_db_impl():
             conn.execute("ALTER TABLE pickup_drop ADD COLUMN allocated_drop_person TEXT DEFAULT ''")
         if "pd_mode" not in pd_cols:
             conn.execute("ALTER TABLE pickup_drop ADD COLUMN pd_mode TEXT DEFAULT 'pair'")
+        if "drop_closed_without_otp" not in pd_cols:
+            conn.execute("ALTER TABLE pickup_drop ADD COLUMN drop_closed_without_otp INTEGER DEFAULT 0")
+        if "drop_close_reason" not in pd_cols:
+            conn.execute("ALTER TABLE pickup_drop ADD COLUMN drop_close_reason TEXT DEFAULT ''")
+        if "drop_closed_by" not in pd_cols:
+            conn.execute("ALTER TABLE pickup_drop ADD COLUMN drop_closed_by TEXT DEFAULT ''")
+        if "drop_closed_at" not in pd_cols:
+            conn.execute("ALTER TABLE pickup_drop ADD COLUMN drop_closed_at TEXT DEFAULT ''")
 
         ls_cols = {r["name"] for r in conn.execute("PRAGMA table_info(login_sessions)").fetchall()}
         for col_name, col_def in [
