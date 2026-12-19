@@ -111,6 +111,7 @@ _SIGNED_PAGE_RE = re.compile(r'^/(revised_booking|tech_otp|booking)/(\d+)/?$')
 _ROUTE_MIN_ROLE = [
     ('/api/super_admin/', 'super_admin'),
     ('/api/super_admin_users/', 'super_admin'),
+    ('/api/admin/user_permissions', 'super_admin'),
     ('/api/admin_user/save', 'super_admin'),
     ('/api/admin_user/delete', 'super_admin'),
     ('/api/admin/self_check/', 'uploader'),
@@ -162,7 +163,9 @@ def _required_role(path):
 
 
 def _norm_role(r):
-    r = str(r or '').strip().lower()
+    r = str(r or '').strip().lower().replace(' ', '_')
+    if r == 'superadmin':
+        return 'super_admin'
     return 'cce' if r == 'user' else r
 
 
@@ -295,7 +298,25 @@ def enforce_access_policy():
 
     need = _required_role(path)
     if need and role_rank(sess_role) < role_rank(need):
-        return jsonify({'status': 'error', 'message': 'You do not have permission for this action.'}), 403
+        perm_key = None
+        if path in ('/api/upload_excel', '/api/upload_smart', '/api/upload_service_vehicles', '/api/allocate_cce', '/api/allocation/summary', '/api/sync_service_done') or path.startswith('/api/upload/'):
+            perm_key = 'master_uploading'
+        elif path.startswith('/api/admin/self_check/'):
+            perm_key = 'self_check'
+        elif path.startswith('/api/cce/') or path.startswith('/api/advisor/') or path.startswith('/api/technician/'):
+            perm_key = 'staff_entry'
+        elif path.startswith('/api/reports/'):
+            perm_key = 'reports'
+        allowed_override = False
+        if perm_key:
+            try:
+                from db import db_session, user_has_feature_perm
+                with db_session() as conn_p:
+                    allowed_override = user_has_feature_perm(conn_p, sess_role, session.get('user_name') or '', perm_key)
+            except Exception:
+                allowed_override = False
+        if not allowed_override:
+            return jsonify({'status': 'error', 'message': 'You do not have permission for this action.'}), 403
 
     for claimed in _claimed_roles():
         if not _role_claim_allowed(sess_role, claimed):

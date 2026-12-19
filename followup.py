@@ -1755,6 +1755,7 @@ def get_followup_customers():
         cce_filter = ""
         source_filter = ""
     search_q = str(request.args.get("search", "")).strip().lower()
+    pd_only_flag = str(request.args.get("pd_only") or "").strip() == "1"
     raw_page = request.args.get("page")
     raw_limit = request.args.get("limit")
     page_num = max(1, int(raw_page)) if str(raw_page or "").isdigit() else None
@@ -1928,11 +1929,13 @@ def get_followup_customers():
                         "service_done_without_appointment_count": 0,
                     })
                 target_cce = user_name_filter or cce_filter.lower()
+                pd_clause = " AND id IN (SELECT DISTINCT customer_id FROM pickup_drop WHERE customer_id IS NOT NULL)" if pd_only_flag else ""
                 cust_rows = conn.execute(
-                    """
+                    f"""
                     SELECT * FROM customers
                     WHERE LOWER(TRIM(COALESCE(current_status, ''))) != 'deferred - within 90 days'
                       AND (LOWER(TRIM(COALESCE(cce_name, ''))) = ? OR LOWER(TRIM(COALESCE(temp_assigned_cce, ''))) = ?)
+                      {pd_clause}
                     ORDER BY id ASC
                     """,
                     (target_cce, target_cce),
@@ -1951,8 +1954,9 @@ def get_followup_customers():
                     """
                 ).fetchall()
             else:
+                pd_clause = " AND id IN (SELECT DISTINCT customer_id FROM pickup_drop WHERE customer_id IS NOT NULL)" if pd_only_flag else ""
                 cust_rows = conn.execute(
-                    "SELECT * FROM customers WHERE LOWER(TRIM(COALESCE(current_status, ''))) != 'deferred - within 90 days' ORDER BY id ASC"
+                    f"SELECT * FROM customers WHERE LOWER(TRIM(COALESCE(current_status, ''))) != 'deferred - within 90 days'{pd_clause} ORDER BY id ASC"
                 ).fetchall()
             sv_latest_map = build_sv_latest_date_map(conn)
             sv_det_by_reg, sv_det_by_frame = build_sv_latest_details_map(conn)

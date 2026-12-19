@@ -491,6 +491,11 @@
                     <span class="count-pill" id="cnt-dropped">0</span>
                 </button>
 
+                <button type="button" class="nav-item" id="nav-pending_audit" style="display:none; background:#fff1f2; border-color:#f43f5e; color:#9f1239; font-weight:700;" onclick="selectPipelineSection('pending_audit')">
+                    <span>🔍 1st Free Dropping Audit</span>
+                    <span class="count-pill" id="cnt-pending_audit" style="background:#9f1239; color:#fff;">0</span>
+                </button>
+
                 <button type="button" class="nav-item" id="nav-service_skipped" onclick="selectPipelineSection('service_skipped')">
                     <span>Service Skipped</span>
                     <span class="count-pill" id="cnt-service_skipped">0</span>
@@ -2062,6 +2067,7 @@
             blacklisted: 'Blacklisted',
             closed: 'Blacklisted',
             dropped: 'Dropped',
+            pending_audit: '🔍 1st Free Service Dropping Audit (Pending Approval)',
             service_skipped: 'Service Skipped',
             sd_with_appt: 'Service Done (With Appointment)',
             sd_without_appt: 'Service Done Without Appointment',
@@ -2969,6 +2975,8 @@
                 document.getElementById('nav-reentry').style.display = 'none';
                 document.getElementById('nav-closed').style.display = 'none';
                 document.getElementById('nav-dropped').style.display = 'none';
+                const paNav = document.getElementById('nav-pending_audit');
+                if (paNav) paNav.style.display = 'none';
                 const skipNav = document.getElementById('nav-service_skipped');
                 if (skipNav) skipNav.style.display = 'none';
                 const sdApptNav = document.getElementById('nav-sd_with_appt');
@@ -3373,12 +3381,12 @@
                 if (fhInp) setTimeout(() => fhInp.focus(), 100);
             }
 
-            const needsData = ['morning_queue', 'next_date_works', 'not_started', 'in_followup', 'callback', 'appointment', 'reentry', 'dissatisfied', 'blacklisted', 'dropped', 'service_skipped', 'sd_with_appt', 'sd_without_appt', 'sd_without_fu'].includes(secKey);
+            const needsData = ['morning_queue', 'next_date_works', 'not_started', 'in_followup', 'callback', 'appointment', 'pending_audit', 'reentry', 'dissatisfied', 'blacklisted', 'dropped', 'service_skipped', 'sd_with_appt', 'sd_without_appt', 'sd_without_fu'].includes(secKey);
             if (secKey === 'pickup_drop' && currentCustomersData.length === 0) {
                 if (typeof openPdCommandCenterPanel === 'function') openPdCommandCenterPanel();
-                renderActiveView();
-            } else if (needsData && currentCustomersData.length === 0) {
-                loadCustomersForSource('', document.getElementById('cceSelect').value, false);
+                loadCustomersForSource('', document.getElementById('cceSelect').value, false, true);
+            } else if (needsData && (currentCustomersData.length === 0 || window._loadedPdOnlyMode)) {
+                loadCustomersForSource('', document.getElementById('cceSelect').value, false, false);
             } else {
                 renderActiveView();
             }
@@ -3458,6 +3466,9 @@
             if (curSt.includes('blacklisted') || curSt.includes('vehicle sold') || blSt.includes('blacklisted')) return 'blacklisted';
             if (curSt.includes('skipped')) {
                 return 'service_skipped';
+            }
+            if (curSt.includes('pending') && curSt.includes('audit')) {
+                return 'pending_audit';
             }
             if (curSt.includes('dropped') || curSt.includes('cancelled') || curSt.includes('cancel')) {
                 if (curSt.includes('re-entry')) return 'reentry';
@@ -3934,8 +3945,6 @@
                     if (!msgSentIso && dueIso && dueIso <= tIso) {
                         return { category: 'in_followup', dateIso: dueIso, label: '1st Call Follow-up (Due/Overdue)' };
                     }
-                } else if (dueIso && dueIso <= tIso) {
-                    return { category: 'in_followup', dateIso: dueIso, label: 'Service Follow-up Due' };
                 }
             }
             return null;
@@ -3971,7 +3980,7 @@
 
             const counts = {
                 morning_queue: 0, next_date_works: 0, not_started: 0, in_followup: 0, callback: 0, appointment: 0,
-                pickup_drop: 0, reentry: 0, dissatisfied: 0, closed: 0, dropped: 0, service_skipped: 0,
+                pickup_drop: 0, reentry: 0, dissatisfied: 0, closed: 0, dropped: 0, pending_audit: 0, service_skipped: 0,
                 sd_with_appt: 0, sd_without_appt: 0, sd_without_fu: 0
             };
 
@@ -4795,7 +4804,7 @@
             }
         }
 
-        async function loadCustomersForSource(sourceName, cceName, forceRefresh = false) {
+        async function loadCustomersForSource(sourceName, cceName, forceRefresh = false, pdOnly = false) {
             const role = getCurrentRole();
             const userName = localStorage.getItem('userName') || '';
 
@@ -4812,13 +4821,15 @@
                     cce: role === 'advisor' ? '' : (cceName || ''),
                     role: role,
                     user_name: userName,
-                    refresh: forceRefresh ? '1' : '0'
+                    refresh: forceRefresh ? '1' : '0',
+                    pd_only: pdOnly ? '1' : '0'
                 });
                 const res = await fetch(`/api/followup/customers?${params.toString()}`);
                 const data = await res.json();
                 loading.style.display = "none";
 
                 if (res.ok && data.data) {
+                    window._loadedPdOnlyMode = Boolean(pdOnly);
                     currentCustomersData = data.data;
                     if (typeof data.service_done_without_followup_count === 'number') {
                         serverSdWithoutFuCount = data.service_done_without_followup_count;
@@ -10223,6 +10234,10 @@
             if (auditBtn && ['uploader', 'admin', 'super_admin'].includes(role)) {
                 auditBtn.style.display = 'inline-flex';
             }
+            const auditNavBtn = document.getElementById('nav-pending_audit');
+            if (auditNavBtn && ['uploader', 'admin', 'super_admin'].includes(role)) {
+                auditNavBtn.style.display = 'flex';
+            }
             const trReqBtn = document.getElementById('topTransferReqBtn');
             if (trReqBtn && role === 'super_admin') {
                 trReqBtn.style.display = 'inline-flex';
@@ -10265,6 +10280,8 @@
                     if (dashBtn) dashBtn.style.display = (p.master_uploading || p.staff_entry) ? 'inline-flex' : 'none';
                     const audBtn = document.getElementById('topAuditQueueBtn');
                     if (audBtn) audBtn.style.display = p.audit_queue ? 'inline-flex' : 'none';
+                    const audNavBtn = document.getElementById('nav-pending_audit');
+                    if (audNavBtn) audNavBtn.style.display = p.audit_queue ? 'flex' : 'none';
                     const logBtn = document.getElementById('topMisuseLogBtn');
                     if (logBtn) logBtn.style.display = p.logs_view ? 'inline-flex' : 'none';
                     const mdBtn = document.getElementById('mdLiveScreenBtn');
