@@ -145,6 +145,21 @@ def _score_header_row(row_vals):
     return score
 
 
+def _extract_preheader_report_ts(raw_df, header_idx):
+    """Scan banner rows above the table header for DMS Report/Export/Generated timestamps."""
+    if raw_df is None or raw_df.empty or header_idx <= 0:
+        return ""
+    for r_i in range(header_idx):
+        row_cells = [str(v if pd.notna(v) else "").strip() for v in raw_df.iloc[r_i].tolist()]
+        joined = " ".join(c for c in row_cells if c and c.lower() not in {"nan", "nat", "none"})
+        if not joined:
+            continue
+        ts = _parse_dms_timestamp_iso(joined, require_time=True)
+        if ts:
+            return ts
+    return ""
+
+
 def _apply_dynamic_header(raw_df, max_scan_rows=20):
     if raw_df is None or raw_df.empty:
         return pd.DataFrame()
@@ -171,9 +186,12 @@ def _apply_dynamic_header(raw_df, max_scan_rows=20):
         seen_cols[h_str] = count
         clean_cols.append(h_str if count == 1 else f"{h_str}_{count}")
 
+    pre_ts = _extract_preheader_report_ts(raw_df, best_row_idx)
     data_df = raw_df.iloc[best_row_idx + 1:].copy()
     data_df.columns = clean_cols
     data_df = data_df.dropna(how="all").reset_index(drop=True)
+    if pre_ts:
+        data_df.attrs["report_timestamp"] = pre_ts
     return data_df
 
 
@@ -3349,7 +3367,176 @@ def _log_rejected_record(conn, batch_id, sheet_type, source_file, reg_no, frame_
         pass
 
 
-def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
+def _parse_dms_timestamp_iso(raw_val, default_hms="00:00:00", require_time=False):
+    """Parse DMS Excel/CSV datetime or serial into canonical 'YYYY-MM-DD HH:MM:SS'."""
+    if raw_val is None or (isinstance(raw_val, float) and pd.isna(raw_val)):
+        return ""
+    if isinstance(raw_val, datetime):
+        if require_time and raw_val.hour == 0 and raw_val.minute == 0 and raw_val.second == 0:
+            return ""
+        return raw_val.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(raw_val, (int, float)):
+        try:
+            num = float(raw_val)
+            if 20000 <= num <= 70000:
+                dt = datetime(1899, 12, 30) + timedelta(days=num)
+                if require_time and abs(num - int(num)) < 1e-6:
+                    return ""
+                return dt.strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
+            pass
+    s = re.sub(r"\s+", " ", str(raw_val).strip())
+    if not s or s.lower() in {"nan", "nat", "none", "n/a", "null", "0"}:
+        return ""
+    has_hms = bool(re.search(r"\d{1,2}:\d{2}", s))
+    if require_time and not has_hms:
+        return ""
+    d_part = parse_date_obj(s)
+    if not d_part:
+        return ""
+    hms = default_hms
+    m_tm = re.search(r"(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?", s, flags=re.IGNORECASE)
+    if m_tm:
+        hh = int(m_tm.group(1))
+        mm = int(m_tm.group(2))
+        ss = int(m_tm.group(3) or 0)
+        ampm = (m_tm.group(4) or "").lower()
+        if ampm == "pm" and hh < 12:
+            hh += 12
+        elif ampm == "am" and hh == 12:
+            hh = 0
+        if 0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59:
+            hms = f"{hh:02d}:{mm:02d}:{ss:02d}"
+    elif require_time:
+        return ""
+    return f"{format_date_iso(d_part)} {hms}"
+
+
+def _classify_dms_status(raw_status, has_closed_time=False, sheet_type="S604"):
+    """Classify DMS status string cleanly: Closed (needs Closed Time), Completed, Open/Reopened, Bill Cancelled, JC Cancelled."""
+    st_low = re.sub(r"\s+", " ", str(raw_status or "").strip().lower())
+    if "cancel" in st_low:
+        if any(tok in st_low for tok in ("bill", "inv", "reopen")) or (sheet_type == "S605" and "jc" not in st_low and "job card" not in st_low):
+            return "bill_cancel", "Bill Cancelled"
+        return "jc_cancel", "JC Cancelled"
+    if any(tok in st_low for tok in ("job completed", "completed", "ready for del")) and "clos" not in st_low:
+        return "completed", "Job Completed"
+    if st_low in ("closed", "jc closed", "job card closed", "billed", "invoiced") or (not st_low and sheet_type == "S605" and has_closed_time):
+        if has_closed_time:
+            return "closed", "Closed"
+        return "completed", "Job Completed"
+    if st_low:
+        return "open", "Open"
+    return "open", "Open"
+
+
+def _compute_batch_report_ts(df, fname_raw, now_dt_str, client_mtime_str="", date_cols=(), time_cols=()):
+    """Resolve effective 'YYYY-MM-DD HH:MM:SS' timestamp for an uploaded DMS Excel sheet."""
+    now_dt = _parse_dms_timestamp_iso(now_dt_str) or now_dt_str
+    max_fut = ""
+    try:
+        dt_now_obj = datetime.strptime(now_dt[:19], "%Y-%m-%d %H:%M:%S")
+        max_fut = (dt_now_obj + timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        max_fut = now_dt
+
+    attr_ts = _parse_dms_timestamp_iso(df.attrs.get("report_timestamp") if df is not None else "", require_time=True)
+    if attr_ts and (not max_fut or attr_ts <= max_fut):
+        return attr_ts
+
+    max_row_ts = ""
+    max_row_date = ""
+    today_d = now_dt[:10]
+    if df is not None and not df.empty:
+        for tc in time_cols:
+            if tc and tc in df.columns:
+                for val in df[tc].dropna().tolist():
+                    ts_v = _parse_dms_timestamp_iso(val, require_time=False)
+                    if ts_v and (not max_fut or ts_v <= max_fut):
+                        if ts_v[:10] > max_row_date:
+                            max_row_date = ts_v[:10]
+                        if _parse_dms_timestamp_iso(val, require_time=True) and ts_v > max_row_ts:
+                            max_row_ts = ts_v
+        for dc in date_cols:
+            if dc and dc in df.columns:
+                for val in df[dc].dropna().tolist():
+                    d_v = parse_date_obj(val)
+                    d_iso = format_date_iso(d_v) if d_v else ""
+                    if d_iso and d_iso <= max_fut[:10] and d_iso > max_row_date:
+                        max_row_date = d_iso
+
+    cm_ts = _parse_dms_timestamp_iso(client_mtime_str, require_time=True)
+    if cm_ts and max_fut and cm_ts > max_fut:
+        cm_ts = ""
+
+    if max_row_date and max_row_date < today_d:
+        if cm_ts and cm_ts[:10] == max_row_date:
+            return cm_ts
+        if max_row_ts and max_row_ts[:10] == max_row_date:
+            return max_row_ts
+        return f"{max_row_date} 23:59:59"
+
+    if cm_ts:
+        return cm_ts
+    if max_row_ts and max_row_ts[:10] == today_d:
+        return max_row_ts
+    return now_dt
+
+
+def _existing_sv_effective_ts(er):
+    """Best known DMS event/report timestamp ('YYYY-MM-DD HH:MM:SS') on an existing service_vehicles row.
+    Only falls back to uploaded_at/delivery_date when explicit DMS report/event timestamps are absent (legacy rows)."""
+    keys = er.keys() if hasattr(er, "keys") else ()
+    dms_cands = []
+    for k in ("dms_event_ts", "dms_report_ts"):
+        if k in keys:
+            t = _parse_dms_timestamp_iso(er[k], require_time=False)
+            if t:
+                dms_cands.append(t)
+    cl_t = _parse_dms_timestamp_iso(er["jc_closed_time"], require_time=False) if "jc_closed_time" in keys else ""
+    if cl_t:
+        dms_cands.append(cl_t)
+    vo_t = _parse_dms_timestamp_iso(er["veh_out_time"], require_time=False) if "veh_out_time" in keys else ""
+    if vo_t:
+        dms_cands.append(vo_t)
+    if dms_cands:
+        return max(dms_cands)
+
+    legacy_cands = []
+    jc_comp_t = _parse_dms_timestamp_iso(er["job_completed_at"], require_time=False) if "job_completed_at" in keys else ""
+    if jc_comp_t:
+        legacy_cands.append(jc_comp_t)
+    up_t = _parse_dms_timestamp_iso(er["uploaded_at"], require_time=False) if "uploaded_at" in keys else ""
+    if up_t:
+        legacy_cands.append(up_t)
+    if "delivery_date" in keys and er["delivery_date"]:
+        dt_d = _parse_dms_timestamp_iso(er["delivery_date"], default_hms="00:00:00")
+        if dt_d:
+            legacy_cands.append(dt_d)
+    return max(legacy_cands) if legacy_cands else ""
+
+
+def _compute_stock_summary_snapshot(conn, today_iso):
+    """Compute canonical stock counters for batch before/after delta audit."""
+    try:
+        from followup import _iter_canonical_stock_entries
+        entries, _, _ = _iter_canonical_stock_entries(
+            conn, ref_start=today_iso, ref_end=today_iso, include_s605_only_deliveries=True
+        )
+        return {
+            "opening_stock": sum(1 for e in entries if e["was_open_at_start"]),
+            "today_in": sum(1 for e in entries if e["is_inflow_in_rng"]),
+            "delivered": sum(1 for e in entries if e["is_del_in_rng"]),
+            "closing_stock": sum(1 for e in entries if e["is_closing_open"]),
+            "job_completed_open": sum(
+                1 for e in entries if e["is_closing_open"] and "job completed" in str(e["jc_status"] or "").lower()
+            ),
+        }
+    except Exception:
+        return {"opening_stock": 0, "today_in": 0, "delivered": 0, "closing_stock": 0, "job_completed_open": 0}
+
+
+def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref, batch_report_ts="", stats_out=None):
     c_tx = _col_by_norms(df, "TransactionDate")
     c_jcdt = _col_by_norms(df, "Jc Date")
     c_jcno = _col_by_norms(df, "Jc No")
@@ -3366,8 +3553,17 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
     c_adv = _col_by_norms(df, "Supervisor", "Advisor", "Ser Advisor", "Service Advisor")
     c_br = _col_by_norms(df, "Branch Name", "Branch")
 
+    eff_batch_ts = batch_report_ts or _compute_batch_report_ts(
+        df, fname_raw, now_dt_str, date_cols=(c_tx, c_jcdt), time_cols=(c_closed,)
+    )
+
     existing_rows = conn.execute(
-        "SELECT id, jc_no, reg_no, frame_no, mobile_1, job_card_date, has_s604, advisor_name FROM service_vehicles ORDER BY job_card_date DESC, id DESC"
+        """
+        SELECT id, jc_no, reg_no, frame_no, mobile_1, job_card_date, has_s604, has_s605,
+               advisor_name, jc_status, jc_closed_time, delivery_date, veh_out_time,
+               job_completed_at, uploaded_at, dms_report_ts, dms_event_ts
+        FROM service_vehicles ORDER BY job_card_date DESC, id DESC
+        """
     ).fetchall()
     by_jcno = {}
     by_veh_dt = {}
@@ -3388,10 +3584,12 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
 
     rejected_batch = []
     cancel_jc_params = []
+    bill_cancel_reopen_params = []
     dup_upd_params = []
     merge_upd_params = []
     insert_rows_604 = []
     added = dup = excl = merged = 0
+    stale_skipped = reopened_cnt = jc_cancel_cnt = bill_cancel_cnt = 0
     for _, row in df.iterrows():
         jtype_raw = _cell_str(row, c_jctype)
         jstat_raw = _cell_str(row, c_jcstat)
@@ -3403,11 +3601,37 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         jc_d = parse_date_obj(_cell_str(row, c_jcdt) or _cell_str(row, c_tx))
         jc_iso = format_date_iso(jc_d) if jc_d else _cell_str(row, c_jcdt)
         cust_raw_604 = _cell_str(row, c_cust) or "N/A"
-        if _is_pdi_job(jtype_raw) or is_cancelled_status(jstat_raw):
+        tx_d = parse_date_obj(_cell_str(row, c_tx)) or jc_d
+        inflow_iso = format_date_iso(tx_d) if tx_d else jc_iso
+
+        jc_closed_raw = _cell_str(row, c_closed)
+        closed_ts_604 = _parse_dms_timestamp_iso(jc_closed_raw, require_time=False)
+        tx_iso_d = format_date_iso(tx_d) if tx_d else jc_iso
+        if tx_iso_d and eff_batch_ts and tx_iso_d == eff_batch_ts[:10]:
+            row_ts_604 = max(closed_ts_604, eff_batch_ts)
+        elif tx_iso_d:
+            row_ts_604 = max(closed_ts_604, f"{tx_iso_d} 23:59:59")
+        else:
+            row_ts_604 = max(closed_ts_604, eff_batch_ts)
+
+        dms_cat, dms_bill_lbl = _classify_dms_status(jstat_raw, has_closed_time=bool(parse_date_obj(jc_closed_raw)), sheet_type="S604")
+
+        if _is_pdi_job(jtype_raw) or dms_cat in ("jc_cancel", "bill_cancel"):
             excl += 1
-            if is_cancelled_status(jstat_raw) and jc_no:
-                cancel_jc_params.append((jc_no,))
-            reason_604 = "PDI Job Excluded" if _is_pdi_job(jtype_raw) else f"Cancelled Job Card ({jstat_raw})"
+            if dms_cat in ("jc_cancel", "bill_cancel") and jc_no:
+                ex_c = by_jcno.get(jc_no)
+                ex_ts = _existing_sv_effective_ts(ex_c) if (ex_c and not isinstance(ex_c, dict)) else (ex_c.get("eff_ts", "") if isinstance(ex_c, dict) else "")
+                if ex_ts and row_ts_604 and row_ts_604 < ex_ts:
+                    stale_skipped += 1
+                    rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), f"Skipped Stale Cancel S604 ({row_ts_604} < DB {ex_ts})"))
+                    continue
+                if dms_cat == "bill_cancel":
+                    bill_cancel_reopen_params.append(("Reopened", "Bill Cancelled", eff_batch_ts, row_ts_604, jc_no))
+                    bill_cancel_cnt += 1
+                else:
+                    cancel_jc_params.append(("Cancelled", "JC Cancelled", eff_batch_ts, row_ts_604, jc_no))
+                    jc_cancel_cnt += 1
+            reason_604 = "PDI Job Excluded" if _is_pdi_job(jtype_raw) else f"{dms_bill_lbl} ({jstat_raw})"
             rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), reason_604))
             continue
         cls_info = classify_service_vehicle_entry(jtype_raw, fname_raw)
@@ -3415,9 +3639,6 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             excl += 1
             rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), f"Excluded Job Type ({jtype_raw or 'Unknown'})"))
             continue
-
-        tx_d = parse_date_obj(_cell_str(row, c_tx)) or jc_d
-        inflow_iso = format_date_iso(tx_d) if tx_d else jc_iso
 
         m1, m2, m3, m4 = _dedup_mobile_slots(_cell_str(row, c_m1), _cell_str(row, c_m2), _cell_str(row, c_phone))
         veh_id = r_no or f_no or m1
@@ -3434,14 +3655,13 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         veh_dt_key = f"{veh_id.lower()}|{jc_iso}"
         existing_row = (by_jcno.get(jc_no) if jc_no else None) or by_veh_dt.get(veh_dt_key)
         if existing_row:
-            jc_closed_604 = _cell_str(row, c_closed)
+            jc_closed_604 = jc_closed_raw
             jc_closed_iso_604 = format_date_iso(parse_date_obj(jc_closed_604)) if jc_closed_604 else ""
-            is_closed_604_st = str(jstat_raw or "").strip().lower() in ("closed", "jc closed", "job card closed")
-            jc_comp_val_604 = now_dt_str if "job completed" in str(jstat_raw or "").strip().lower() else ""
+            is_closed_604_st = (dms_cat == "closed")
+            jc_comp_val_604 = (closed_ts_604 or row_ts_604 or now_dt_str) if dms_cat == "completed" else ""
             del_604_val = jc_closed_iso_604 if is_closed_604_st else ""
             pidx = existing_row["pending_idx"] if isinstance(existing_row, dict) and "pending_idx" in existing_row else None
             if pidx is not None:
-                # Duplicate row inside same S604 file: update pending insert tuple in-place
                 pend = insert_rows_604[pidx]
                 if jstat_raw:
                     pend[24] = jstat_raw
@@ -3453,35 +3673,89 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                     pend[17] = del_604_val
                 elif jstat_raw and not is_closed_604_st:
                     pend[17] = ""
+                pend[28], pend[29], pend[30] = eff_batch_ts, row_ts_604, dms_bill_lbl
                 dup += 1
-                rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), "Duplicate S604 (Already Exists)"))
+                rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), "Duplicate S604 (Already Exists in File)"))
                 continue
+
+            ex_eff_ts = _existing_sv_effective_ts(existing_row) if not isinstance(existing_row, dict) else existing_row.get("eff_ts", "")
+            if ex_eff_ts and row_ts_604 and row_ts_604 < ex_eff_ts:
+                stale_skipped += 1
+                dup += 1
+                rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), f"Skipped Stale S604 ({row_ts_604} < DB {ex_eff_ts})"))
+                continue
+
+            ex_has_605 = int(existing_row["has_s605"] or 0) if "has_s605" in (existing_row.keys() if hasattr(existing_row, "keys") else existing_row) else 0
+            ex_st_low = str(existing_row["jc_status"] or "").strip().lower() if "jc_status" in (existing_row.keys() if hasattr(existing_row, "keys") else existing_row) else ""
+            is_reopened_from_closed = bool(
+                dms_cat in ("open", "completed")
+                and (not is_closed_604_st)
+                and (not del_604_val)
+                and (ex_has_605 == 1 or ex_st_low in ("closed", "jc closed", "job card closed", "billed", "invoiced"))
+            )
+            eff_bill_st = "Reopened (Bill Cancelled)" if is_reopened_from_closed else dms_bill_lbl
+            eff_jc_st = jstat_raw
+            if is_reopened_from_closed:
+                reopened_cnt += 1
+
             if existing_row["has_s604"]:
-                if jstat_raw or jc_closed_604:
-                    dup_upd_params.append((jstat_raw, jc_closed_604, del_604_val, del_604_val, del_604_val, jstat_raw, jc_comp_val_604, jc_comp_val_604, existing_row["id"]))
+                dup_upd_params.append((
+                    1 if is_reopened_from_closed else 0,
+                    eff_jc_st,
+                    "" if is_reopened_from_closed else jc_closed_604,
+                    del_604_val,
+                    1 if is_reopened_from_closed else 0,
+                    jc_comp_val_604,
+                    jc_comp_val_604,
+                    eff_batch_ts,
+                    row_ts_604,
+                    eff_bill_st,
+                    existing_row["id"],
+                ))
                 dup += 1
-                rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), "Duplicate S604 (Already Exists)"))
+                rejected_batch.append((
+                    str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""),
+                    str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""),
+                    f"Reopened from Closed/Billed ({eff_jc_st})" if is_reopened_from_closed else "Updated Existing S604 (Latest Timestamp Won)",
+                ))
                 continue
-            merge_upd_params.append((inflow_iso, jc_no, jstat_raw, jc_closed_604, del_604_val, del_604_val, adv_name_604, resolved_br_604, jc_comp_val_604, jc_comp_val_604, existing_row["id"]))
+
+            merge_upd_params.append((
+                1 if is_reopened_from_closed else 0,
+                inflow_iso, jc_no, eff_jc_st,
+                "" if is_reopened_from_closed else jc_closed_604,
+                del_604_val,
+                adv_name_604, resolved_br_604,
+                jc_comp_val_604, jc_comp_val_604,
+                eff_batch_ts, row_ts_604, eff_bill_st,
+                existing_row["id"],
+            ))
             merged += 1
+            upd_dict = {
+                "id": existing_row["id"], "has_s604": 1,
+                "has_s605": 0 if is_reopened_from_closed else ex_has_605,
+                "jc_status": eff_jc_st,
+                "eff_ts": max(row_ts_604, eff_batch_ts),
+            }
             if jc_no:
-                by_jcno[jc_no] = {"id": existing_row["id"], "has_s604": 1}
-            by_veh_dt[veh_dt_key] = {"id": existing_row["id"], "has_s604": 1}
+                by_jcno[jc_no] = upd_dict
+            by_veh_dt[veh_dt_key] = upd_dict
             continue
 
         dedup_sig = f"jc|{jc_no or veh_id.lower()}|{jc_iso}"
-        jc_closed_ins_604 = _cell_str(row, c_closed)
+        jc_closed_ins_604 = jc_closed_raw
         jc_closed_ins_iso = format_date_iso(parse_date_obj(jc_closed_ins_604)) if jc_closed_ins_604 else ""
-        del_ins_604 = jc_closed_ins_iso if str(jstat_raw or "").strip().lower() in ("closed", "jc closed", "job card closed") else ""
-        jc_comp_ins_604 = now_dt_str if "job completed" in str(jstat_raw or "").strip().lower() else ""
+        del_ins_604 = jc_closed_ins_iso if (dms_cat == "closed") else ""
+        jc_comp_ins_604 = (closed_ts_604 or row_ts_604 or now_dt_str) if dms_cat == "completed" else ""
         p_idx_new = len(insert_rows_604)
         insert_rows_604.append([
             next_sno_ref[0], now_dt_str, r_no, f_no, _cell_str(row, c_model), _cell_str(row, c_cust) or "N/A",
             m1, m1, m2, m1, m2, m3, m4,
             raw_br_604, resolved_br_604, adv_name_604, jc_iso, del_ins_604, cls_info["label"], cls_info["category"], f"S604 ({fname_raw})", dedup_sig, batch_id,
             jc_no, jstat_raw, jc_closed_ins_604, inflow_iso, jc_comp_ins_604,
+            eff_batch_ts, row_ts_604, dms_bill_lbl,
         ])
-        new_ref = {"pending_idx": p_idx_new, "has_s604": 1}
+        new_ref = {"pending_idx": p_idx_new, "has_s604": 1, "has_s605": 0, "jc_status": jstat_raw, "eff_ts": max(row_ts_604, eff_batch_ts)}
         if jc_no:
             by_jcno[jc_no] = new_ref
         by_veh_dt[veh_dt_key] = new_ref
@@ -3489,44 +3763,111 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         added += 1
 
     if cancel_jc_params:
-        conn.executemany("UPDATE service_vehicles SET jc_status = 'Cancelled' WHERE jc_no = ?", cancel_jc_params)
+        conn.executemany(
+            """
+            UPDATE service_vehicles
+            SET jc_status = ?, dms_bill_status = ?,
+                has_s605 = 0, delivery_date = '', jc_closed_time = '', veh_out_time = '',
+                invoiced_parts = 0, invoiced_labour = 0, total_bill = 0,
+                parts_discount = 0, labour_disc = 0, header_disc = 0,
+                dms_report_ts = ?, dms_event_ts = ?
+            WHERE jc_no = ?
+            """,
+            cancel_jc_params,
+        )
+    if bill_cancel_reopen_params:
+        conn.executemany(
+            """
+            UPDATE service_vehicles
+            SET jc_status = ?, dms_bill_status = ?,
+                has_s605 = 0, delivery_date = '', jc_closed_time = '', veh_out_time = '',
+                invoiced_parts = 0, invoiced_labour = 0, total_bill = 0,
+                parts_discount = 0, labour_disc = 0, header_disc = 0,
+                dms_report_ts = ?, dms_event_ts = ?
+            WHERE jc_no = ?
+            """,
+            bill_cancel_reopen_params,
+        )
     if merge_upd_params:
-        conn.executemany(
-            """
-            UPDATE service_vehicles
-            SET has_s604 = 1,
-                inflow_date = COALESCE(NULLIF(inflow_date, ''), ?),
-                jc_no = COALESCE(NULLIF(jc_no, ''), ?),
-                jc_status = COALESCE(NULLIF(?, ''), jc_status),
-                jc_closed_time = COALESCE(NULLIF(?, ''), jc_closed_time),
-                delivery_date = CASE
-                    WHEN ? != '' THEN ?
-                    WHEN COALESCE(has_s605, 0) = 0 THEN ''
-                    ELSE delivery_date
-                END,
-                advisor_name = COALESCE(NULLIF(advisor_name, ''), ?),
-                resolved_branch = COALESCE(NULLIF(resolved_branch, ''), ?),
-                job_completed_at = CASE WHEN TRIM(COALESCE(job_completed_at, '')) = '' AND ? != '' THEN ? ELSE job_completed_at END
-            WHERE id = ?
-            """,
-            merge_upd_params,
-        )
+        # Split merge updates cleanly into reopened resets vs normal merges
+        reopen_merges = [p for p in merge_upd_params if p[0] == 1]
+        normal_merges = [p for p in merge_upd_params if p[0] == 0]
+        if reopen_merges:
+            conn.executemany(
+                """
+                UPDATE service_vehicles
+                SET has_s604 = 1, has_s605 = 0,
+                    inflow_date = COALESCE(NULLIF(inflow_date, ''), ?),
+                    jc_no = COALESCE(NULLIF(jc_no, ''), ?),
+                    jc_status = COALESCE(NULLIF(?, ''), jc_status),
+                    jc_closed_time = '', delivery_date = '', veh_out_time = '',
+                    invoiced_parts = 0, invoiced_labour = 0, total_bill = 0,
+                    parts_discount = 0, labour_disc = 0, header_disc = 0,
+                    advisor_name = COALESCE(NULLIF(advisor_name, ''), ?),
+                    resolved_branch = COALESCE(NULLIF(resolved_branch, ''), ?),
+                    job_completed_at = CASE WHEN TRIM(COALESCE(job_completed_at, '')) = '' AND ? != '' THEN ? ELSE job_completed_at END,
+                    dms_report_ts = ?, dms_event_ts = ?, dms_bill_status = ?
+                WHERE id = ?
+                """,
+                [(p[1], p[2], p[3], p[6], p[7], p[8], p[9], p[10], p[11], p[12], p[13]) for p in reopen_merges],
+            )
+        if normal_merges:
+            conn.executemany(
+                """
+                UPDATE service_vehicles
+                SET has_s604 = 1,
+                    inflow_date = COALESCE(NULLIF(inflow_date, ''), ?),
+                    jc_no = COALESCE(NULLIF(jc_no, ''), ?),
+                    jc_status = COALESCE(NULLIF(?, ''), jc_status),
+                    jc_closed_time = COALESCE(NULLIF(?, ''), jc_closed_time),
+                    delivery_date = CASE
+                        WHEN ? != '' THEN ?
+                        WHEN COALESCE(has_s605, 0) = 0 THEN ''
+                        ELSE delivery_date
+                    END,
+                    advisor_name = COALESCE(NULLIF(advisor_name, ''), ?),
+                    resolved_branch = COALESCE(NULLIF(resolved_branch, ''), ?),
+                    job_completed_at = CASE WHEN TRIM(COALESCE(job_completed_at, '')) = '' AND ? != '' THEN ? ELSE job_completed_at END,
+                    dms_report_ts = ?, dms_event_ts = ?, dms_bill_status = COALESCE(NULLIF(?, ''), dms_bill_status)
+                WHERE id = ?
+                """,
+                [(p[1], p[2], p[3], p[4], p[5], p[5], p[6], p[7], p[8], p[9], p[10], p[11], p[12], p[13]) for p in normal_merges],
+            )
     if dup_upd_params:
-        conn.executemany(
-            """
-            UPDATE service_vehicles
-            SET jc_status = COALESCE(NULLIF(?, ''), jc_status),
-                jc_closed_time = COALESCE(NULLIF(?, ''), jc_closed_time),
-                delivery_date = CASE
-                    WHEN ? != '' AND (TRIM(COALESCE(delivery_date, '')) = '' OR delivery_date < ?) THEN ?
-                    WHEN COALESCE(has_s605, 0) = 0 AND LOWER(TRIM(COALESCE(?, ''))) NOT IN ('', 'closed', 'jc closed', 'job card closed') THEN ''
-                    ELSE delivery_date
-                END,
-                job_completed_at = CASE WHEN TRIM(COALESCE(job_completed_at, '')) = '' AND ? != '' THEN ? ELSE job_completed_at END
-            WHERE id = ?
-            """,
-            dup_upd_params,
-        )
+        reopen_dups = [p for p in dup_upd_params if p[0] == 1]
+        normal_dups = [p for p in dup_upd_params if p[0] == 0]
+        if reopen_dups:
+            conn.executemany(
+                """
+                UPDATE service_vehicles
+                SET has_s605 = 0,
+                    jc_status = COALESCE(NULLIF(?, ''), jc_status),
+                    jc_closed_time = '', delivery_date = '', veh_out_time = '',
+                    invoiced_parts = 0, invoiced_labour = 0, total_bill = 0,
+                    parts_discount = 0, labour_disc = 0, header_disc = 0,
+                    job_completed_at = CASE WHEN TRIM(COALESCE(job_completed_at, '')) = '' AND ? != '' THEN ? ELSE job_completed_at END,
+                    dms_report_ts = ?, dms_event_ts = ?, dms_bill_status = ?
+                WHERE id = ?
+                """,
+                [(p[1], p[5], p[6], p[7], p[8], p[9], p[10]) for p in reopen_dups],
+            )
+        if normal_dups:
+            conn.executemany(
+                """
+                UPDATE service_vehicles
+                SET jc_status = COALESCE(NULLIF(?, ''), jc_status),
+                    jc_closed_time = COALESCE(NULLIF(?, ''), jc_closed_time),
+                    delivery_date = CASE
+                        WHEN ? != '' AND (TRIM(COALESCE(delivery_date, '')) = '' OR delivery_date < ?) THEN ?
+                        WHEN COALESCE(has_s605, 0) = 0 THEN ''
+                        ELSE delivery_date
+                    END,
+                    job_completed_at = CASE WHEN TRIM(COALESCE(job_completed_at, '')) = '' AND ? != '' THEN ? ELSE job_completed_at END,
+                    dms_report_ts = ?, dms_event_ts = ?, dms_bill_status = COALESCE(NULLIF(?, ''), dms_bill_status)
+                WHERE id = ?
+                """,
+                [(p[1], p[2], p[3], p[3], p[3], p[5], p[6], p[7], p[8], p[9], p[10]) for p in normal_dups],
+            )
     if insert_rows_604:
         conn.executemany(
             """
@@ -3534,11 +3875,21 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                 s_no, uploaded_at, reg_no, frame_no, model, customer_name,
                 mobile, mobile_1, mobile_2, customer_mobile_1, customer_mobile_2, customer_mobile_3, customer_mobile_4,
                 branch, resolved_branch, advisor_name, job_card_date, delivery_date, service_type, service_category, source, dedup_key, upload_batch_id,
-                jc_no, jc_status, jc_closed_time, sheet_type, inflow_date, job_completed_at, is_pdi, has_s604, has_s605
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'S604', ?, ?, 0, 1, 0)
+                jc_no, jc_status, jc_closed_time, inflow_date, job_completed_at,
+                dms_report_ts, dms_event_ts, dms_bill_status,
+                sheet_type, is_pdi, has_s604, has_s605
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'S604', 0, 1, 0)
             """,
             [tuple(r) for r in insert_rows_604],
         )
+    if stats_out is not None:
+        stats_out.update({
+            "report_timestamp": eff_batch_ts,
+            "stale_skipped": stale_skipped,
+            "reopened_count": reopened_cnt,
+            "bill_cancelled_count": bill_cancel_cnt,
+            "jc_cancelled_count": jc_cancel_cnt,
+        })
     if rejected_batch:
         try:
             conn.executemany(
@@ -3554,7 +3905,7 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
     return added, dup, excl, merged
 
 
-def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
+def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref, batch_report_ts="", stats_out=None):
     c_jcno = _col_by_norms(df, "Job Card No")
     c_jcdt = _col_by_norms(df, "Job Card Date")
     c_cust = _col_by_norms(df, "Customer")
@@ -3574,7 +3925,9 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
     c_cmode = _col_by_norms(df, "Convenience Mode")
     c_vin = _col_by_norms(df, "Veh In Time")
     c_vout = _col_by_norms(df, "Veh Out Time")
-    c_deldt = _col_by_norms(df, "Delivery Date", "Del Date", "Invoice Date", "Bill Date", "Inv Date", "Inv Dt", "Invoice Dt", "Bill Dt", "Closing Date", "Jc Close Date", "Jc Closed Time")
+    c_closed_605 = _col_by_norms(df, "Closed Time", "Jc Closed Time", "Closing Date", "Jc Close Date")
+    c_comp_605 = _col_by_norms(df, "Completed Time", "Jobend Time", "Job End Time")
+    c_deldt = _col_by_norms(df, "Delivery Date", "Del Date", "Invoice Date", "Bill Date", "Inv Date", "Inv Dt", "Invoice Dt", "Bill Dt")
     c_mech = _col_by_norms(df, "Mechanic", "Technician", "Technician Name", "Mech Name", "Tech Name")
     c_sup = _col_by_norms(df, "Supervisor", "Ser Advisor", "Service Advisor", "Advisor", "Advisor Name", "SA Name")
     c_saledt = _col_by_norms(df, "Sale Date")
@@ -3592,8 +3945,18 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
     c_rem = _col_by_norms(df, "REMARKS")
     c_amc = _col_by_norms(df, "IS AMC")
 
+    eff_batch_ts = batch_report_ts or _compute_batch_report_ts(
+        df, fname_raw, now_dt_str,
+        date_cols=(c_deldt, c_jcdt),
+        time_cols=(c_closed_605, c_comp_605, c_vout, c_vin),
+    )
+
     existing_rows = conn.execute(
-        "SELECT id, jc_no, reg_no, frame_no, mobile_1, job_card_date, jc_status, jc_closed_time FROM service_vehicles"
+        """
+        SELECT id, jc_no, reg_no, frame_no, mobile_1, job_card_date, jc_status, jc_closed_time,
+               delivery_date, veh_out_time, job_completed_at, uploaded_at, has_s605, dms_report_ts, dms_event_ts
+        FROM service_vehicles
+        """
     ).fetchall()
     tech_exact_map, tech_alnum_map = _build_tech_lookup(conn)
     by_jcno = {}
@@ -3609,6 +3972,8 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             "jc_date": jdt,
             "jc_status": str(er["jc_status"] or "").strip(),
             "jc_closed_time": str(er["jc_closed_time"] or "").strip(),
+            "has_s605": int(er["has_s605"] or 0),
+            "eff_ts": _existing_sv_effective_ts(er),
         }
         if jcn and fn_norm:
             by_jc_frame[(jcn, fn_norm)] = er_info
@@ -3618,7 +3983,7 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         if vid and jdt:
             by_veh_dt[f"{vid}|{jdt}"] = er_info
 
-    # Auto-detect single-day S605 Invoice/Delivery Date when Delivery Date column is absent/empty
+    # Auto-detect single-day legacy S605 date ONLY when Closed Time & explicit Delivery Date columns are completely absent
     today_up_d = parse_date_obj(now_dt_str) or datetime.now().date()
     s605_vout_counts = {}
     s605_max_d = None
@@ -3626,7 +3991,7 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         _jt = _cell_str(_r, c_jtype)
         if _is_pdi_job(_jt) or is_cancelled_status(_cell_str(_r, c_jcstat)):
             continue
-        _vo_d = parse_date_obj(_cell_str(_r, c_vout))
+        _vo_d = parse_date_obj(_cell_str(_r, c_closed_605) or _cell_str(_r, c_vout))
         _jc_d = parse_date_obj(_cell_str(_r, c_jcdt))
         for _cand_d in (_vo_d, _jc_d):
             if _cand_d and _cand_d <= today_up_d:
@@ -3638,12 +4003,13 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
     s605_batch_del_d = None
     if s605_max_d and total_vout_cnt > 0:
         max_share = s605_vout_counts.get(s605_max_d, 0) / float(total_vout_cnt)
-        # Single-day DMS S605 export (even with heavy yesterday carryover) has distinct dates <= 7 & modal/max share >= 25%
         if max_share >= 0.50 or (len(s605_vout_counts) <= 7 and max_share >= 0.25):
             s605_batch_del_d = s605_max_d
 
     added = updated = excl = 0
+    stale_skipped = bill_cancel_cnt = jc_cancel_cnt = completed_hold_cnt = 0
     cancel_jc_params_605 = []
+    bill_cancel_params_605 = []
     rejected_batch_605 = []
     upd_params_605 = []
     insert_rows_605 = []
@@ -3658,11 +4024,38 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         jc_iso = format_date_iso(jc_d) if jc_d else _cell_str(row, c_jcdt)
         cust_raw_605 = _cell_str(row, c_cust) or "N/A"
         jstat_605 = _cell_str(row, c_jcstat)
-        if _is_pdi_job(jtype_raw) or is_cancelled_status(jstat_605):
+
+        closed_raw_605 = _cell_str(row, c_closed_605)
+        comp_raw_605 = _cell_str(row, c_comp_605)
+        explicit_del_str = _cell_str(row, c_deldt)
+        veh_in_str = _cell_str(row, c_vin)
+        veh_out_str = _cell_str(row, c_vout)
+
+        has_closed_marker = bool(parse_date_obj(closed_raw_605 or explicit_del_str))
+        dms_cat_605, dms_bill_lbl_605 = _classify_dms_status(jstat_605, has_closed_time=has_closed_marker, sheet_type="S605")
+
+        closed_ts_605 = _parse_dms_timestamp_iso(closed_raw_605 or explicit_del_str, require_time=False)
+        comp_ts_605 = _parse_dms_timestamp_iso(comp_raw_605, require_time=False)
+        vout_ts_605 = _parse_dms_timestamp_iso(veh_out_str, require_time=False)
+        vin_ts_605 = _parse_dms_timestamp_iso(veh_in_str, require_time=False)
+        row_ts_605 = max((t for t in (closed_ts_605, comp_ts_605, vout_ts_605, vin_ts_605, eff_batch_ts) if t), default=eff_batch_ts)
+
+        if _is_pdi_job(jtype_raw) or dms_cat_605 in ("jc_cancel", "bill_cancel"):
             excl += 1
-            if is_cancelled_status(jstat_605) and jc_no:
-                cancel_jc_params_605.append((jc_no,))
-            r_lbl = "PDI Job Excluded" if _is_pdi_job(jtype_raw) else f"Cancelled Job Card ({jstat_605})"
+            if dms_cat_605 in ("jc_cancel", "bill_cancel") and jc_no:
+                ex_c = by_jcno.get(jc_no)
+                ex_ts_c = ex_c.get("eff_ts", "") if ex_c else ""
+                if ex_ts_c and row_ts_605 and row_ts_605 < ex_ts_c:
+                    stale_skipped += 1
+                    rejected_batch_605.append((str(batch_id or ""), "S605", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_605 or ""), str(jc_no or ""), str(jc_iso or ""), f"Skipped Stale Cancel S605 ({row_ts_605} < DB {ex_ts_c})"))
+                    continue
+                if dms_cat_605 == "bill_cancel":
+                    bill_cancel_params_605.append(("Reopened", "Bill Cancelled", eff_batch_ts, row_ts_605, jc_no))
+                    bill_cancel_cnt += 1
+                else:
+                    cancel_jc_params_605.append(("Cancelled", "JC Cancelled", eff_batch_ts, row_ts_605, jc_no))
+                    jc_cancel_cnt += 1
+            r_lbl = "PDI Job Excluded" if _is_pdi_job(jtype_raw) else f"{dms_bill_lbl_605} ({jstat_605})"
             rejected_batch_605.append((str(batch_id or ""), "S605", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_605 or ""), str(jc_no or ""), str(jc_iso or ""), r_lbl))
             continue
         cls_info = classify_service_vehicle_entry(jtype_raw, fname_raw)
@@ -3686,12 +4079,41 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             conn, _cell_str(row, c_mech), _cell_str(row, c_branch), fname_raw,
             tech_exact_map, tech_alnum_map, allow_insert=True,
         )
-        veh_in_str = _cell_str(row, c_vin)
-        veh_out_str = _cell_str(row, c_vout)
-        explicit_del_d = parse_date_obj(_cell_str(row, c_deldt))
+
+        closed_d_row = parse_date_obj(closed_raw_605)
+        explicit_del_d = parse_date_obj(explicit_del_str)
         vout_d_row = parse_date_obj(veh_out_str)
-        del_d = explicit_del_d or s605_batch_del_d or vout_d_row or parse_date_obj(now_dt_str) or jc_d
-        delivery_iso = format_date_iso(del_d) if del_d else jc_iso
+        has_closed_col_605 = bool(c_closed_605 or c_deldt)
+
+        # Rule 1: Only Closed + Closed Time (or legacy no-Closed-col S605 with Veh Out Time) counts as Delivered.
+        # Job Completed without Closed Time stays awaiting closure/delivery!
+        row_is_closed_605 = False
+        if dms_cat_605 == "completed" or dms_cat_605 == "open":
+            if has_closed_col_605 and (closed_d_row or explicit_del_d) and not jstat_605:
+                row_is_closed_605 = True
+            elif (not has_closed_col_605) and not jstat_605 and (vout_d_row or s605_batch_del_d):
+                row_is_closed_605 = True
+        elif dms_cat_605 == "closed":
+            row_is_closed_605 = bool(closed_d_row or explicit_del_d or (not has_closed_col_605 and vout_d_row))
+
+        if row_is_closed_605:
+            # Exact Closed Time wins; row-level Veh Out Time comes BEFORE batch fallback (never let batch max override a row's date!)
+            del_d = closed_d_row or explicit_del_d or vout_d_row or s605_batch_del_d or jc_d
+            delivery_iso = format_date_iso(del_d) if del_d else jc_iso
+            eff_jc_closed_605 = closed_raw_605 or explicit_del_str or (format_date_iso(del_d) if del_d else "")
+            eff_jc_status_605 = "Closed"
+            eff_bill_st_605 = "Closed"
+            eff_has_s605_605 = 1
+            eff_jc_comp_605 = comp_raw_605
+        else:
+            completed_hold_cnt += 1
+            delivery_iso = ""
+            eff_jc_closed_605 = ""
+            eff_jc_status_605 = jstat_605 or ("Job Completed" if comp_raw_605 else "Open")
+            eff_bill_st_605 = "Job Completed" if ("complet" in eff_jc_status_605.lower() or comp_raw_605) else "Open"
+            eff_has_s605_605 = 0
+            eff_jc_comp_605 = comp_ts_605 or comp_raw_605 or row_ts_605
+
         eff_branch_dt = format_date_iso(parse_date_obj(veh_in_str)) or jc_iso
         raw_br = _cell_str(row, c_branch)
         resolved_br = (
@@ -3768,11 +4190,19 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             pend[34], pend[35], pend[36], pend[37] = pdisc, ldisc, hdisc, amc_s
             pend[38], pend[39], pend[40], pend[41] = rating_s, sat_s, psf_iso, rem_s
             pend[42], pend[43] = appt_iso, apptno_s
+            pend[44], pend[45], pend[46] = eff_jc_status_605, eff_jc_closed_605, eff_jc_comp_605
+            pend[47], pend[48], pend[49] = eff_batch_ts, row_ts_605, eff_bill_st_605
+            pend[50] = eff_has_s605_605
             updated += 1
         elif matched_er and matched_er.get("id"):
+            ex_eff_ts = matched_er.get("eff_ts") or ""
+            if ex_eff_ts and row_ts_605 and row_ts_605 < ex_eff_ts:
+                stale_skipped += 1
+                rejected_batch_605.append((str(batch_id or ""), "S605", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_605 or ""), str(jc_no or ""), str(jc_iso or ""), f"Skipped Stale S605 ({row_ts_605} < DB {ex_eff_ts})"))
+                continue
             existing_sv_id = matched_er["id"]
             eff_s605_del_iso = delivery_iso
-            if str(matched_er.get("jc_status") or "").strip().lower() in ("closed", "jc closed", "job card closed"):
+            if row_is_closed_605 and str(matched_er.get("jc_status") or "").strip().lower() in ("closed", "jc closed", "job card closed"):
                 cl_iso_ex = format_date_iso(parse_date_obj(matched_er.get("jc_closed_time")))
                 if cl_iso_ex and (not eff_s605_del_iso or cl_iso_ex > eff_s605_del_iso):
                     eff_s605_del_iso = cl_iso_ex
@@ -3784,14 +4214,19 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                 smode_s, cmode_s, parts_amt, labour_amt, total_amt,
                 pdisc, ldisc, hdisc, amc_s,
                 rating_s, sat_s, psf_iso, rem_s,
-                appt_iso, apptno_s, batch_id, jc_no, existing_sv_id,
+                appt_iso, apptno_s, batch_id, jc_no,
+                eff_jc_status_605, eff_jc_closed_605, eff_jc_comp_605, eff_jc_comp_605,
+                eff_batch_ts, row_ts_605, eff_bill_st_605, eff_has_s605_605,
+                existing_sv_id,
             ))
             upd_info = {
                 "id": existing_sv_id,
                 "frame_no": f_no_low,
                 "jc_date": matched_er.get("jc_date") or jc_iso,
-                "jc_status": matched_er.get("jc_status") or "",
-                "jc_closed_time": matched_er.get("jc_closed_time") or "",
+                "jc_status": eff_jc_status_605,
+                "jc_closed_time": eff_jc_closed_605,
+                "has_s605": eff_has_s605_605,
+                "eff_ts": max(row_ts_605, eff_batch_ts),
             }
             if jc_no and f_no_low:
                 by_jc_frame[(jc_no, f_no_low)] = upd_info
@@ -3809,8 +4244,14 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                 smode_s, cmode_s, parts_amt, labour_amt, total_amt,
                 pdisc, ldisc, hdisc, amc_s,
                 rating_s, sat_s, psf_iso, rem_s, appt_iso, apptno_s,
+                eff_jc_status_605, eff_jc_closed_605, eff_jc_comp_605,
+                eff_batch_ts, row_ts_605, eff_bill_st_605, eff_has_s605_605,
             ])
-            new_info = {"pending_idx": p_idx_new, "frame_no": f_no_low, "jc_date": jc_iso, "jc_status": "", "jc_closed_time": ""}
+            new_info = {
+                "pending_idx": p_idx_new, "frame_no": f_no_low, "jc_date": jc_iso,
+                "jc_status": eff_jc_status_605, "jc_closed_time": eff_jc_closed_605,
+                "has_s605": eff_has_s605_605, "eff_ts": max(row_ts_605, eff_batch_ts),
+            }
             if jc_no and f_no_low:
                 by_jc_frame[(jc_no, f_no_low)] = new_info
             if jc_no:
@@ -3820,7 +4261,31 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             added += 1
 
     if cancel_jc_params_605:
-        conn.executemany("UPDATE service_vehicles SET jc_status = 'Cancelled' WHERE jc_no = ?", cancel_jc_params_605)
+        conn.executemany(
+            """
+            UPDATE service_vehicles
+            SET jc_status = ?, dms_bill_status = ?,
+                has_s605 = 0, delivery_date = '', jc_closed_time = '', veh_out_time = '',
+                invoiced_parts = 0, invoiced_labour = 0, total_bill = 0,
+                parts_discount = 0, labour_disc = 0, header_disc = 0,
+                dms_report_ts = ?, dms_event_ts = ?
+            WHERE jc_no = ?
+            """,
+            cancel_jc_params_605,
+        )
+    if bill_cancel_params_605:
+        conn.executemany(
+            """
+            UPDATE service_vehicles
+            SET jc_status = ?, dms_bill_status = ?,
+                has_s605 = 0, delivery_date = '', jc_closed_time = '', veh_out_time = '',
+                invoiced_parts = 0, invoiced_labour = 0, total_bill = 0,
+                parts_discount = 0, labour_disc = 0, header_disc = 0,
+                dms_report_ts = ?, dms_event_ts = ?
+            WHERE jc_no = ?
+            """,
+            bill_cancel_params_605,
+        )
     if upd_params_605:
         conn.executemany(
             """
@@ -3833,7 +4298,7 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                 customer_mobile_1 = ?, customer_mobile_2 = ?, customer_mobile_3 = ?, customer_mobile_4 = ?,
                 branch = ?, resolved_branch = ?,
                 job_card_date = CASE WHEN TRIM(COALESCE(job_card_date, '')) = '' THEN ? ELSE job_card_date END,
-                delivery_date = COALESCE(NULLIF(?, ''), delivery_date),
+                delivery_date = ?,
                 service_type = ?, service_category = ?, km = ?,
                 veh_in_time = CASE WHEN TRIM(COALESCE(veh_in_time, '')) = '' THEN ? ELSE veh_in_time END,
                 veh_out_time = ?, sale_date = ?, advisor_name = ?, technician_name = ?,
@@ -3841,10 +4306,18 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                 parts_discount = ?, labour_disc = ?, header_disc = ?, is_amc = ?,
                 psf_rating = ?, psf_status = ?, psf_date = ?, psf_remarks = ?,
                 appoint_date = ?, appointment_no = ?, upload_batch_id = ?,
-                jc_no = COALESCE(NULLIF(jc_no, ''), ?), sheet_type = 'S605', has_s605 = 1
+                jc_no = COALESCE(NULLIF(jc_no, ''), ?),
+                jc_status = ?,
+                jc_closed_time = ?,
+                job_completed_at = CASE WHEN TRIM(COALESCE(job_completed_at, '')) = '' AND ? != '' THEN ? ELSE job_completed_at END,
+                dms_report_ts = ?,
+                dms_event_ts = ?,
+                dms_bill_status = ?,
+                sheet_type = CASE WHEN COALESCE(has_s604, 0) = 1 AND ? = 0 THEN 'S604' ELSE 'S605' END,
+                has_s605 = ?
             WHERE id = ?
             """,
-            upd_params_605,
+            [(*p[:-1], p[-2], p[-1]) for p in upd_params_605],
         )
     if insert_rows_605:
         conn.executemany(
@@ -3857,11 +4330,21 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                 service_mode, convenience_mode, invoiced_parts, invoiced_labour, total_bill,
                 parts_discount, labour_disc, header_disc, is_amc,
                 psf_rating, psf_status, psf_date, psf_remarks, appoint_date, appointment_no,
-                sheet_type, is_pdi, has_s604, has_s605
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'S605', 0, 0, 1)
+                jc_status, jc_closed_time, job_completed_at,
+                dms_report_ts, dms_event_ts, dms_bill_status,
+                has_s605, sheet_type, is_pdi, has_s604
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'S605', 0, 0)
             """,
             [tuple(r) for r in insert_rows_605],
         )
+    if stats_out is not None:
+        stats_out.update({
+            "report_timestamp": eff_batch_ts,
+            "stale_skipped": stale_skipped,
+            "bill_cancelled_count": bill_cancel_cnt,
+            "jc_cancelled_count": jc_cancel_cnt,
+            "completed_not_delivered_count": completed_hold_cnt,
+        })
     if rejected_batch_605:
         try:
             conn.executemany(
@@ -4265,7 +4748,7 @@ def sync_psf_rework_jcs(conn):
         min_dt = format_date_iso(parse_date_obj(card["delivery_date"] or card["jc_date"])) or PSF_COMPLAINT_CUTOFF_DATE
         sv = conn.execute(
             """
-            SELECT jc_no, job_card_date, jc_closed_time, delivery_date, has_s605, service_type
+            SELECT jc_no, job_card_date, jc_closed_time, delivery_date, has_s605, service_type, jc_status
             FROM service_vehicles
             WHERE LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
               AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
@@ -4283,8 +4766,8 @@ def sync_psf_rework_jcs(conn):
         jc_no = str(sv["jc_no"] or "").strip()
         jc_dt = str(sv["job_card_date"] or "").strip()
         svc_lbl = str(sv["service_type"] or "PSF / Rework / RR").strip()
-        closed_at = str(sv["jc_closed_time"] or sv["delivery_date"] or "").strip()
-        is_closed_jc = bool(sv["has_s605"] or closed_at)
+        closed_at = str(sv["jc_closed_time"] or "").strip()
+        is_closed_jc = bool((closed_at or sv["has_s605"]) and "job completed" not in str(sv["jc_status"] if "jc_status" in sv.keys() else "").lower())
         new_st = f"Closed (PSF Done - JC #{jc_no})" if is_closed_jc else "Rework JC Opened"
         if str(card["rework_jc_no"] or "") != jc_no or (is_closed_jc and not str(card["status"] or "").lower().startswith("closed")):
             conn.execute(
@@ -4318,15 +4801,26 @@ def _is_followup_sheet_df(df):
 def _process_smart_service_files(files):
     init_db()
     now_dt_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    today_iso = now_dt_str[:10]
     actor_name = str(request.form.get("actor_name") or "Uploader").strip()
     actor_role = str(request.form.get("actor_role") or "uploader").strip()
+    file_mtimes_map = {}
+    try:
+        raw_fm = request.form.get("file_mtimes_json") or ""
+        if raw_fm:
+            parsed_fm = json.loads(raw_fm)
+            if isinstance(parsed_fm, dict):
+                file_mtimes_map = {str(k): str(v) for k, v in parsed_fm.items()}
+    except Exception:
+        file_mtimes_map = {}
 
     per_file_results = []
     unmatched_files = []
     file_errors = []
     batch_ids = []
+    batch_stock_audits = []
     followup_routed_files = []
-    totals = {"s604_added": 0, "s605_added": 0, "s605_updated": 0, "s702_added": 0, "followup_added": 0, "skipped_dup": 0, "excluded_pdi_cancel": 0}
+    totals = {"s604_added": 0, "s605_added": 0, "s605_updated": 0, "s702_added": 0, "followup_added": 0, "skipped_dup": 0, "excluded_pdi_cancel": 0, "stale_skipped": 0, "reopened_count": 0, "bill_cancelled_count": 0}
 
     touched_keys = set()
 
@@ -4359,9 +4853,11 @@ def _process_smart_service_files(files):
                             if k_tk:
                                 touched_keys.add(k_tk)
 
+            client_mtime_str = file_mtimes_map.get(fname_raw) or file_mtimes_map.get(os.path.basename(fname_raw or "")) or ""
             with db_session() as conn:
                 max_sno_row = conn.execute("SELECT COALESCE(MAX(s_no), 0) AS mx FROM service_vehicles").fetchone()
                 next_sno_ref = [int(max_sno_row["mx"] or 0) + 1]
+                before_snap = _compute_stock_summary_snapshot(conn, today_iso) if stype in ("S604", "S605", "S904") else None
                 cur_batch = conn.execute(
                     """
                     INSERT INTO upload_batches (batch_type, filename, uploaded_by, uploader_role, uploaded_at, status)
@@ -4373,39 +4869,133 @@ def _process_smart_service_files(files):
                 batch_ids.append(batch_id)
 
                 if stype == "S604":
-                    added, dup, excl, merged = _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref)
+                    b_stats = {}
+                    b_rep_ts = _compute_batch_report_ts(
+                        df, fname_raw, now_dt_str, client_mtime_str=client_mtime_str,
+                        date_cols=(_col_by_norms(df, "TransactionDate"), _col_by_norms(df, "Jc Date")),
+                        time_cols=(_col_by_norms(df, "Jc Closed Time"),),
+                    )
+                    added, dup, excl, merged = _process_s604_df(
+                        conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref,
+                        batch_report_ts=b_rep_ts, stats_out=b_stats,
+                    )
+                    after_snap = _compute_stock_summary_snapshot(conn, today_iso)
+                    delta_info = {
+                        "report_timestamp": b_stats.get("report_timestamp") or b_rep_ts,
+                        "before": before_snap,
+                        "after": after_snap,
+                        "opening_delta": after_snap["opening_stock"] - before_snap["opening_stock"],
+                        "closing_delta": after_snap["closing_stock"] - before_snap["closing_stock"],
+                        "delivered_delta": after_snap["delivered"] - before_snap["delivered"],
+                        **b_stats,
+                    }
                     totals["s604_added"] += added
                     totals["s605_updated"] += merged
                     totals["skipped_dup"] += dup
                     totals["excluded_pdi_cancel"] += excl
+                    totals["stale_skipped"] += int(b_stats.get("stale_skipped") or 0)
+                    totals["reopened_count"] += int(b_stats.get("reopened_count") or 0)
+                    totals["bill_cancelled_count"] += int(b_stats.get("bill_cancelled_count") or 0)
                     tot_in = added + dup + excl + merged
                     conn.execute(
-                        "UPDATE upload_batches SET total_input_rows = ?, added_count = ?, skipped_dup = ?, excluded_count = ? WHERE id = ?",
-                        (tot_in, added + merged, dup, excl, batch_id),
+                        """
+                        UPDATE upload_batches
+                        SET total_input_rows = ?, added_count = ?, skipped_dup = ?, excluded_count = ?,
+                            report_timestamp = ?, before_open_stock = ?, after_open_stock = ?, stock_delta_json = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            tot_in, added + merged, dup, excl,
+                            delta_info["report_timestamp"],
+                            before_snap["opening_stock"], after_snap["opening_stock"],
+                            json.dumps(delta_info), batch_id,
+                        ),
                     )
-                    per_file_results.append({"file": fname_raw, "type": "S604", "added": added, "merged": merged, "dup": dup, "excluded": excl})
+                    batch_stock_audits.append({"batch_id": batch_id, "file": fname_raw, "type": "S604", **delta_info})
+                    per_file_results.append({
+                        "file": fname_raw, "type": "S604", "added": added, "merged": merged, "dup": dup, "excluded": excl,
+                        "report_timestamp": delta_info["report_timestamp"],
+                        "opening_before": before_snap["opening_stock"], "opening_after": after_snap["opening_stock"],
+                        "stale_skipped": b_stats.get("stale_skipped", 0), "reopened": b_stats.get("reopened_count", 0),
+                    })
                 elif stype == "S605":
-                    added, upd, excl = _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref)
+                    b_stats = {}
+                    b_rep_ts = _compute_batch_report_ts(
+                        df, fname_raw, now_dt_str, client_mtime_str=client_mtime_str,
+                        date_cols=(_col_by_norms(df, "Delivery Date", "Del Date", "Invoice Date", "Bill Date", "Inv Date", "Inv Dt", "Invoice Dt", "Bill Dt"), _col_by_norms(df, "Job Card Date")),
+                        time_cols=(_col_by_norms(df, "Closed Time", "Jc Closed Time", "Closing Date", "Jc Close Date"), _col_by_norms(df, "Completed Time", "Jobend Time", "Job End Time"), _col_by_norms(df, "Veh Out Time"), _col_by_norms(df, "Veh In Time")),
+                    )
+                    added, upd, excl = _process_s605_df(
+                        conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref,
+                        batch_report_ts=b_rep_ts, stats_out=b_stats,
+                    )
+                    after_snap = _compute_stock_summary_snapshot(conn, today_iso)
+                    delta_info = {
+                        "report_timestamp": b_stats.get("report_timestamp") or b_rep_ts,
+                        "before": before_snap,
+                        "after": after_snap,
+                        "opening_delta": after_snap["opening_stock"] - before_snap["opening_stock"],
+                        "closing_delta": after_snap["closing_stock"] - before_snap["closing_stock"],
+                        "delivered_delta": after_snap["delivered"] - before_snap["delivered"],
+                        **b_stats,
+                    }
                     totals["s605_added"] += added
                     totals["s605_updated"] += upd
                     totals["excluded_pdi_cancel"] += excl
+                    totals["stale_skipped"] += int(b_stats.get("stale_skipped") or 0)
+                    totals["bill_cancelled_count"] += int(b_stats.get("bill_cancelled_count") or 0)
                     tot_in = added + upd + excl
                     conn.execute(
-                        "UPDATE upload_batches SET total_input_rows = ?, added_count = ?, skipped_dup = ?, excluded_count = ? WHERE id = ?",
-                        (tot_in, added, upd, excl, batch_id),
+                        """
+                        UPDATE upload_batches
+                        SET total_input_rows = ?, added_count = ?, skipped_dup = ?, excluded_count = ?,
+                            report_timestamp = ?, before_open_stock = ?, after_open_stock = ?, stock_delta_json = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            tot_in, added, int(b_stats.get("stale_skipped") or 0), excl,
+                            delta_info["report_timestamp"],
+                            before_snap["opening_stock"], after_snap["opening_stock"],
+                            json.dumps(delta_info), batch_id,
+                        ),
                     )
-                    per_file_results.append({"file": fname_raw, "type": "S605", "added": added, "updated": upd, "excluded": excl})
+                    batch_stock_audits.append({"batch_id": batch_id, "file": fname_raw, "type": "S605", **delta_info})
+                    per_file_results.append({
+                        "file": fname_raw, "type": "S605", "added": added, "updated": upd, "excluded": excl,
+                        "report_timestamp": delta_info["report_timestamp"],
+                        "opening_before": before_snap["opening_stock"], "opening_after": after_snap["opening_stock"],
+                        "stale_skipped": b_stats.get("stale_skipped", 0), "bill_cancelled": b_stats.get("bill_cancelled_count", 0),
+                    })
                 elif stype == "S904":
                     added, upd, excl = _process_s904_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref)
+                    after_snap = _compute_stock_summary_snapshot(conn, today_iso)
+                    b_rep_ts = _compute_batch_report_ts(
+                        df, fname_raw, now_dt_str, client_mtime_str=client_mtime_str,
+                        date_cols=(_col_by_norms(df, "Job Card Date", "Jc Date"),),
+                        time_cols=(_col_by_norms(df, "JC Start Time", "Jc Start Time"), _col_by_norms(df, "JC End Time", "Jc End Time")),
+                    )
+                    delta_info = {
+                        "report_timestamp": b_rep_ts,
+                        "before": before_snap,
+                        "after": after_snap,
+                        "opening_delta": after_snap["opening_stock"] - before_snap["opening_stock"],
+                        "closing_delta": after_snap["closing_stock"] - before_snap["closing_stock"],
+                    }
                     totals["s904_added"] = totals.get("s904_added", 0) + added
                     totals["s904_updated"] = totals.get("s904_updated", 0) + upd
                     totals["excluded_pdi_cancel"] += excl
                     tot_in = added + upd + excl
                     conn.execute(
-                        "UPDATE upload_batches SET total_input_rows = ?, added_count = ?, skipped_dup = ?, excluded_count = ? WHERE id = ?",
-                        (tot_in, added, upd, excl, batch_id),
+                        """
+                        UPDATE upload_batches
+                        SET total_input_rows = ?, added_count = ?, skipped_dup = ?, excluded_count = ?,
+                            report_timestamp = ?, before_open_stock = ?, after_open_stock = ?, stock_delta_json = ?
+                        WHERE id = ?
+                        """,
+                        (tot_in, added, upd, excl, b_rep_ts, before_snap["opening_stock"], after_snap["opening_stock"], json.dumps(delta_info), batch_id),
                     )
-                    per_file_results.append({"file": fname_raw, "type": "S904", "added": added, "updated": upd, "excluded": excl})
+                    batch_stock_audits.append({"batch_id": batch_id, "file": fname_raw, "type": "S904", **delta_info})
+                    per_file_results.append({"file": fname_raw, "type": "S904", "added": added, "updated": upd, "excluded": excl, "report_timestamp": b_rep_ts})
                 elif stype == "V301":
                     v3_res = _process_v301_df(conn, df, fname_raw, batch_id, now_dt_str)
                     totals["v301_added"] = totals.get("v301_added", 0) + v3_res["added"]
@@ -4515,8 +5105,8 @@ def _process_smart_service_files(files):
         log_sync_event(
             conn,
             action_type="upload_smart_service",
-            summary=f"Smart Upload processed {len(per_file_results)} file(s): S604+{totals['s604_added']}, S605+{totals['s605_added']}/upd{totals['s605_updated']}, S702+{totals['s702_added']}, 90D+{totals['pulled_90d']}, 30D+{totals['pulled_30d']}",
-            details={"per_file": per_file_results, "totals": totals, "sync": sync_res, "backfill": backfill_res, "pull_90d": pull_90d_res, "pull_30d": pull_30d_res, "errors": file_errors},
+            summary=f"Smart Upload processed {len(per_file_results)} file(s): S604+{totals['s604_added']}, S605+{totals['s605_added']}/upd{totals['s605_updated']}, S702+{totals['s702_added']}, StaleSkipped={totals.get('stale_skipped', 0)}, Reopened={totals.get('reopened_count', 0)}, BillCancelled={totals.get('bill_cancelled_count', 0)}",
+            details={"per_file": per_file_results, "batch_stock_audits": batch_stock_audits, "totals": totals, "sync": sync_res, "backfill": backfill_res, "pull_90d": pull_90d_res, "pull_30d": pull_30d_res, "errors": file_errors},
         )
 
     if followup_routed_files and not per_file_results and not unmatched_files:
@@ -4554,6 +5144,7 @@ def _process_smart_service_files(files):
     return jsonify({
         "status": "success",
         "per_file": per_file_results,
+        "batch_stock_audits": batch_stock_audits,
         "totals": totals,
         "batch_ids": all_batch_ids,
         "rejected_count": rejected_count,
@@ -4563,7 +5154,8 @@ def _process_smart_service_files(files):
         "message": (
             f"Smart Upload complete ({len(per_file_results)} service file(s)): "
             f"S604 Added={totals['s604_added']}, S605 Added={totals['s605_added']} (Updated={totals['s605_updated']}), "
-            f"S702 PSF Cards={totals['s702_added']}, Duplicates={totals['skipped_dup']}, "
+            f"S702 PSF Cards={totals['s702_added']}, Duplicates/Stale={totals['skipped_dup']} (Stale Blocked={totals.get('stale_skipped', 0)}), "
+            f"Reopened/BillCancel={totals.get('reopened_count', 0) + totals.get('bill_cancelled_count', 0)}, "
             f"PDI/Cancelled Ignored={totals['excluded_pdi_cancel']}, Synced Follow-ups={sync_res['matched_count']}."
             + fu_msg_note
             + (f" | Rejected: {', '.join(unmatched_files)}" if unmatched_files else "")

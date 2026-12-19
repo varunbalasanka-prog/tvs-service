@@ -871,7 +871,11 @@ CREATE TABLE IF NOT EXISTS upload_batches (
     status TEXT NOT NULL DEFAULT 'active',
     rolled_back_at TEXT DEFAULT '',
     rolled_back_by TEXT DEFAULT '',
-    details_json TEXT DEFAULT ''
+    details_json TEXT DEFAULT '',
+    report_timestamp TEXT DEFAULT '',
+    before_open_stock INTEGER DEFAULT 0,
+    after_open_stock INTEGER DEFAULT 0,
+    stock_delta_json TEXT DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS login_sessions (
@@ -1618,9 +1622,21 @@ def _init_db_impl():
             ("has_s604", "INTEGER DEFAULT 0"),
             ("has_s605", "INTEGER DEFAULT 0"),
             ("job_completed_at", "TEXT DEFAULT ''"),
+            ("dms_report_ts", "TEXT DEFAULT ''"),
+            ("dms_event_ts", "TEXT DEFAULT ''"),
+            ("dms_bill_status", "TEXT DEFAULT ''"),
         ]:
             if col_name not in sv_cols:
                 conn.execute(f"ALTER TABLE service_vehicles ADD COLUMN {col_name} {col_def}")
+        ub_cols = {r["name"] for r in conn.execute("PRAGMA table_info(upload_batches)").fetchall()}
+        for col_name, col_def in [
+            ("report_timestamp", "TEXT DEFAULT ''"),
+            ("before_open_stock", "INTEGER DEFAULT 0"),
+            ("after_open_stock", "INTEGER DEFAULT 0"),
+            ("stock_delta_json", "TEXT DEFAULT ''"),
+        ]:
+            if col_name not in ub_cols:
+                conn.execute(f"ALTER TABLE upload_batches ADD COLUMN {col_name} {col_def}")
         conn.execute("UPDATE service_vehicles SET has_s604 = 1 WHERE sheet_type = 'S604' AND COALESCE(has_s604, 0) = 0")
         conn.execute("UPDATE service_vehicles SET has_s605 = 1 WHERE sheet_type = 'S605' AND COALESCE(has_s605, 0) = 0")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sv_upload_batch ON service_vehicles(upload_batch_id)")

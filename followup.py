@@ -6744,10 +6744,10 @@ def api_s605_analytics_report():
                     adv_sd = same_day_by_adv.setdefault(adv_604, {"advisor": adv_604, "total": 0, "same_day": 0, "delivered": 0, "not_delivered": 0})
                     adv_sd["total"] += 1
                     jc_d_604 = normalize_date_iso(r["job_card_date"] or r["inflow_date"])
-                    del_d_604 = normalize_date_iso(r["jc_closed_time"] or r["delivery_date"] or r["veh_out_time"])
+                    del_d_604, is_del_604 = _resolve_sv_delivery_status(r)
                     vin_604 = _parse_any_dt_safe(r["veh_in_time"])
                     vout_604 = _parse_any_dt_safe(r["jc_closed_time"]) or _parse_any_dt_safe(r["veh_out_time"])
-                    is_sd_hit = bool(r["has_s605"]) and (
+                    is_sd_hit = bool(is_del_604) and (
                         (vin_604 and vout_604 and vin_604.date() == vout_604.date())
                         or (jc_d_604 and del_d_604 and del_d_604 == jc_d_604)
                     )
@@ -6759,7 +6759,7 @@ def api_s605_analytics_report():
                         adv_sd["not_delivered"] += 1
 
             s605_rows = conn.execute(
-                "SELECT * FROM service_vehicles WHERE COALESCE(has_s605, 0) = 1 OR sheet_type = 'S605'"
+                "SELECT * FROM service_vehicles WHERE (COALESCE(has_s605, 0) = 1 OR sheet_type = 'S605') AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'"
             ).fetchall()
             amc_stats = {
                 "AMC": {"count": 0, "parts": 0.0, "labour": 0.0, "total": 0.0, "parts_disc": 0.0, "labour_disc": 0.0, "header_disc": 0.0},
@@ -6783,6 +6783,9 @@ def api_s605_analytics_report():
 
             for r in s605_rows:
                 if r["is_pdi"] or "pdi" in str(r["service_type"] or "").lower():
+                    continue
+                _, is_del_605 = _resolve_sv_delivery_status(r)
+                if not is_del_605:
                     continue
                 jc_iso = normalize_date_iso(r["job_card_date"])
                 if from_date and jc_iso and jc_iso < from_date:
@@ -7143,6 +7146,9 @@ def api_s605_analytics_report():
             for r in s605_rows:
                 if r["is_pdi"] or "pdi" in str(r["service_type"] or "").lower():
                     continue
+                _, is_del_605 = _resolve_sv_delivery_status(r)
+                if not is_del_605:
+                    continue
                 jc_iso = normalize_date_iso(r["job_card_date"])
                 if from_date and jc_iso and jc_iso < from_date:
                     continue
@@ -7330,6 +7336,9 @@ def api_s605_analytics_report():
 
             for r in s605_rows:
                 if r["is_pdi"] or "pdi" in str(r["service_type"] or "").lower():
+                    continue
+                _, is_del_605 = _resolve_sv_delivery_status(r)
+                if not is_del_605:
                     continue
                 jc_iso = normalize_date_iso(r["job_card_date"])
                 del_iso = normalize_date_iso(r["jc_closed_time"] or r["delivery_date"] or r["veh_out_time"]) or jc_iso
@@ -7929,7 +7938,7 @@ def _build_psf_vehicle_enrichment_maps(conn):
                mobile, mobile_1, mobile_2, customer_mobile_1, customer_mobile_2, customer_mobile_3, customer_mobile_4
         FROM service_vehicles
         WHERE COALESCE(is_pdi, 0) = 0
-          AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+          AND (LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%' OR LOWER(COALESCE(jc_status, '')) LIKE '%reopen%')
         ORDER BY COALESCE(has_s605, 0) DESC, job_card_date DESC, id DESC
         """
     ).fetchall():
@@ -9047,30 +9056,55 @@ def _workshop_job_bucket(raw_st, fuel_type="ICE"):
 
 def _resolve_sv_delivery_status(sr):
     """Resolve canonical (del_iso, is_delivered) for a service_vehicles row.
-    Only JC Closed / Job Card Closed (S604) or S605 Invoice counts as Delivered;
-    Unallocated, Allocated, and Job Completed without S605 remain in Open Stock."""
+    Rule: A vehicle counts as Delivered ONLY when Job Card is Closed / Closed Time is present
+    (plus legacy pre-migration S605 invoice rows with delivery/out date & no non-closed status).
+    Unallocated, Allocated, WIP, Reopened, and Job Completed NEVER count as Delivered."""
     keys = sr.keys() if hasattr(sr, "keys") else ()
     has_605 = bool(sr["has_s605"] or ("sheet_type" in keys and sr["sheet_type"] == "S605"))
-    jc_st_low = str(sr["jc_status"] or "").strip().lower() if "jc_status" in keys else ""
-    is_closed_604 = (jc_st_low in ("closed", "jc closed", "job card closed")) and bool(sr["jc_closed_time"])
-    if (not has_605) and (not is_closed_604) and jc_st_low:
+    jc_st_low = re.sub(r"\s+", " ", str(sr["jc_status"] or "").strip().lower()) if "jc_status" in keys else ""
+    if "cancel" in jc_st_low and "reopen" not in jc_st_low:
         return "", False
-    jc_iso = normalize_date_iso(sr["job_card_date"] or (sr["inflow_date"] if "inflow_date" in keys else ""))
-    closed_iso = normalize_date_iso(sr["jc_closed_time"]) if is_closed_604 else ""
-    del_iso = normalize_date_iso(
-        sr["delivery_date"]
-        or (sr["jc_closed_time"] if (has_605 or is_closed_604) else "")
-        or sr["veh_out_time"]
+    closed_raw = str(sr["jc_closed_time"] or "").strip() if "jc_closed_time" in keys else ""
+    closed_iso = normalize_date_iso(closed_raw)
+    is_closed_status = jc_st_low in ("closed", "jc closed", "job card closed", "billed", "invoiced")
+    is_explicit_non_closed = bool(
+        jc_st_low
+        and not is_closed_status
+        and any(
+            tok in jc_st_low
+            for tok in (
+                "job completed",
+                "completed",
+                "ready for del",
+                "unallocated",
+                "un allocated",
+                "allocated",
+                "wip",
+                "in process",
+                "open",
+                "reopen",
+            )
+        )
     )
-    if closed_iso and (not del_iso or del_iso < closed_iso):
+    if is_explicit_non_closed:
+        return "", False
+
+    is_closed_604 = is_closed_status and bool(closed_iso)
+    if (not has_605) and (not is_closed_604):
+        return "", False
+
+    jc_iso = normalize_date_iso(sr["job_card_date"] or (sr["inflow_date"] if "inflow_date" in keys else ""))
+    if closed_iso:
         del_iso = closed_iso
-    vout_iso = normalize_date_iso(sr["veh_out_time"]) if has_605 else ""
-    if has_605 and (not is_closed_604) and vout_iso and (not del_iso or del_iso < vout_iso):
-        del_iso = vout_iso
-    if has_605 and not del_iso:
-        del_iso = jc_iso
-    is_delivered = bool((has_605 or is_closed_604 or str(sr["delivery_date"] or "").strip()) and del_iso and (not jc_iso or del_iso >= jc_iso))
-    return del_iso, is_delivered
+    else:
+        del_iso = normalize_date_iso(sr["delivery_date"] or (sr["veh_out_time"] if has_605 else ""))
+
+    if not del_iso or (jc_iso and del_iso < jc_iso):
+        return "", False
+
+    # Require Closed Time or legacy-compatible S605 invoice delivery timestamp (never bare has_s605 without dates)
+    is_delivered = bool(closed_iso or (has_605 and (is_closed_status or not jc_st_low) and del_iso))
+    return (del_iso, True) if is_delivered else ("", False)
 
 
 def _iter_canonical_stock_entries(
@@ -9131,7 +9165,7 @@ def _iter_canonical_stock_entries(
         WHERE (COALESCE(has_s604, 0) = 1 OR COALESCE(has_s904, 0) = 1 OR COALESCE(has_s605, 0) = 1 OR sheet_type IN ('S604', 'S904', 'S605'))
           AND COALESCE(is_pdi, 0) = 0
           AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
-          AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+          AND (LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%' OR LOWER(COALESCE(jc_status, '')) LIKE '%reopen%')
           AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%pending%'
           AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%online%'
         ORDER BY job_card_date DESC, id DESC
@@ -9409,6 +9443,7 @@ def api_workshop_6_core():
         s605_rows = conn.execute(
             """
             SELECT jc_no, job_card_date, delivery_date, veh_in_time, veh_out_time, jc_closed_time,
+                   jc_status, has_s605, sheet_type, inflow_date,
                    service_type, model, advisor_name, branch, resolved_branch,
                    invoiced_parts, invoiced_labour, total_bill,
                    parts_discount, labour_disc, header_disc, is_amc, is_pdi
@@ -9416,12 +9451,15 @@ def api_workshop_6_core():
             WHERE (COALESCE(has_s605, 0) = 1 OR sheet_type = 'S605')
               AND COALESCE(is_pdi, 0) = 0
               AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
+              AND (LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%' OR LOWER(COALESCE(jc_status, '')) LIKE '%reopen%')
             """
         ).fetchall()
 
         for r in s605_rows:
+            del_iso, is_del_r = _resolve_sv_delivery_status(r)
+            if not is_del_r or not del_iso:
+                continue
             jc_iso = normalize_date_iso(r["job_card_date"])
-            del_iso = normalize_date_iso(r["jc_closed_time"] or r["delivery_date"] or r["veh_out_time"]) or jc_iso
             eff_br = resolve_branch_by_jc_or_staff(conn, r["jc_no"], "advisor", r["advisor_name"], jc_iso, fallback_branch=r["resolved_branch"] or r["branch"] or "") or "Rathinam Nagar"
             if br_filter_norm and eff_br.lower() != br_filter_norm.lower():
                 continue
@@ -9512,7 +9550,7 @@ def api_workshop_6_core():
             WHERE (COALESCE(has_s604, 0) = 1 OR sheet_type = 'S604')
               AND COALESCE(is_pdi, 0) = 0
               AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
-              AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+              AND (LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%' OR LOWER(COALESCE(jc_status, '')) LIKE '%reopen%')
             """
         ).fetchall()
         for r in s604_rows:
@@ -9527,10 +9565,10 @@ def api_workshop_6_core():
             adv = _c_adv(r["advisor_name"])
             fuel = _classify_fuel_type(r["model"])
             jc_d = normalize_date_iso(r["job_card_date"] or r["inflow_date"])
-            del_d = normalize_date_iso(r["jc_closed_time"] or r["delivery_date"] or r["veh_out_time"])
+            del_d, is_del_r = _resolve_sv_delivery_status(r)
             vin_d = _parse_any_dt_safe(r["veh_in_time"])
             vout_d = _parse_any_dt_safe(r["jc_closed_time"]) or _parse_any_dt_safe(r["veh_out_time"])
-            is_sd = bool(r["has_s605"]) and ((vin_d and vout_d and vin_d.date() == vout_d.date()) or (jc_d and del_d and del_d == jc_d))
+            is_sd = bool(is_del_r) and ((vin_d and vout_d and vin_d.date() == vout_d.date()) or (jc_d and del_d and del_d == jc_d))
 
             r4_fuel[fuel]["inflow"] += 1
             if is_sd:
@@ -9869,7 +9907,7 @@ def api_dms_stock_verify():
             FROM service_vehicles
             WHERE COALESCE(is_pdi, 0) = 0
               AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
-              AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+              AND (LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%' OR LOWER(COALESCE(jc_status, '')) LIKE '%reopen%')
             ORDER BY id DESC
             """
         ).fetchall()
@@ -10511,7 +10549,7 @@ def api_technician_ranking():
             FROM service_vehicles
             WHERE COALESCE(is_pdi, 0) = 0
               AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
-              AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+              AND (LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%' OR LOWER(COALESCE(jc_status, '')) LIKE '%reopen%')
             """
         ).fetchall()
 
@@ -11741,7 +11779,7 @@ def api_advisor_psf_refollowup_cards():
             FROM service_vehicles
             WHERE COALESCE(is_pdi, 0) = 0
               AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
-              AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+              AND (LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%' OR LOWER(COALESCE(jc_status, '')) LIKE '%reopen%')
             ORDER BY id DESC
             """
         ).fetchall()

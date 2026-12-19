@@ -875,7 +875,7 @@
                 <div style="max-height:240px; overflow:auto; border:1px solid #e2e8f0; border-radius:6px;">
                     <table>
                         <thead>
-                            <tr><th><input type="checkbox" onclick="document.querySelectorAll('.upl-batch-chk').forEach(c=>c.checked=this.checked)"></th><th>Batch ID</th><th>Upload Type</th><th>File Name</th><th>Uploaded By</th><th>Date / Time</th><th>Added</th><th>Skipped</th><th>Status</th><th>Action</th></tr>
+                            <tr><th><input type="checkbox" onclick="document.querySelectorAll('.upl-batch-chk').forEach(c=>c.checked=this.checked)"></th><th>Batch ID</th><th>Upload Type</th><th>File Name</th><th>Uploaded By</th><th>Date / Time</th><th>Report TS &amp; Stock Delta</th><th>Added</th><th>Skipped</th><th>Status</th><th>Action</th></tr>
                         </thead>
                         <tbody id="uploadHistoryTbody"></tbody>
                     </table>
@@ -1973,9 +1973,19 @@
             }
 
             const formData = new FormData();
+            const fileMtimes = {};
+            const _fmtLocalTs = (ms) => {
+                if (!ms || !Number.isFinite(ms)) return '';
+                const d = new Date(ms);
+                const p = (n) => String(n).padStart(2, '0');
+                return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+            };
             for (let i = 0; i < fileInput.files.length; i++) {
-                formData.append('files[]', fileInput.files[i]);
+                const f = fileInput.files[i];
+                formData.append('files[]', f);
+                if (f.lastModified) fileMtimes[f.name] = _fmtLocalTs(f.lastModified);
             }
+            formData.append('file_mtimes_json', JSON.stringify(fileMtimes));
             formData.append('uploaded_by', localStorage.getItem('userName') || 'Portal User');
             formData.append('uploader_role', localStorage.getItem('userRole') || 'admin');
 
@@ -1992,6 +2002,26 @@
                     resultMsg.style.color = "green";
                     resultMsg.innerText = data.message;
                     if (data.summary) renderUploadSummaryCard('svcUploadSummaryBox', data.summary);
+                    if (data.batch_stock_audits && data.batch_stock_audits.length && sumBox) {
+                        const auditRows = data.batch_stock_audits.map(a => {
+                            const bf = a.before || {};
+                            const af = a.after || {};
+                            const oDelta = Number(a.opening_delta || 0);
+                            const oCol = oDelta === 0 ? '#15803d' : (oDelta > 0 ? '#1d4ed8' : '#b45309');
+                            return `<tr>
+                                <td style="padding:4px 6px;">#${a.batch_id} (${a.type})</td>
+                                <td style="padding:4px 6px;">${a.file}</td>
+                                <td style="padding:4px 6px;">${a.report_timestamp || '-'}</td>
+                                <td style="padding:4px 6px; font-weight:bold; color:${oCol};">${bf.opening_stock ?? 0} → ${af.opening_stock ?? 0} (${oDelta >= 0 ? '+' : ''}${oDelta})</td>
+                                <td style="padding:4px 6px;">${bf.closing_stock ?? 0} → ${af.closing_stock ?? 0}</td>
+                                <td style="padding:4px 6px;">Stale: <b>${a.stale_skipped || 0}</b> | Reopen/BillCancel: <b>${(a.reopened_count || 0) + (a.bill_cancelled_count || 0)}</b></td>
+                            </tr>`;
+                        }).join('');
+                        sumBox.innerHTML += `<div style="margin-top:8px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:8px; font-size:12px;">
+                            <div style="font-weight:700; color:#1e3a8a; margin-bottom:4px;">📋 DMS Upload Stock Delta &amp; Timestamp Audit</div>
+                            <table style="width:100%; border-collapse:collapse;"><thead><tr style="background:#e2e8f0; text-align:left;"><th style="padding:4px 6px;">Batch</th><th style="padding:4px 6px;">File</th><th style="padding:4px 6px;">Report TS</th><th style="padding:4px 6px;">Opening Stock</th><th style="padding:4px 6px;">Closing Stock</th><th style="padding:4px 6px;">Guards / Changes</th></tr></thead><tbody>${auditRows}</tbody></table>
+                        </div>`;
+                    }
                     if (data.batch_ids && data.batch_ids.length) {
                         await renderRejectedRecordsSection('svcUploadSummaryBox', data.batch_ids);
                     }
@@ -3203,12 +3233,13 @@
                         <td><b>${b.filename || '-'}</b></td>
                         <td>${b.uploaded_by || ''} (${b.uploader_role || ''})</td>
                         <td>${b.uploaded_at || ''}</td>
+                        <td style="font-size:11px;">${b.report_timestamp ? `<div><b>Rep:</b> ${b.report_timestamp}</div>` : ''}${(b.before_open_stock !== undefined && b.after_open_stock !== undefined && b.report_timestamp) ? `<div><b>Open:</b> ${b.before_open_stock} → ${b.after_open_stock}</div>` : '-'}</td>
                         <td style="color:#047857;">${b.added_count ?? 0} (Live: ${b.live_rows_count ?? 0})</td>
                         <td style="color:#b45309;">${b.skipped_dup ?? 0}${((b.skipped_dup || 0) > 0 || (b.excluded_count || 0) > 0) ? ` <a href="/api/upload/rejected_records/export?batch_id=${b.id}" style="font-size:11px; color:#1d4ed8; font-weight:bold; text-decoration:none;" title="Download Rejected/Skipped CSV">⬇CSV</a>` : ''}</td>
                         <td><span style="padding:2px 6px; border-radius:4px; font-weight:bold; background:${isRolled?'#fee2e2':'#dcfce7'}; color:${isRolled?'#991b1b':'#166534'};">${isRolled ? 'ROLLED BACK' : 'ACTIVE'}</span></td>
                         <td>${!isRolled ? `<button type="button" class="action-btn delete-btn" onclick="rollbackUploadBatch(${b.id}, '${String(b.filename || '').replace(/'/g, "\\'")}')">Rollback / Delete</button>` : '<span style="color:#64748b;">Rolled Back</span>'}</td>
                     </tr>`;
-                }).join('') : '<tr><td colspan="10" style="text-align:center; color:#64748b;">No upload batches logged yet.</td></tr>';
+                }).join('') : '<tr><td colspan="11" style="text-align:center; color:#64748b;">No upload batches logged yet.</td></tr>';
             } catch (e) { console.error(e); }
         }
 
