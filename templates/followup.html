@@ -9060,8 +9060,20 @@
             onCleanReportTypeChange();
         }
 
-        function allocateStockVehicleAdvisor(svId) {
-            const advs = (_fuMasterStaffCache.advisors || []).filter(a => String(a.status || 'Active').toLowerCase() !== 'inactive');
+        function allocateStockVehicleAdvisor(svId, vehBranch = '') {
+            const normBr = (b) => {
+                const s = String(b || '').trim().toLowerCase();
+                if (s.includes('palani') || s.includes('palli') || s === 'ps' || s === 'pc') return 'palanichettipatti';
+                if (s.includes('rathinam') || s === 'rn') return 'rathinam nagar';
+                return s;
+            };
+            const targetBr = normBr(vehBranch);
+            const advs = (_fuMasterStaffCache.advisors || []).filter(a => {
+                if (String(a.status || 'Active').toLowerCase() === 'inactive') return false;
+                const aBr = normBr(a.branch);
+                if (targetBr && aBr && aBr !== targetBr) return false;
+                return true;
+            });
             if (!advs.length) { alert('No active Advisors found in Master.'); return; }
             const existing = document.getElementById('inlineStockAllocModal');
             if (existing) existing.remove();
@@ -9965,7 +9977,7 @@
                         <h4 style="margin:4px 0;">Advisor-wise Vehicle Stock (S604 In-Stock, Delivery &gt;= JC Date Checked)</h4>
                         <div style="overflow-x:auto;"><table class="${tblCls}" style="margin-bottom:10px;"><thead><tr style="background:#1e3a8a; color:#fff;"><th>Advisor</th><th>Branch</th><th>Prev Stock</th><th>Today Inflow (JC)</th><th>Today Delivery</th><th>Closing Stock</th></tr></thead><tbody>${advRows.map(s=>`<tr><td><b>${s.advisor}</b></td><td>${s.branch||'-'}</td><td><a href="javascript:void(0)" onclick="openAdvisorStockDetailsModal('${String(s.advisor).replace(/'/g, "\\'")}','previous_stock')" style="color:#1e40af; font-weight:700; text-decoration:underline;">${s.previous_stock}</a></td><td><a href="javascript:void(0)" onclick="openAdvisorStockDetailsModal('${String(s.advisor).replace(/'/g, "\\'")}','today_jc')" style="color:#1e40af; font-weight:700; text-decoration:underline;">${s.today_jc}</a></td><td><a href="javascript:void(0)" onclick="openAdvisorStockDetailsModal('${String(s.advisor).replace(/'/g, "\\'")}','today_delivery')" style="color:#15803d; font-weight:700; text-decoration:underline;">${s.today_delivery}</a></td><td><a href="javascript:void(0)" onclick="openAdvisorStockDetailsModal('${String(s.advisor).replace(/'/g, "\\'")}','closing_stock')" style="color:#991b1b; font-weight:800; text-decoration:underline;">${s.closing_stock}</a></td></tr>`).join('')||'<tr><td colspan="6">No stock</td></tr>'}${advRows.length ? `<tr style="background:#e2e8f0; font-weight:800;"><td colspan="2">Total</td><td>${advSum.ps}</td><td>${advSum.tj}</td><td>${advSum.td}</td><td>${advSum.cs}</td></tr>` : ''}</tbody></table></div>
                         <h4 style="margin:4px 0; color:#b91c1c;">Vehicle in Stock Without Allocation (${(stk.unallocated||[]).length})</h4>
-                        <div style="overflow-x:auto;"><table class="${tblCls}"><thead><tr style="background:#991b1b; color:#fff;"><th>Regn No</th><th>Customer</th><th>Model</th><th>Branch</th><th>JC Date</th><th>Job Type</th><th>Allocate</th></tr></thead><tbody>${(stk.unallocated||[]).slice(0,50).map(u=>`<tr><td><b>${u.reg_no}</b></td><td>${u.customer_name}</td><td>${u.model}</td><td>${u.branch||'-'}</td><td>${u.job_card_date}</td><td>${u.service_type}</td><td><button type="button" class="top-btn" style="padding:2px 8px; font-size:11px;" onclick="allocateStockVehicleAdvisor(${u.sv_id})">Allocate Advisor</button></td></tr>`).join('')||'<tr><td colspan="7">All In-Stock vehicles allocated!</td></tr>'}</tbody></table></div>`;
+                        <div style="overflow-x:auto;"><table class="${tblCls}"><thead><tr style="background:#991b1b; color:#fff;"><th>Regn No</th><th>Customer</th><th>Model</th><th>Branch</th><th>JC Date</th><th>Job Type</th><th>Allocate</th></tr></thead><tbody>${(stk.unallocated||[]).slice(0,50).map(u=>`<tr><td><b>${u.reg_no}</b></td><td>${u.customer_name}</td><td>${u.model}</td><td>${u.branch||'-'}</td><td>${u.job_card_date}</td><td>${u.service_type}</td><td><button type="button" class="top-btn" style="padding:2px 8px; font-size:11px;" onclick="allocateStockVehicleAdvisor(${u.sv_id}, '${String(u.branch||'').replace(/'/g,'')}')">Allocate Advisor</button></td></tr>`).join('')||'<tr><td colspan="7">All In-Stock vehicles allocated!</td></tr>'}</tbody></table></div>`;
                 } else if (rType === 'adv_turnaround') {
                     const dt = d.delivery_turnaround || {};
                     const tot = dt.totals || {};

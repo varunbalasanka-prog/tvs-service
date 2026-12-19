@@ -367,7 +367,7 @@ def api_save_selection_list():
 def api_reshuffle_allocation():
     data = request.get_json() or {}
     role = str(data.get("role", "")).strip().lower()
-    branch_filter = str(data.get("branch", "")).strip()
+    branch_filter = normalize_branch_label(str(data.get("branch", "")).strip())
     target_date = normalize_date_iso(str(data.get("date", "")).strip())
     selected_names = data.get("selected_names", [])
 
@@ -383,10 +383,22 @@ def api_reshuffle_allocation():
         with db_session() as conn:
             rows = conn.execute("SELECT * FROM pickup_drop ORDER BY id ASC").fetchall()
             if role == "advisor":
-                adv_idx = 0
+                adv_br_map = {
+                    str(a["name"] or "").strip().lower(): normalize_branch_label(a["branch"] or "")
+                    for a in conn.execute("SELECT name, branch FROM advisors WHERE LOWER(COALESCE(status,'Active'))='active'").fetchall()
+                }
+                advs_by_br = {}
+                for adv_nm in cleaned:
+                    abr = adv_br_map.get(adv_nm.lower(), "")
+                    if branch_filter and abr and abr.lower() != branch_filter.lower():
+                        continue
+                    advs_by_br.setdefault((abr or branch_filter or "unassigned").lower(), []).append(adv_nm)
+                if branch_filter and not advs_by_br.get(branch_filter.lower()):
+                    return jsonify({"status": "error", "message": f"Strict Branch Rule: No {branch_filter} Advisors in selected list!"}), 400
+                ptr_by_br = {}
                 reshuffled = 0
                 for r in rows:
-                    br = str(r["branch"] or "").strip()
+                    br = normalize_branch_label(r["branch"] or "")
                     if branch_filter and branch_filter.lower() != "all" and br.lower() != branch_filter.lower():
                         continue
                     if str(r["pickup_otp_status"] or "").strip().lower() != "verified":
@@ -397,8 +409,13 @@ def api_reshuffle_allocation():
                         v_d = normalize_date_iso(r["pickup_verified_time"])
                         if target_date not in (p_d, d_d, v_d):
                             continue
-                    chosen_adv = cleaned[adv_idx % len(cleaned)]
-                    adv_idx += 1
+                    br_k = (br or branch_filter or "unassigned").lower()
+                    br_pool = advs_by_br.get(br_k) or []
+                    if not br_pool:
+                        continue
+                    adv_idx = ptr_by_br.get(br_k, 0)
+                    chosen_adv = br_pool[adv_idx % len(br_pool)]
+                    ptr_by_br[br_k] = adv_idx + 1
                     conn.execute(
                         "UPDATE pickup_drop SET allocated_advisor = ?, updated_at = ? WHERE id = ?",
                         (chosen_adv, now_str, r["id"]),
@@ -407,22 +424,39 @@ def api_reshuffle_allocation():
                 return jsonify({
                     "status": "success",
                     "reshuffled_count": reshuffled,
-                    "message": f"Reshuffled {reshuffled} Service Advisor allocation(s)!",
+                    "message": f"Reshuffled {reshuffled} Service Advisor allocation(s) strictly within same branch!",
                 })
 
-            if len(cleaned) < 2:
-                return jsonify({"status": "error", "message": "Select at least 2 technicians to form 2-person pairs!"}), 400
+            tech_br_map = {
+                str(t["name"] or "").strip().lower(): normalize_branch_label(t["branch"] or "")
+                for t in conn.execute("SELECT name, branch FROM technicians").fetchall()
+            }
+            names_by_br = {}
+            for tnm in cleaned:
+                tbr = tech_br_map.get(tnm.lower(), "")
+                if branch_filter and tbr and tbr.lower() != branch_filter.lower():
+                    continue
+                names_by_br.setdefault((tbr or branch_filter or "unassigned").lower(), []).append(tnm)
 
-            pairs = []
-            for i in range(0, len(cleaned), 2):
-                p1 = cleaned[i]
-                p2 = cleaned[i + 1] if (i + 1) < len(cleaned) else cleaned[0]
-                pairs.append(f"{p1}, {p2}" if p1 != p2 else p1)
+            def _build_br_pairs(nl):
+                out_p = []
+                if len(nl) >= 2:
+                    for i in range(0, len(nl), 2):
+                        p1 = nl[i]
+                        p2 = nl[i + 1] if (i + 1) < len(nl) else nl[0]
+                        out_p.append(f"{p1}, {p2}" if p1.lower() != p2.lower() else p1)
+                elif len(nl) == 1:
+                    out_p.append(nl[0])
+                return out_p
 
-            ptr = 0
+            pairs_by_br = {bk: _build_br_pairs(nl) for bk, nl in names_by_br.items()}
+            if branch_filter and not pairs_by_br.get(branch_filter.lower()):
+                return jsonify({"status": "error", "message": f"Strict Branch Rule: No {branch_filter} Technicians in selected list!"}), 400
+
+            ptr_by_br = {}
             reshuffled = 0
             for r in rows:
-                br = str(r["branch"] or "").strip()
+                br = normalize_branch_label(r["branch"] or "")
                 if branch_filter and branch_filter.lower() != "all" and br.lower() != branch_filter.lower():
                     continue
                 if str(r["pickup_status"] or "").strip().lower() == "done":
@@ -432,8 +466,13 @@ def api_reshuffle_allocation():
                     d_d, _ = extract_date_and_slot_12h(r["drop_req_time"])
                     if target_date not in (p_d, d_d):
                         continue
-                chosen_pair = pairs[ptr % len(pairs)]
-                ptr += 1
+                br_k = (br or branch_filter or "unassigned").lower()
+                br_pairs = pairs_by_br.get(br_k) or []
+                if not br_pairs:
+                    continue
+                ptr = ptr_by_br.get(br_k, 0)
+                chosen_pair = br_pairs[ptr % len(br_pairs)]
+                ptr_by_br[br_k] = ptr + 1
                 conn.execute(
                     "UPDATE pickup_drop SET allocated_technician = ?, updated_at = ? WHERE id = ?",
                     (chosen_pair, now_str, r["id"]),
@@ -4538,12 +4577,20 @@ def api_enquiry_create():
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
             # Resolve CCE allocation
-            cce_rows = conn.execute("SELECT name, followup_type, mobile FROM cces ORDER BY id ASC").fetchall()
+            cce_rows = conn.execute(
+                "SELECT name, branch, followup_type, COALESCE(NULLIF(TRIM(official_mobile), ''), mobile) AS eff_mob FROM cces WHERE COALESCE(is_left, 0) = 0 ORDER BY id ASC"
+            ).fetchall()
             cce_list = [
-                {"name": str(r["name"] or "").strip(), "type": str(r["followup_type"] or "").strip(), "mobile": str(r["mobile"] or "").strip()}
+                {
+                    "name": str(r["name"] or "").strip(),
+                    "branch": normalize_branch_label(r["branch"] or ""),
+                    "type": str(r["followup_type"] or "").strip(),
+                    "mobile": str(r["eff_mob"] or "").strip(),
+                }
                 for r in cce_rows if str(r["name"] or "").strip()
             ]
             cce_mob_map = get_cce_mobile_mapping(conn)
+            br_norm_enq = normalize_branch_label(branch)
 
             if requested_cce:
                 assigned_cce = requested_cce
@@ -4552,11 +4599,17 @@ def api_enquiry_create():
                 assigned_cce = actor_name
                 assigned_cce_mob = cce_mob_map.get(actor_name.lower(), "")
             elif cce_list:
-                matched_cces = pick_matching_cces(cce_list, service_type)
-                cnt_row = conn.execute("SELECT COUNT(*) AS cnt FROM customers").fetchone()
-                chosen = matched_cces[int(cnt_row["cnt"] or 0) % len(matched_cces)]
-                assigned_cce = chosen["name"]
-                assigned_cce_mob = chosen["mobile"]
+                matched_cces = pick_matching_cces(cce_list, service_type, branch=br_norm_enq)
+                if not matched_cces:
+                    matched_cces = [c for c in cce_list if not br_norm_enq or not c["branch"] or c["branch"].lower() == br_norm_enq.lower()]
+                if matched_cces:
+                    cnt_row = conn.execute("SELECT COUNT(*) AS cnt FROM customers").fetchone()
+                    chosen = matched_cces[int(cnt_row["cnt"] or 0) % len(matched_cces)]
+                    assigned_cce = chosen["name"]
+                    assigned_cce_mob = chosen["mobile"]
+                else:
+                    assigned_cce = "Unassigned"
+                    assigned_cce_mob = ""
             else:
                 assigned_cce = actor_name or "Unassigned"
                 assigned_cce_mob = ""
@@ -8029,14 +8082,13 @@ def api_psf_card_action():
                     cu_r = conn.execute("SELECT cce_name, f1_status FROM customers WHERE id = ?", (c_dict["customer_id"],)).fetchone()
                     if cu_r and str(cu_r["cce_name"] or "").strip() and str(cu_r["f1_status"] or "").strip():
                         assigned_cce = str(cu_r["cce_name"]).strip()
+                eff_br_norm = normalize_branch_label(eff_br) or eff_br
                 if not assigned_cce:
                     br_cces = [
                         str(r["name"]).strip()
-                        for r in conn.execute("SELECT name, branch FROM cces WHERE COALESCE(is_left, 0) = 0").fetchall()
-                        if normalize_branch_label(r["branch"] or "").lower() == eff_br.lower()
+                        for r in conn.execute("SELECT name, branch FROM cces WHERE COALESCE(is_left, 0) = 0 ORDER BY id ASC").fetchall()
+                        if normalize_branch_label(r["branch"] or "").lower() == eff_br_norm.lower()
                     ]
-                    if not br_cces:
-                        br_cces = [str(r["name"]).strip() for r in conn.execute("SELECT name FROM cces WHERE COALESCE(is_left, 0) = 0").fetchall() if r["name"]]
                     if br_cces:
                         assigned_cce = br_cces[int(card_id) % len(br_cces)]
 
@@ -8317,6 +8369,16 @@ def api_stock_allocate_advisor():
     init_db()
     try:
         with db_session() as conn:
+            sv_r = conn.execute("SELECT branch, jc_no FROM service_vehicles WHERE id = ?", (sv_id,)).fetchone()
+            adv_r = conn.execute("SELECT branch FROM advisors WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1", (advisor_name,)).fetchone()
+            if sv_r and adv_r:
+                sv_br = normalize_branch_label(sv_r["branch"] or resolve_branch_from_jc_no(sv_r["jc_no"]) or "")
+                adv_br = normalize_branch_label(adv_r["branch"] or "")
+                if sv_br and adv_br and sv_br.lower() != adv_br.lower():
+                    return jsonify({
+                        "status": "error",
+                        "message": f"Strict Branch Rule: Advisor '{advisor_name}' ({adv_br}) cannot be assigned to {sv_br} vehicle!",
+                    }), 400
             conn.execute(
                 "UPDATE service_vehicles SET advisor_name = ? WHERE id = ?",
                 (advisor_name, sv_id),
@@ -13210,6 +13272,41 @@ def api_pd_cleanup_stuck_dropping():
                 (f"Cleaned {len(cleaned_ids)} historical stuck Waiting for Dropping invoiced/delivered card(s)", json.dumps({"cleaned_ids": cleaned_ids, "by": actor}), now_str),
             )
     return jsonify({"status": "success", "cleaned_count": len(cleaned_ids), "cleaned_ids": cleaned_ids})
+
+
+@followup_bp.route("/api/admin/branch_isolation_audit", methods=["GET"])
+def api_admin_branch_isolation_audit():
+    """Safe read-only audit reporting any cross-branch P&D Advisor, P&D Technician, or PSF CCE mismatches."""
+    role = str(session.get("user_role") or request.args.get("role") or "").strip().lower().replace(" ", "_")
+    if role not in ("admin", "super_admin", "superadmin"):
+        return jsonify({"status": "error", "message": "Only Admin / Super Admin can view branch audit!"}), 403
+    init_db()
+    today_iso = datetime.now().strftime("%Y-%m-%d")
+    mismatches = []
+    with db_session() as conn:
+        adv_map = {str(r["name"] or "").strip().lower(): normalize_branch_label(r["branch"] or "") for r in conn.execute("SELECT name, branch FROM advisors").fetchall()}
+        tech_map = {str(r["name"] or "").strip().lower(): normalize_branch_label(r["branch"] or "") for r in conn.execute("SELECT name, branch FROM technicians").fetchall()}
+        cce_map = {str(r["name"] or "").strip().lower(): normalize_branch_label(r["branch"] or "") for r in conn.execute("SELECT name, branch FROM cces").fetchall()}
+        for pr in conn.execute("SELECT id, reg_no, customer_name, branch, allocated_advisor, allocated_technician, pickup_req_time, created_at FROM pickup_drop ORDER BY id DESC").fetchall():
+            pbr = normalize_branch_label(pr["branch"] or "")
+            if not pbr:
+                continue
+            is_today = (today_iso in str(pr["pickup_req_time"] or "")) or (today_iso in str(pr["created_at"] or ""))
+            adv = str(pr["allocated_advisor"] or "").strip()
+            if adv and adv_map.get(adv.lower()) and adv_map.get(adv.lower()).lower() != pbr.lower():
+                mismatches.append({"type": "pd_advisor", "pd_id": pr["id"], "reg_no": pr["reg_no"], "vehicle_branch": pbr, "staff_name": adv, "staff_branch": adv_map.get(adv.lower()), "is_today": is_today})
+            for tnm in [x.strip() for x in str(pr["allocated_technician"] or "").replace("(Bus)", "").split(",") if x.strip()]:
+                tbr = tech_map.get(tnm.lower(), "")
+                if tbr and tbr.lower() != pbr.lower():
+                    mismatches.append({"type": "pd_technician", "pd_id": pr["id"], "reg_no": pr["reg_no"], "vehicle_branch": pbr, "staff_name": tnm, "staff_branch": tbr, "is_today": is_today})
+        for pf in conn.execute("SELECT id, reg_no, branch, assigned_cce, created_at FROM psf_cards WHERE TRIM(COALESCE(assigned_cce,'')) != ''").fetchall():
+            pbr = normalize_branch_label(pf["branch"] or "")
+            cce = str(pf["assigned_cce"] or "").strip()
+            cbr = cce_map.get(cce.lower(), "")
+            if pbr and cbr and cbr.lower() != pbr.lower():
+                mismatches.append({"type": "psf_cce", "psf_id": pf["id"], "reg_no": pf["reg_no"], "vehicle_branch": pbr, "staff_name": cce, "staff_branch": cbr, "is_today": today_iso in str(pf["created_at"] or "")})
+    return jsonify({"status": "success", "count": len(mismatches), "today_count": sum(1 for m in mismatches if m["is_today"]), "mismatches": mismatches})
+
 
 
 

@@ -344,13 +344,11 @@ def pick_matching_cces(cce_list, service_type, branch=""):
     br_norm = normalize_branch_label(branch) if branch else ""
     if br_norm:
         br_low = br_norm.lower()
-        br_matched = [
+        return [
             c for c in cat_pool
             if normalize_branch_label(c.get("branch") or "").lower() == br_low
             or str(c.get("branch") or "").strip().lower() in {"all", "both"}
         ]
-        if br_matched:
-            return br_matched
     return cat_pool
 
 
@@ -2918,14 +2916,15 @@ def sync_pickup_drop_row(conn, cust_row, updates, pd_charge_config=None, allow_e
 
 
 def get_saved_selection_list(conn, list_type, branch=""):
-    """Load saved advisor/technician selection list from allocation_selections."""
-    b_key = str(branch or "").strip() or "ALL"
+    """Load saved advisor/technician selection list strictly scoped by normalized branch."""
+    b_norm = normalize_branch_label(branch) if branch else ""
+    b_key = b_norm or str(branch or "").strip() or "ALL"
     scope_key = f"{list_type}::{b_key}"
     row = conn.execute(
         "SELECT selected_names FROM allocation_selections WHERE scope_key = ?",
         (scope_key,),
     ).fetchone()
-    if not row and b_key != "ALL":
+    if not row and b_key == "ALL":
         row = conn.execute(
             "SELECT selected_names FROM allocation_selections WHERE scope_key = ?",
             (f"{list_type}::ALL",),
@@ -3971,9 +3970,9 @@ def normalize_branch_label(raw_branch):
     low = s.lower()
     if not low:
         return ""
-    if "palani" in low or "pc patti" in low or "pcpatti" in low:
+    if "palani" in low or "palli" in low or "pc patti" in low or "pcpatti" in low or low in ("ps", "pc", "theni - ps"):
         return "Palanichettipatti"
-    if "rathinam" in low or "theni" == low or "main" in low or "shri murugesan" in low or "smm" in low:
+    if "rathinam" in low or low in ("theni", "rn", "theni - rn") or "main" in low or "shri murugesan" in low or "smm" in low:
         return "Rathinam Nagar"
     return s
 

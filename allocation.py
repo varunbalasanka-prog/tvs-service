@@ -3,7 +3,7 @@ from datetime import datetime
 import pandas as pd
 from flask import Blueprint, jsonify
 
-from db import db_session, get_service_category, init_db, log_sync_event, pick_matching_cces
+from db import db_session, get_service_category, init_db, log_sync_event, normalize_branch_label, pick_matching_cces
 
 allocation_bp = Blueprint("allocation_bp", __name__)
 
@@ -51,13 +51,14 @@ def allocate_cce_data():
 
         with db_session() as conn:
             cce_rows = conn.execute(
-                "SELECT name, followup_type, mobile FROM cces ORDER BY id ASC"
+                "SELECT name, branch, followup_type, COALESCE(NULLIF(TRIM(official_mobile), ''), mobile) AS eff_mob FROM cces WHERE COALESCE(is_left, 0) = 0 ORDER BY id ASC"
             ).fetchall()
             cce_list = [
                 {
                     "name": str(r["name"] or "").strip(),
+                    "branch": normalize_branch_label(r["branch"] or ""),
                     "type": str(r["followup_type"] or "").strip(),
-                    "mobile": str(r["mobile"] or "").strip(),
+                    "mobile": str(r["eff_mob"] or "").strip(),
                 }
                 for r in cce_rows
                 if str(r["name"] or "").strip()
@@ -67,7 +68,7 @@ def allocate_cce_data():
 
             cust_rows = conn.execute(
                 """
-                SELECT id, service_type, sale_date, amc_pending, current_status,
+                SELECT id, branch, service_type, sale_date, amc_pending, current_status,
                        f1_status, f2_status, f3_status, contacted_status,
                        cb1_status, cb2_status, cb3_status, appointment_date, blacklist_status
                 FROM customers
@@ -91,6 +92,7 @@ def allocate_cce_data():
                     amc_pend_num = 0
                 rows_to_allocate.append({
                     "id": r["id"],
+                    "branch": normalize_branch_label(r["branch"] or ""),
                     "service_type": serv_type,
                     "service_category": serv_cat,
                     "sale_date": str(r["sale_date"] or "").strip(),
@@ -112,8 +114,12 @@ def allocate_cce_data():
 
             updates = []
             category_counts = {"Free Service": 0, "Paid Service": 0}
-            for serv_cat, group in df_alloc.groupby("service_category", sort=False):
-                matching_cces = pick_matching_cces(cce_list, serv_cat)
+            for (cust_br, serv_cat), group in df_alloc.groupby(["branch", "service_category"], sort=False):
+                matching_cces = pick_matching_cces(cce_list, serv_cat, branch=cust_br)
+                if not matching_cces and not cust_br:
+                    matching_cces = pick_matching_cces(cce_list, serv_cat)
+                if not matching_cces:
+                    continue
                 num_cces = len(matching_cces)
                 for i, (_, item) in enumerate(group.iterrows()):
                     chosen = matching_cces[i % num_cces]

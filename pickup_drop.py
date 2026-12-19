@@ -19,6 +19,7 @@ from db import (
     init_db,
     is_valid_location_link,
     log_followup_transition,
+    normalize_branch_label,
     pick_next_advisor_round_robin,
     reject_with_misuse_log,
     round_charge_clean,
@@ -340,7 +341,21 @@ def update_pickup_drop_record():
             cfg = get_pd_charge_config(conn)
 
             if pd_row or confirm_booking_flag or otp_action or pickup_location or dropping_location or final_alloc_str:
-                active_br = branch_val or (pd_row["branch"] if pd_row else "") or str(cust_row["branch"] or "Rathinam Nagar").strip() or "Rathinam Nagar"
+                active_br = normalize_branch_label(
+                    branch_val or (pd_row["branch"] if pd_row else "") or str(cust_row["branch"] or "Rathinam Nagar").strip() or "Rathinam Nagar"
+                ) or "Rathinam Nagar"
+                # Strict branch validation for manual technician/drop person updates
+                if final_alloc_str or allocated_drop_person:
+                    t_rows = conn.execute("SELECT name, branch FROM technicians").fetchall()
+                    t_br_map = {str(t["name"] or "").strip().lower(): normalize_branch_label(t["branch"] or "") for t in t_rows}
+                    for raw_fld in (final_alloc_str, allocated_drop_person):
+                        for nm in [x.strip() for x in str(raw_fld or "").replace("(Bus)", "").split(",") if x.strip()]:
+                            nm_br = t_br_map.get(nm.lower(), "")
+                            if nm_br and nm_br.lower() != active_br.lower():
+                                return jsonify({
+                                    "status": "error",
+                                    "message": f"Strict Branch Rule: '{nm}' ({nm_br}) cannot be assigned to {active_br} vehicle!",
+                                }), 400
                 active_req_type = type_of_request or (pd_row["type_of_request"] if pd_row else "") or "Pickup & Drop"
                 is_p_only = active_req_type.strip().lower() == "pickup only"
 
@@ -450,7 +465,8 @@ def update_pickup_drop_record():
                         out_adv_name = existing_adv
                         out_adv_mob = adv_mob_map.get(existing_adv.lower(), "")
                     else:
-                        out_adv_name, out_adv_mob = pick_next_advisor_round_robin(conn, active_br)
+                        model_pd = str(pd_saved.get("model") or cust_row["model"] or "").strip()
+                        out_adv_name, out_adv_mob = pick_next_advisor_round_robin(conn, active_br, model_str=model_pd)
                         if out_adv_name:
                             post_updates["allocated_advisor"] = out_adv_name
                             post_updates["advisor_assigned_status"] = "Pending Job Card"

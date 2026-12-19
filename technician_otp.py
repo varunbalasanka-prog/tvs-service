@@ -12,6 +12,7 @@ from db import (
     get_existing_pickup_row,
     init_db,
     log_followup_transition,
+    normalize_branch_label,
     pick_next_advisor_round_robin,
 )
 
@@ -94,8 +95,9 @@ def verify_technician_otp():
             adv_name = existing_adv
             adv_mob = ""
             if not adv_name:
-                branch_name = str(pd_row["branch"] or cust_row["branch"] or "Rathinam Nagar").strip()
-                adv_name, adv_mob = pick_next_advisor_round_robin(conn, branch_name)
+                branch_name = normalize_branch_label(pd_row["branch"] or cust_row["branch"] or "Rathinam Nagar") or "Rathinam Nagar"
+                model_pd = str(pd_row["model"] or cust_row["model"] or "").strip()
+                adv_name, adv_mob = pick_next_advisor_round_robin(conn, branch_name, model_str=model_pd)
 
             actual_pickup = str(pd_row["actual_pickup_time"] or "").strip() or now_str
             advisor_assigned_status = str(pd_row["advisor_assigned_status"] or "").strip() or (
