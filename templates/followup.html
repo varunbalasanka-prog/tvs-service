@@ -5414,7 +5414,7 @@
             const dropTech = overrides.dropTech || document.getElementById('pdAllocatedDropPersonInput')?.value.trim() || cust.pd_allocated_drop_person || techName;
             const allMobs = getNormalizedPhoneDetails(cust).map(x => `${x.is_new_number ? 'New' : x.label}: ${x.phone}`).join(' | ') || cust.mobile || 'N/A';
             const pCommit = cust.pd_pickup_commitment || buildCommitmentWindowFromDateTime(cust.pd_pickup_req || cust['Appointment Date']) || 'Pending';
-            const dCommit = isPickupOnly ? '' : (cust.pd_drop_commitment || buildCommitmentWindowFromDateTime(cust.pd_drop_req) || 'Pending';
+            const dCommit = isPickupOnly ? '' : (cust.pd_drop_commitment || buildCommitmentWindowFromDateTime(cust.pd_drop_req) || 'Pending');
             const stagePath = stage === 'drop'
                 ? (cust.drop_duty_url || `/tech_duty/${cust.row_index}?stage=drop&s=${encodeURIComponent(cust.link_sig || '')}`)
                 : (cust.pickup_duty_url || `/tech_duty/${cust.row_index}?stage=pickup&s=${encodeURIComponent(cust.link_sig || '')}`);

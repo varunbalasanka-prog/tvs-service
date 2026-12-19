@@ -1864,7 +1864,7 @@ def get_followup_customers():
             vr_by_reg = {}
             vr_by_frm = {}
             try:
-                for cps_r in conn.execute("SELECT customer_id, phone_normalized, call_status, is_wrong_number, is_verified_right, notes, updated_by, updated_at FROM customer_phone_statuses").fetchall():
+                for cps_r in conn.execute("SELECT customer_id, phone_normalized, call_status, is_wrong_number, is_verified_right, is_new_dms_number, notes, updated_by, updated_at FROM customer_phone_statuses").fetchall():
                     ph_k = clean_mobile_str(cps_r["phone_normalized"])
                     if cps_r["customer_id"] and ph_k:
                         cps_by_cid.setdefault(cps_r["customer_id"], {})[ph_k] = dict(cps_r)
