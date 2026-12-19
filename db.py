@@ -743,6 +743,8 @@ CREATE TABLE IF NOT EXISTS pickup_drop (
     mobile_2 TEXT DEFAULT '',
     mobile_3 TEXT DEFAULT '',
     mobile_4 TEXT DEFAULT '',
+    confirmed_pickup_phone TEXT DEFAULT '',
+    duty_link_token TEXT DEFAULT '',
     duty_card_shared_at TEXT DEFAULT '',
     duty_card_shared_by TEXT DEFAULT '',
     duty_card_share_targets_json TEXT DEFAULT '',
@@ -1463,6 +1465,10 @@ def _init_db_impl():
             conn.execute("ALTER TABLE pickup_drop ADD COLUMN duty_card_shared_by TEXT DEFAULT ''")
         if "duty_card_share_targets_json" not in pd_cols:
             conn.execute("ALTER TABLE pickup_drop ADD COLUMN duty_card_share_targets_json TEXT DEFAULT ''")
+        if "confirmed_pickup_phone" not in pd_cols:
+            conn.execute("ALTER TABLE pickup_drop ADD COLUMN confirmed_pickup_phone TEXT DEFAULT ''")
+        if "duty_link_token" not in pd_cols:
+            conn.execute("ALTER TABLE pickup_drop ADD COLUMN duty_link_token TEXT DEFAULT ''")
         try:
             cps_cols = {r["name"] for r in conn.execute("PRAGMA table_info(customer_phone_statuses)").fetchall()}
             if cps_cols and "is_new_dms_number" not in cps_cols:
@@ -2994,10 +3000,19 @@ def build_normalized_phone_list(
     vr_phone = reg_state.get("verified_right_phone") or ""
     wrong_set = set(reg_state.get("wrong_phones") or set())
     st_map = reg_state.get("status_by_phone") or {}
+    conf_pickup_ph = ""
+    if pd_row is not None:
+        pd_d = dict(pd_row) if not isinstance(pd_row, dict) else pd_row
+        conf_pickup_ph = clean_mobile_str(pd_d.get("confirmed_pickup_phone") or "")
+        if conf_pickup_ph and conf_pickup_ph in wrong_set:
+            conf_pickup_ph = ""
 
     ordered_phones = []
     seen = set()
-    if vr_phone:
+    if conf_pickup_ph:
+        seen.add(conf_pickup_ph)
+        ordered_phones.append(conf_pickup_ph)
+    if vr_phone and vr_phone not in seen:
         seen.add(vr_phone)
         ordered_phones.append(vr_phone)
 
@@ -3020,6 +3035,7 @@ def build_normalized_phone_list(
         st_rec = st_map.get(ph) or {}
         is_wrong = ph in wrong_set or int(st_rec.get("is_wrong_number") or 0) == 1
         is_verified = (ph == vr_phone) or int(st_rec.get("is_verified_right") or 0) == 1
+        is_conf_pickup = (not is_wrong) and bool(conf_pickup_ph and ph == conf_pickup_ph)
         is_new_num = (not is_wrong) and int(st_rec.get("is_new_dms_number") or 0) == 1
         call_st = str(st_rec.get("call_status") or ("Wrong Number" if is_wrong else ("Verified" if is_verified else ""))).strip()
         if is_wrong:
@@ -3027,7 +3043,9 @@ def build_normalized_phone_list(
             lbl = "Wrong Number (Blocked)"
         else:
             valid_idx += 1
-            if is_verified:
+            if is_conf_pickup:
+                lbl = "Confirmed Contact"
+            elif is_verified:
                 lbl = "Verified Right"
             elif is_new_num:
                 lbl = "New Number"
@@ -3042,6 +3060,7 @@ def build_normalized_phone_list(
             "call_status": call_st,
             "is_wrong_number": is_wrong,
             "is_verified_right": is_verified,
+            "is_confirmed_pickup": is_conf_pickup,
             "is_new_number": is_new_num,
             "notes": str(st_rec.get("notes") or "").strip(),
             "updated_by": str(st_rec.get("updated_by") or "").strip(),
@@ -3053,6 +3072,7 @@ def build_normalized_phone_list(
         "all_seen_mobiles": ordered_phones,
         "blocked_wrong_phones": blocked_wrong_phones,
         "verified_right_phone": vr_phone,
+        "confirmed_pickup_phone": conf_pickup_ph,
         "phone_details": phone_details,
         "wrong_records": reg_state.get("wrong_records") or [],
         "audit_history": reg_state.get("audit_history") or [],
@@ -3728,12 +3748,37 @@ def sync_pickup_drop_row(conn, cust_row, updates, pd_charge_config=None, allow_e
         "resched_2_pickup_date", "resched_2_pickup_commitment", "resched_2_pickup_status",
         "revised_created_through", "revised_request_type", "revised_created_time",
         "revised_pickup_req_date", "revised_pickup_commitment_date", "revised_pickup_status",
-        "delay_reason", "mobile_4",
+        "delay_reason", "mobile_4", "confirmed_pickup_phone", "duty_link_token",
         "duty_card_shared_at", "duty_card_shared_by", "duty_card_share_targets_json",
     )
     for col in passthrough_cols:
         if col in updates:
             fields[col] = updates[col]
+
+    if fields.get("confirmed_pickup_phone"):
+        fields["confirmed_pickup_phone"] = clean_mobile_str(fields["confirmed_pickup_phone"])
+
+    import secrets as _sec
+    if existing:
+        ex_tok = str(existing["duty_link_token"] or "").strip() if "duty_link_token" in existing.keys() else ""
+        ex_tech = str(existing["allocated_technician"] or "").strip()
+        ex_dt = normalize_date_iso(existing["pickup_req_time"])
+        ex_br = normalize_branch_label(existing["branch"] or "")
+        new_tech = str(fields.get("allocated_technician") or ex_tech).strip()
+        new_dt = normalize_date_iso(fields.get("pickup_req_time") or existing["pickup_req_time"])
+        new_br = normalize_branch_label(fields.get("branch") or ex_br)
+        superseded = bool(
+            ex_tok and (
+                updates.get("rotate_duty_link")
+                or (updates.get("allocated_technician") and new_tech != ex_tech)
+                or (updates.get("pickup_req_time") and ex_dt and new_dt and new_dt != ex_dt)
+                or (updates.get("branch") and ex_br and new_br and new_br != ex_br)
+            )
+        )
+        if superseded or not ex_tok:
+            fields["duty_link_token"] = _sec.token_hex(6)
+    elif not fields.get("duty_link_token"):
+        fields["duty_link_token"] = _sec.token_hex(6)
 
     if existing:
         set_clause = ", ".join(f"{k} = ?" for k in fields.keys())
@@ -3754,6 +3799,41 @@ def sync_pickup_drop_row(conn, cust_row, updates, pd_charge_config=None, allow_e
 
     saved = conn.execute("SELECT * FROM pickup_drop WHERE id = ?", (pd_id,)).fetchone()
     return pd_id, dict(saved)
+
+
+def build_pd_duty_sig(pd_row_or_dict, cust_id, cust_branch=""):
+    """Compute scoped Duty Card HMAC signature for pickup_drop row."""
+    from security import duty_card_link_sig
+    if pd_row_or_dict is None:
+        return duty_card_link_sig(cust_id)
+    pr = dict(pd_row_or_dict) if not isinstance(pd_row_or_dict, dict) else pd_row_or_dict
+    tok = str(pr.get("duty_link_token") or "").strip()
+    br = normalize_branch_label(pr.get("branch") or cust_branch or "")
+    dt_raw = pr.get("revised_pickup_req_date") or pr.get("pickup_req_time") or ""
+    dt = normalize_date_iso(dt_raw)
+    return duty_card_link_sig(cust_id, duty_token=tok, branch=br, duty_date=dt)
+
+
+def verify_pd_duty_link(conn, ref_id, sig):
+    """
+    Validate scoped Duty Card link (?s=...) supporting re-sharing/multi-open across pair/reopen,
+    while rejecting cancelled/deferred cards or rotated tokens from superseded allotments.
+    """
+    cust_row = get_customer_by_ref(conn, ref_id)
+    if not cust_row:
+        return False, "Customer record not found."
+    pd_row = get_existing_pickup_row(conn, cust_row)
+    if pd_row:
+        conf_st = str(pd_row["booking_confirmation_status"] or "").strip().lower()
+        p_st = str(pd_row["pickup_status"] or "").strip().lower()
+        if conf_st == "cancelled" or p_st in ("cancelled", "dropped / cancelled"):
+            return False, "This Pickup & Drop Duty Card was cancelled or deferred."
+    expected = build_pd_duty_sig(pd_row, cust_row["id"], cust_branch=cust_row["branch"])
+    got = str(sig or "").strip()
+    from security import hmac as _hmac
+    if not expected or not got or not _hmac.compare_digest(expected, got):
+        return False, "This Duty Card link is invalid or superseded by a new allotment."
+    return True, ""
 
 
 def get_saved_selection_list(conn, list_type, branch=""):

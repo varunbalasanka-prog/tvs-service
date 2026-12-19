@@ -157,8 +157,15 @@
             <span class="lbl">Customer Mobile Numbers (Tap to Call)</span>
             {% if phone_details %}
                 {% for pd in phone_details if not pd.is_wrong_number %}
-                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; background:#fff; padding:6px 8px; border:1px solid #cbd5e1; border-radius:6px;">
-                    <span style="font-size:13px; font-weight:700; color:#0f172a;">{{ pd.label }}: {{ pd.phone }}</span>
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; background:{{ '#f0fdf4' if pd.is_confirmed_pickup else '#fff' }}; padding:6px 8px; border:{{ '2px solid #16a34a' if pd.is_confirmed_pickup else '1px solid #cbd5e1' }}; border-radius:6px;">
+                    <span style="font-size:13px; font-weight:700; color:#0f172a;">
+                        {% if pd.is_confirmed_pickup %}
+                        <span style="background:#16a34a; color:#fff; padding:1px 6px; border-radius:4px; font-size:10.5px; margin-right:4px;">✅ Confirmed Contact</span>
+                        {% else %}
+                        <span style="background:#e2e8f0; color:#475569; padding:1px 6px; border-radius:4px; font-size:10.5px; margin-right:4px;">{{ pd.label }}</span>
+                        {% endif %}
+                        {{ pd.phone }}
+                    </span>
                     <div style="display:flex; gap:6px;">
                         <a href="tel:{{ pd.phone }}" style="background:#0f766e; color:#fff; padding:4px 10px; border-radius:5px; text-decoration:none; font-size:12px; font-weight:700;">📞 Call</a>
                         <button type="button" onclick="copyDutyPhone('{{ pd.phone }}', this)" style="background:#1e3a8a; color:#fff; border:none; padding:4px 9px; border-radius:5px; font-size:12px; font-weight:700; cursor:pointer;">📋 Copy</button>

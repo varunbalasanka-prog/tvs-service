@@ -855,6 +855,7 @@ def save_calling_status():
     total_pd_charge = data.get("total_pd_charge", None)
     pickup_km = data.get("pickup_km", None)
     drop_km = data.get("drop_km", None)
+    confirmed_pickup_phone = clean_mobile_str(data.get("confirmed_pickup_phone", ""))
     client_pickup_otp = sanitize_4digit_otp(data.get("pickup_otp", ""))
     client_drop_otp = sanitize_4digit_otp(data.get("drop_otp", ""))
 
@@ -1135,6 +1136,7 @@ def save_calling_status():
                             "pickup_charge": _opt_num(pickup_charge),
                             "drop_charge": _opt_num(drop_charge),
                             "total_pd_charge": _opt_num(total_pd_charge),
+                            "confirmed_pickup_phone": confirmed_pickup_phone,
                             "booking_confirmation_status": "Confirmed",
                             "pickup_otp": generated_p_otp,
                             "drop_otp": generated_d_otp,

@@ -5,6 +5,8 @@ from security import otp_limiter
 from db import (
     BRANCH_LOCATIONS,
     build_normalized_phone_list,
+    build_pd_duty_sig,
+    clean_mobile_str,
     compose_pickup_otp_messages,
     customer_row_to_sheet_dict,
     db_session,
@@ -89,6 +91,7 @@ def get_pickup_drop_details():
             pd_row = get_existing_pickup_row(conn, cust_row)
             phone_bundle = build_normalized_phone_list(conn, cust_row=cust_row, pd_row=pd_row)
             mobiles = phone_bundle.get("active_mobiles") or extract_customer_mobiles(cust_dict)
+            duty_sig = build_pd_duty_sig(pd_row, cust_row["id"], cust_branch=cust_row["branch"])
 
             cust_name = cust_dict.get("Customer Name") or ""
             reg_no = cust_dict.get("Regn. No") or ""
@@ -250,9 +253,11 @@ def get_pickup_drop_details():
             "data": {
                 "row_index": cust_row["id"],
                 "link_sig": customer_link_sig(cust_row["id"]),
-                "duty_card_url": f"/tech_duty/{cust_row['id']}?stage=pickup&s={customer_link_sig(cust_row['id'])}",
-                "pickup_duty_url": f"/tech_duty/{cust_row['id']}?stage=pickup&s={customer_link_sig(cust_row['id'])}",
-                "drop_duty_url": f"/tech_duty/{cust_row['id']}?stage=drop&s={customer_link_sig(cust_row['id'])}",
+                "duty_sig": duty_sig,
+                "duty_card_url": f"/tech_duty/{cust_row['id']}?stage=pickup&s={duty_sig}",
+                "pickup_duty_url": f"/tech_duty/{cust_row['id']}?stage=pickup&s={duty_sig}",
+                "drop_duty_url": f"/tech_duty/{cust_row['id']}?stage=drop&s={duty_sig}",
+                "confirmed_pickup_phone": phone_bundle.get("confirmed_pickup_phone") or "",
                 "customer_name": cust_name or "N/A",
                 "mobiles": mobiles,
                 "phone_details": phone_bundle.get("phone_details") or [],
@@ -297,6 +302,7 @@ def update_pickup_drop_record():
     dropping_location = str(data.get("dropping_location", "")).strip()
     vehicle_condition = str(data.get("vehicle_condition", "")).strip()
     type_of_request = str(data.get("type_of_request", "")).strip()
+    confirmed_pickup_phone = clean_mobile_str(data.get("confirmed_pickup_phone", ""))
     confirm_booking_flag = bool(data.get("confirm_booking", False))
 
     if not row_index:
@@ -402,6 +408,8 @@ def update_pickup_drop_record():
                         return jsonify({"status": "error", "message": "முதலில் Choose Location (Map) மூலம் Dropping Location தேர்வு செய்யவும்."}), 400
 
                 pd_updates = {"branch": active_br, "type_of_request": active_req_type}
+                if confirmed_pickup_phone:
+                    pd_updates["confirmed_pickup_phone"] = confirmed_pickup_phone
                 if vehicle_condition:
                     pd_updates["vehicle_condition"] = vehicle_condition
                 if final_alloc_str:
@@ -521,7 +529,7 @@ def update_pickup_drop_record():
                     if allocated_drop_person:
                         merged_pd["allocated_drop_person"] = allocated_drop_person
                     deliv_msgs = compose_pickup_otp_messages(merged_pd, cust_dict)
-                    drop_sig = customer_link_sig(cust_row["id"])
+                    drop_sig = build_pd_duty_sig(pd_saved, cust_row["id"], cust_branch=active_br)
                     out_adv_msg = (deliv_msgs.get("dropping_person_message", "") + f"\n• Drop Duty & OTP Link: /tech_duty/{cust_row['id']}?stage=drop&s={drop_sig}").strip()
                     out_cust_msg = deliv_msgs.get("customer_delivery_message", "")
                 elif otp_action == "verify_drop":

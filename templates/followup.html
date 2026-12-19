@@ -1757,6 +1757,10 @@
                         <input type="text" id="pdBookingConfStatusDisplay" class="form-input" readonly>
                     </div>
                 </div>
+                <div style="margin-bottom:8px;">
+                    <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px; color:#047857;">📞 பேசி உறுதிப்படுத்திய எண் (Confirmed Pickup Contact Number):</label>
+                    <select id="pdConfirmedPhoneSelect" class="form-input"></select>
+                </div>
 
                 <div class="profile-grid-2">
                     <div>
@@ -5386,10 +5390,12 @@
             return items.map(it => {
                 const ph = escHtml(it.phone);
                 const digits = String(it.phone).replace(/\D/g, '');
-                const lbl = it.is_new_number ? '🆕 New Number' : escHtml(it.label || 'Mob');
-                const badgeBg = it.is_verified_right ? '#dcfce7;color:#166534' : (it.is_new_number ? '#dbeafe;color:#1d4ed8' : '#e2e8f0;color:#334155');
-                return `<span onclick="event.stopPropagation()" style="display:inline-flex; align-items:center; gap:4px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:4px; padding:1px 5px; margin:2px 4px 2px 0; font-size:11px;">
-                    <span style="background:${badgeBg}; padding:0 4px; border-radius:3px; font-size:9.5px; font-weight:700;">${lbl}</span>
+                const isConf = Boolean(it.is_confirmed_pickup || (cust.confirmed_pickup_phone && String(cust.confirmed_pickup_phone) === String(it.phone)));
+                const lbl = isConf ? '✅ Confirmed Contact' : (it.is_new_number ? '🆕 New Number' : escHtml(it.label || 'Mob'));
+                const badgeBg = isConf ? '#16a34a;color:#ffffff' : (it.is_verified_right ? '#dcfce7;color:#166534' : (it.is_new_number ? '#dbeafe;color:#1d4ed8' : '#e2e8f0;color:#334155'));
+                const boxBorder = isConf ? '1.5px solid #16a34a; background:#f0fdf4' : '1px solid #cbd5e1; background:#f8fafc';
+                return `<span onclick="event.stopPropagation()" style="display:inline-flex; align-items:center; gap:4px; ${boxBorder}; border-radius:4px; padding:1px 6px; margin:2px 4px 2px 0; font-size:11px;">
+                    <span style="background:${badgeBg}; padding:0 5px; border-radius:3px; font-size:9.5px; font-weight:700;">${lbl}</span>
                     <b>${ph}</b>
                     <a href="tel:${digits}" title="Call ${ph}" style="text-decoration:none;">📞</a>
                     <button type="button" onclick="event.stopPropagation(); copyPhoneText('${ph}', this)" title="Copy ${ph}" style="border:none; background:transparent; cursor:pointer; font-size:11px; padding:0 2px;">📋</button>
@@ -5552,6 +5558,16 @@
                 return;
             }
 
+            const confSelEl = document.getElementById('pdConfirmedPhoneSelect');
+            const confPickupPh = confSelEl ? confSelEl.value.trim() : '';
+            const normMobCnt = getNormalizedPhoneDetails(activeCustomerObj).length;
+            if (normMobCnt > 1 && confSelEl && !confPickupPh) {
+                msgEl.style.color = 'red';
+                msgEl.innerText = 'பேசி உறுதிப்படுத்திய வாடிக்கையாளர் எண்ணை (Confirmed Pickup Contact) தேர்வு செய்யவும்!';
+                confSelEl.focus();
+                return;
+            }
+
             msgEl.style.color = '#d69e2e';
             msgEl.innerText = 'Confirming location, calculating rounded distance/charges & generating OTP...';
 
@@ -5566,6 +5582,7 @@
                         vehicle_condition: activeCustomerObj.pd_vehicle_condition || 'Running Condition',
                         pickup_location: pLoc,
                         dropping_location: dLoc,
+                        confirmed_pickup_phone: confPickupPh,
                         pickup_datetime: activeCustomerObj.pd_pickup_req || activeCustomerObj['Appointment Date'] || '',
                         drop_datetime: isPickupOnly ? "" : (activeCustomerObj.pd_drop_req || ''),
                         remarks: remVal
@@ -5725,6 +5742,18 @@
 
             document.getElementById('pdBranchModalSelect').value = cust.branch || 'Rathinam Nagar';
             document.getElementById('pdBookingConfStatusDisplay').value = cust.pd_booking_confirmation_status || 'Pending';
+            const pdConfSel = document.getElementById('pdConfirmedPhoneSelect');
+            if (pdConfSel) {
+                const mobOpts = getNormalizedPhoneDetails(cust);
+                const savedConf = cust.confirmed_pickup_phone || '';
+                if (mobOpts.length === 1) {
+                    pdConfSel.innerHTML = `<option value="${escHtml(mobOpts[0].phone)}" selected>${escHtml(mobOpts[0].phone)} (Confirmed Primary)</option>`;
+                } else {
+                    pdConfSel.innerHTML = `<option value="">-- Select Spoken / Confirmed Number --</option>` + mobOpts.map((m, idx) =>
+                        `<option value="${escHtml(m.phone)}" ${savedConf === m.phone ? 'selected' : ''}>${escHtml(m.label || (idx === 0 ? 'Primary' : 'Alt ' + idx))}: ${escHtml(m.phone)}</option>`
+                    ).join('');
+                }
+            }
 
             document.getElementById('pdPickupAreaDisplay').innerText = pAreaText;
             document.getElementById('pdPickupLocInput').value = existingPLoc;
@@ -5813,8 +5842,11 @@
             const allMobilesHtml = allMobDetails.length
                 ? allMobDetails.map(it => {
                     const digits = String(it.phone).replace(/\D/g, '');
-                    return `<span style="display:inline-flex; align-items:center; gap:5px; border:1px solid #cbd5e1; border-radius:4px; padding:2px 6px; margin:2px 4px 2px 0; background:#f8fafc;">
-                        <b style="color:#475569; font-size:11px;">${escHtml(it.label)}:</b> <b>${escHtml(it.phone)}</b>
+                    const isConf = Boolean(it.is_confirmed_pickup || (cust.confirmed_pickup_phone && String(cust.confirmed_pickup_phone) === String(it.phone)));
+                    const lblTxt = isConf ? '✅ Confirmed Contact' : escHtml(it.label || 'Alt');
+                    const styleExtra = isConf ? 'border:2px solid #16a34a; background:#f0fdf4;' : 'border:1px solid #cbd5e1; background:#f8fafc;';
+                    return `<span style="display:inline-flex; align-items:center; gap:5px; ${styleExtra} border-radius:4px; padding:2px 6px; margin:2px 4px 2px 0;">
+                        <b style="color:${isConf ? '#15803d' : '#475569'}; font-size:11px;">${lblTxt}:</b> <b>${escHtml(it.phone)}</b>
                         <a href="tel:${digits}" class="no-print" style="text-decoration:none;">📞</a>
                     </span>`;
                 }).join('')

@@ -26,6 +26,7 @@ from db import (
     auto_pick_technician_pair,
     auto_revert_expired_temp_cce,
     backfill_missing_customer_service_details,
+    build_pd_duty_sig,
     build_sv_latest_date_map,
     build_sv_latest_details_map,
     clean_mobile_str,
@@ -474,9 +475,10 @@ def api_reshuffle_allocation():
                 ptr = ptr_by_br.get(br_k, 0)
                 chosen_pair = br_pairs[ptr % len(br_pairs)]
                 ptr_by_br[br_k] = ptr + 1
+                import secrets as _sec_pd
                 conn.execute(
-                    "UPDATE pickup_drop SET allocated_technician = ?, updated_at = ? WHERE id = ?",
-                    (chosen_pair, now_str, r["id"]),
+                    "UPDATE pickup_drop SET allocated_technician = ?, duty_link_token = ?, updated_at = ? WHERE id = ?",
+                    (chosen_pair, _sec_pd.token_hex(6), now_str, r["id"]),
                 )
                 reshuffled += 1
 
@@ -500,6 +502,7 @@ def confirm_online_pickup_drop_booking():
     vehicle_cond = str(data.get("vehicle_condition", "Running Condition")).strip()
     p_loc = str(data.get("pickup_location", "")).strip()
     d_loc = "" if is_p_only else str(data.get("dropping_location", "")).strip()
+    confirmed_pickup_phone = clean_mobile_str(data.get("confirmed_pickup_phone", ""))
 
     if not row_index:
         return jsonify({"status": "error", "message": "Invalid row index!"}), 400
@@ -544,6 +547,8 @@ def confirm_online_pickup_drop_booking():
                 "drop_otp_status": "" if is_p_only else (str(pd_row["drop_otp_status"] or "") or "Generated"),
                 "booking_confirmation_status": "Confirmed",
             }
+            if confirmed_pickup_phone:
+                pd_updates["confirmed_pickup_phone"] = confirmed_pickup_phone
             _, saved_pd = sync_pickup_drop_row(conn, cust_row, pd_updates, allow_external_geo=True)
 
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -1922,6 +1927,8 @@ def get_followup_customers():
                         raw_share_targets = json.loads(pr["duty_card_share_targets_json"])
                     except Exception:
                         raw_share_targets = []
+                conf_pk_ph = clean_mobile_str(pr["confirmed_pickup_phone"]) if "confirmed_pickup_phone" in pr.keys() else ""
+                duty_sig_val = build_pd_duty_sig(pr, pr["customer_id"] or (9000000 + int(pr["id"])), pr["branch"])
 
                 alloc_adv_str = str(pr["allocated_advisor"] or "").strip()
                 adv_mob_val = adv_mob_map.get(alloc_adv_str.lower(), "") if alloc_adv_str else ""
@@ -1945,8 +1952,10 @@ def get_followup_customers():
                     "pd_reg_no": str(pr["reg_no"] or "").strip(),
                     "pd_frame_no": str(pr["frame_no"] or "").strip(),
                     "pd_customer_name": str(pr["customer_name"] or "").strip(),
-                    "pd_mobile": pd_mobs_all[0] if pd_mobs_all else "",
+                    "pd_mobile": (conf_pk_ph or (pd_mobs_all[0] if pd_mobs_all else "")),
                     "pd_mobiles": pd_mobs_all,
+                    "pd_confirmed_pickup_phone": conf_pk_ph,
+                    "pd_duty_sig": duty_sig_val,
                     "pd_model": str(pr["model"] or "").strip(),
                     "pd_pickup_req_time": str(pr["pickup_req_time"] or "").strip(),
                     "pd_branch": str(pr["branch"] or "").strip(),
@@ -2221,7 +2230,10 @@ def get_followup_customers():
 
                 raw_all_m = []
                 seen_m = set()
-                for cand_m in ([row_vr] + [r[c] for c in ("mobile_1", "mobile_2", "mobile_3", "mobile_4")] + list(pd_match.get("pd_mobiles") or []) + list(row_cps.keys())):
+                row_conf_pk = clean_mobile_str(pd_match.get("pd_confirmed_pickup_phone") or "")
+                if row_conf_pk and row_conf_pk in row_wrong_set:
+                    row_conf_pk = ""
+                for cand_m in ([row_conf_pk, row_vr] + [r[c] for c in ("mobile_1", "mobile_2", "mobile_3", "mobile_4")] + list(pd_match.get("pd_mobiles") or []) + list(row_cps.keys())):
                     m_val = clean_mobile_str(cand_m)
                     if m_val and m_val not in seen_m:
                         seen_m.add(m_val)
@@ -2235,13 +2247,22 @@ def get_followup_customers():
                     st_d = row_cps.get(ph_m) or {}
                     is_w = (ph_m in row_wrong_set) or int(st_d.get("is_wrong_number") or 0) == 1
                     is_vr = (ph_m == row_vr) or int(st_d.get("is_verified_right") or 0) == 1
+                    is_cpk = (not is_w) and bool(row_conf_pk and ph_m == row_conf_pk)
+                    is_nn = (not is_w) and int(st_d.get("is_new_dms_number") or 0) == 1
                     c_st = str(st_d.get("call_status") or ("Wrong Number" if is_w else ("Verified" if is_vr else ""))).strip()
                     if is_w:
                         blocked_wrong_list.append(ph_m)
                         lbl_m = "Wrong Number (Blocked)"
                     else:
                         v_slot += 1
-                        lbl_m = "Verified Right" if is_vr else ("Primary" if v_slot == 1 else f"Alt {v_slot - 1}")
+                        if is_cpk:
+                            lbl_m = "Confirmed Contact"
+                        elif is_vr:
+                            lbl_m = "Verified Right"
+                        elif is_nn:
+                            lbl_m = "New Number"
+                        else:
+                            lbl_m = "Primary" if v_slot == 1 else f"Alt {v_slot - 1}"
                         mobiles.append(ph_m)
                     phone_details.append({
                         "phone": ph_m,
@@ -2249,6 +2270,8 @@ def get_followup_customers():
                         "call_status": c_st,
                         "is_wrong_number": is_w,
                         "is_verified_right": is_vr,
+                        "is_confirmed_pickup": is_cpk,
+                        "is_new_number": is_nn,
                     })
 
                 # Live 90-Day (3-Month Hold) Filter even on previously uploaded / un-synced records
@@ -2340,9 +2363,11 @@ def get_followup_customers():
                     "pd_drop_person_mobile": pd_match.get("pd_drop_person_mobile", ""),
                     "pd_drop_tech_contacts": pd_match.get("pd_drop_tech_contacts") or [],
                     "pd_mode": pd_match.get("pd_mode", "pair"),
-                    "duty_card_url": f"/tech_duty/{r['id']}?stage=pickup&s={customer_link_sig(r['id'])}",
-                    "pickup_duty_url": f"/tech_duty/{r['id']}?stage=pickup&s={customer_link_sig(r['id'])}",
-                    "drop_duty_url": f"/tech_duty/{r['id']}?stage=drop&s={customer_link_sig(r['id'])}",
+                    "confirmed_pickup_phone": row_conf_pk,
+                    "duty_sig": pd_match.get("pd_duty_sig") or customer_link_sig(r["id"]),
+                    "duty_card_url": f"/tech_duty/{r['id']}?stage=pickup&s={pd_match.get('pd_duty_sig') or customer_link_sig(r['id'])}",
+                    "pickup_duty_url": f"/tech_duty/{r['id']}?stage=pickup&s={pd_match.get('pd_duty_sig') or customer_link_sig(r['id'])}",
+                    "drop_duty_url": f"/tech_duty/{r['id']}?stage=drop&s={pd_match.get('pd_duty_sig') or customer_link_sig(r['id'])}",
                     "duty_card_shared_at": pd_match.get("duty_card_shared_at", ""),
                     "duty_card_shared_by": pd_match.get("duty_card_shared_by", ""),
                     "duty_card_share_targets": pd_match.get("duty_card_share_targets") or [],
@@ -2467,12 +2492,16 @@ def get_followup_customers():
                 if p_mob and p_mob not in psf_mobs:
                     psf_mobs.insert(0, p_mob)
                 psf_cid = p_item.get("pd_customer_id") or (9000000 + int(p_item["pd_id"]))
+                psf_dsig = p_item.get("pd_duty_sig") or customer_link_sig(psf_cid)
+                psf_cpk = clean_mobile_str(p_item.get("pd_confirmed_pickup_phone") or "")
                 filtered_data.append({
                     "row_index": psf_cid,
                     "link_sig": customer_link_sig(psf_cid),
-                    "duty_card_url": f"/tech_duty/{psf_cid}?stage=pickup&s={customer_link_sig(psf_cid)}",
-                    "pickup_duty_url": f"/tech_duty/{psf_cid}?stage=pickup&s={customer_link_sig(psf_cid)}",
-                    "drop_duty_url": f"/tech_duty/{psf_cid}?stage=drop&s={customer_link_sig(psf_cid)}",
+                    "duty_sig": psf_dsig,
+                    "confirmed_pickup_phone": psf_cpk,
+                    "duty_card_url": f"/tech_duty/{psf_cid}?stage=pickup&s={psf_dsig}",
+                    "pickup_duty_url": f"/tech_duty/{psf_cid}?stage=pickup&s={psf_dsig}",
+                    "drop_duty_url": f"/tech_duty/{psf_cid}?stage=drop&s={psf_dsig}",
                     "customer_name": p_item.get("pd_customer_name") or "PSF Customer",
                     "vehicle_id": p_item.get("pd_reg_no") or p_item.get("pd_frame_no") or "N/A",
                     "model": p_item.get("pd_model") or "TVS",
@@ -13139,6 +13168,7 @@ def api_pickup_drop_cancel_defer():
             if any(tok in p_st_l for tok in ("done", "picked", "complet", "deliver")) or p_otp_l == "verified":
                 return jsonify({"status": "error", "message": "Cannot Cancel/Defer: Vehicle is already Picked Up / Completed / OTP Verified!"}), 400
             released_staff = str(pd_row["allocated_technician"] or pd_row["allocated_drop_person"] or "").strip()
+            import secrets as _sec_can
             conn.execute(
                 """
                 UPDATE pickup_drop
@@ -13147,6 +13177,7 @@ def api_pickup_drop_cancel_defer():
                     pickup_status = 'Cancelled / Deferred',
                     drop_status = CASE WHEN LOWER(COALESCE(type_of_request,'')) = 'pickup only' THEN '' ELSE 'Cancelled / Deferred' END,
                     booking_confirmation_status = 'Cancelled',
+                    duty_link_token = ?,
                     pickup_otp = '',
                     pickup_otp_status = '',
                     drop_otp = '',
@@ -13155,7 +13186,7 @@ def api_pickup_drop_cancel_defer():
                     updated_at = ?
                 WHERE id = ?
                 """,
-                (reason, now_str, pd_row["id"]),
+                (_sec_can.token_hex(6), reason, now_str, pd_row["id"]),
             )
 
         new_cust_status = f"1st Call Back ({cb_dt_str}) - P&D Deferred"

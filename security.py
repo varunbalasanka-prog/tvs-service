@@ -101,6 +101,29 @@ def verify_customer_link_sig(customer_id, sig):
     return bool(expected and got) and hmac.compare_digest(expected, got)
 
 
+def duty_card_link_sig(customer_id, duty_token="", branch="", duty_date=""):
+    """Scoped HMAC signature bound to customer_id, rotatable duty_token, branch, and duty_date."""
+    try:
+        cid = int(customer_id)
+    except Exception:
+        return ""
+    tok = str(duty_token or "").strip()
+    if not tok:
+        return customer_link_sig(cid)
+    br_k = str(branch or "").strip().lower()
+    dt_k = str(duty_date or "").strip()[:10]
+    payload = f"duty-card:{cid}:{tok}:{br_k}:{dt_k}".encode("utf-8")
+    return hmac.new(_secret_bytes(), payload, hashlib.sha256).hexdigest()[:20]
+
+
+def verify_duty_card_link_sig(customer_id, sig, duty_token="", branch="", duty_date=""):
+    got = str(sig or "").strip()
+    if not got:
+        return False
+    expected = duty_card_link_sig(customer_id, duty_token=duty_token, branch=branch, duty_date=duty_date)
+    return bool(expected) and hmac.compare_digest(expected, got)
+
+
 # ---------------------------------------------------------------------------
 # In-memory rate limiter (per process, bounded)
 # ---------------------------------------------------------------------------

@@ -117,6 +117,10 @@
                             </div>
                         </div>
                     </div>
+                    <div class="form-group" style="grid-column: 1 / -1;">
+                        <label style="color:#047857;">📞 பேசி உறுதிப்படுத்திய எண் (Confirmed Pickup Contact Number):</label>
+                        <select id="pdConfirmedPhoneSelect" class="form-control"></select>
+                    </div>
                 </div>
                 <button type="button" class="btn-confirm" id="pdConfirmOtpBtn" style="width:100%; padding:10px;" onclick="confirmBookingAndGenerateOtp()">Confirm Location & Generate OTP Message</button>
                 <div id="pdConfirmationMsgBox"></div>
@@ -521,8 +525,11 @@
             if (!items.length) return 'N/A';
             return items.map(it => {
                 const digits = String(it.phone).replace(/\D/g, '');
-                return `<span style="display:inline-flex; align-items:center; gap:4px; background:#fff; border:1px solid #cbd5e1; border-radius:4px; padding:2px 6px; margin:2px 4px 2px 0; font-size:12px;">
-                    <b style="color:#475569; font-size:10px;">${it.label}:</b> <b>${it.phone}</b>
+                const isConf = Boolean(it.is_confirmed_pickup || (pdData.confirmed_pickup_phone && String(pdData.confirmed_pickup_phone) === String(it.phone)));
+                const lbl = isConf ? '✅ Confirmed Contact' : it.label;
+                const boxStyle = isConf ? 'border:2px solid #16a34a; background:#f0fdf4;' : 'border:1px solid #cbd5e1; background:#fff;';
+                return `<span style="display:inline-flex; align-items:center; gap:4px; ${boxStyle} border-radius:4px; padding:2px 6px; margin:2px 4px 2px 0; font-size:12px;">
+                    <b style="color:${isConf ? '#15803d' : '#475569'}; font-size:10px;">${lbl}:</b> <b>${it.phone}</b>
                     <a href="tel:${digits}" style="text-decoration:none;">📞</a>
                     <button type="button" onclick="copyPdPhone('${it.phone}', this)" style="border:none; background:transparent; cursor:pointer; font-size:11px;">📋</button>
                 </span>`;
@@ -656,6 +663,15 @@
                 return;
             }
 
+            const confPhSel = document.getElementById('pdConfirmedPhoneSelect');
+            const confPhVal = confPhSel ? confPhSel.value.trim() : '';
+            if (getPdPhoneItems().length > 1 && confPhSel && !confPhVal) {
+                msgEl.style.color = 'red';
+                msgEl.innerText = 'பேசி உறுதிப்படுத்திய வாடிக்கையாளர் எண்ணை தேர்வு செய்யவும்!';
+                confPhSel.focus();
+                return;
+            }
+
             msgEl.style.color = '#d69e2e';
             msgEl.innerText = 'Confirming booking, calculating rounded distance/charges & generating OTP...';
 
@@ -670,6 +686,7 @@
                         dropping_location: dLoc,
                         vehicle_condition: pdData.vehicle_condition || 'Running Condition',
                         type_of_request: reqType,
+                        confirmed_pickup_phone: confPhVal,
                         confirm_booking: true
                     })
                 });
@@ -812,6 +829,18 @@
             if (delayInput) delayInput.value = pdData.delay_reason || '';
 
             document.getElementById('pdBranchSelect').value = pdData.branch || '';
+            const cPhSel = document.getElementById('pdConfirmedPhoneSelect');
+            if (cPhSel) {
+                const phItems = getPdPhoneItems();
+                const savedCph = pdData.confirmed_pickup_phone || '';
+                if (phItems.length === 1) {
+                    cPhSel.innerHTML = `<option value="${phItems[0].phone}" selected>${phItems[0].phone} (Confirmed Primary)</option>`;
+                } else {
+                    cPhSel.innerHTML = `<option value="">-- Select Spoken / Confirmed Number --</option>` + phItems.map((it, i) =>
+                        `<option value="${it.phone}" ${savedCph === it.phone ? 'selected' : ''}>${it.label || (i === 0 ? 'Primary' : 'Alt ' + i)}: ${it.phone}</option>`
+                    ).join('');
+                }
+            }
             await populatePdTechSelect(pdData.allocated_person || '');
             document.getElementById('pdPickupStatus').value = pdData.pickup_status || 'Pending';
             document.getElementById('pdDropStatus').value = pdData.drop_status || 'Pending';

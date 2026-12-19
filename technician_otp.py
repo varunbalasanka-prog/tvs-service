@@ -5,6 +5,7 @@ from security import otp_limiter, verify_customer_link_sig
 
 from db import (
     build_normalized_phone_list,
+    build_pd_duty_sig,
     create_cce_overtake_alert,
     customer_row_to_sheet_dict,
     db_session,
@@ -18,6 +19,7 @@ from db import (
     normalize_branch_label,
     pick_next_advisor_round_robin,
     round_charge_clean,
+    verify_pd_duty_link,
 )
 
 tech_otp_bp = Blueprint("tech_otp_bp", __name__)
@@ -80,6 +82,7 @@ def _load_context(conn, ref_id):
         "pickup_charge": p_chg,
         "drop_charge": d_chg,
         "total_charge": tot_chg,
+        "confirmed_pickup_phone": phone_bundle.get("confirmed_pickup_phone") or "",
         "drop_closed_without_otp": bool(int(pr.get("drop_closed_without_otp") or 0)),
         "drop_close_reason": str(pr.get("drop_close_reason") or "").strip(),
     }
@@ -133,6 +136,7 @@ def tech_otp_page(row_index):
                 total_charge=ctx["total_charge"],
                 is_duty_view=is_duty_view,
                 stage=stage,
+                confirmed_pickup_phone=ctx["confirmed_pickup_phone"],
                 already_verified=already_verified,
                 pickup_already_verified=pickup_already_verified,
                 drop_already_verified=drop_already_verified,
@@ -154,8 +158,6 @@ def verify_technician_otp():
 
     if not row_index or not entered_otp:
         return jsonify({"status": "error", "message": "Please enter OTP!"}), 400
-    if not session.get("user_role") and not verify_customer_link_sig(row_index, data.get("link_sig")):
-        return jsonify({"status": "error", "message": "This OTP link is invalid. Please ask for a new link."}), 403
     rl_key = f"{'drop_' if stage == 'drop' else ''}otp:{row_index}"
     if otp_limiter.is_blocked(rl_key):
         return jsonify({"status": "error", "message": "Too many wrong OTP attempts. Please wait 15 minutes."}), 429
@@ -163,6 +165,10 @@ def verify_technician_otp():
     init_db()
     try:
         with db_session() as conn:
+            if not session.get("user_role"):
+                ok_td, msg_td = verify_pd_duty_link(conn, row_index, data.get("link_sig"))
+                if not ok_td and not verify_customer_link_sig(row_index, data.get("link_sig")):
+                    return jsonify({"status": "error", "message": msg_td or "This OTP link is invalid or superseded."}), 403
             ctx = _load_context(conn, row_index)
             if not ctx or not ctx["pd_row"]:
                 return jsonify({"status": "error", "message": "Pickup record not found!"}), 404
@@ -172,6 +178,8 @@ def verify_technician_otp():
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
             if stage == "drop":
+                if str(pd_row["drop_otp_status"] or "").strip().lower() == "verified":
+                    return jsonify({"status": "error", "message": "Dropping OTP already verified (locked)."}), 400
                 if ctx["is_pickup_only"]:
                     return jsonify({"status": "error", "message": "Pickup Only வண்டிக்கு Drop OTP தேவையில்லை!"}), 400
                 if ctx["drop_closed_without_otp"]:
@@ -213,6 +221,8 @@ def verify_technician_otp():
                     "message": "Dropping OTP Verified Successfully!",
                 })
 
+            if str(pd_row["pickup_otp_status"] or "").strip().lower() == "verified":
+                return jsonify({"status": "error", "message": "Pickup OTP already verified (locked)."}), 400
             saved_otp = str(pd_row["pickup_otp"] or "").strip()
             if not saved_otp or entered_otp != saved_otp:
                 otp_limiter.hit(rl_key)

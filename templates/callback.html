@@ -768,6 +768,16 @@
                         </div>
 
                         <div class="form-group">
+                            <label>பேசி உறுதிப்படுத்திய எண் (Confirmed Pickup Contact Number) <span class="req-star">*</span>:</label>
+                            <select id="cbConfirmedPickupPhone" class="form-control">
+                                ${((customerData.extracted_mobiles || []).length === 1)
+                                    ? `<option value="${customerData.extracted_mobiles[0]}" selected>${customerData.extracted_mobiles[0]} (Primary)</option>`
+                                    : `<option value="">-- எந்த எண்ணில் பேசி உறுதிப்படுத்தினீர்கள்? --</option>` + (customerData.extracted_mobiles || []).map((m, idx) => `<option value="${m}">${idx === 0 ? 'Primary' : 'Alt ' + idx}: ${m}</option>`).join('')
+                                }
+                            </select>
+                        </div>
+
+                        <div class="form-group">
                             <label>Pickup Location (பிக்கப் இடம்) <span class="req-star">*</span>:</label>
                             <div style="display:flex; gap:8px; flex-wrap:wrap;">
                                 <input type="text" id="cbPickupLocation" class="form-control" style="flex:1; min-width:190px;" readonly placeholder="Choose Location (Map) மூலம் இடத்தைத் தேர்ந்தெடுக்கவும்" oninput="updateWhatsAppPreview()">
@@ -1275,6 +1285,14 @@
                         msgDiv.innerText = "Please select Dropping Date & Time!";
                         return;
                     }
+                    const cbConfPkEl = document.getElementById('cbConfirmedPickupPhone');
+                    const actCbMobsPk = (customerData.extracted_mobiles || []).filter(Boolean);
+                    if (actCbMobsPk.length > 1 && cbConfPkEl && !cbConfPkEl.value.trim()) {
+                        msgDiv.style.color = "red";
+                        msgDiv.innerText = "பேசி உறுதிப்படுத்திய வாடிக்கையாளர் எண்ணை (Confirmed Contact Number) தேர்வு செய்யவும்!";
+                        cbConfPkEl.focus();
+                        return;
+                    }
                     ensureCbPreSaveOtps(typeOfRequest.toLowerCase() === 'pickup only');
                 } else if (!subDate) {
                     msgDiv.style.color = "red";
@@ -1368,6 +1386,7 @@
                         total_pd_charge: roundChargeClean(cbChargeState.totalCharge),
                         pickup_km: roundKmHalfUp(cbChargeState.pickupKm),
                         drop_km: roundKmHalfUp(cbChargeState.dropKm),
+                        confirmed_pickup_phone: (document.getElementById('cbConfirmedPickupPhone')?.value || (customerData.extracted_mobiles || [])[0] || '').trim(),
                         pickup_otp: cbSessionPickupOtp,
                         drop_otp: cbSessionDropOtp,
                         wrong_phones: Array.from(document.querySelectorAll('.cb-wrong-phone-chk:checked')).map(el => el.value),

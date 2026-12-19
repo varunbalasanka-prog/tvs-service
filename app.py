@@ -281,7 +281,14 @@ def enforce_access_policy():
         m = _SIGNED_PAGE_RE.match(path)
         if m and not sess_role:
             has_booking_token = m.group(1) == 'booking' and (request.args.get('t') or request.form.get('token'))
-            if not has_booking_token and not verify_customer_link_sig(m.group(2), request.args.get('s')):
+            if m.group(1) == 'tech_duty':
+                from db import db_session, init_db, verify_pd_duty_link
+                init_db()
+                with db_session() as conn_td:
+                    ok_td, msg_td = verify_pd_duty_link(conn_td, m.group(2), request.args.get('s'))
+                if not ok_td:
+                    return (msg_td or "This Duty Card link is invalid or has been cancelled/superseded.", 403)
+            elif not has_booking_token and not verify_customer_link_sig(m.group(2), request.args.get('s')):
                 return ("This link is invalid or has expired. Please contact the service centre for a new link.", 403)
         if m and request.method == 'POST' and _has_markup(request.form.values()):
             # Public form text is later shown inside staff pages (innerHTML) - block script injection.
