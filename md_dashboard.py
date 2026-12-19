@@ -511,7 +511,7 @@ def _compute_workshop_and_revenue(
                    job_card_date, veh_in_time, veh_out_time,
                    advisor_name, technician_name, branch, resolved_branch,
                    invoiced_parts, invoiced_labour, parts_discount, labour_disc, header_disc,
-                   COALESCE(has_s904, 0) AS has_s904, has_s605, sheet_type
+                   COALESCE(has_s604, 0) AS has_s604, COALESCE(has_s904, 0) AS has_s904, has_s605, sheet_type
             FROM service_vehicles
             WHERE COALESCE(is_pdi, 0) = 0
               AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'

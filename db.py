@@ -1623,6 +1623,19 @@ def _init_db_impl():
                 conn.execute(f"ALTER TABLE service_vehicles ADD COLUMN {col_name} {col_def}")
         conn.execute("UPDATE service_vehicles SET has_s604 = 1 WHERE sheet_type = 'S604' AND COALESCE(has_s604, 0) = 0")
         conn.execute("UPDATE service_vehicles SET has_s605 = 1 WHERE sheet_type = 'S605' AND COALESCE(has_s605, 0) = 0")
+        # Heal S904-only rows that previously stored Technician JC End Time in jc_closed_time (false delivery)
+        conn.execute(
+            """
+            UPDATE service_vehicles
+            SET job_completed_at = CASE WHEN TRIM(COALESCE(job_completed_at, '')) = '' THEN jc_closed_time ELSE job_completed_at END,
+                jc_closed_time = '',
+                delivery_date = ''
+            WHERE COALESCE(has_s604, 0) = 0
+              AND COALESCE(has_s605, 0) = 0
+              AND sheet_type = 'S904'
+              AND (TRIM(COALESCE(jc_closed_time, '')) != '' OR TRIM(COALESCE(delivery_date, '')) != '')
+            """
+        )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sv_upload_batch ON service_vehicles(upload_batch_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sv_sheet_type ON service_vehicles(sheet_type)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sv_inflow_date ON service_vehicles(inflow_date)")

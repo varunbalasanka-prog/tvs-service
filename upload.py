@@ -3691,7 +3691,11 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             """
             UPDATE service_vehicles
             SET jc_status = COALESCE(NULLIF(?, ''), jc_status),
-                jc_closed_time = COALESCE(NULLIF(?, ''), jc_closed_time),
+                jc_closed_time = CASE
+                    WHEN ? != '' THEN ?
+                    WHEN COALESCE(has_s605, 0) = 0 AND LOWER(TRIM(COALESCE(?, ''))) NOT IN ('', 'closed', 'jc closed', 'job card closed') THEN ''
+                    ELSE COALESCE(NULLIF(?, ''), jc_closed_time)
+                END,
                 delivery_date = CASE
                     WHEN ? != '' AND (TRIM(COALESCE(delivery_date, '')) = '' OR delivery_date < ?) THEN ?
                     WHEN COALESCE(has_s605, 0) = 0 AND LOWER(TRIM(COALESCE(?, ''))) NOT IN ('', 'closed', 'jc closed', 'job card closed') THEN ''
@@ -3700,7 +3704,7 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                 job_completed_at = CASE WHEN TRIM(COALESCE(job_completed_at, '')) = '' AND ? != '' THEN ? ELSE job_completed_at END
             WHERE id = ?
             """,
-            dup_upd_params,
+            [(p[0], p[1], p[1], p[5], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]) for p in dup_upd_params],
         )
     if insert_rows_604:
         conn.executemany(
@@ -3749,7 +3753,8 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
     c_cmode = _col_by_norms(df, "Convenience Mode")
     c_vin = _col_by_norms(df, "Veh In Time")
     c_vout = _col_by_norms(df, "Veh Out Time")
-    c_deldt = _col_by_norms(df, "Delivery Date", "Del Date", "Invoice Date", "Bill Date", "Inv Date", "Inv Dt", "Invoice Dt", "Bill Dt", "Closing Date", "Jc Close Date", "Jc Closed Time")
+    c_closed_605 = _col_by_norms(df, "Closed Time", "Jc Closed Time", "Closing Date", "Jc Close Date")
+    c_deldt = _col_by_norms(df, "Delivery Date", "Del Date", "Invoice Date", "Bill Date", "Inv Date", "Inv Dt", "Invoice Dt", "Bill Dt", "Closed Time", "Jc Closed Time", "Closing Date", "Jc Close Date")
     c_mech = _col_by_norms(df, "Mechanic", "Technician", "Technician Name", "Mech Name", "Tech Name")
     c_sup = _col_by_norms(df, "Supervisor", "Ser Advisor", "Service Advisor", "Advisor", "Advisor Name", "SA Name")
     c_saledt = _col_by_norms(df, "Sale Date")
@@ -3802,7 +3807,7 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         _jt = _cell_str(_r, c_jtype)
         if _is_pdi_job(_jt) or is_cancelled_status(_cell_str(_r, c_jcstat)):
             continue
-        _vo_d = parse_date_obj(_cell_str(_r, c_vout))
+        _vo_d = parse_date_obj(_cell_str(_r, c_closed_605) or _cell_str(_r, c_deldt) or _cell_str(_r, c_vout))
         _jc_d = parse_date_obj(_cell_str(_r, c_jcdt))
         for _cand_d in (_vo_d, _jc_d):
             if _cand_d and _cand_d <= today_up_d:
@@ -3864,7 +3869,8 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         )
         veh_in_str = _cell_str(row, c_vin)
         veh_out_str = _cell_str(row, c_vout)
-        explicit_del_d = parse_date_obj(_cell_str(row, c_deldt))
+        closed_605_str = _cell_str(row, c_closed_605) or _cell_str(row, c_deldt)
+        explicit_del_d = parse_date_obj(closed_605_str)
         vout_d_row = parse_date_obj(veh_out_str)
         del_d = explicit_del_d or s605_batch_del_d or vout_d_row or parse_date_obj(now_dt_str) or jc_d
         delivery_iso = format_date_iso(del_d) if del_d else jc_iso
@@ -3961,7 +3967,7 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                 smode_s, cmode_s, parts_amt, labour_amt, total_amt,
                 pdisc, ldisc, hdisc, amc_s,
                 rating_s, sat_s, psf_iso, rem_s,
-                appt_iso, apptno_s, batch_id, jc_no, jstat_605, existing_sv_id,
+                appt_iso, apptno_s, batch_id, jc_no, closed_605_str, jstat_605, existing_sv_id,
             ))
             upd_info = {
                 "id": existing_sv_id,
@@ -3969,7 +3975,7 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                 "frame_no": f_no_low,
                 "jc_date": matched_er.get("jc_date") or jc_iso,
                 "jc_status": jstat_605 or matched_er.get("jc_status") or "Closed",
-                "jc_closed_time": matched_er.get("jc_closed_time") or "",
+                "jc_closed_time": closed_605_str or matched_er.get("jc_closed_time") or "",
             }
             if jc_no and f_no_low:
                 by_jc_frame[(jc_no, f_no_low)] = upd_info
@@ -3986,9 +3992,9 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                 jc_no, veh_in_str, veh_out_str, sale_iso, adv_name, tech_name,
                 smode_s, cmode_s, parts_amt, labour_amt, total_amt,
                 pdisc, ldisc, hdisc, amc_s,
-                rating_s, sat_s, psf_iso, rem_s, appt_iso, apptno_s,
+                rating_s, sat_s, psf_iso, rem_s, appt_iso, apptno_s, closed_605_str,
             ])
-            new_info = {"pending_idx": p_idx_new, "jc_no": jc_no, "frame_no": f_no_low, "jc_date": jc_iso, "jc_status": jstat_605 or "Closed", "jc_closed_time": ""}
+            new_info = {"pending_idx": p_idx_new, "jc_no": jc_no, "frame_no": f_no_low, "jc_date": jc_iso, "jc_status": jstat_605 or "Closed", "jc_closed_time": closed_605_str}
             if jc_no and f_no_low:
                 by_jc_frame[(jc_no, f_no_low)] = new_info
             if jc_no:
@@ -4020,6 +4026,7 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                 psf_rating = ?, psf_status = ?, psf_date = ?, psf_remarks = ?,
                 appoint_date = ?, appointment_no = ?, upload_batch_id = ?,
                 jc_no = COALESCE(NULLIF(jc_no, ''), ?),
+                jc_closed_time = COALESCE(NULLIF(?, ''), jc_closed_time),
                 jc_status = COALESCE(NULLIF(?, ''), CASE WHEN LOWER(TRIM(COALESCE(jc_status, ''))) IN ('', 'open', 'wip', 'allocated', 'unallocated', 'un allocated', 'job completed') THEN 'Closed' ELSE jc_status END),
                 sheet_type = 'S605', has_s605 = 1
             WHERE id = ?
@@ -4036,9 +4043,9 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                 jc_no, veh_in_time, veh_out_time, sale_date, advisor_name, technician_name,
                 service_mode, convenience_mode, invoiced_parts, invoiced_labour, total_bill,
                 parts_discount, labour_disc, header_disc, is_amc,
-                psf_rating, psf_status, psf_date, psf_remarks, appoint_date, appointment_no,
+                psf_rating, psf_status, psf_date, psf_remarks, appoint_date, appointment_no, jc_closed_time,
                 sheet_type, is_pdi, has_s604, has_s605
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'S605', 0, 0, 1)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'S605', 0, 0, 1)
             """,
             [tuple(r) for r in insert_rows_605],
         )
@@ -4112,7 +4119,7 @@ def _process_s904_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             r_no = ""
         cust_raw = _cell_str(row, c_cust) or "N/A"
         jc_start_str = _cell_str(row, c_jstart)
-        jc_d = parse_date_obj(jc_start_str) or parse_date_obj(_cell_str(row, c_jcdt))
+        jc_d = parse_date_obj(_cell_str(row, c_jcdt)) or parse_date_obj(jc_start_str)
         jc_iso = format_date_iso(jc_d) if jc_d else _cell_str(row, c_jcdt)
 
         jstat_low = jstat_raw.lower()
@@ -4154,7 +4161,8 @@ def _process_s904_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         inflow_iso = format_date_iso(parse_date_obj(jc_start_str)) or jc_iso
 
         veh_dt_key = f"{veh_id.lower()}|{jc_iso}"
-        jc_comp_val_904 = now_dt_str if "job completed" in str(jstat_raw or "").strip().lower() else ""
+        jc_end_str = _cell_str(row, c_jend)
+        jc_comp_val_904 = jc_end_str or (now_dt_str if "job completed" in str(jstat_raw or "").strip().lower() else "")
         existing = by_jcno.get(jc_no) if jc_no else None
         if not existing and veh_dt_key in by_veh_dt:
             cand_904 = by_veh_dt[veh_dt_key]
@@ -4181,7 +4189,7 @@ def _process_s904_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             elif existing["has_s605"]:
                 upd_s605_904.append((jc_start_str, inflow_iso, existing["id"]))
             else:
-                upd_open_904.append((jc_start_str, inflow_iso, adv_name, tech_name, jstat_raw, resolved_br, jc_comp_val_904, jc_comp_val_904, existing["id"]))
+                upd_open_904.append((jc_start_str, inflow_iso, adv_name, tech_name, jstat_raw, jstat_raw, resolved_br, jc_comp_val_904, jc_comp_val_904, existing["id"]))
             updated += 1
             continue
 
@@ -4191,7 +4199,7 @@ def _process_s904_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             next_sno_ref[0], now_dt_str, r_no, f_no, _cell_str(row, c_model), cust_raw,
             m1, m1, m2, m1, m2, m3, m4,
             resolved_br, resolved_br, adv_name, tech_name, jc_iso, cls_info["label"], cls_info["category"],
-            f"S904 ({fname_raw})", dedup_sig, batch_id, jc_no, jstat_raw, _cell_str(row, c_jend), jc_start_str,
+            f"S904 ({fname_raw})", dedup_sig, batch_id, jc_no, jstat_raw, "", jc_start_str,
             inflow_iso, jc_comp_val_904,
         ])
         new_ref = {"pending_idx": p_idx_904, "jc_no": jc_no, "has_s605": 0}
@@ -4221,9 +4229,14 @@ def _process_s904_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             SET has_s904 = 1,
                 veh_in_time = COALESCE(NULLIF(?, ''), veh_in_time),
                 inflow_date = COALESCE(NULLIF(inflow_date, ''), ?),
-                advisor_name = COALESCE(NULLIF(?, ''), advisor_name),
+                advisor_name = COALESCE(NULLIF(advisor_name, ''), ?),
                 technician_name = COALESCE(NULLIF(?, ''), technician_name),
-                jc_status = COALESCE(NULLIF(?, ''), jc_status),
+                jc_status = CASE
+                    WHEN LOWER(TRIM(COALESCE(jc_status, ''))) IN ('closed', 'jc closed', 'job card closed') THEN jc_status
+                    WHEN LOWER(TRIM(COALESCE(?, ''))) IN ('closed', 'jc closed', 'job card closed')
+                        THEN CASE WHEN TRIM(COALESCE(jc_status, '')) = '' THEN 'Job Completed' ELSE jc_status END
+                    ELSE COALESCE(NULLIF(?, ''), jc_status)
+                END,
                 resolved_branch = COALESCE(NULLIF(resolved_branch, ''), ?),
                 job_completed_at = CASE WHEN TRIM(COALESCE(job_completed_at, '')) = '' AND ? != '' THEN ? ELSE job_completed_at END
             WHERE id = ?

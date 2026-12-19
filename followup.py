@@ -1630,14 +1630,28 @@ def api_self_check_stock():
     with db_session() as conn:
         fixed_actions = []
         if auto_fix:
+            # 0. Heal any S904-only rows that previously stored Technician JC End Time in jc_closed_time
+            conn.execute(
+                """
+                UPDATE service_vehicles
+                SET job_completed_at = CASE WHEN TRIM(COALESCE(job_completed_at, '')) = '' THEN jc_closed_time ELSE job_completed_at END,
+                    jc_closed_time = '',
+                    delivery_date = ''
+                WHERE COALESCE(has_s604, 0) = 0
+                  AND COALESCE(has_s605, 0) = 0
+                  AND sheet_type = 'S904'
+                  AND (TRIM(COALESCE(jc_closed_time, '')) != '' OR TRIM(COALESCE(delivery_date, '')) != '')
+                """
+            )
             # 1. Clear polluted delivery_date on non-closed S604-only rows (Unallocated / Allocated / Job Completed)
             cur_clr = conn.execute(
                 """
                 UPDATE service_vehicles
-                SET delivery_date = ''
+                SET delivery_date = '',
+                    jc_closed_time = CASE WHEN LOWER(TRIM(COALESCE(jc_status, ''))) NOT IN ('', 'closed', 'jc closed', 'job card closed') THEN '' ELSE jc_closed_time END
                 WHERE COALESCE(has_s605, 0) = 0
                   AND LOWER(TRIM(COALESCE(jc_status, ''))) NOT IN ('', 'closed', 'jc closed', 'job card closed')
-                  AND TRIM(COALESCE(delivery_date, '')) != ''
+                  AND (TRIM(COALESCE(delivery_date, '')) != '' OR TRIM(COALESCE(jc_closed_time, '')) != '')
                 """
             )
             clr_cnt = cur_clr.rowcount or 0
@@ -9088,12 +9102,13 @@ def _resolve_sv_delivery_status(sr):
     Unallocated, Allocated, WIP, and Job Completed without S605 remain in Open Stock."""
     keys = sr.keys() if hasattr(sr, "keys") else ()
     has_605 = bool(sr["has_s605"] or ("sheet_type" in keys and sr["sheet_type"] == "S605"))
+    has_604 = bool(("has_s604" in keys and sr["has_s604"]) or ("sheet_type" in keys and sr["sheet_type"] == "S604"))
     jc_st_low = str(sr["jc_status"] or "").strip().lower() if "jc_status" in keys else ""
     if "cancel" in jc_st_low or "reopen" in jc_st_low:
         return "", False
     jc_iso = normalize_date_iso(sr["job_card_date"] or (sr["inflow_date"] if "inflow_date" in keys else ""))
     closed_iso = normalize_date_iso(sr["jc_closed_time"]) if ("jc_closed_time" in keys) else ""
-    is_closed_604 = (jc_st_low in ("closed", "jc closed", "job card closed")) and bool(closed_iso)
+    is_closed_604 = has_604 and (jc_st_low in ("closed", "jc closed", "job card closed")) and bool(closed_iso)
     if (not has_605) and (not is_closed_604):
         return "", False
     del_iso = normalize_date_iso(
@@ -9246,7 +9261,7 @@ def _iter_canonical_stock_entries(
     rr_stk = 0
     for sr in rows:
         sheet_tp = str(sr["sheet_type"] or "").strip().upper()
-        has_jc_src = bool(sr["has_s604"] or sr["has_s904"] or sheet_tp in ("S604", "S904"))
+        has_jc_src = bool(sr["has_s604"] or sheet_tp == "S604")
         jc_iso = normalize_date_iso(sr["job_card_date"] or sr["inflow_date"])
         if not jc_iso or jc_iso < STOCK_CUTOFF_DATE or jc_iso > r_end:
             continue
