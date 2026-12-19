@@ -12818,13 +12818,11 @@ def api_admin_user_permissions_users():
             rows = conn.execute("SELECT name, branch FROM advisors WHERE LOWER(COALESCE(status,'Active'))='active' ORDER BY name ASC").fetchall()
             names = [{"name": str(r["name"]).strip(), "branch": str(r["branch"] or "").strip()} for r in rows if str(r["name"] or "").strip()]
         elif target_role == "admin":
-            rows = conn.execute("SELECT name, branch FROM admins ORDER BY name ASC").fetchall()
-            names = [{"name": str(r["name"]).strip(), "branch": str(r["branch"] or "").strip()} for r in rows if str(r["name"] or "").strip()]
+            rows = conn.execute("SELECT name FROM admins ORDER BY name ASC").fetchall()
+            names = [{"name": str(r["name"]).strip(), "branch": "All"} for r in rows if str(r["name"] or "").strip()]
         elif target_role == "uploader":
-            rows = conn.execute("SELECT DISTINCT name, branch FROM staff_accounts WHERE LOWER(TRIM(role)) = 'uploader' ORDER BY name ASC").fetchall() if conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='staff_accounts'").fetchone() else []
-            names = [{"name": str(r["name"]).strip(), "branch": str(r["branch"] or "").strip()} for r in rows if str(r["name"] or "").strip()]
-            if not names:
-                names = [{"name": "Uploader", "branch": "All"}]
+            rows = conn.execute("SELECT name FROM uploaders ORDER BY name ASC").fetchall()
+            names = [{"name": str(r["name"]).strip(), "branch": "All"} for r in rows if str(r["name"] or "").strip()]
     return jsonify({"status": "success", "role": target_role, "users": names})
 
 
@@ -12886,6 +12884,156 @@ def api_admin_user_permissions():
             (f"Super Admin ({actor}) updated permissions for {t_name} ({t_role})", json.dumps(eff), now_str),
         )
     return jsonify({"status": "success", "message": f"Saved custom permissions for {t_name} ({t_role}).", "permissions": eff, "is_custom": is_cust})
+
+
+@followup_bp.route("/user_access", methods=["GET"])
+def user_access_permissions_page():
+    """Super Admin dedicated User Access & Feature Permissions Matrix page."""
+    sess_role = str(session.get("user_role") or "").strip().lower().replace(" ", "_")
+    if sess_role == "superadmin":
+        sess_role = "super_admin"
+    if sess_role != "super_admin":
+        return (
+            "<div style='font-family:Segoe UI,sans-serif;max-width:520px;margin:70px auto;padding:24px;border:1px solid #fecaca;background:#fff1f2;color:#991b1b;border-radius:12px;text-align:center;'>"
+            "<h2 style='margin:0 0 8px 0;'>Access Restricted</h2>"
+            "<p style='margin:0 0 16px 0;'>User Access &amp; Permissions Matrix is available to Super Admin only.</p>"
+            "<a href='/followup_dashboard' style='display:inline-block;padding:8px 16px;background:#1e3a8a;color:#fff;border-radius:6px;text-decoration:none;font-weight:700;'>Back to Portal</a>"
+            "</div>"
+        ), 403
+    return render_template("user_access.html")
+
+
+@followup_bp.route("/api/pickup_drop/cancel_defer", methods=["POST"])
+def api_pickup_drop_cancel_defer():
+    """
+    Morning Confirmed Pickup & Drop Cancel / Defer Flow:
+    - Captures reason & rescheduled follow-up date.
+    - Blocks if vehicle already Picked Up / Done / Completed / OTP Verified (never marks as Completed).
+    - Releases assigned Technician/Pair slots on pickup_drop so they are free for other vehicles.
+    - Moves customer cleanly back into Call Back / Follow-up Queue with rescheduled follow-up date.
+    """
+    data = request.get_json(silent=True) or {}
+    row_index = data.get("row_index")
+    pd_id = data.get("pd_id")
+    reason = str(data.get("reason") or "").strip() or "Customer Deferred / Not Ready Today"
+    next_fu_raw = str(data.get("next_followup_date") or "").strip()
+    remarks = str(data.get("remarks") or "").strip()
+    actor = str(session.get("user_name") or data.get("actor_name") or "Staff").strip()
+    actor_role = str(session.get("user_role") or data.get("role") or "staff").strip()
+
+    if not row_index and not pd_id:
+        return jsonify({"status": "error", "message": "row_index or pd_id is required!"}), 400
+
+    init_db()
+    now_dt = datetime.now()
+    now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    if next_fu_raw:
+        ok_bd, err_bd = validate_not_backdated(next_fu_raw, "Next Follow-up Date")
+        if not ok_bd:
+            return jsonify({"status": "error", "message": err_bd}), 400
+        cb_dt_str = next_fu_raw
+    else:
+        nxt_d = skip_sunday_date(now_dt.date() + timedelta(days=1))
+        cb_dt_str = f"{nxt_d.strftime('%Y-%m-%d')} 10:00 AM"
+
+    with db_session() as conn:
+        cust_row = get_customer_by_ref(conn, row_index) if row_index else None
+        pd_row = (
+            conn.execute("SELECT * FROM pickup_drop WHERE id = ?", (int(pd_id),)).fetchone()
+            if pd_id
+            else (get_existing_pickup_row(conn, cust_row) if cust_row else None)
+        )
+        if not cust_row and pd_row and pd_row["customer_id"]:
+            cust_row = conn.execute("SELECT * FROM customers WHERE id = ?", (pd_row["customer_id"],)).fetchone()
+        if not cust_row and not pd_row:
+            return jsonify({"status": "error", "message": "Customer / P&D record not found!"}), 404
+
+        released_staff = ""
+        if pd_row:
+            p_st_l = str(pd_row["pickup_status"] or "").strip().lower()
+            p_otp_l = str(pd_row["pickup_otp_status"] or "").strip().lower()
+            if any(tok in p_st_l for tok in ("done", "picked", "complet", "deliver")) or p_otp_l == "verified":
+                return jsonify({"status": "error", "message": "Cannot Cancel/Defer: Vehicle is already Picked Up / Completed / OTP Verified!"}), 400
+            released_staff = str(pd_row["allocated_technician"] or pd_row["allocated_drop_person"] or "").strip()
+            conn.execute(
+                """
+                UPDATE pickup_drop
+                SET allocated_technician = '',
+                    allocated_drop_person = '',
+                    pickup_status = 'Cancelled / Deferred',
+                    drop_status = CASE WHEN LOWER(COALESCE(type_of_request,'')) = 'pickup only' THEN '' ELSE 'Cancelled / Deferred' END,
+                    booking_confirmation_status = 'Cancelled',
+                    pickup_otp = '',
+                    pickup_otp_status = '',
+                    drop_otp = '',
+                    drop_otp_status = '',
+                    delay_reason = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (reason, now_str, pd_row["id"]),
+            )
+
+        new_cust_status = f"1st Call Back ({cb_dt_str}) - P&D Deferred"
+        if cust_row:
+            old_rem = str(cust_row["remarks"] or "").strip()
+            defer_note = f"[{now_str}] P&D Cancelled/Deferred ({reason})" + (f" | {remarks}" if remarks else "") + (f" | Released Tech: {released_staff}" if released_staff else "")
+            final_rem = f"{old_rem} | {defer_note}".strip(" |")
+
+            has_cb1 = bool(str(cust_row["cb1_date"] or "").strip())
+            has_cb2 = bool(str(cust_row["cb2_date"] or "").strip())
+            cb_col = "cb3_date" if (has_cb1 and has_cb2) else ("cb2_date" if has_cb1 else "cb1_date")
+            cb_st_col = "cb3_status" if (has_cb1 and has_cb2) else ("cb2_status" if has_cb1 else "cb1_status")
+            if cb_col == "cb2_date":
+                new_cust_status = f"2nd Call Back ({cb_dt_str}) - P&D Deferred"
+            elif cb_col == "cb3_date":
+                new_cust_status = f"3rd Call Back ({cb_dt_str}) - P&D Deferred"
+
+            conn.execute(
+                f"""
+                UPDATE customers
+                SET current_status = ?,
+                    contacted_status = 'Call Back',
+                    f1_status = COALESCE(NULLIF(TRIM(f1_status), ''), 'Contacted'),
+                    f1_date = COALESCE(NULLIF(TRIM(f1_date), ''), ?),
+                    appointment_date = '',
+                    appointment_status = 'Cancelled',
+                    {cb_col} = ?,
+                    {cb_st_col} = '',
+                    dropped_reason = '',
+                    remarks = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (new_cust_status, now_str, cb_dt_str, final_rem, now_str, cust_row["id"]),
+            )
+            log_followup_transition(
+                conn,
+                cust_row,
+                action_type="pd_cancel_defer",
+                actor_name=actor,
+                actor_role=actor_role,
+                updates_applied={"current_status": new_cust_status, cb_col: cb_dt_str, "released_technician": released_staff},
+                to_stage_override="Call Back",
+                notes=defer_note,
+            )
+
+        conn.execute(
+            "INSERT INTO sync_logs (action_type, status, summary, details_json, created_at) VALUES ('pd_cancel_defer', 'success', ?, ?, ?)",
+            (
+                f"P&D Cancelled/Deferred ({reason}) | Released: {released_staff or 'None'} | Next Call Back: {cb_dt_str}",
+                json.dumps({"pd_id": pd_row["id"] if pd_row else None, "customer_id": cust_row["id"] if cust_row else None, "released": released_staff, "next_followup": cb_dt_str}),
+                now_str,
+            ),
+        )
+
+    return jsonify({
+        "status": "success",
+        "message": f"Pickup Cancelled/Deferred. Released slot ({released_staff or 'None'}) & moved to Call Back ({cb_dt_str}).",
+        "released_technician": released_staff,
+        "new_status": new_cust_status,
+        "next_followup_date": cb_dt_str,
+    })
 
 
 

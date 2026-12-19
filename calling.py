@@ -1040,7 +1040,12 @@ def save_calling_status():
                         cur_lsd_iso = format_date_iso(parse_date_obj(cust_row["last_service_date"])) or str(cust_row["last_service_date"] or "").strip()
                         if ods_iso and ods_iso != cur_lsd_iso:
                             updates["last_service_date"] = ods_iso
-                        if ods_dt and (datetime.now().date() - ods_dt).days < 90:
+                        svc_l_c = str(cust_row["service_type"] or "").lower()
+                        is_1st_f_c = ("first" in svc_l_c or "1st" in svc_l_c) and ("free" in svc_l_c or "periodic" in svc_l_c)
+                        if is_1st_f_c:
+                            updates["dropped_reason"] = f"Other Dealer Service ({ods_iso or 'N/A'})"
+                            updates["current_status"] = f"Pending Audit (Other Dealer: {ods_iso or 'N/A'})"
+                        elif ods_dt and (datetime.now().date() - ods_dt).days < 90:
                             def_until = format_date_iso(ods_dt + timedelta(days=90))
                             updates["current_status"] = "Deferred - Within 90 Days"
                             updates["deferred_until"] = def_until
@@ -1058,7 +1063,9 @@ def save_calling_status():
                     if willing == "no":
                         updates["not_interested_reason"] = "Customer Not Interested in Service"
                         updates["dropped_reason"] = "Customer Not Interested in Service"
-                        updates["current_status"] = "Customer Not Interested in Service"
+                        svc_l_c = str(cust_row["service_type"] or "").lower()
+                        is_1st_f_c = ("first" in svc_l_c or "1st" in svc_l_c) and ("free" in svc_l_c or "periodic" in svc_l_c)
+                        updates["current_status"] = "Pending Audit (Local Service - Not Interested)" if is_1st_f_c else "Customer Not Interested in Service"
                         remarks = f"{remarks} | [Local Service -> Not Interested in Company Service]".strip(" |")
                     else:
                         if loc_iso:
@@ -1125,7 +1132,9 @@ def save_calling_status():
                     updates["current_status"] = f"3rd Follow-up Due ({due_val}) - {f1_status}"
                 else:
                     updates["dropped_reason"] = f"3rd Follow-up {f1_status}"
-                    updates["current_status"] = f"Dropped - {f1_status}"
+                    svc_l_c = str(cust_row["service_type"] or "").lower()
+                    is_1st_f_c = ("first" in svc_l_c or "1st" in svc_l_c) and ("free" in svc_l_c or "periodic" in svc_l_c)
+                    updates["current_status"] = f"Pending Audit (3rd Follow-up {f1_status})" if is_1st_f_c else f"Dropped - {f1_status}"
 
             if remarks:
                 existing_rem = str(cust_row["remarks"] or "").strip()

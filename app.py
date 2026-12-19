@@ -103,7 +103,7 @@ _PUBLIC_API_PATHS = {
 }
 
 # Pages only staff may open (they show customer data).
-_STAFF_PAGE_PREFIXES = ('/dashboard', '/guide', '/followup_dashboard', '/calling/', '/callback/', '/complaint/', '/pickup_drop/')
+_STAFF_PAGE_PREFIXES = ('/dashboard', '/user_access', '/guide', '/followup_dashboard', '/calling/', '/callback/', '/complaint/', '/pickup_drop/')
 # Customer / technician facing pages: need a signed link (?s=...) unless a staff member is logged in.
 _SIGNED_PAGE_RE = re.compile(r'^/(revised_booking|tech_otp|booking)/(\d+)/?$')
 
@@ -112,6 +112,7 @@ _ROUTE_MIN_ROLE = [
     ('/api/super_admin/', 'super_admin'),
     ('/api/super_admin_users/', 'super_admin'),
     ('/api/admin/user_permissions', 'super_admin'),
+    ('/user_access', 'super_admin'),
     ('/api/admin_user/save', 'super_admin'),
     ('/api/admin_user/delete', 'super_admin'),
     ('/api/admin/self_check/', 'uploader'),
@@ -417,6 +418,18 @@ def index():
 
 @app.route('/dashboard')
 def dashboard():
+    sess_role = _norm_role(session.get('user_role'))
+    sess_name = str(session.get('user_name') or '').strip()
+    if sess_role not in ('super_admin', 'admin', 'uploader'):
+        from db import db_session, user_has_feature_perm
+        allowed = False
+        try:
+            with db_session() as conn:
+                allowed = user_has_feature_perm(conn, sess_role, sess_name, 'master_uploading') or user_has_feature_perm(conn, sess_role, sess_name, 'staff_entry')
+        except Exception:
+            allowed = False
+        if not allowed:
+            return ("Access restricted. Contact Super Admin for Upload / Master Dashboard access.", 403)
     return render_template('dashboard.html')
 
 

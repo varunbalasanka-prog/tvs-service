@@ -344,7 +344,13 @@ def save_callback_status():
                             if ods_raw and ods_raw != str(cust_row["last_service_date"] or "").strip():
                                 updates["last_service_date"] = ods_raw
                             updates["other_dealer_service_status"] = "Other Dealer Service"
-                            updates["current_status"] = f"Other Dealer Service ({ods_raw})" if ods_raw else "Other Dealer Service"
+                            svc_l_cb = str(cust_row["service_type"] or "").lower()
+                            is_1st_f_cb = ("first" in svc_l_cb or "1st" in svc_l_cb) and ("free" in svc_l_cb or "periodic" in svc_l_cb)
+                            if is_1st_f_cb:
+                                updates["dropped_reason"] = f"Other Dealer Service ({ods_raw or 'N/A'})"
+                                updates["current_status"] = f"Pending Audit (Other Dealer: {ods_raw or 'N/A'})"
+                            else:
+                                updates["current_status"] = f"Other Dealer Service ({ods_raw})" if ods_raw else "Other Dealer Service"
                     elif cb_status == "Local Service":
                         willing = str(data.get("next_service_willing") or "Yes").strip().lower()
                         loc_raw = str(data.get("local_service_date") or sub_date or "").strip()

@@ -80,6 +80,27 @@ def _resolve_md_permissions(conn):
             },
         }
 
+    # Check per-user custom permission override first (Super Admin User Access Matrix)
+    from db import get_effective_user_permissions
+    eff_perms, is_custom_perm = get_effective_user_permissions(conn, sess_role, sess_name)
+    if is_custom_perm:
+        if not eff_perms.get("md_live_screen", False):
+            return {"authenticated": True, "allowed": False, "role": sess_role}
+        return {
+            "authenticated": True,
+            "allowed": True,
+            "role": sess_role,
+            "advisor_scope": sess_name if sess_role == "advisor" else "",
+            "tv_mode": True,
+            "sections": {
+                "workshop_stock": True,
+                "hourly_avg": True,
+                "complaints": True,
+                "cce_appt": True,
+                "revenue_labour": sess_role in ("super_admin", "admin"),
+            },
+        }
+
     role_matrix = get_role_permissions_matrix(conn)
 
     if sess_role == "admin":

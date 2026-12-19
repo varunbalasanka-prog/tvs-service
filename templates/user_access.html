@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>User Access &amp; Permissions — Super Admin</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; background: #f1f5f9; color: #0f172a; }
+        .topbar {
+            background: linear-gradient(135deg, #1e1b4b 0%, #312e81 100%);
+            color: #fff;
+            padding: 14px 22px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            box-shadow: 0 2px 10px rgba(15, 23, 42, 0.25);
+        }
+        .topbar h1 { margin: 0; font-size: 17px; font-weight: 800; }
+        .topbar-actions { display: flex; gap: 8px; }
+        .nav-link {
+            background: rgba(255,255,255,0.16);
+            color: #fff;
+            text-decoration: none;
+            padding: 7px 14px;
+            border-radius: 7px;
+            font-size: 12.5px;
+            font-weight: 700;
+            border: 1px solid rgba(255,255,255,0.22);
+        }
+        .nav-link:hover { background: rgba(255,255,255,0.28); }
+        .container { max-width: 780px; margin: 28px auto; padding: 0 16px; }
+        .card {
+            background: #fff;
+            border-radius: 12px;
+            padding: 22px;
+            border: 1px solid #cbd5e1;
+            box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+        }
+        .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-bottom: 16px; }
+        label.lbl { display: block; font-size: 12.5px; font-weight: 700; color: #334155; margin-bottom: 5px; }
+        select.inp {
+            width: 100%;
+            padding: 9px 11px;
+            border: 1px solid #cbd5e1;
+            border-radius: 7px;
+            font-size: 13.5px;
+            background: #fff;
+        }
+        .status-pill {
+            display: inline-block;
+            padding: 6px 12px;
+            border-radius: 7px;
+            font-size: 12.5px;
+            font-weight: 700;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            margin-bottom: 14px;
+        }
+        .perm-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+            gap: 10px;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+            padding: 14px;
+            margin-bottom: 18px;
+        }
+        .perm-item {
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            background: #fff;
+            border: 1px solid #cbd5e1;
+            border-radius: 8px;
+            padding: 10px 12px;
+            cursor: pointer;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        .perm-item input { width: 17px; height: 17px; cursor: pointer; }
+        .actions { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+        .btn {
+            border: none;
+            border-radius: 8px;
+            padding: 10px 18px;
+            font-size: 13px;
+            font-weight: 700;
+            cursor: pointer;
+            color: #fff;
+        }
+        .btn-save { background: #312e81; }
+        .btn-save:hover { background: #1e1b4b; }
+        .btn-reset { background: #64748b; }
+        .btn-reset:hover { background: #475569; }
+    </style>
+</head>
+<body>
+    <div class="topbar">
+        <div>
+            <h1>🔐 User Access &amp; Feature Permissions (Super Admin)</h1>
+        </div>
+        <div class="topbar-actions">
+            <a href="/followup_dashboard" class="nav-link">← Follow-up Portal</a>
+            <a href="/dashboard" class="nav-link">Master Dashboard</a>
+        </div>
+    </div>
+
+    <div class="container">
+        <div class="card">
+            <div class="grid-2">
+                <div>
+                    <label class="lbl" for="uaRoleSelect">Step 1: Select Role</label>
+                    <select id="uaRoleSelect" class="inp" onchange="loadUsersForRole()">
+                        <option value="admin">Admin</option>
+                        <option value="cce" selected>CCE</option>
+                        <option value="advisor">Service Advisor</option>
+                        <option value="uploader">Uploader</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="lbl" for="uaUserSelect">Step 2: Select Specific User Name</label>
+                    <select id="uaUserSelect" class="inp" onchange="loadUserPermissions()">
+                        <option value="">-- Loading users --</option>
+                    </select>
+                </div>
+            </div>
+
+            <div id="uaStatusBadge" class="status-pill">Select a specific user to view or customize access.</div>
+
+            <label class="lbl">Step 3: Portal Views &amp; Feature Access (Checked = Visible &amp; Allowed | Unchecked = Hidden &amp; Blocked)</label>
+            <div class="perm-grid">
+                <label class="perm-item"><input type="checkbox" class="ua-chk" value="md_live_screen"> 📊 MD Live Screen</label>
+                <label class="perm-item"><input type="checkbox" class="ua-chk" value="master_uploading"> 📤 Master Uploading</label>
+                <label class="perm-item"><input type="checkbox" class="ua-chk" value="staff_entry"> 🛠️ Mechanic / CCE Name Entry</label>
+                <label class="perm-item"><input type="checkbox" class="ua-chk" value="audit_queue"> 🔍 1st Free Dropping Audit Queue</label>
+                <label class="perm-item"><input type="checkbox" class="ua-chk" value="pd_admin"> 🚐 Pickup &amp; Drop Admin</label>
+                <label class="perm-item"><input type="checkbox" class="ua-chk" value="logs_view"> 🕵️ Misuse &amp; Activity Logs</label>
+                <label class="perm-item"><input type="checkbox" class="ua-chk" value="reports"> 📈 Business Reports</label>
+                <label class="perm-item"><input type="checkbox" class="ua-chk" value="transfer_requests"> 🔄 Transfer Requests</label>
+                <label class="perm-item"><input type="checkbox" class="ua-chk" value="self_check"> 🛠️ Self Error Check</label>
+            </div>
+
+            <div class="actions">
+                <button type="button" class="btn btn-reset" onclick="saveUserAccess(true)">↩ Reset to Role Default</button>
+                <button type="button" class="btn btn-save" onclick="saveUserAccess(false)">💾 Save User Permissions</button>
+            </div>
+            <div id="uaSaveFeedback" style="margin-top:12px; font-size:13px; font-weight:700;"></div>
+        </div>
+    </div>
+
+    <script>
+        async function loadUsersForRole() {
+            const role = document.getElementById('uaRoleSelect').value;
+            const uSel = document.getElementById('uaUserSelect');
+            uSel.innerHTML = '<option value="">Loading...</option>';
+            const res = await fetch(`/api/admin/user_permissions/users?role=${encodeURIComponent(role)}&caller_role=super_admin`);
+            const d = await res.json();
+            const list = d.users || [];
+            uSel.innerHTML = list.length
+                ? list.map(u => `<option value="${String(u.name).replace(/"/g, '&quot;')}">${u.name}${u.branch ? ' (' + u.branch + ')' : ''}</option>`).join('')
+                : '<option value="">No users found</option>';
+            if (list.length) loadUserPermissions();
+        }
+
+        async function loadUserPermissions() {
+            const role = document.getElementById('uaRoleSelect').value;
+            const uname = document.getElementById('uaUserSelect').value;
+            const badge = document.getElementById('uaStatusBadge');
+            if (!uname) return;
+            const res = await fetch(`/api/admin/user_permissions?role=${encodeURIComponent(role)}&user_name=${encodeURIComponent(uname)}&caller_role=super_admin`);
+            const d = await res.json();
+            if (res.ok && d.permissions) {
+                document.querySelectorAll('.ua-chk').forEach(chk => {
+                    chk.checked = Boolean(d.permissions[chk.value]);
+                });
+                badge.style.color = d.is_custom ? '#312e81' : '#047857';
+                badge.innerText = d.is_custom
+                    ? `⚙️ Custom Override Active ONLY for ${uname} (${role.toUpperCase()})`
+                    : `✅ Using Existing Role Defaults for ${uname} (${role.toUpperCase()})`;
+            }
+        }
+
+        async function saveUserAccess(resetToDefault) {
+            const role = document.getElementById('uaRoleSelect').value;
+            const uname = document.getElementById('uaUserSelect').value;
+            const fb = document.getElementById('uaSaveFeedback');
+            if (!uname) return alert('Select a specific user first!');
+            const perms = {};
+            document.querySelectorAll('.ua-chk').forEach(chk => { perms[chk.value] = chk.checked; });
+            const res = await fetch('/api/admin/user_permissions', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    caller_role: 'super_admin',
+                    actor_name: localStorage.getItem('userName') || 'Super Admin',
+                    role,
+                    user_name: uname,
+                    permissions: perms,
+                    reset_to_default: Boolean(resetToDefault)
+                })
+            });
+            const d = await res.json();
+            fb.style.color = res.ok ? '#047857' : '#b91c1c';
+            fb.innerText = d.message || (res.ok ? 'Saved!' : 'Error saving permissions');
+            if (res.ok) loadUserPermissions();
+        }
+
+        document.addEventListener('DOMContentLoaded', loadUsersForRole);
+    </script>
+</body>
+</html>

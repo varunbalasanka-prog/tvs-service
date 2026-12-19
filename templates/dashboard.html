@@ -111,6 +111,7 @@
         <div class="welcome-bar">
             <p id="welcomeUser" style="color: #2d3748; font-size: 14px; font-weight: bold;">Welcome!</p>
             <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <a href="/user_access" id="dashUserAccessBtn" class="btn-corp" style="background-color:#312e81; color:#fff; display:none; text-decoration:none;" title="Super Admin: User Access & Permissions">🔐 User Access &amp; Permissions</a>
                 <button type="button" class="btn-corp" id="dashSecurityCodeBtn" style="background-color:#7c2d12; color:#fff; display:none;" title="Security Code & Active Users" onclick="openDashSecurityCodeModal()">🔐 Security Code</button>
                 <button type="button" class="sa-edit-btn btn-corp" id="saEditToggleBtn" style="background-color:#334155;" title="Credentials & Password Reset" onclick="toggleSuperAdminBox()">Password Reset</button>
             </div>
@@ -4014,6 +4015,8 @@
             const r = (localStorage.getItem('userRole') || '').trim().toLowerCase();
             const b = document.getElementById('dashSecurityCodeBtn');
             if (b && (r === 'super_admin' || r === 'admin')) b.style.display = 'inline-flex';
+            const ua = document.getElementById('dashUserAccessBtn');
+            if (ua && r === 'super_admin') ua.style.display = 'inline-flex';
         })();
 
         function openDashSecurityCodeModal() {

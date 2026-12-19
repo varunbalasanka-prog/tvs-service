@@ -2956,6 +2956,7 @@ def save_selection_list(conn, list_type, branch, names):
 
 ROLE_DEFAULT_FEATURE_PERMS = {
     "super_admin": {
+        "md_live_screen": True,
         "master_uploading": True,
         "staff_entry": True,
         "audit_queue": True,
@@ -2966,8 +2967,9 @@ ROLE_DEFAULT_FEATURE_PERMS = {
         "self_check": True,
     },
     "admin": {
-        "master_uploading": True,
-        "staff_entry": True,
+        "md_live_screen": False,
+        "master_uploading": False,
+        "staff_entry": False,
         "audit_queue": True,
         "logs_view": False,
         "reports": True,
@@ -2976,6 +2978,7 @@ ROLE_DEFAULT_FEATURE_PERMS = {
         "self_check": True,
     },
     "uploader": {
+        "md_live_screen": False,
         "master_uploading": True,
         "staff_entry": False,
         "audit_queue": True,
@@ -2986,6 +2989,7 @@ ROLE_DEFAULT_FEATURE_PERMS = {
         "self_check": True,
     },
     "cce": {
+        "md_live_screen": False,
         "master_uploading": False,
         "staff_entry": False,
         "audit_queue": False,
@@ -2996,6 +3000,7 @@ ROLE_DEFAULT_FEATURE_PERMS = {
         "self_check": False,
     },
     "advisor": {
+        "md_live_screen": False,
         "master_uploading": False,
         "staff_entry": False,
         "audit_queue": False,
@@ -3006,6 +3011,7 @@ ROLE_DEFAULT_FEATURE_PERMS = {
         "self_check": False,
     },
     "technician": {
+        "md_live_screen": False,
         "master_uploading": False,
         "staff_entry": False,
         "audit_queue": False,

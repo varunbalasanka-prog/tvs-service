@@ -545,6 +545,10 @@
             <button type="button" class="nav-item" id="nav-new_enquiry" style="background:#dcfce7; border-color:#16a34a; color:#14532d; font-weight:800;" onclick="openNewEnquiryModal()">
                 <span>+ Add New Enquiry</span>
             </button>
+
+            <a href="/user_access" class="nav-item" id="nav-user_access" style="display:none; background:#eef2ff; border-color:#4f46e5; color:#312e81; font-weight:800; text-decoration:none;" title="Super Admin: User-Specific Feature & View Permissions">
+                <span>🔐 User Access &amp; Permissions</span>
+            </a>
         </aside>
 
         <!-- RIGHT FULL-WIDTH CONTENT -->
@@ -1867,6 +1871,32 @@
                 </div>
 
                 <button type="button" class="top-btn" style="width:100%; padding:10px;" onclick="savePickupDropAllocation()">Save Allocation, Location & Status</button>
+
+                <div style="margin-top:10px; border:1px dashed #fca5a5; background:#fef2f2; border-radius:8px; padding:10px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                        <b style="font-size:12px; color:#991b1b;">🚫 Customer Not Ready Today? (Before Technician Dispatch)</b>
+                        <button type="button" class="top-btn" style="background:#dc2626; font-size:11.5px; padding:5px 10px;" onclick="togglePdCancelDeferPanel()">🚫 Cancel / Defer Pickup</button>
+                    </div>
+                    <div id="pdCancelDeferPanel" style="display:none; margin-top:8px; padding-top:8px; border-top:1px solid #fecaca;">
+                        <div class="profile-grid-2" style="margin-bottom:6px;">
+                            <div>
+                                <label style="display:block; font-size:11.5px; font-weight:700; color:#7f1d1d; margin-bottom:3px;">Cancel / Defer Reason:</label>
+                                <select id="pdCancelDeferReasonSel" class="form-input">
+                                    <option value="Customer Deferred / Not Ready Today">Customer Deferred / Not Ready Today</option>
+                                    <option value="Out of Station Today">Out of Station Today</option>
+                                    <option value="Customer Will Call Back Later">Customer Will Call Back Later</option>
+                                    <option value="Other Reason">Other Reason</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label style="display:block; font-size:11.5px; font-weight:700; color:#7f1d1d; margin-bottom:3px;">Reschedule Follow-up / Call Back Date:</label>
+                                <input type="date" id="pdCancelDeferDateInp" class="form-input">
+                            </div>
+                        </div>
+                        <input type="text" id="pdCancelDeferNoteInp" class="form-input" placeholder="Extra remark (optional)..." style="margin-bottom:8px;">
+                        <button type="button" class="top-btn" style="width:100%; background:#b91c1c;" onclick="submitPdCancelDefer()">✅ Confirm Cancel / Defer &amp; Release Technician Slot</button>
+                    </div>
+                </div>
                 <div id="pdAdvisorCustomerMsgsBox"></div>
             </div>
             <div id="pdManageMsg"></div>
@@ -5532,6 +5562,12 @@
             if (pdResEl) pdResEl.value = '';
             document.getElementById('pdRemarksInput').value = '';
             document.getElementById('pdManageMsg').innerText = '';
+            const cdPan = document.getElementById('pdCancelDeferPanel');
+            if (cdPan) cdPan.style.display = 'none';
+            const cdDt = document.getElementById('pdCancelDeferDateInp');
+            if (cdDt) { cdDt.min = getTodayIsoLocal(); cdDt.value = ''; }
+            const cdNote = document.getElementById('pdCancelDeferNoteInp');
+            if (cdNote) cdNote.value = '';
             document.getElementById('pdAdvisorCustomerMsgsBox').innerHTML = '';
             togglePdModalRevised();
 
@@ -10251,6 +10287,10 @@
             if (permMatrixBtn && role === 'super_admin') {
                 permMatrixBtn.style.display = 'inline-flex';
             }
+            const permNavBtn = document.getElementById('nav-user_access');
+            if (permNavBtn && role === 'super_admin') {
+                permNavBtn.style.display = 'flex';
+            }
             loadEffectiveUserPermissions();
             populateFuMasterStaffLists();
             selectCleanReportCategory('overview', document.querySelector('#businessReportPanel .pd-tab-btn'));
@@ -10272,6 +10312,59 @@
             return false;
         }
 
+        function togglePdCancelDeferPanel() {
+            const p = document.getElementById('pdCancelDeferPanel');
+            if (!p) return;
+            const show = (p.style.display === 'none' || !p.style.display);
+            p.style.display = show ? 'block' : 'none';
+            const cdDt = document.getElementById('pdCancelDeferDateInp');
+            if (show && cdDt) {
+                cdDt.min = getTodayIsoLocal();
+                if (!cdDt.value) {
+                    const [tY, tM, tD] = getTodayIsoLocal().split('-').map(n => parseInt(n, 10));
+                    const d = new Date(tY, tM - 1, tD + 1);
+                    cdDt.value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                }
+            }
+        }
+
+        async function submitPdCancelDefer() {
+            if (!activeRowIndex) return;
+            const reason = document.getElementById('pdCancelDeferReasonSel')?.value || 'Customer Deferred / Not Ready Today';
+            const dtVal = document.getElementById('pdCancelDeferDateInp')?.value || '';
+            const extraNote = document.getElementById('pdCancelDeferNoteInp')?.value.trim() || '';
+            const nextFu = dtVal ? `${dtVal} 10:00 AM` : '';
+            if (!confirm(`Confirm Cancel / Defer Pickup (${reason})?\n\nAssigned Technician slot will be released & vehicle will return to Call Back queue.`)) return;
+            const msgEl = document.getElementById('pdManageMsg');
+            if (msgEl) { msgEl.style.color = '#d97706'; msgEl.innerText = 'Cancelling P&D & releasing technician slot...'; }
+            try {
+                const res = await fetch('/api/pickup_drop/cancel_defer', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        row_index: activeRowIndex,
+                        pd_id: activeCustomerObj?.pd_id || null,
+                        reason,
+                        next_followup_date: nextFu,
+                        remarks: extraNote,
+                        role: getCurrentRole(),
+                        actor_name: localStorage.getItem('userName') || 'Staff'
+                    })
+                });
+                const d = await res.json();
+                if (!res.ok || d.status !== 'success') {
+                    if (msgEl) { msgEl.style.color = 'red'; msgEl.innerText = d.message || 'Cancel/Defer failed'; }
+                    return;
+                }
+                alert(d.message || 'Pickup Cancelled/Deferred & Technician slot released!');
+                closeAllOpenActionModals();
+                if (typeof openPdCommandCenterPanel === 'function' && document.getElementById('pdCmdBody')) loadPdCommandCenter();
+                loadCustomersForSource(document.getElementById('sourceSelect')?.value || '', document.getElementById('cceSelect')?.value || '', true);
+            } catch (e) {
+                if (msgEl) { msgEl.style.color = 'red'; msgEl.innerText = 'Network error during Cancel/Defer'; }
+            }
+        }
+
         async function loadEffectiveUserPermissions() {
             const role = getCurrentRole();
             const uname = localStorage.getItem('userName') || '';
@@ -10280,6 +10373,7 @@
                 const d = await res.json();
                 if (res.ok && d.permissions) {
                     window._effectiveFeaturePerms = d.permissions;
+                    if (!d.is_custom) return; // Preserve exact existing role defaults unless custom per-user overrides exist!
                     const p = d.permissions;
                     const dashBtn = document.getElementById('superAdminDashboardBtn');
                     if (dashBtn) dashBtn.style.display = (p.master_uploading || p.staff_entry) ? 'inline-flex' : 'none';
@@ -10290,7 +10384,7 @@
                     const logBtn = document.getElementById('topMisuseLogBtn');
                     if (logBtn) logBtn.style.display = p.logs_view ? 'inline-flex' : 'none';
                     const mdBtn = document.getElementById('mdLiveScreenBtn');
-                    if (mdBtn) mdBtn.style.display = p.reports ? 'inline-flex' : 'none';
+                    if (mdBtn) mdBtn.style.display = p.md_live_screen ? 'inline-flex' : 'none';
                     const scBtn = document.getElementById('topSelfCheckBtn');
                     if (scBtn) scBtn.style.display = p.self_check ? 'inline-flex' : 'none';
                     const trBtn = document.getElementById('topTransferReqBtn');
@@ -10409,14 +10503,15 @@
                     </div>
                     <div id="upmStatusBadge" style="font-size:11.5px; font-weight:700; color:#475569; margin-bottom:8px;">Select a user to view/edit permissions.</div>
                     <div id="upmChecksBox" style="display:grid; grid-template-columns:1fr 1fr; gap:7px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px; margin-bottom:12px; font-size:12.5px;">
-                        <label><input type="checkbox" class="upm-chk" value="master_uploading"> Master Uploading</label>
-                        <label><input type="checkbox" class="upm-chk" value="staff_entry"> Mechanic / CCE Entry</label>
-                        <label><input type="checkbox" class="upm-chk" value="audit_queue"> 1st Free Audit Queue</label>
-                        <label><input type="checkbox" class="upm-chk" value="logs_view"> Misuse &amp; Activity Logs</label>
-                        <label><input type="checkbox" class="upm-chk" value="reports"> Business &amp; MD Reports</label>
-                        <label><input type="checkbox" class="upm-chk" value="pd_admin"> Pickup &amp; Drop Admin</label>
-                        <label><input type="checkbox" class="upm-chk" value="transfer_requests"> Transfer Requests</label>
-                        <label><input type="checkbox" class="upm-chk" value="self_check"> Self Error Check</label>
+                        <label><input type="checkbox" class="upm-chk" value="md_live_screen"> 📊 MD Live Screen</label>
+                        <label><input type="checkbox" class="upm-chk" value="master_uploading"> 📤 Master Uploading</label>
+                        <label><input type="checkbox" class="upm-chk" value="staff_entry"> 🛠️ Mechanic / CCE Entry</label>
+                        <label><input type="checkbox" class="upm-chk" value="audit_queue"> 🔍 1st Free Audit Queue</label>
+                        <label><input type="checkbox" class="upm-chk" value="logs_view"> 🕵️ Misuse &amp; Activity Logs</label>
+                        <label><input type="checkbox" class="upm-chk" value="reports"> 📈 Business Reports</label>
+                        <label><input type="checkbox" class="upm-chk" value="pd_admin"> 🚐 Pickup &amp; Drop Admin</label>
+                        <label><input type="checkbox" class="upm-chk" value="transfer_requests"> 🔄 Transfer Requests</label>
+                        <label><input type="checkbox" class="upm-chk" value="self_check"> 🛠️ Self Error Check</label>
                     </div>
                     <div style="display:flex; justify-content:space-between; gap:8px;">
                         <button type="button" class="top-btn" style="background:#64748b;" onclick="saveUpmPermissions(true)">↩ Reset to Role Default</button>
