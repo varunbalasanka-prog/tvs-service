@@ -2935,7 +2935,17 @@ def api_first_free_audit_action():
             else:
                 new_rem = f"{old_rem} | [{now_str}] Audit Reopened by {actor} -> Returned to CCE" + (f": {note}" if note else "")
                 conn.execute(
-                    "UPDATE customers SET current_status = 'Follow-up Not Started', dropped_reason = '', remarks = ?, updated_at = ? WHERE id = ?",
+                    """
+                    UPDATE customers
+                    SET current_status = 'Follow-up Not Started',
+                        dropped_reason = '',
+                        blacklist_status = '',
+                        other_dealer_service_status = '',
+                        out_of_station_type = '',
+                        remarks = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
                     (new_rem.strip(" |"), now_str, cid),
                 )
                 msg = "Reopened & Returned to CCE active follow-up queue."
@@ -3444,7 +3454,7 @@ def dropped_appointment():
             svc_low_drp = str(cust_row["service_type"] or "").lower()
             is_1st_free_drp = ("first" in svc_low_drp or "1st" in svc_low_drp) and ("free" in svc_low_drp or "periodic" in svc_low_drp)
             target_st_drp = (
-                f"Pending Admin Audit (Dropped: {remarks or 'Dropped / Cancelled'})"
+                "Pending Audit (Dropped: " + (remarks or "Dropped / Cancelled") + ")"
                 if is_1st_free_drp
                 else "Appointment Dropped / Cancelled"
             )

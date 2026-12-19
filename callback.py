@@ -334,9 +334,12 @@ def save_callback_status():
                             if not remarks:
                                 return jsonify({"status": "error", "message": "Remarks / Reason details are compulsory for Other Dealer Service (Not Returning - Blacklisted)!"}), 400
                             lbl = "Blacklisted - Other Dealer Service (Not Returning)"
+                            updates["other_dealer_service_status"] = "Other Dealer Service - Not Returning"
                             updates["blacklist_status"] = lbl
                             updates["dropped_reason"] = lbl
-                            updates["current_status"] = lbl
+                            svc_l_cb = str(cust_row["service_type"] or "").lower()
+                            is_1st_f_cb = ("first" in svc_l_cb or "1st" in svc_l_cb) and ("free" in svc_l_cb or "periodic" in svc_l_cb)
+                            updates["current_status"] = f"Pending Audit (Other Dealer: {ods_raw or 'N/A'})" if is_1st_f_cb else lbl
                         else:
                             if ods_raw and ods_raw != str(cust_row["last_service_date"] or "").strip():
                                 updates["last_service_date"] = ods_raw

@@ -1033,7 +1033,7 @@ def save_calling_status():
                         updates["dropped_reason"] = lbl
                         svc_l_c = str(cust_row["service_type"] or "").lower()
                         is_1st_f_c = ("first" in svc_l_c or "1st" in svc_l_c) and ("free" in svc_l_c or "periodic" in svc_l_c)
-                        updates["current_status"] = f"Pending Admin Audit (Other Dealer: {ods_iso or 'N/A'})" if is_1st_f_c else lbl
+                        updates["current_status"] = f"Pending Audit (Other Dealer: {ods_iso or 'N/A'})" if is_1st_f_c else lbl
                         remarks = f"{remarks} | [Other Dealer Service -> Not Returning -> Blacklisted]".strip(" |")
                     else:
                         updates["other_dealer_service_status"] = "Other Dealer Service"
@@ -1081,7 +1081,9 @@ def save_calling_status():
                         lbl = "Blacklisted - Customer Permanently Out of Station"
                         updates["blacklist_status"] = lbl
                         updates["dropped_reason"] = lbl
-                        updates["current_status"] = lbl
+                        svc_l_c = str(cust_row["service_type"] or "").lower()
+                        is_1st_f_c = ("first" in svc_l_c or "1st" in svc_l_c) and ("free" in svc_l_c or "periodic" in svc_l_c)
+                        updates["current_status"] = "Pending Audit (Out of Station Permanent)" if is_1st_f_c else lbl
                 elif norm_c_status == "wrong number":
                     lbl = "Blacklisted - Wrong Number"
                     updates["blacklist_status"] = lbl
@@ -1091,17 +1093,23 @@ def save_calling_status():
                     lbl = "Blacklisted - Customer Not Available"
                     updates["blacklist_status"] = lbl
                     updates["dropped_reason"] = lbl
-                    updates["current_status"] = lbl
+                    svc_l_c = str(cust_row["service_type"] or "").lower()
+                    is_1st_f_c = ("first" in svc_l_c or "1st" in svc_l_c) and ("free" in svc_l_c or "periodic" in svc_l_c)
+                    updates["current_status"] = "Pending Audit (Customer Not Available)" if is_1st_f_c else lbl
                 elif "sold" in norm_c_status:
                     lbl = "Blacklisted - Vehicle Sold"
                     updates["blacklist_status"] = lbl
                     updates["dropped_reason"] = lbl
-                    updates["current_status"] = lbl
+                    svc_l_c = str(cust_row["service_type"] or "").lower()
+                    is_1st_f_c = ("first" in svc_l_c or "1st" in svc_l_c) and ("free" in svc_l_c or "periodic" in svc_l_c)
+                    updates["current_status"] = "Pending Audit (Vehicle Sold)" if is_1st_f_c else lbl
                 elif "shift" in norm_c_status:
                     lbl = "Blacklisted - Shifting to"
                     updates["blacklist_status"] = lbl
                     updates["dropped_reason"] = lbl
-                    updates["current_status"] = lbl
+                    svc_l_c = str(cust_row["service_type"] or "").lower()
+                    is_1st_f_c = ("first" in svc_l_c or "1st" in svc_l_c) and ("free" in svc_l_c or "periodic" in svc_l_c)
+                    updates["current_status"] = "Pending Audit (Shifting)" if is_1st_f_c else lbl
                 else:
                     updates["current_status"] = f"Contacted: {contact_status}"
             else:
