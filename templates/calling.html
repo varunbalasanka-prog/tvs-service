@@ -633,7 +633,7 @@
                     const callBox = document.getElementById('callActionsBox');
                     window._openEventId = customerData.open_event_id || null;
                     startCallingDurationTimer();
-                    renderPerPhoneOutcomePanel(callBox, customerData, 'callTimerBadge');
+                    renderCallingPhonesPanel(callBox, customerData, 'callTimerBadge');
                 } else {
                     alert("Error loading customer details: " + data.message);
                 }
@@ -653,116 +653,47 @@
             }).catch(() => {});
         }
 
-        function renderPerPhoneOutcomePanel(callBox, custObj, timerId) {
+        function renderCallingPhonesPanel(callBox, custObj, timerId) {
             if (!callBox) return;
             const pDetails = (Array.isArray(custObj.phone_details) && custObj.phone_details.length)
                 ? custObj.phone_details
                 : (custObj.extracted_mobiles || []).map((m, idx) => ({
-                    phone: m, label: idx === 0 ? 'Primary' : `Alt ${idx}`, call_status: '', is_wrong_number: false, is_verified_right: false
+                    phone: m, label: idx === 0 ? 'Primary' : `Alt ${idx}`, is_wrong_number: false, is_verified_right: false, is_new_number: false
                 }));
-            if (!pDetails.length) {
+            const activeItems = pDetails.filter(p => p && p.phone && !p.is_wrong_number);
+            const wrongItems = pDetails.filter(p => p && p.phone && p.is_wrong_number);
+
+            if (!activeItems.length && !wrongItems.length) {
                 callBox.innerHTML = '<span style="color: #718096; font-size: 12px;">No mobile numbers available.</span>';
                 return;
             }
-            const opts = ['', 'Connected', 'Not Reachable', 'Switched Off', 'RNR', 'Wrong Number'];
-            const rowsHtml = pDetails.map((pd, i) => {
+            const activeHtml = activeItems.map(pd => {
                 const mob = pd.phone;
-                const stLow = (pd.call_status || '').toLowerCase();
-                const isWr = Boolean(pd.is_wrong_number);
-                const badgeBg = isWr ? '#fee2e2;color:#991b1b' : (pd.is_verified_right ? '#dcfce7;color:#166534' : '#e2e8f0;color:#334155');
-                const selHtml = isWr
-                    ? `<button type="button" onclick="undoWrongPhoneOutcome('${mob}')" style="background:#475569; color:#fff; border:none; border-radius:4px; padding:4px 8px; font-size:11px; font-weight:700; cursor:pointer;">↩️ Mark Valid</button>`
-                    : `<select id="perPhoneSel_${i}" onchange="toggleVerifiedRightInput(${i})" style="font-size:11px; padding:3px 5px; border:1px solid #94a3b8; border-radius:4px;">
-                            ${opts.map(o => `<option value="${o}" ${stLow === o.toLowerCase() ? 'selected' : ''}>${o || '-- Call Status --'}</option>`).join('')}
-                       </select>
-                       <button type="button" onclick="savePerPhoneOutcome(${i}, '${mob}')" style="background:#1e3a8a; color:#fff; border:none; border-radius:4px; padding:4px 8px; font-size:11px; font-weight:700; cursor:pointer;">Save</button>`;
+                const lbl = pd.is_new_number ? '🆕 New Number' : (pd.label || 'Mob');
+                const badgeBg = pd.is_verified_right ? '#dcfce7;color:#166534' : (pd.is_new_number ? '#dbeafe;color:#1d4ed8' : '#e2e8f0;color:#334155');
                 return `
-                    <div style="width:100%; background:${isWr ? '#fff5f5' : '#f8fafc'}; border:1px solid ${isWr ? '#fecaca' : '#cbd5e1'}; border-radius:6px; padding:6px 8px; margin-bottom:6px;">
-                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
-                            <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
-                                <span style="background:${badgeBg}; padding:2px 6px; border-radius:4px; font-size:10px; font-weight:700;">${pd.label}</span>
-                                <b style="font-size:12.5px; ${isWr ? 'text-decoration:line-through; color:#991b1b;' : ''}">${mob}</b>
-                                ${pd.call_status && !isWr ? `<span style="background:#fef3c7; color:#92400e; padding:1px 5px; border-radius:4px; font-size:10px; font-weight:700;">${pd.call_status}</span>` : ''}
-                                ${!isWr ? `<a href="tel:${mob}" class="call-btn" data-cid="${rowIndex}">📞 Call</a>
-                                <a href="https://wa.me/91${mob}?text=Hello%20from%20Shri%20Murugesan%20Motor%20LLP" target="_blank" class="wa-btn">💬 WA</a>
-                                <button type="button" onclick="copyCallingPhone('${mob}', this)" style="border:1px solid #cbd5e1; background:#fff; border-radius:4px; padding:2px 6px; cursor:pointer; font-size:11px;">📋</button>` : `<span style="font-size:10.5px; color:#991b1b; font-weight:700;">🚫 DMS Re-Import Blocked</span>`}
-                            </div>
-                            <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
-                                ${selHtml}
-                            </div>
-                        </div>
-                        <div id="vrInputWrap_${i}" style="display:none; margin-top:6px; padding-top:6px; border-top:1px dashed #fca5a5;">
-                            <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-                                <input type="text" id="vrNewMob_${i}" maxlength="12" placeholder="Enter Verified Right Number (10 digits)" style="flex:1; min-width:170px; padding:5px 8px; border:1px solid #dc2626; border-radius:4px; font-size:12px;">
-                                <input type="text" id="vrNote_${i}" placeholder="Note / Reason (Optional)" style="flex:1; min-width:130px; padding:5px 8px; border:1px solid #cbd5e1; border-radius:4px; font-size:12px;">
-                            </div>
-                        </div>
+                    <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap; background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:4px 8px;">
+                        <span style="background:${badgeBg}; padding:1px 6px; border-radius:4px; font-size:10px; font-weight:700;">${lbl}</span>
+                        <b style="font-size:12px;">${mob}</b>
+                        <a href="tel:${mob}" class="call-btn" data-cid="${rowIndex}">📞 Call</a>
+                        <a href="https://wa.me/91${mob}?text=Hello%20from%20Shri%20Murugesan%20Motor%20LLP" target="_blank" class="wa-btn">💬 WA</a>
+                        <button type="button" onclick="copyCallingPhone('${mob}', this)" style="border:1px solid #cbd5e1; background:#fff; border-radius:4px; padding:2px 6px; cursor:pointer; font-size:11px;">📋</button>
                     </div>
                 `;
             }).join('');
 
-            const auditRows = Array.isArray(custObj.phone_audit_history) ? custObj.phone_audit_history.slice(0, 5) : [];
-            const auditHtml = auditRows.length
-                ? `<details style="width:100%; margin-top:4px; font-size:11px; color:#334155;"><summary style="cursor:pointer; font-weight:700; color:#1e3a8a;">🛡️ Phone Audit History (${auditRows.length})</summary><div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:4px; padding:6px; margin-top:4px; line-height:1.45;">${auditRows.map(a => `• <b>${a.action_type}</b> [${a.created_at || ''}] ${a.old_phone || ''} ${a.new_phone ? '→ ' + a.new_phone : ''} (${a.call_status || ''}) by <b>${a.actor_name || a.source || 'System'}</b>`).join('<br>')}</div></details>`
+            const wrongHtml = wrongItems.length
+                ? `<div style="width:100%; font-size:11px; color:#991b1b; background:#fff5f5; border:1px solid #fecaca; border-radius:5px; padding:4px 8px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <span>🚫 Hidden Wrong: ${wrongItems.map(w => `<s>${w.phone}</s> <button type="button" onclick="undoWrongPhoneOutcome('${w.phone}')" style="background:#475569; color:#fff; border:none; border-radius:3px; padding:1px 6px; font-size:10px; cursor:pointer;">↩️ Undo</button>`).join(' | ')}</span>
+                   </div>`
                 : '';
 
-            callBox.innerHTML = rowsHtml + `<div id="perPhoneMsgBanner" style="width:100%; font-size:11.5px; font-weight:700; margin-top:2px;"></div>` + auditHtml + `<div id="${timerId}" style="width:100%; font-size:11.5px; color:#0f766e; font-weight:700; margin-top:4px;">⏱️ Card Time: 00:00</div>`;
-        }
+            const auditRows = Array.isArray(custObj.phone_audit_history) ? custObj.phone_audit_history.slice(0, 5) : [];
+            const auditHtml = auditRows.length
+                ? `<details style="width:100%; margin-top:2px; font-size:11px; color:#334155;"><summary style="cursor:pointer; font-weight:700; color:#1e3a8a;">🛡️ Phone History (${auditRows.length})</summary><div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:4px; padding:6px; margin-top:4px; line-height:1.45;">${auditRows.map(a => `• <b>${a.action_type}</b> [${a.created_at || ''}] ${a.old_phone || ''} ${a.new_phone ? '→ ' + a.new_phone : ''} (${a.call_status || ''}) by <b>${a.actor_name || a.source || 'System'}</b>`).join('<br>')}</div></details>`
+                : '';
 
-        function toggleVerifiedRightInput(idx) {
-            const sel = document.getElementById(`perPhoneSel_${idx}`);
-            const wrap = document.getElementById(`vrInputWrap_${idx}`);
-            if (sel && wrap) {
-                wrap.style.display = (sel.value === 'Wrong Number') ? 'block' : 'none';
-            }
-        }
-
-        async function savePerPhoneOutcome(idx, phoneNum) {
-            const sel = document.getElementById(`perPhoneSel_${idx}`);
-            const banner = document.getElementById('perPhoneMsgBanner');
-            const st = sel ? sel.value : '';
-            if (!st) {
-                if (banner) { banner.style.color = '#b91c1c'; banner.innerText = 'Select a Call Status first!'; }
-                return;
-            }
-            const vrMob = document.getElementById(`vrNewMob_${idx}`)?.value.trim() || '';
-            const vrNote = document.getElementById(`vrNote_${idx}`)?.value.trim() || '';
-            try {
-                const res = await fetch('/api/calling/tag_phone_status', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        row_index: rowIndex,
-                        phone: phoneNum,
-                        call_status: st,
-                        verified_right_phone: vrMob,
-                        notes: vrNote,
-                        actor_name: localStorage.getItem('userName') || '',
-                        actor_role: localStorage.getItem('userRole') || ''
-                    })
-                });
-                const d = await res.json();
-                if (!res.ok) {
-                    if (banner) { banner.style.color = '#b91c1c'; banner.innerText = d.message || 'Save failed'; }
-                    return;
-                }
-                const bundle = d.data || {};
-                customerData.extracted_mobiles = bundle.active_mobiles || [];
-                customerData.phone_details = bundle.phone_details || [];
-                customerData.blocked_wrong_phones = bundle.blocked_wrong_phones || [];
-                customerData.verified_right_phone = bundle.verified_right_phone || '';
-                customerData.phone_audit_history = bundle.audit_history || [];
-                renderPerPhoneOutcomePanel(document.getElementById('callActionsBox'), customerData, 'callTimerBadge');
-                const b2 = document.getElementById('perPhoneMsgBanner');
-                if (b2) {
-                    b2.style.color = '#047857';
-                    b2.innerText = bundle.all_numbers_wrong
-                        ? '⚠️ All numbers flagged Wrong Number — please add Verified Right Number or save Wrong Number status.'
-                        : `✅ ${phoneNum} tagged as ${st}.${vrMob ? ` Verified Right ${vrMob} set as Primary!` : (bundle.remaining_valid_count > 0 ? ` ${bundle.remaining_valid_count} valid number(s) still active.` : '')}`;
-                }
-            } catch (e) {
-                if (banner) { banner.style.color = '#b91c1c'; banner.innerText = 'Connection error saving phone outcome!'; }
-            }
+            callBox.innerHTML = activeHtml + wrongHtml + auditHtml + `<div id="${timerId}" style="width:100%; font-size:11.5px; color:#0f766e; font-weight:700; margin-top:4px;">⏱️ Card Time: 00:00</div>`;
         }
 
         async function undoWrongPhoneOutcome(phoneNum) {
@@ -784,7 +715,7 @@
                     customerData.blocked_wrong_phones = d.data.blocked_wrong_phones || [];
                     customerData.verified_right_phone = d.data.verified_right_phone || '';
                     customerData.phone_audit_history = d.data.audit_history || [];
-                    renderPerPhoneOutcomePanel(document.getElementById('callActionsBox'), customerData, 'callTimerBadge');
+                    renderCallingPhonesPanel(document.getElementById('callActionsBox'), customerData, 'callTimerBadge');
                 }
             } catch (e) {}
         }
@@ -918,6 +849,36 @@
                         </label>
                     </div>
                 `;
+                return;
+            }
+
+            if (subVal === "Wrong Number") {
+                const actMobs = Array.isArray(customerData.extracted_mobiles) ? customerData.extracted_mobiles.filter(Boolean) : [];
+                if (actMobs.length > 1) {
+                    subDiv.innerHTML = `
+                        <div class="warning-confirm-box" style="text-align:left; background:#fff5f5; border-color:#fecaca; color:#7f1d1d;">
+                            <b>❌ எந்த எண்(கள்) Wrong Number எனத் தேர்வு செய்யவும்:</b>
+                            <div style="display:flex; flex-direction:column; gap:6px; margin:8px 0;">
+                                ${actMobs.map((m, idx) => `
+                                    <label style="display:inline-flex; align-items:center; gap:8px; cursor:pointer; font-weight:700; font-size:13px;">
+                                        <input type="checkbox" class="calling-wrong-phone-chk" value="${m}">
+                                        <span>${idx === 0 ? 'Primary' : 'Alt ' + idx}: ${m}</span>
+                                    </label>
+                                `).join('')}
+                            </div>
+                            <div style="font-size:11.5px; color:#991b1b;">
+                                • ஒரு எண் மட்டும் தேர்வு செய்தால் அந்த எண் மட்டும் மறைந்து மற்ற சரியான எண்களுக்கு Follow-up தொடரும்.<br>
+                                • அனைத்து எண்களும் தேர்வு செய்தால் மட்டுமே Wrong Number List-க்குச் செல்லும்.
+                            </div>
+                        </div>
+                    `;
+                } else {
+                    subDiv.innerHTML = `
+                        <div class="warning-confirm-box" style="text-align:left;">
+                            ❌ ஒற்றை எண் Wrong Number எனப் பதிவாகி நேரடியாக <b>Wrong Number List</b>-க்குச் செல்லும். (புதிய எண் கிடைத்தால் தனியாக <b>Change / Add Mobile</b>-ல் சேர்க்கலாம்.)
+                        </div>
+                    `;
+                }
                 return;
             }
 
@@ -1554,12 +1515,21 @@
                         document.getElementById('followupRemarks')?.focus();
                         return;
                     }
-                } else if (contactStatus === "Shifting to" || contactStatus === "Customer Not Available") {
+                } else if (contactStatus === "Shifting to" || contactStatus === "Customer Not Available" || contactStatus === "Wrong Number") {
                     if (!remarks.trim()) {
                         msgDiv.style.color = "red";
-                        msgDiv.innerText = `${contactStatus} (Blacklisted)-க்கு Remarks / காரணம் கட்டாயம்!`;
+                        msgDiv.innerText = `${contactStatus}-க்கு Remarks / காரணம் கட்டாயம்!`;
                         document.getElementById('followupRemarks')?.focus();
                         return;
+                    }
+                    if (contactStatus === "Wrong Number") {
+                        const actMobsCnt = (customerData.extracted_mobiles || []).filter(Boolean).length;
+                        const pickedWrongs = Array.from(document.querySelectorAll('.calling-wrong-phone-chk:checked')).map(el => el.value);
+                        if (actMobsCnt > 1 && !pickedWrongs.length) {
+                            msgDiv.style.color = "red";
+                            msgDiv.innerText = "எந்த எண்(கள்) Wrong Number என Checkbox-ல் தேர்வு செய்யவும்!";
+                            return;
+                        }
                     }
                 } else if (contactStatus === "Other Dealer Service") {
                     const willingVal = ((document.getElementById('odsWillingSelect') || {}).value || "Yes").trim().toLowerCase();
@@ -1683,6 +1653,7 @@
                         drop_km: roundKmHalfUp(computedChargeState.dropKm),
                         pickup_otp: sessionPickupOtp,
                         drop_otp: sessionDropOtp,
+                        wrong_phones: Array.from(document.querySelectorAll('.calling-wrong-phone-chk:checked')).map(el => el.value),
                         open_event_id: window._openEventId || null
                     })
                 });

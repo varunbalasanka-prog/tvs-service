@@ -5386,8 +5386,8 @@
             return items.map(it => {
                 const ph = escHtml(it.phone);
                 const digits = String(it.phone).replace(/\D/g, '');
-                const lbl = escHtml(it.label || 'Mob');
-                const badgeBg = it.is_verified_right ? '#dcfce7;color:#166534' : '#e2e8f0;color:#334155';
+                const lbl = it.is_new_number ? '🆕 New Number' : escHtml(it.label || 'Mob');
+                const badgeBg = it.is_verified_right ? '#dcfce7;color:#166534' : (it.is_new_number ? '#dbeafe;color:#1d4ed8' : '#e2e8f0;color:#334155');
                 return `<span onclick="event.stopPropagation()" style="display:inline-flex; align-items:center; gap:4px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:4px; padding:1px 5px; margin:2px 4px 2px 0; font-size:11px;">
                     <span style="background:${badgeBg}; padding:0 4px; border-radius:3px; font-size:9.5px; font-weight:700;">${lbl}</span>
                     <b>${ph}</b>
@@ -5399,40 +5399,55 @@
 
         function buildDutyCardWaMessage(cust, overrides = {}) {
             const isPickupOnly = isPickupOnlyCustomer(cust);
+            const stage = (overrides.stage === 'drop' && !isPickupOnly) ? 'drop' : 'pickup';
             const pPlace = overrides.pPlace || pdModalPlaceLabels.pickup || cust.pd_pickup_place_label || 'Not Selected';
             const dPlace = isPickupOnly ? '' : (overrides.dPlace || pdModalPlaceLabels.drop || cust.pd_drop_place_label || pPlace);
             const pMapLink = overrides.pMapLink || document.getElementById('pdPickupLocInput')?.value.trim() || cust.pd_pickup_location || '';
             const dMapLink = isPickupOnly ? '' : (overrides.dMapLink || document.getElementById('pdDropLocInput')?.value.trim() || cust.pd_dropping_location || pMapLink);
             const techName = overrides.techName || document.getElementById('pdAllocatedPersonInput')?.value.trim() || cust.pd_allocated_person || 'Assigned';
-            const dropTech = overrides.dropTech || document.getElementById('pdAllocatedDropPersonInput')?.value.trim() || cust.pd_allocated_drop_person || '';
-            const allMobs = getNormalizedPhoneDetails(cust).map(x => `${x.label}: ${x.phone}`).join(' | ') || cust.mobile || 'N/A';
+            const dropTech = overrides.dropTech || document.getElementById('pdAllocatedDropPersonInput')?.value.trim() || cust.pd_allocated_drop_person || techName;
+            const allMobs = getNormalizedPhoneDetails(cust).map(x => `${x.is_new_number ? 'New' : x.label}: ${x.phone}`).join(' | ') || cust.mobile || 'N/A';
             const pCommit = cust.pd_pickup_commitment || buildCommitmentWindowFromDateTime(cust.pd_pickup_req || cust['Appointment Date']) || 'Pending';
-            const dCommit = isPickupOnly ? '' : (cust.pd_drop_commitment || buildCommitmentWindowFromDateTime(cust.pd_drop_req) || 'Pending');
-            const dutyUrl = `${window.location.origin}${cust.duty_card_url || `/tech_duty/${cust.row_index}?s=${encodeURIComponent(cust.link_sig || '')}`}`;
+            const dCommit = isPickupOnly ? '' : (cust.pd_drop_commitment || buildCommitmentWindowFromDateTime(cust.pd_drop_req) || 'Pending';
+            const stagePath = stage === 'drop'
+                ? (cust.drop_duty_url || `/tech_duty/${cust.row_index}?stage=drop&s=${encodeURIComponent(cust.link_sig || '')}`)
+                : (cust.pickup_duty_url || `/tech_duty/${cust.row_index}?stage=pickup&s=${encodeURIComponent(cust.link_sig || '')}`);
+            const dutyUrl = `${window.location.origin}${stagePath}`;
             const rTot = roundChargeClean(cust.pd_pickup_charge) + (isPickupOnly ? 0 : roundChargeClean(cust.pd_drop_charge));
+
+            if (stage === 'drop') {
+                return [
+                    `DROPPING DUTY CARD (${cust.branch || '-'})`,
+                    `• Dropping Staff: ${dropTech}`,
+                    `• Customer: ${cust.customer_name || '-'}`,
+                    `• Mobile(s): ${allMobs}`,
+                    `• Vehicle: ${cust.model || '-'} (${cust.vehicle_id || 'N/A'})`,
+                    `• Address: ${cust.address || dPlace}${cust.landmark ? ` (Landmark: ${cust.landmark})` : ''}`,
+                    `• Drop Time: ${dCommit}`,
+                    `• Drop Place: ${dPlace}${dMapLink ? ` | Map: ${dMapLink}` : ''}`,
+                    `• Total Charge: ₹${rTot}`,
+                    `• Drop Duty Card & OTP Link: ${dutyUrl}`,
+                ].join('\n');
+            }
 
             const lines = [
                 `PICKUP DUTY CARD (${cust.branch || '-'})`,
-                `• Tech(s) [${(cust.pd_mode || 'pair').toUpperCase()}]: ${techName}${(!isPickupOnly && dropTech) ? ` | Drop: ${dropTech}` : ''}`,
+                `• Pickup Tech(s) [${(cust.pd_mode || 'pair').toUpperCase()}]: ${techName}`,
                 `• Customer: ${cust.customer_name || '-'}`,
                 `• Mobile(s): ${allMobs}`,
                 `• Vehicle: ${cust.model || '-'} (${cust.vehicle_id || 'N/A'})`,
                 `• Address: ${cust.address || pPlace}${cust.landmark ? ` (Landmark: ${cust.landmark})` : ''}`,
                 `• Pickup Time: ${pCommit}`,
                 `• Pickup Place: ${pPlace}${pMapLink ? ` | Map: ${pMapLink}` : ''}`,
+                `• Total Charge: ₹${rTot}`,
+                `• Pickup Duty Card & OTP Link: ${dutyUrl}`,
             ];
-            if (!isPickupOnly) {
-                lines.push(`• Drop Time: ${dCommit}`);
-                lines.push(`• Drop Place: ${dPlace}${dMapLink ? ` | Map: ${dMapLink}` : ''}`);
-            }
-            lines.push(`• Total Charge: ₹${rTot}`);
-            lines.push(`• Mobile Duty Card & OTP Link: ${dutyUrl}`);
             return lines.join('\n');
         }
 
-        async function triggerDutyCardWhatsAppShare(cust, techMob, techName, slotLabel) {
+        async function triggerDutyCardWhatsAppShare(cust, techMob, techName, slotLabel, stage = 'pickup') {
             if (!cust) return false;
-            const msg = buildDutyCardWaMessage(cust);
+            const msg = buildDutyCardWaMessage(cust, { stage });
             const digits = String(techMob || '').replace(/\D/g, '');
             const waUrl = digits
                 ? `https://wa.me/91${digits}?text=${encodeURIComponent(msg)}`
@@ -5445,7 +5460,7 @@
                     body: JSON.stringify({
                         row_index: cust.row_index,
                         channel: 'whatsapp',
-                        targets: [{ name: techName || cust.pd_allocated_person || 'Technician', mobile: digits, slot: slotLabel || 'Pickup' }]
+                        targets: [{ name: techName || cust.pd_allocated_person || 'Technician', mobile: digits, slot: slotLabel || stage }]
                     })
                 });
                 const d = await res.json();
@@ -5475,14 +5490,15 @@
             if (!activeCustomerObj) return false;
             const firstMob = (activeCustomerObj.pd_tech_contacts && activeCustomerObj.pd_tech_contacts[0]?.mobile) || activeCustomerObj.pd_first_tech_mobile || '';
             const firstNm = (activeCustomerObj.pd_tech_contacts && activeCustomerObj.pd_tech_contacts[0]?.name) || activeCustomerObj.pd_allocated_person || '';
-            return triggerDutyCardWhatsAppShare(activeCustomerObj, firstMob, firstNm, 'Pickup Tech 1');
+            return triggerDutyCardWhatsAppShare(activeCustomerObj, firstMob, firstNm, 'Pickup Tech 1', 'pickup');
         }
 
         function refreshTechShareLink(cust) {
             const techLinkEl = document.getElementById('pdTechSendWaBtn');
             const multiBox = document.getElementById('pdModalTechShareBtns');
             if (!techLinkEl || !cust) return;
-            const msg = buildDutyCardWaMessage(cust);
+            const isPickupOnly = isPickupOnlyCustomer(cust);
+            const msg = buildDutyCardWaMessage(cust, { stage: 'pickup' });
             const contacts = Array.isArray(cust.pd_tech_contacts) && cust.pd_tech_contacts.length
                 ? cust.pd_tech_contacts
                 : (cust.pd_first_tech_mobile ? [{ name: cust.pd_allocated_person || 'Tech 1', mobile: cust.pd_first_tech_mobile, slot: 'Tech 1' }] : []);
@@ -5490,15 +5506,23 @@
             const waTarget = rawTechMob ? `https://wa.me/91${rawTechMob}?text=${encodeURIComponent(msg)}` : `https://wa.me/?text=${encodeURIComponent(msg)}`;
             techLinkEl.href = waTarget;
             if (multiBox) {
+                const btns = [];
                 if (contacts.length > 1) {
-                    multiBox.innerHTML = contacts.map((tc, idx) => {
+                    contacts.forEach((tc, idx) => {
                         const nm = escHtml(tc.name || `Tech ${idx + 1}`);
                         const mob = escHtml(tc.mobile || '');
-                        return `<button type="button" onclick="triggerDutyCardWhatsAppShare(activeCustomerObj, '${mob}', '${nm}', 'Tech ${idx + 1}')" class="wa-btn" style="background:#047857; border:none; padding:6px 10px; font-size:11.5px; cursor:pointer;">📲 Share Tech ${idx + 1}: ${nm}${mob ? '' : ' (Pick Contact)'}</button>`;
-                    }).join('');
-                } else {
-                    multiBox.innerHTML = '';
+                        btns.push(`<button type="button" onclick="triggerDutyCardWhatsAppShare(activeCustomerObj, '${mob}', '${nm}', 'Pickup Tech ${idx + 1}', 'pickup')" class="wa-btn" style="background:#047857; border:none; padding:6px 10px; font-size:11.5px; cursor:pointer;">📲 Pickup Tech ${idx + 1}: ${nm}</button>`);
+                    });
                 }
+                if (!isPickupOnly && !cust.pd_drop_closed_without_otp) {
+                    const dropContacts = (Array.isArray(cust.pd_drop_tech_contacts) && cust.pd_drop_tech_contacts.length)
+                        ? cust.pd_drop_tech_contacts
+                        : contacts;
+                    const dMob = escHtml(dropContacts[0]?.mobile || cust.pd_drop_person_mobile || '');
+                    const dNm = escHtml(dropContacts[0]?.name || cust.pd_allocated_drop_person || cust.pd_allocated_person || 'Drop Tech');
+                    btns.push(`<button type="button" onclick="triggerDutyCardWhatsAppShare(activeCustomerObj, '${dMob}', '${dNm}', 'Drop Duty', 'drop')" class="wa-btn" style="background:#7c3aed; border:none; padding:6px 10px; font-size:11.5px; cursor:pointer;">🚚 Share Drop Duty (WA)</button>`);
+                }
+                multiBox.innerHTML = btns.join('');
             }
             updateDutyShareStatusBadge(cust);
         }

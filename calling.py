@@ -5,6 +5,7 @@ from flask import Blueprint, jsonify, render_template, request, session
 from db import (
     ALL_TIME_SLOTS,
     BRANCH_LOCATIONS,
+    apply_wrong_numbers_from_followup,
     auto_pick_technician_pair,
     build_normalized_phone_list,
     calculate_distance_charge,
@@ -1227,10 +1228,33 @@ def save_calling_status():
                         is_1st_f_c = ("first" in svc_l_c or "1st" in svc_l_c) and ("free" in svc_l_c or "periodic" in svc_l_c)
                         updates["current_status"] = "Pending Audit (Out of Station Permanent)" if is_1st_f_c else lbl
                 elif norm_c_status == "wrong number":
-                    lbl = "Blacklisted - Wrong Number"
-                    updates["blacklist_status"] = lbl
-                    updates["dropped_reason"] = lbl
-                    updates["current_status"] = lbl
+                    wn_res = apply_wrong_numbers_from_followup(
+                        conn,
+                        cust_row,
+                        wrong_phones_input=data.get("wrong_phones"),
+                        actor_name=actor_actual,
+                        actor_role=str(session.get("user_role") or "cce").strip(),
+                        notes=remarks,
+                        source="Calling Pipeline",
+                    )
+                    if not wn_res.get("ok"):
+                        return jsonify({"status": "error", "message": wn_res.get("message") or "Select wrong number(s)."}), 400
+                    if wn_res.get("all_numbers_wrong"):
+                        lbl = "Blacklisted - Wrong Number"
+                        updates["blacklist_status"] = lbl
+                        updates["dropped_reason"] = lbl
+                        updates["current_status"] = lbl
+                    else:
+                        # Only checked wrong number(s) hidden; valid numbers remain -> keep customer active in follow-up!
+                        for rk_clr in ("f1_status", "f2_actual", "f2_status", "f3_actual", "f3_status", "contacted_status", "blacklist_status", "dropped_reason"):
+                            updates.pop(rk_clr, None)
+                        updates["blacklist_status"] = ""
+                        if active_round == 1:
+                            updates.pop("f1_date", None)
+                        blocked_txt = ", ".join(wn_res.get("blocked_now") or [])
+                        rem_txt = ", ".join(wn_res.get("remaining_active_mobiles") or [])
+                        partial_note = f"[Wrong Number(s) Hidden: {blocked_txt} | Active Valid: {rem_txt}]"
+                        remarks = f"{remarks} | {partial_note}".strip(" |") if remarks else partial_note
                 elif "not available" in norm_c_status:
                     lbl = "Blacklisted - Customer Not Available"
                     updates["blacklist_status"] = lbl
@@ -1284,20 +1308,6 @@ def save_calling_status():
                 f"UPDATE customers SET {set_sql} WHERE id = ?",
                 list(updates.values()) + [cust_row["id"]],
             )
-            if new_mobile and (was_wrong_no or update_mode == "wrong_number" or old_mobile):
-                old_target_ph = old_mobile or str(cust_row["mobile_1"] or "").strip()
-                if old_target_ph and clean_mobile_str(old_target_ph) != clean_mobile_str(new_mobile):
-                    record_per_number_call_status(
-                        conn,
-                        cust_row,
-                        old_target_ph,
-                        "Wrong Number" if (was_wrong_no or update_mode == "wrong_number") else "Replaced",
-                        actor_name=str(session.get("user_name") or "CCE / Staff").strip(),
-                        actor_role=str(session.get("user_role") or "cce").strip(),
-                        notes="Replaced via Mobile Update",
-                        verified_right_phone=new_mobile,
-                        source="Contact Update",
-                    )
 
             log_followup_transition(
                 conn,

@@ -1285,6 +1285,7 @@ CREATE TABLE IF NOT EXISTS customer_phone_statuses (
     call_status TEXT DEFAULT '',
     is_wrong_number INTEGER DEFAULT 0,
     is_verified_right INTEGER DEFAULT 0,
+    is_new_dms_number INTEGER DEFAULT 0,
     notes TEXT DEFAULT '',
     updated_by TEXT DEFAULT '',
     updated_at TEXT DEFAULT '',
@@ -1462,6 +1463,12 @@ def _init_db_impl():
             conn.execute("ALTER TABLE pickup_drop ADD COLUMN duty_card_shared_by TEXT DEFAULT ''")
         if "duty_card_share_targets_json" not in pd_cols:
             conn.execute("ALTER TABLE pickup_drop ADD COLUMN duty_card_share_targets_json TEXT DEFAULT ''")
+        try:
+            cps_cols = {r["name"] for r in conn.execute("PRAGMA table_info(customer_phone_statuses)").fetchall()}
+            if cps_cols and "is_new_dms_number" not in cps_cols:
+                conn.execute("ALTER TABLE customer_phone_statuses ADD COLUMN is_new_dms_number INTEGER DEFAULT 0")
+        except Exception:
+            pass
 
         ls_cols = {r["name"] for r in conn.execute("PRAGMA table_info(login_sessions)").fetchall()}
         for col_name, col_def in [
@@ -3013,6 +3020,7 @@ def build_normalized_phone_list(
         st_rec = st_map.get(ph) or {}
         is_wrong = ph in wrong_set or int(st_rec.get("is_wrong_number") or 0) == 1
         is_verified = (ph == vr_phone) or int(st_rec.get("is_verified_right") or 0) == 1
+        is_new_num = (not is_wrong) and int(st_rec.get("is_new_dms_number") or 0) == 1
         call_st = str(st_rec.get("call_status") or ("Wrong Number" if is_wrong else ("Verified" if is_verified else ""))).strip()
         if is_wrong:
             blocked_wrong_phones.append(ph)
@@ -3021,6 +3029,8 @@ def build_normalized_phone_list(
             valid_idx += 1
             if is_verified:
                 lbl = "Verified Right"
+            elif is_new_num:
+                lbl = "New Number"
             elif valid_idx == 1:
                 lbl = "Primary"
             else:
@@ -3032,6 +3042,7 @@ def build_normalized_phone_list(
             "call_status": call_st,
             "is_wrong_number": is_wrong,
             "is_verified_right": is_verified,
+            "is_new_number": is_new_num,
             "notes": str(st_rec.get("notes") or "").strip(),
             "updated_by": str(st_rec.get("updated_by") or "").strip(),
             "updated_at": str(st_rec.get("updated_at") or "").strip(),
@@ -3314,11 +3325,28 @@ def apply_dms_wrong_number_auto_heal(
             if ph and ph not in s_c:
                 s_c.add(ph)
                 combined.append(ph)
+        ex_s0 = set(ex_clean)
+        new_dms_0 = [ph for ph in inc_clean if ex_s0 and ph not in ex_s0 and ph != vr_phone]
+        if new_dms_0 and customer_id:
+            now_s0 = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            for nph in new_dms_0:
+                conn.execute(
+                    """
+                    INSERT INTO customer_phone_statuses
+                        (customer_id, reg_no, frame_no, phone_normalized, raw_phone, slot_label,
+                         call_status, is_wrong_number, is_verified_right, is_new_dms_number, notes, updated_by, updated_at, created_at)
+                    VALUES (?, ?, ?, ?, ?, 'New Number', 'New Number', 0, 0, 1, 'New number from DMS upload', ?, ?, ?)
+                    ON CONFLICT(customer_id, phone_normalized) DO UPDATE SET
+                        is_new_dms_number = CASE WHEN customer_phone_statuses.is_wrong_number = 0 AND customer_phone_statuses.is_verified_right = 0 THEN 1 ELSE customer_phone_statuses.is_new_dms_number END,
+                        updated_at = excluded.updated_at
+                    """,
+                    (customer_id, reg_no, frame_no, nph, nph, actor_name, now_s0, now_s0),
+                )
         return {
             "healed": False,
             "wrong_detected_in_dms": [],
             "verified_right_phone": vr_phone,
-            "new_untested_dms": [],
+            "new_untested_dms": new_dms_0,
             "final_mobiles": combined[:4],
         }
 
@@ -3339,6 +3367,22 @@ def apply_dms_wrong_number_auto_heal(
 
     ex_set = set(ex_clean)
     new_untested = [ph for ph in inc_valid if ph not in ex_set and ph != vr_phone]
+
+    if new_untested and customer_id:
+        now_s_n = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        for nph in new_untested:
+            conn.execute(
+                """
+                INSERT INTO customer_phone_statuses
+                    (customer_id, reg_no, frame_no, phone_normalized, raw_phone, slot_label,
+                     call_status, is_wrong_number, is_verified_right, is_new_dms_number, notes, updated_by, updated_at, created_at)
+                VALUES (?, ?, ?, ?, ?, 'New Number', 'New Number', 0, 0, 1, 'New number from DMS upload', ?, ?, ?)
+                ON CONFLICT(customer_id, phone_normalized) DO UPDATE SET
+                    is_new_dms_number = CASE WHEN customer_phone_statuses.is_wrong_number = 0 AND customer_phone_statuses.is_verified_right = 0 THEN 1 ELSE customer_phone_statuses.is_new_dms_number END,
+                    updated_at = excluded.updated_at
+                """,
+                (customer_id, reg_no, frame_no, nph, nph, actor_name, now_s_n, now_s_n),
+            )
 
     if blocked_hits:
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -3378,6 +3422,116 @@ def apply_dms_wrong_number_auto_heal(
         "verified_right_phone": vr_phone,
         "new_untested_dms": new_untested,
         "final_mobiles": final_list[:4],
+    }
+
+
+def apply_wrong_numbers_from_followup(
+    conn,
+    cust_row,
+    wrong_phones_input=None,
+    actor_name="",
+    actor_role="",
+    notes="",
+    source="Follow-up",
+):
+    """
+    Flag 1 or more selected phone numbers as Wrong Number from single Calling/Callback status flow.
+    - Single-number customer -> blocks that number & returns all_numbers_wrong=True (moves to Wrong Number List).
+    - Multi-number customer -> hides ONLY checked wrong numbers; if >=1 valid number remains, returns all_numbers_wrong=False.
+    """
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    cid = cust_row["id"]
+    reg_no = str(cust_row["reg_no"] or "").strip()
+    frame_no = str(cust_row["frame_no"] or "").strip()
+
+    bundle_before = build_normalized_phone_list(conn, cust_row=cust_row)
+    active_before = bundle_before.get("active_mobiles") or []
+
+    target_wrongs = []
+    seen_tw = set()
+    for raw_p in (wrong_phones_input or []):
+        for ph in _parse_phone_tokens_from_val(raw_p):
+            if ph not in seen_tw:
+                seen_tw.add(ph)
+                target_wrongs.append(ph)
+
+    if not target_wrongs:
+        if len(active_before) == 1:
+            target_wrongs = [active_before[0]]
+        elif len(active_before) > 1:
+            return {
+                "ok": False,
+                "message": "வாடிக்கையாளருக்கு ஒன்றுக்கு மேற்பட்ட எண்கள் உள்ளன — எவை Wrong Number என Checkbox-ல் தேர்வு செய்யவும்.",
+            }
+
+    for wp in target_wrongs:
+        conn.execute(
+            """
+            INSERT INTO customer_phone_statuses
+                (customer_id, reg_no, frame_no, phone_normalized, raw_phone, slot_label,
+                 call_status, is_wrong_number, is_verified_right, is_new_dms_number, notes, updated_by, updated_at, created_at)
+            VALUES (?, ?, ?, ?, ?, 'Wrong Number', 'Wrong Number', 1, 0, 0, ?, ?, ?, ?)
+            ON CONFLICT(customer_id, phone_normalized) DO UPDATE SET
+                call_status = 'Wrong Number',
+                is_wrong_number = 1,
+                is_verified_right = 0,
+                is_new_dms_number = 0,
+                notes = CASE WHEN excluded.notes != '' THEN excluded.notes ELSE customer_phone_statuses.notes END,
+                updated_by = excluded.updated_by,
+                updated_at = excluded.updated_at
+            """,
+            (cid, reg_no, frame_no, wp, wp, notes or "Tagged Wrong Number", actor_name, now_str, now_str),
+        )
+        existing_wn = conn.execute(
+            """
+            SELECT id FROM wrong_numbers_registry
+            WHERE is_active = 1 AND wrong_phone = ?
+              AND (customer_id = ?
+                   OR (? != '' AND UPPER(REPLACE(COALESCE(reg_no,''),' ','')) = ?)
+                   OR (? != '' AND UPPER(REPLACE(COALESCE(frame_no,''),' ','')) = ?))
+            ORDER BY id DESC LIMIT 1
+            """,
+            (wp, cid, clean_vehicle_id(reg_no), clean_vehicle_id(reg_no).upper(), clean_vehicle_id(frame_no), clean_vehicle_id(frame_no).upper()),
+        ).fetchone()
+        if existing_wn:
+            conn.execute(
+                "UPDATE wrong_numbers_registry SET reason = COALESCE(NULLIF(?, ''), reason), flagged_by = ?, flagged_at = ?, updated_at = ? WHERE id = ?",
+                (notes or "Tagged Wrong Number", actor_name, now_str, now_str, existing_wn["id"]),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO wrong_numbers_registry
+                    (customer_id, reg_no, frame_no, wrong_phone, verified_right_phone, reason,
+                     flagged_by, flagged_at, source, is_active, created_at, updated_at)
+                VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, 1, ?, ?)
+                """,
+                (cid, reg_no, frame_no, wp, notes or "Tagged Wrong Number", actor_name, now_str, source, now_str, now_str),
+            )
+        conn.execute(
+            """
+            INSERT INTO phone_audit_history
+                (customer_id, reg_no, frame_no, action_type, old_phone, new_phone, call_status, actor_name, actor_role, source, details_json, created_at)
+            VALUES (?, ?, ?, 'TAG_CALL_STATUS', ?, '', 'Wrong Number', ?, ?, ?, ?, ?)
+            """,
+            (cid, reg_no, frame_no, wp, actor_name, actor_role, source, json.dumps({"notes": notes}), now_str),
+        )
+
+    fresh_cust = conn.execute("SELECT * FROM customers WHERE id = ?", (cid,)).fetchone()
+    bundle_after = build_normalized_phone_list(conn, cust_row=fresh_cust)
+    remaining_active = bundle_after.get("active_mobiles") or []
+
+    if remaining_active:
+        _sync_customer_and_pd_mobiles(conn, fresh_cust, remaining_active, now_str)
+
+    all_wrong = len(remaining_active) == 0
+    return {
+        "ok": True,
+        "blocked_now": target_wrongs,
+        "remaining_active_mobiles": remaining_active,
+        "all_numbers_wrong": all_wrong,
+        "phone_details": bundle_after.get("phone_details") or [],
+        "blocked_wrong_phones": bundle_after.get("blocked_wrong_phones") or [],
     }
 
 

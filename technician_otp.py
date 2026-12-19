@@ -80,6 +80,8 @@ def _load_context(conn, ref_id):
         "pickup_charge": p_chg,
         "drop_charge": d_chg,
         "total_charge": tot_chg,
+        "drop_closed_without_otp": bool(int(pr.get("drop_closed_without_otp") or 0)),
+        "drop_close_reason": str(pr.get("drop_close_reason") or "").strip(),
     }
 
 
@@ -89,13 +91,20 @@ def tech_otp_page(row_index):
     try:
         init_db()
         is_duty_view = request.path.startswith("/tech_duty/")
+        stage = str(request.args.get("stage") or "pickup").strip().lower()
+        if stage not in ("pickup", "drop"):
+            stage = "pickup"
         with db_session() as conn:
             ctx = _load_context(conn, row_index)
             if not ctx:
                 return f"Customer record not found for ID {row_index}", 404
             pd_row = ctx["pd_row"]
-            otp_status = str(pd_row["pickup_otp_status"] or "").strip().lower() if pd_row else ""
-            already_verified = otp_status == "verified"
+            p_otp_st = str(pd_row["pickup_otp_status"] or "").strip().lower() if pd_row else ""
+            d_otp_st = str(pd_row["drop_otp_status"] or "").strip().lower() if pd_row else ""
+            p_st_l = str(pd_row["pickup_status"] or "").strip().lower() if pd_row else ""
+            pickup_already_verified = (p_otp_st == "verified") or ("done" in p_st_l or "complete" in p_st_l or "picked" in p_st_l)
+            drop_already_verified = (d_otp_st == "verified")
+            already_verified = drop_already_verified if stage == "drop" else (p_otp_st == "verified")
             return render_template(
                 "technician_otp.html",
                 row_index=ctx["cust_row"]["id"],
@@ -123,7 +132,12 @@ def tech_otp_page(row_index):
                 drop_charge=ctx["drop_charge"],
                 total_charge=ctx["total_charge"],
                 is_duty_view=is_duty_view,
+                stage=stage,
                 already_verified=already_verified,
+                pickup_already_verified=pickup_already_verified,
+                drop_already_verified=drop_already_verified,
+                drop_closed_without_otp=ctx["drop_closed_without_otp"],
+                drop_close_reason=ctx["drop_close_reason"],
             )
     except Exception as e:
         return f"Unable to load Technician Duty Card / OTP page: {e}", 500
@@ -134,12 +148,15 @@ def verify_technician_otp():
     data = request.get_json() or {}
     row_index = data.get("row_index")
     entered_otp = str(data.get("otp", "")).strip()
+    stage = str(data.get("stage") or "pickup").strip().lower()
+    if stage not in ("pickup", "drop"):
+        stage = "pickup"
 
     if not row_index or not entered_otp:
         return jsonify({"status": "error", "message": "Please enter OTP!"}), 400
     if not session.get("user_role") and not verify_customer_link_sig(row_index, data.get("link_sig")):
         return jsonify({"status": "error", "message": "This OTP link is invalid. Please ask for a new link."}), 403
-    rl_key = f"otp:{row_index}"
+    rl_key = f"{'drop_' if stage == 'drop' else ''}otp:{row_index}"
     if otp_limiter.is_blocked(rl_key):
         return jsonify({"status": "error", "message": "Too many wrong OTP attempts. Please wait 15 minutes."}), 429
 
@@ -152,12 +169,55 @@ def verify_technician_otp():
 
             cust_row = ctx["cust_row"]
             pd_row = ctx["pd_row"]
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+            if stage == "drop":
+                if ctx["is_pickup_only"]:
+                    return jsonify({"status": "error", "message": "Pickup Only வண்டிக்கு Drop OTP தேவையில்லை!"}), 400
+                if ctx["drop_closed_without_otp"]:
+                    return jsonify({"status": "error", "message": f"Self-Pickup / No-OTP ஆக ஏற்கனவே மூடப்பட்டுவிட்டது ({ctx['drop_close_reason'] or 'Closed'})."}), 400
+                req_t_l = str(ctx["type_of_request"] or "").strip().lower()
+                if req_t_l != "drop only":
+                    p_otp_st = str(pd_row["pickup_otp_status"] or "").strip().lower()
+                    p_st_l = str(pd_row["pickup_status"] or "").strip().lower()
+                    if p_otp_st != "verified" and "done" not in p_st_l and "complete" not in p_st_l and "picked" not in p_st_l:
+                        return jsonify({"status": "error", "message": "Pickup OTP சரிபார்க்கப்பட்ட பிறகே Dropping OTP சரிபார்க்க முடியும்!"}), 400
+                saved_drop_otp = str(pd_row["drop_otp"] or "").strip()
+                if not saved_drop_otp or entered_otp != saved_drop_otp:
+                    otp_limiter.hit(rl_key)
+                    return jsonify({"status": "error", "message": "Invalid Dropping OTP! Please check with customer."}), 400
+                otp_limiter.reset(rl_key)
+                conn.execute(
+                    """
+                    UPDATE pickup_drop
+                    SET drop_otp_status = 'Verified',
+                        actual_drop_time = COALESCE(NULLIF(actual_drop_time, ''), ?),
+                        drop_status = 'Done',
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (now_str, now_str, pd_row["id"]),
+                )
+                log_followup_transition(
+                    conn,
+                    cust_row,
+                    action_type="technician_drop_otp_verify",
+                    actor_name=str(pd_row["allocated_drop_person"] or pd_row["allocated_technician"] or "Technician"),
+                    actor_role="technician",
+                    updates_applied={"drop_otp_status": "Verified", "drop_status": "Done"},
+                    notes="Dropping OTP Verified via Technician Drop Link",
+                )
+                return jsonify({
+                    "status": "success",
+                    "stage": "drop",
+                    "message": "Dropping OTP Verified Successfully!",
+                })
+
             saved_otp = str(pd_row["pickup_otp"] or "").strip()
             if not saved_otp or entered_otp != saved_otp:
                 otp_limiter.hit(rl_key)
                 return jsonify({"status": "error", "message": "Invalid OTP! Please check with customer."}), 400
-
-            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            otp_limiter.reset(rl_key)
             existing_adv = str(pd_row["allocated_advisor"] or "").strip()
             adv_name = existing_adv
             adv_mob = ""

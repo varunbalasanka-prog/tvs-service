@@ -3,6 +3,7 @@ from flask import Blueprint, jsonify, render_template, request, session
 
 from db import (
     BRANCH_LOCATIONS,
+    apply_wrong_numbers_from_followup,
     auto_pick_technician_pair,
     build_normalized_phone_list,
     compute_earliest_drop_dt,
@@ -262,7 +263,58 @@ def save_callback_status():
             if custom_landmark:
                 updates["landmark"] = custom_landmark
 
-            if cb_status == "Appointment Fixed":
+            if cb_status == "Wrong Number":
+                wn_res = apply_wrong_numbers_from_followup(
+                    conn,
+                    cust_row,
+                    wrong_phones_input=data.get("wrong_phones"),
+                    actor_name=actor_actual,
+                    actor_role=str(session.get("user_role") or "cce").strip(),
+                    notes=remarks,
+                    source="Callback Pipeline",
+                )
+                if not wn_res.get("ok"):
+                    return jsonify({"status": "error", "message": wn_res.get("message") or "Select wrong number(s)."}), 400
+                if wn_res.get("all_numbers_wrong"):
+                    lbl = "Blacklisted - Wrong Number"
+                    updates["blacklist_status"] = lbl
+                    updates["dropped_reason"] = lbl
+                    updates["current_status"] = lbl
+                    if not cb1_status or cb1_status.lower() == "nan":
+                        updates["cb1_actual"] = actual_calling_time
+                        updates["cb1_status"] = cb_status
+                    elif not cb2_status or cb2_status.lower() == "nan":
+                        updates["cb2_actual"] = actual_calling_time
+                        updates["cb2_status"] = cb_status
+                    else:
+                        updates["cb3_actual"] = actual_calling_time
+                        updates["cb3_status"] = cb_status
+                else:
+                    updates["blacklist_status"] = ""
+                    blocked_txt = ", ".join(wn_res.get("blocked_now") or [])
+                    rem_txt = ", ".join(wn_res.get("remaining_active_mobiles") or [])
+                    partial_note = f"[Wrong Number(s) Hidden: {blocked_txt} | Active Valid: {rem_txt}]"
+                    remarks = f"{remarks} | {partial_note}".strip(" |") if remarks else partial_note
+            elif cb_status in ("Vehicle Sold", "Customer Not Available", "Shifting to"):
+                lbl_map = {
+                    "Vehicle Sold": "Blacklisted - Vehicle Sold",
+                    "Customer Not Available": "Blacklisted - Customer Not Available",
+                    "Shifting to": "Blacklisted - Shifting to",
+                }
+                lbl = lbl_map[cb_status]
+                updates["blacklist_status"] = lbl
+                updates["dropped_reason"] = lbl
+                updates["current_status"] = lbl
+                if not cb1_status or cb1_status.lower() == "nan":
+                    updates["cb1_actual"] = actual_calling_time
+                    updates["cb1_status"] = cb_status
+                elif not cb2_status or cb2_status.lower() == "nan":
+                    updates["cb2_actual"] = actual_calling_time
+                    updates["cb2_status"] = cb_status
+                else:
+                    updates["cb3_actual"] = actual_calling_time
+                    updates["cb3_status"] = cb_status
+            elif cb_status == "Appointment Fixed":
                 updates["blacklist_status"] = ""
                 final_appt_dt = sub_date
                 pickup_req_time = ""

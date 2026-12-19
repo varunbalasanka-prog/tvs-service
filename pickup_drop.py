@@ -250,7 +250,9 @@ def get_pickup_drop_details():
             "data": {
                 "row_index": cust_row["id"],
                 "link_sig": customer_link_sig(cust_row["id"]),
-                "duty_card_url": f"/tech_duty/{cust_row['id']}?s={customer_link_sig(cust_row['id'])}",
+                "duty_card_url": f"/tech_duty/{cust_row['id']}?stage=pickup&s={customer_link_sig(cust_row['id'])}",
+                "pickup_duty_url": f"/tech_duty/{cust_row['id']}?stage=pickup&s={customer_link_sig(cust_row['id'])}",
+                "drop_duty_url": f"/tech_duty/{cust_row['id']}?stage=drop&s={customer_link_sig(cust_row['id'])}",
                 "customer_name": cust_name or "N/A",
                 "mobiles": mobiles,
                 "phone_details": phone_bundle.get("phone_details") or [],
@@ -519,7 +521,8 @@ def update_pickup_drop_record():
                     if allocated_drop_person:
                         merged_pd["allocated_drop_person"] = allocated_drop_person
                     deliv_msgs = compose_pickup_otp_messages(merged_pd, cust_dict)
-                    out_adv_msg = deliv_msgs.get("dropping_person_message", "")
+                    drop_sig = customer_link_sig(cust_row["id"])
+                    out_adv_msg = (deliv_msgs.get("dropping_person_message", "") + f"\n• Drop Duty & OTP Link: /tech_duty/{cust_row['id']}?stage=drop&s={drop_sig}").strip()
                     out_cust_msg = deliv_msgs.get("customer_delivery_message", "")
                 elif otp_action == "verify_drop":
                     if not is_p_only and active_req_type.strip().lower() != "drop only":

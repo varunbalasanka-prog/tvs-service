@@ -620,7 +620,7 @@
                     <tr><td><b>6</b></td><td><b>Out of Station</b></td><td><b>Temporary:</b> தற்காலிகமாக வெளியூர் எனில் திரும்பி வரும் தேதியை (அதிகபட்சம் <b>45 நாட்களுக்குள்</b>) பதியவும். <b>Permanent:</b> நிரந்தரமாக வெளியூர் எனில் கட்டாய Remarks எழுதி Blacklist செய்யவும்.</td></tr>
                     <tr><td><b>7</b></td><td><b>Vehicle Sold</b></td><td>வாகனத்தை விற்றுவிட்டார் எனில் புதிய உரிமையாளர் விவரம் அல்லது <b>கட்டாய Remarks (3+ எழுத்து)</b> எழுதி Blacklist செய்யவும் (இது 1st Free Audit-ல் சரிபார்க்கப்படும்).</td></tr>
                     <tr><td><b>8</b></td><td><b>Shifting to</b></td><td>வேறு ஊருக்குக் குடிபெயர்ந்தால் எந்த ஊர் என்ற <b>கட்டாய Remarks (3+ எழுத்து)</b> எழுதி Blacklist பிரிவில் சேர்க்கவும்.</td></tr>
-                    <tr><td><b>9</b></td><td><b>Wrong Number</b></td><td>கார்டில் உள்ள அனைத்து மாற்று மொபைல் எண்களுக்கும் (Mob 2 / 3) முயற்சித்த பின்னரே தேர்வு செய்யவும்; <b>கட்டாய Remarks (3+ எழுத்து)</b> அவசியம். பின்னர் <b>📱 Mobile &amp; Address</b> பிரிவில் சரியான எண் கிடைத்ததும் புதுப்பித்தால் மீண்டும் Follow-up பட்டியலுக்கு வரும்.</td></tr>
+                    <tr><td><b>9</b></td><td><b>Wrong Number</b></td><td><b>ஒரே ஒரு Follow-up Status வழியாகவே:</b><br>• <b>ஒற்றை எண்:</b> Wrong Number எனச் சேமித்தவுடன் நேரடியாக <b>Wrong Number List</b>-க்குச் செல்லும் (Correct Number கட்டாயமில்லை; Remarks மட்டும் போதும்).<br>• <b>பல எண்கள் (2+):</b> எந்த எண்(கள்) தவறு என <b>Checkbox</b> காட்டப்படும் — சில எண்கள் மட்டும் Tick செய்தால் அந்த எண் மட்டும் மறைக்கப்பட்டு மற்ற சரியான எண்களில் Follow-up தொடரும்; <b>அனைத்து எண்களும்</b> Tick செய்தால் மட்டுமே Wrong Number List-க்குச் செல்லும்.<br>• சரியான எண் கிடைத்ததும் தனியாக உள்ள <b>📱 Change / Add Mobile</b> மூலம் சேர்க்கலாம்.<br>• <b>🛡️ DMS Re-Import Auto-Heal:</b> மீண்டும் DMS Upload ஆகும்போது பழைய Wrong Number வந்தால் தானாக block/hide செய்யப்பட்டு, உண்மையான புதிய எண் மட்டும் <b>🆕 New Number</b> badge உடன் காட்டப்படும்.</td></tr>
                     <tr><td><b>10</b></td><td><b>Customer Not Available</b></td><td>வாடிக்கையாளர் கிடைக்கவில்லை எனில் <b>கட்டாயக் காரணம் (Remarks)</b> எழுதிப் பதிவு செய்யவும் (காரணம் இன்றி Blacklist செய்ய இயலாது).</td></tr>
                 </table>
             </section>
@@ -691,8 +691,8 @@
                         <li><span class="badge-num">2</span> <b>Running Condition விதி:</b> <i>Not in Running Condition</i> தேர்வு &amp; கட்டணம் <b>Pickup பிரிவில் மட்டுமே</b> உண்டு; சர்வீஸ் முடிந்து திரும்பும்போது <b>Drop பிரிவில்</b> சாதாரண Running கட்டணம் மட்டுமே கணக்கிடப்படும்.</li>
                         <li><span class="badge-num">3</span> <b>📲 Admin Link WA (Allocation Request):</b> P&amp;D முன்பதிவு சேமித்ததும் தோன்றும் <b>Send to Admin on WhatsApp</b> பட்டன் மூலம் நேரடி கார்டு லிங்க்குடன் Admin-க்கு Allocation கோரிக்கை அனுப்பவும்.</li>
                         <li><span class="badge-num">4</span> <b>Confirmed Booking &amp; OTP (Customer WA / SMS):</b> Confirm &amp; Generate OTP அழுத்தியதும் <b>Send via WhatsApp / SMS</b> மூலம் வாடிக்கையாளருக்கு OTP மற்றும் உறுதிச் செய்தி அனுப்பவும்.</li>
-                        <li><span class="badge-num">5</span> <b>🛠️ Send to Tech WA &amp; Duty Sheet:</b> Admin Technician-ஐ Allocate செய்த பிறகு <b>Send to Tech WA</b> அழுத்தி Pickup பணி, Map Location &amp; OTP லிங்கை அனுப்பவும்; <b>Print Duty Sheet</b> எடுக்கவும்.</li>
-                        <li><span class="badge-num">6</span> <b>🧑‍🔧 Dual Messages (Advisor WA &amp; Customer WA/SMS):</b> Technician Pickup OTP சரிபார்த்ததும்: <b>(1) Advisor WA</b> (Job Card திறப்பு தகவல்) மற்றும் <b>(2) Customer WA / SMS</b> (Pickup &amp; Drop OTP உறுதி) ஆகிய இரண்டையும் உடனுக்குடன் அனுப்பவும்.</li>
+                        <li><span class="badge-num">5</span> <b>🛠️ Direct WhatsApp Duty Card Links (Single / Pair — Pickup &amp; Drop தனித்தனி லிங்க்):</b> Admin Technician-ஐ Allocate செய்த பிறகு <b>Send to Technician / Pickup Tech 1 &amp; 2 WA</b> அழுத்தினால் <b>Pickup Duty Card Link</b> (<code>?stage=pickup</code> — அனைத்து Customer எண்கள் Call/Copy, Map, Pickup OTP) WhatsApp-ல் செல்லும்; சர்வீஸ் முடிந்தபின் <b>🚚 Share Drop Duty (WA)</b> வழியாக Drop Tech-க்குத் தனி <b>Drop Duty Card Link</b> (<code>?stage=drop</code> — Drop Map, Charges, Drop OTP) அனுப்பலாம். Share செய்த நேரம் தானாகப் பதிவாகும்; <b>Print Duty Card</b> உள்ளேயும் வாடிக்கையாளரின் அனைத்து எண்களும் + WA Share பட்டனும் உள்ளன.</li>
+                        <li><span class="badge-num">6</span> <b>🧑‍🔧 Dual Messages, Self-Pickup &amp; Cancel/Defer:</b> Pickup OTP சரிபார்த்ததும் Advisor WA &amp; Customer WA/SMS அனுப்பவும். வாகனம் Invoiced ஆகி வாடிக்கையாளர் நேரில் எடுத்துச் சென்றால் <b>Close Dropping (Self-Pickup / No OTP)</b> மூலம் Drop slot-ஐ விடுவிக்கலாம்; Pickup-க்கு முன் வாடிக்கையாளர் வேண்டாம் என்றால் <b>Cancel / Defer Pickup</b> பயன்படுத்தவும்.</li>
                         <li><span class="badge-num">7</span> <b>ஒரு வாடிக்கையாளருக்கு 2 வாகனங்கள்:</b> ஒரே வாடிக்கையாளர் பெயரில் 2 வாகனங்கள் இருந்தாலும், அந்தந்த <i>Reg No / Frame No</i>-க்கு மட்டுமே P&amp;D ஒதுக்கப்படும். கார்டில் கிளையை மாற்றும்போது நேரப் போட்டி (Slot Conflict) ஏற்பட்டால் புதிய 30-நிமிட நேரத்தைத் தேர்ந்தெடுக்கலாம்.</li>
                     </ol>
                     <div class="mockup">
@@ -753,8 +753,8 @@
                     <span class="role-tag">Technician SOP</span>
                 </div>
                 <ol class="steps">
-                    <li><b>Pickup OTP சரிபார்ப்பு:</b> வாடிக்கையாளரிடமிருந்து வாகனத்தைப் பெறும்போது, அவரிடம் உள்ள 4-இலக்க <b>Pickup OTP</b>-ஐ `/technician_otp` பக்கத்தில் உள்ளிட்டு Verify செய்யவும் (உடனே CCE திரையில் Alert செல்லும்).</li>
-                    <li><b>Drop OTP சரிபார்ப்பு:</b> சர்வீஸ் முடிந்து வாகனத்தை வாடிக்கையாளரிடம் ஒப்படைக்கும்போது <b>Drop OTP</b> உள்ளிட்டு Verify செய்யவும். <i>(குறிப்பு: Pickup OTP Verify முடிந்த பின்னரே Drop OTP செயல்படும்; 6 முறை தவறான OTP உள்ளிட்டால் 15 நிமிடம் Lock ஆகும்).</i></li>
+                    <li><b>📲 WhatsApp Mobile Duty Card &amp; Pickup OTP (`?stage=pickup`):</b> உங்கள் WhatsApp-க்கு வரும் <b>Pickup Duty Card Link</b>-ஐத் திறந்தால் login இல்லாமலேயே வாடிக்கையாளர் பெயர், <b>அனைத்து மொபைல் எண்கள் (📞 Call / 📋 Copy)</b>, முகவரி, Map Link, Pickup நேரம் அனைத்தும் தெரியும். வாகனத்தைப் பெறும்போது 4-இலக்க <b>Pickup OTP</b>-ஐ அதே பக்கத்தில் Verify செய்யவும் (உடனே CCE திரையில் Alert செல்லும்).</li>
+                    <li><b>🚚 Drop Duty Card &amp; Dropping OTP (`?stage=drop`):</b> சர்வீஸ் முடிந்தபின் வரும் <b>Drop Duty Card Link</b> வழியாக Drop இடம், Map, கட்டணம் பார்த்து வாகனத்தை ஒப்படைக்கும்போது <b>Drop OTP</b> உள்ளிட்டு Verify செய்யவும். <i>(குறிப்பு: Pickup OTP Verify முடிந்த பின்னரே Drop OTP செயல்படும்; வாடிக்கையாளர் Self-Pickup எடுத்து Staff Close Without OTP செய்திருந்தால் Drop OTP தேவையில்லை; 6 முறை தவறான OTP உள்ளிட்டால் 15 நிமிடம் Lock ஆகும்).</i></li>
                     <li><b>தினசரிப் பணிப் பதிவு:</b> அன்று சர்வீஸ் முடிந்து டெலிவரி ஆகும் <b>Free Service (+2), Paid Service (+3), Accident Work (+4)</b> வாகனங்களின் எண்ணிக்கை, Labour / Spares மதிப்பு மற்றும் PSF திருப்தி அடிப்படையில் Technician Ranking கணக்கிடப்படும்.</li>
                 </ol>
             </section>
@@ -1032,10 +1032,22 @@
     </script>
     <script type="application/json" id="guideUpdateManifest">
     {
-        "version": "2026-12-15.4",
-        "updated_at": "15-12-2026",
+        "version": "2026-12-19.1",
+        "updated_at": "19-12-2026",
         "title": "போர்ட்டல் வழிகாட்டி (Portal Guide) புதுப்பிக்கப்பட்டுள்ளது!",
         "highlights": [
+            {
+                "section_id": "s8",
+                "roles": ["cce", "technician", "admin", "super_admin", "all"],
+                "badge": "📲 Pickup & Drop Separate WA Duty Links",
+                "summary": "P&D Duty Card-ஐ Single/Pair Technician-களுக்கு நேரடியாக WhatsApp-ல் அனுப்பலாம்: Pickup-க்கு தனி ?stage=pickup லிங்க் மற்றும் Drop-க்கு தனி ?stage=drop லிங்க் + அனைத்து Customer எண்கள் (Call/Copy) & Share Log."
+            },
+            {
+                "section_id": "s5",
+                "roles": ["cce", "admin", "super_admin", "uploader", "all"],
+                "badge": "📱 Wrong No Checklist & DMS Auto-Heal",
+                "summary": "பல எண்கள் இருந்தால் Wrong Number Checkbox மூலம் தவறான எண் மட்டும் மறைக்கப்பட்டு valid எண்களில் Follow-up தொடரும்; புதிய DMS Upload-ல் பழைய Wrong Number தானாக block ஆகி புதிய எண் 🆕 New Number எனக் காட்டப்படும்."
+            },
             {
                 "section_id": "s12",
                 "roles": ["cce", "admin", "super_admin", "all"],
