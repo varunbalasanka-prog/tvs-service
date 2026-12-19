@@ -13146,9 +13146,14 @@ def api_user_my_permissions():
     """Return effective feature permissions for the current user (custom overrides merged over role defaults)."""
     role = str(session.get("user_role") or request.args.get("role") or "").strip().lower().replace(" ", "_")
     uname = str(session.get("user_name") or request.args.get("user_name") or "").strip()
+    lid = str(session.get("login_id") or "").strip()
     init_db()
     with db_session() as conn:
         perms, is_custom = get_effective_user_permissions(conn, role, uname)
+        if not is_custom and lid and lid.lower() != uname.lower():
+            perms_lid, is_custom_lid = get_effective_user_permissions(conn, role, lid)
+            if is_custom_lid:
+                perms, is_custom = perms_lid, True
     return jsonify({"status": "success", "role": role, "user_name": uname, "permissions": perms, "is_custom": is_custom})
 
 

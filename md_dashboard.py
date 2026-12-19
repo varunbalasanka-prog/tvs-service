@@ -83,6 +83,10 @@ def _resolve_md_permissions(conn):
     # Check per-user custom permission override first (Super Admin User Access Matrix)
     from db import get_effective_user_permissions
     eff_perms, is_custom_perm = get_effective_user_permissions(conn, sess_role, sess_name)
+    if not is_custom_perm and sess_lid and sess_lid.lower() != sess_name.lower():
+        eff_perms_lid, is_custom_lid = get_effective_user_permissions(conn, sess_role, sess_lid)
+        if is_custom_lid:
+            eff_perms, is_custom_perm = eff_perms_lid, True
     if is_custom_perm:
         if not eff_perms.get("md_live_screen", False):
             return {"authenticated": True, "allowed": False, "role": sess_role}
@@ -90,7 +94,9 @@ def _resolve_md_permissions(conn):
             "authenticated": True,
             "allowed": True,
             "role": sess_role,
+            "user_name": sess_name or sess_lid or sess_role.replace("_", " ").title(),
             "advisor_scope": sess_name if sess_role == "advisor" else "",
+            "is_advisor_only": (sess_role == "advisor"),
             "tv_mode": True,
             "sections": {
                 "workshop_stock": True,
@@ -123,13 +129,14 @@ def _resolve_md_permissions(conn):
             return {"authenticated": True, "allowed": False, "role": "admin"}
 
         # If admin has explicit sub-section checkboxes ticked, honor ONLY those exact checkboxes;
-        # if only 'md_dashboard_view' was checked without sub-checkboxes, allow role-enabled non-revenue defaults?
-        # Safer & explicit: strict 1-to-1 per-section checkbox enforcement unless 'all'.
+        # if only 'md_dashboard_view' was checked without sub-checkboxes, allow role-enabled non-revenue defaults.
+        has_explicit_md_subs = any(k in user_perms for k in MD_SECTION_KEYS)
+        base_md_view = "md_dashboard_view" in user_perms and not has_explicit_md_subs
         sec = {
-            "workshop_stock": has_all or ("md_workshop_stock" in user_perms and bool(adm_rm.get("md_workshop_stock", True))),
-            "hourly_avg": has_all or ("md_hourly_avg" in user_perms and bool(adm_rm.get("md_hourly_avg", True))),
-            "complaints": has_all or ("md_complaints" in user_perms and bool(adm_rm.get("md_complaints", True))),
-            "cce_appt": has_all or ("md_cce_appt" in user_perms and bool(adm_rm.get("md_cce_appt", True))),
+            "workshop_stock": has_all or ((("md_workshop_stock" in user_perms) or base_md_view) and bool(adm_rm.get("md_workshop_stock", True))),
+            "hourly_avg": has_all or ((("md_hourly_avg" in user_perms) or base_md_view) and bool(adm_rm.get("md_hourly_avg", True))),
+            "complaints": has_all or ((("md_complaints" in user_perms) or base_md_view) and bool(adm_rm.get("md_complaints", True))),
+            "cce_appt": has_all or ((("md_cce_appt" in user_perms) or base_md_view) and bool(adm_rm.get("md_cce_appt", True))),
             "revenue_labour": has_all or ("md_revenue_labour" in user_perms and bool(adm_rm.get("md_revenue_labour", True))),
         }
         return {

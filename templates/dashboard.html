@@ -1428,6 +1428,13 @@
                 if (mdBtn && (hasPerm('md_dashboard_view') || perms.some(p => p.startsWith('md_')))) {
                     mdBtn.style.display = 'inline-block';
                 }
+                try {
+                    const mpRes = await fetch(`/api/user/my_permissions?role=${encodeURIComponent(role)}&user_name=${encodeURIComponent(savedName || '')}`);
+                    const mpData = await mpRes.json();
+                    if (mpRes.ok && mpData.is_custom && mpData.permissions && mdBtn) {
+                        mdBtn.style.display = mpData.permissions.md_live_screen ? 'inline-block' : 'none';
+                    }
+                } catch (e) {}
             }
             await loadSuperAdminProfile();
             await Promise.all([
