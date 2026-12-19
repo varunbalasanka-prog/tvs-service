@@ -118,37 +118,101 @@
             <img src="{{ url_for('static', filename='balasanka_logo.png') }}" alt="Balasanga Logo" class="lh-logo">
             <div style="text-align:center; flex:1;">
                 <h2>Shri Murugesan Motor LLP</h2>
-                <p>Technician Pickup OTP Entry</p>
+                <p>{{ 'Pickup & Drop Duty Card + OTP' if is_duty_view else 'Technician Pickup Duty & OTP' }}</p>
             </div>
         </div>
 
+        <div class="detail-row">
+            <span class="lbl">Branch</span>
+            <span class="val">{{ branch }}</span>
+        </div>
+        <div class="detail-row">
+            <span class="lbl">Assigned Staff ({{ pd_mode|upper }})</span>
+            <span class="val">{{ allocated_person }}{% if not is_pickup_only and allocated_drop_person %} | Drop: {{ allocated_drop_person }}{% endif %}</span>
+        </div>
+        <div class="detail-row">
+            <span class="lbl">Pickup Time</span>
+            <span class="val" style="color:#b91c1c;">{{ pickup_commitment }}</span>
+        </div>
+        {% if not is_pickup_only %}
+        <div class="detail-row">
+            <span class="lbl">Drop Time</span>
+            <span class="val">{{ drop_commitment }}</span>
+        </div>
+        {% endif %}
         <div class="detail-row">
             <span class="lbl">Customer Name</span>
             <span class="val">{{ customer_name }}</span>
         </div>
         <div class="detail-row">
-            <span class="lbl">Vehicle No</span>
-            <span class="val">{{ vehicle_no }}</span>
+            <span class="lbl">Vehicle No &amp; Model</span>
+            <span class="val">{{ vehicle_no }} | {{ model }}</span>
         </div>
-        <div class="detail-row">
-            <span class="lbl">Model</span>
-            <span class="val">{{ model }}</span>
+        <div class="detail-row" style="flex-direction:column; gap:6px; align-items:stretch;">
+            <span class="lbl">Customer Mobile Numbers (Tap to Call)</span>
+            {% if phone_details %}
+                {% for pd in phone_details if not pd.is_wrong_number %}
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; background:#fff; padding:6px 8px; border:1px solid #cbd5e1; border-radius:6px;">
+                    <span style="font-size:13px; font-weight:700; color:#0f172a;">{{ pd.label }}: {{ pd.phone }}</span>
+                    <div style="display:flex; gap:6px;">
+                        <a href="tel:{{ pd.phone }}" style="background:#0f766e; color:#fff; padding:4px 10px; border-radius:5px; text-decoration:none; font-size:12px; font-weight:700;">📞 Call</a>
+                        <button type="button" onclick="copyDutyPhone('{{ pd.phone }}', this)" style="background:#1e3a8a; color:#fff; border:none; padding:4px 9px; border-radius:5px; font-size:12px; font-weight:700; cursor:pointer;">📋 Copy</button>
+                    </div>
+                </div>
+                {% endfor %}
+            {% else %}
+                <span class="val">{{ phone_no }}</span>
+            {% endif %}
         </div>
+        <div class="detail-row" style="flex-direction:column; gap:4px; align-items:stretch;">
+            <span class="lbl">Address / Landmark</span>
+            <span class="val" style="text-align:left;">{{ address }}{% if landmark and landmark != '-' %} (Landmark: {{ landmark }}){% endif %}</span>
+        </div>
+        <div class="detail-row" style="flex-direction:column; gap:6px; align-items:stretch;">
+            <span class="lbl">Pickup Place &amp; Map</span>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                <span class="val" style="text-align:left;">{{ pickup_place }}</span>
+                {% if pickup_map_url %}
+                <a href="{{ pickup_map_url }}" target="_blank" style="background:#2563eb; color:#fff; padding:5px 10px; border-radius:5px; text-decoration:none; font-size:12px; font-weight:700; white-space:nowrap;">🗺️ Open Map</a>
+                {% endif %}
+            </div>
+        </div>
+        {% if not is_pickup_only %}
+        <div class="detail-row" style="flex-direction:column; gap:6px; align-items:stretch;">
+            <span class="lbl">Drop Place &amp; Map</span>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                <span class="val" style="text-align:left;">{{ drop_place }}</span>
+                {% if drop_map_url %}
+                <a href="{{ drop_map_url }}" target="_blank" style="background:#2563eb; color:#fff; padding:5px 10px; border-radius:5px; text-decoration:none; font-size:12px; font-weight:700; white-space:nowrap;">🗺️ Open Map</a>
+                {% endif %}
+            </div>
+        </div>
+        {% endif %}
         <div class="detail-row">
-            <span class="lbl">Phone No</span>
-            <span class="val">{{ phone_no }}</span>
+            <span class="lbl">Charges ({{ type_of_request }})</span>
+            <span class="val">₹{{ total_charge }}</span>
         </div>
 
         <div class="otp-box">
-            <label for="techOtpInput">Enter OTP</label>
+            <label for="techOtpInput">Enter Pickup OTP</label>
             <input type="text" id="techOtpInput" class="otp-input" maxlength="6" placeholder="Enter 4-digit OTP">
-            <button type="button" id="techVerifyBtn" class="btn-verify" onclick="submitTechOtp()">Verify</button>
+            <button type="button" id="techVerifyBtn" class="btn-verify" onclick="submitTechOtp()">Verify Pickup OTP</button>
         </div>
 
         <div id="otpResultMsg"></div>
     </div>
 
     <script>
+        function copyDutyPhone(num, btnEl) {
+            if (!num) return;
+            navigator.clipboard?.writeText(num).then(() => {
+                if (btnEl) {
+                    const prev = btnEl.innerText;
+                    btnEl.innerText = '✅ Copied';
+                    setTimeout(() => { btnEl.innerText = prev; }, 1200);
+                }
+            }).catch(() => {});
+        }
         const rowIndex = Number("{{ row_index }}");
         const alreadyVerified = ("{{ 'true' if already_verified else 'false' }}" === "true");
 

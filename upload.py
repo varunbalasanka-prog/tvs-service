@@ -16,6 +16,7 @@ from werkzeug.utils import secure_filename
 from db import (
     PSF_COMPLAINT_CUTOFF_DATE,
     SERVICE_HOLD_WINDOW_DAYS,
+    apply_dms_wrong_number_auto_heal,
     build_sv_latest_date_map,
     classify_blacklist_reason,
     classify_service_vehicle_entry,
@@ -968,6 +969,7 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
             "sd_without_appt": 0,
             "sd_without_fu": 0,
             "wrong_no_fixed": 0,
+            "wrong_no_dms_healed": 0,
             "blacklist_serviced": 0,
         }
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -1141,14 +1143,40 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
             )
 
             new_m1 = existing_m1
+            new_m2 = str(crow["mobile_2"] or "").strip()
+            new_m3 = str(crow["mobile_3"] or "").strip()
+            new_m4 = str(crow["mobile_4"] or "").strip()
             new_bl = existing_bl
             new_drp = existing_drp
             new_cs = existing_cs
             rem_notes = []
 
+            dms_heal = apply_dms_wrong_number_auto_heal(
+                c,
+                reg_no=crow["reg_no"],
+                frame_no=crow["frame_no"],
+                customer_id=crow["id"],
+                incoming_mobiles=list(matched_entry.get("mobs") or []),
+                existing_mobiles=[existing_m1, new_m2, new_m3, new_m4],
+                source="DMS Service Sync",
+                actor_name="System Sync",
+            )
+            if dms_heal.get("healed"):
+                fin_h = dms_heal.get("final_mobiles") or []
+                if fin_h:
+                    new_m1 = fin_h[0]
+                    new_m2 = fin_h[1] if len(fin_h) > 1 else new_m2
+                    new_m3 = fin_h[2] if len(fin_h) > 2 else new_m3
+                    new_m4 = fin_h[3] if len(fin_h) > 3 else new_m4
+                rem_notes.append(
+                    f"[DMS Wrong No Blocked & Auto-Healed ({matched_entry['jc_iso']}): Blocked {', '.join(dms_heal.get('wrong_detected_in_dms') or [])} | Kept {new_m1 or 'Verified'}]"
+                )
+                breakdown["wrong_no_dms_healed"] += 1
+
             if is_wrong_no_row:
                 sv_mob = matched_entry.get("m1_preferred") or ""
-                if sv_mob and sv_mob != clean_mobile_str(existing_m1):
+                blocked_dms_set = set(dms_heal.get("wrong_detected_in_dms") or [])
+                if sv_mob and sv_mob not in blocked_dms_set and sv_mob != clean_mobile_str(existing_m1):
                     new_m1 = sv_mob
                     rem_notes.append(f"[Wrong No Auto-Updated: {existing_m1 or 'N/A'} -> {sv_mob} on {matched_entry['jc_iso']}]")
                 new_bl = ""
@@ -1212,6 +1240,9 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
                 or existing_l_tp != new_l_tp
                 or existing_l_dt != new_l_dt
                 or existing_m1 != new_m1
+                or new_m2 != str(crow["mobile_2"] or "").strip()
+                or new_m3 != str(crow["mobile_3"] or "").strip()
+                or new_m4 != str(crow["mobile_4"] or "").strip()
                 or existing_bl != new_bl
                 or existing_drp != new_drp
                 or existing_cs != new_cs
@@ -1224,6 +1255,9 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
                     "last_service_date": new_l_dt,
                     "last_service_km": new_l_km,
                     "mobile_1": new_m1,
+                    "mobile_2": new_m2,
+                    "mobile_3": new_m3,
+                    "mobile_4": new_m4,
                     "blacklist_status": new_bl,
                     "dropped_reason": new_drp,
                     "contacted_status": new_cs,
@@ -1265,6 +1299,9 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
                         last_service_date = ?,
                         last_service_km = ?,
                         mobile_1 = ?,
+                        mobile_2 = ?,
+                        mobile_3 = ?,
+                        mobile_4 = ?,
                         blacklist_status = ?,
                         dropped_reason = ?,
                         contacted_status = ?,
@@ -1281,6 +1318,9 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
                         new_l_dt,
                         new_l_km,
                         new_m1,
+                        new_m2,
+                        new_m3,
+                        new_m4,
                         new_bl,
                         new_drp,
                         new_cs,
@@ -1605,6 +1645,7 @@ def _process_uploaded_excel_files(files):
     total_skipped_dup = 0
     total_enriched_count = 0
     total_blocked_skipped = 0
+    wrong_no_dms_healed = 0
     blacklist_reason_counts = {}
     category_counts = {"Free Service": 0, "Paid Service": 0}
     processed_files_count = 0
@@ -1881,6 +1922,24 @@ def _process_uploaded_excel_files(files):
                                     seen_ids.add(er["id"])
                                     matched_existing.append(er)
 
+                    dms_heal_s408 = apply_dms_wrong_number_auto_heal(
+                        conn,
+                        reg_no=reg_no,
+                        frame_no=frame_no,
+                        customer_id=(matched_existing[0]["id"] if matched_existing else None),
+                        incoming_mobiles=unique_mobiles,
+                        existing_mobiles=[matched_existing[0].get("mobile_1"), matched_existing[0].get("mobile_2")] if matched_existing else [],
+                        source=f"DMS S408 ({current_filename})",
+                        actor_name=uploaded_by or "Uploader",
+                    )
+                    if dms_heal_s408.get("healed"):
+                        wrong_no_dms_healed += 1
+                    healed_list = dms_heal_s408.get("final_mobiles") or unique_mobiles
+                    fin_m1 = healed_list[0] if len(healed_list) > 0 else ""
+                    fin_m2 = healed_list[1] if len(healed_list) > 1 else ""
+                    fin_m3 = healed_list[2] if len(healed_list) > 2 else ""
+                    fin_m4 = healed_list[3] if len(healed_list) > 3 else ""
+
                     # Alternate & update the particular frame_no vehicle if S408 gives 4th/5th Free over Paid or lower Free
                     if incoming_ord in (4, 5):
                         for ex_row in matched_existing:
@@ -2138,6 +2197,7 @@ def _process_uploaded_excel_files(files):
                 "skipped_dup": total_skipped_dup,
                 "enriched_fields": total_enriched_count,
                 "blocked_skipped": total_blocked_skipped,
+                "wrong_no_dms_healed": wrong_no_dms_healed,
                 "blacklist_reason_counts": blacklist_reason_counts,
                 "category_counts": category_counts,
                 "sync_matched": sync_res["matched_count"],
@@ -2175,6 +2235,7 @@ def _process_uploaded_excel_files(files):
             "skipped_dup": total_skipped_dup,
             "enriched_fields": total_enriched_count,
             "blocked_skipped": total_blocked_skipped,
+            "wrong_no_dms_healed": wrong_no_dms_healed,
             "rejected_count": rejected_count,
             "blacklist_reason_counts": blacklist_reason_counts,
             "category_counts": category_counts,

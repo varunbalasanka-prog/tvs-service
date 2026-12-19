@@ -69,10 +69,12 @@
         <div id="pdLoadingMsg" style="text-align:center; font-weight:bold; color:#1e3a8a; padding:18px;">Loading Pickup details...</div>
 
         <div id="pdMainContent" style="display:none;">
-            <div class="action-row">
+            <div class="action-row" style="align-items:center;">
                 <button type="button" class="btn-print" onclick="printDutySheet()">Print / Download PDF Sheet</button>
-                <a id="sendToTechWaBtn" href="#" target="_blank" class="btn-tech">Send to Technician (WA)</a>
+                <a id="sendToTechWaBtn" href="#" target="_blank" onclick="return handlePdPageTechWaClick(event)" class="btn-tech">📲 Share Duty Card (WA)</a>
+                <span id="pdPagePairWaWrap" style="display:inline-flex; gap:6px; flex-wrap:wrap;"></span>
                 <a id="adminLinkWaBtn" href="#" target="_blank" class="btn-wa">Admin Direct Link (WA)</a>
+                <span id="pdPageShareBadge" style="display:none; font-size:11px; font-weight:700; color:#047857; background:#ecfdf5; border:1px solid #a7f3d0; padding:4px 8px; border-radius:5px;"></span>
             </div>
 
             <div class="sheet-box">
@@ -495,18 +497,122 @@
             `;
         }
 
+        function copyPdPhone(num, btnEl) {
+            if (!num) return;
+            navigator.clipboard?.writeText(String(num)).then(() => {
+                if (btnEl) {
+                    const prev = btnEl.innerText;
+                    btnEl.innerText = '✅';
+                    setTimeout(() => { btnEl.innerText = prev; }, 1100);
+                }
+            }).catch(() => {});
+        }
+
+        function getPdPhoneItems() {
+            if (Array.isArray(pdData.phone_details) && pdData.phone_details.length) {
+                return pdData.phone_details.filter(p => p && p.phone && !p.is_wrong_number);
+            }
+            const arr = (Array.isArray(pdData.mobiles) && pdData.mobiles.length) ? pdData.mobiles : (pdData.mobile ? [pdData.mobile] : []);
+            return arr.filter(Boolean).map((m, i) => ({ phone: m, label: i === 0 ? 'Primary' : `Alt ${i}`, is_verified_right: false }));
+        }
+
+        function renderPdPhonesHtml() {
+            const items = getPdPhoneItems();
+            if (!items.length) return 'N/A';
+            return items.map(it => {
+                const digits = String(it.phone).replace(/\D/g, '');
+                return `<span style="display:inline-flex; align-items:center; gap:4px; background:#fff; border:1px solid #cbd5e1; border-radius:4px; padding:2px 6px; margin:2px 4px 2px 0; font-size:12px;">
+                    <b style="color:#475569; font-size:10px;">${it.label}:</b> <b>${it.phone}</b>
+                    <a href="tel:${digits}" style="text-decoration:none;">📞</a>
+                    <button type="button" onclick="copyPdPhone('${it.phone}', this)" style="border:none; background:transparent; cursor:pointer; font-size:11px;">📋</button>
+                </span>`;
+            }).join('');
+        }
+
+        function buildPdDutyShareMsg() {
+            const isPickupOnly = isPickupOnlyRequest();
+            const dutyUrl = `${window.location.origin}${pdData.duty_card_url || `/tech_duty/${rowIndex}?s=${linkSig}`}`;
+            const pLoc = document.getElementById('pdPickupLocationInput')?.value.trim() || pdData.pickup_location || '';
+            const dLoc = isPickupOnly ? '' : (document.getElementById('pdDropLocationInput')?.value.trim() || pdData.dropping_location || pLoc);
+            const pPlace = pdPlaceLabels.pickup || 'Not Selected';
+            const dPlace = isPickupOnly ? '' : (pdPlaceLabels.drop || pPlace);
+            const techName = document.getElementById('pdAllocatedPerson')?.value.trim() || pdData.allocated_person || 'Assigned';
+            const allMobsText = getPdPhoneItems().map(x => `${x.label}: ${x.phone}`).join(' | ') || pdData.mobile || '';
+            const lines = [
+                `PICKUP DUTY CARD (${pdData.branch || '-'})`,
+                `• Technician(s): ${techName}`,
+                `• Customer: ${pdData.customer_name || ''}`,
+                `• Mobile(s): ${allMobsText}`,
+                `• Vehicle: ${pdData.model || ''} (${pdData.vehicle_id || ''})`,
+                `• Pickup Time: ${pdData.pickup_commitment || pdData.pickup_req || 'Pending'}`,
+                `• Pickup Place: ${pPlace}${pLoc ? ` | Map: ${pLoc}` : ''}`,
+            ];
+            if (!isPickupOnly) {
+                lines.push(`• Drop Time: ${pdData.drop_commitment || pdData.drop_req || 'Pending'}`);
+                lines.push(`• Drop Place: ${dPlace}${dLoc ? ` | Map: ${dLoc}` : ''}`);
+            }
+            lines.push(`• Mobile Duty Card & OTP Link: ${dutyUrl}`);
+            return lines.join('\n');
+        }
+
+        async function triggerPdPageWaShare(techMob, techName, slotLabel) {
+            const msg = buildPdDutyShareMsg();
+            const digits = String(techMob || '').replace(/\D/g, '');
+            const url = digits ? `https://wa.me/91${digits}?text=${encodeURIComponent(msg)}` : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+            window.open(url, '_blank');
+            try {
+                const res = await fetch('/api/pickup_drop/log_duty_share', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ row_index: rowIndex, channel: 'whatsapp', targets: [{ name: techName, mobile: digits, slot: slotLabel }] })
+                });
+                const d = await res.json();
+                if (res.ok && d.duty_card_shared_at) {
+                    pdData.duty_card_shared_at = d.duty_card_shared_at;
+                    pdData.duty_card_shared_by = d.duty_card_shared_by || '';
+                    updatePdPageShareBadge();
+                }
+            } catch (e) {}
+            return false;
+        }
+
+        function updatePdPageShareBadge() {
+            const b = document.getElementById('pdPageShareBadge');
+            if (!b) return;
+            if (pdData.duty_card_shared_at) {
+                b.style.display = 'inline-block';
+                b.innerText = `✅ Duty Card Shared: ${pdData.duty_card_shared_at}${pdData.duty_card_shared_by ? ' by ' + pdData.duty_card_shared_by : ''}`;
+            } else {
+                b.style.display = 'none';
+            }
+        }
+
+        function handlePdPageTechWaClick(ev) {
+            if (ev) ev.preventDefault();
+            const contacts = Array.isArray(pdData.tech_contacts) && pdData.tech_contacts.length ? pdData.tech_contacts : [];
+            const mob = contacts[0]?.mobile || pdData.first_tech_mobile || '';
+            const nm = contacts[0]?.name || pdData.allocated_person || 'Technician';
+            return triggerPdPageWaShare(mob, nm, 'Tech 1');
+        }
+
         function updateSendToTechLink() {
             const btn = document.getElementById('sendToTechWaBtn');
+            const pairWrap = document.getElementById('pdPagePairWaWrap');
             if (!btn) return;
-            const otpEntryLink = `${window.location.origin}/tech_otp/${rowIndex}?s=${linkSig}`;
-            const pLoc = document.getElementById('pdPickupLocationInput')?.value.trim() || pdData.pickup_location || '';
-            const pPlace = pdPlaceLabels.pickup || 'Not Selected';
-            const techName = document.getElementById('pdAllocatedPerson')?.value.trim() || pdData.allocated_person || 'Assigned';
-            const msg = `PICKUP DUTY\n• Technician(s): ${techName}\n• Customer: ${pdData.customer_name || ''} (${pdData.mobile || ''})\n• Vehicle: ${pdData.model || ''} (${pdData.vehicle_id || ''})\n• Pickup Location: ${pPlace}${pLoc ? ` | Map: ${pLoc}` : ''}\n• OTP Entry Link: ${otpEntryLink}`;
-            const rawTechMob = (pdData.first_tech_mobile || '').replace(/\D/g, '');
+            const msg = buildPdDutyShareMsg();
+            const contacts = Array.isArray(pdData.tech_contacts) && pdData.tech_contacts.length ? pdData.tech_contacts : [];
+            const rawTechMob = (contacts[0]?.mobile || pdData.first_tech_mobile || '').replace(/\D/g, '');
             btn.href = rawTechMob
                 ? `https://wa.me/91${rawTechMob}?text=${encodeURIComponent(msg)}`
                 : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+            if (pairWrap) {
+                if (contacts.length > 1) {
+                    pairWrap.innerHTML = contacts.map((tc, i) => `<button type="button" onclick="triggerPdPageWaShare('${tc.mobile || ''}', '${(tc.name || '').replace(/'/g, '')}', 'Tech ${i+1}')" class="btn-tech" style="border:none; cursor:pointer; background:#047857;">📲 Tech ${i+1}: ${tc.name}</button>`).join('');
+                } else {
+                    pairWrap.innerHTML = '';
+                }
+            }
+            updatePdPageShareBadge();
         }
 
         async function confirmBookingAndGenerateOtp() {
@@ -665,7 +771,7 @@
 
             document.getElementById('pdInfoGrid').innerHTML = `
                 <p>Customer Name: <span>${pdData.customer_name || 'N/A'}</span></p>
-                <p>Mobile(s): <span>${(pdData.mobiles || []).join(', ') || pdData.mobile || 'N/A'}</span></p>
+                <p style="grid-column: 1 / -1;">Mobile(s): ${renderPdPhonesHtml()}</p>
                 <p>Vehicle Model: <span>${pdData.model || 'N/A'}</span></p>
                 <p>Regn / Frame No: <span>${pdData.vehicle_id || 'N/A'}</span></p>
                 <p>Request Type: <span>${reqType} (${pdData.source || ''})</span></p>
@@ -767,7 +873,12 @@
             const dLoc = document.getElementById('pdDropLocationInput').value.trim() || pdData.dropping_location || pLoc;
             const pMapHtml = pLoc ? `<a href="${pLoc}" target="_blank">Open Map Link</a>` : 'N/A';
             const dMapHtml = dLoc ? `<a href="${dLoc}" target="_blank">Open Map Link</a>` : 'N/A';
-            const otpEntryUrl = `${window.location.origin}/tech_otp/${rowIndex}?s=${linkSig}`;
+            const otpEntryUrl = `${window.location.origin}${pdData.duty_card_url || `/tech_duty/${rowIndex}?s=${linkSig}`}`;
+            const sheetShareMsg = encodeURIComponent(buildPdDutyShareMsg());
+            const pdContacts = Array.isArray(pdData.tech_contacts) && pdData.tech_contacts.length ? pdData.tech_contacts : [];
+            const sheetWaBtns = pdContacts.length
+                ? pdContacts.map((tc, i) => `<a href="${tc.mobile ? `https://wa.me/91${tc.mobile}?text=${sheetShareMsg}` : `https://wa.me/?text=${sheetShareMsg}`}" target="_blank" style="padding:8px 12px; background:#15803d; color:#fff; border-radius:4px; font-weight:bold; text-decoration:none; font-size:12px;">📲 Share WA (${tc.name || ('Tech ' + (i+1))})</a>`).join(' ')
+                : `<a href="https://wa.me/?text=${sheetShareMsg}" target="_blank" style="padding:8px 12px; background:#15803d; color:#fff; border-radius:4px; font-weight:bold; text-decoration:none; font-size:12px;">📲 Share WhatsApp</a>`;
 
             const dropSheetRows = isPickupOnly
                 ? ''
@@ -794,7 +905,8 @@
                     </style>
                 </head>
                 <body>
-                    <div class="no-print" style="margin-bottom: 12px; text-align: right;">
+                    <div class="no-print" style="margin-bottom: 12px; display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap;">
+                        ${sheetWaBtns}
                         <button onclick="window.print()" style="padding: 8px 16px; background: #1a365d; color: #fff; border: none; border-radius: 4px; font-weight: bold; cursor: pointer;">Print / Save as PDF</button>
                     </div>
                     <div class="box">
@@ -809,7 +921,7 @@
                             <tr><td class="lbl">கிளை</td><td><b>${brName}</b></td></tr>
                             <tr><td class="lbl">Allocated Mechanic(s)</td><td><b>${allocPerson}</b></td></tr>
                             <tr><td class="lbl">Customer Name</td><td><b>${pdData.customer_name || 'N/A'}</b></td></tr>
-                            <tr><td class="lbl">All Mobile Numbers</td><td><b>${(pdData.mobiles || []).join(', ') || pdData.mobile || 'N/A'}</b></td></tr>
+                            <tr><td class="lbl">All Mobile Numbers</td><td>${renderPdPhonesHtml()}</td></tr>
                             <tr><td class="lbl">Vehicle Model &amp; Regn/Frame</td><td><b>${pdData.model || 'N/A'}</b> | <b>${pdData.vehicle_id || 'N/A'}</b></td></tr>
                             <tr><td class="lbl">Customer Address / Landmark</td><td>${pdData.address || 'N/A'}${pdData.landmark ? ' (Landmark: ' + pdData.landmark + ')' : ''}</td></tr>
                             <tr><td class="lbl">Pickup Location</td><td><b>${pPlace}</b> — ${pMapHtml}</td></tr>

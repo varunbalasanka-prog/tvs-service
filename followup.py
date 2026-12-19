@@ -46,6 +46,7 @@ from db import (
     extract_coords_from_location,
     extract_customer_mobiles,
     extract_date_and_slot_12h,
+    extract_tech_contacts,
     find_sibling_customer_with_active_appointment,
     format_commitment_window,
     format_time_12h,
@@ -1848,6 +1849,46 @@ def get_followup_customers():
             pd_by_reg = {}
             pd_by_name = {}
             psf_pd_list = []
+
+            # Preload per-number call statuses & active wrong-number registry in 2 O(1) queries (no N+1)
+            cps_by_cid = {}
+            wn_by_cid = {}
+            wn_by_reg = {}
+            wn_by_frm = {}
+            vr_by_cid = {}
+            vr_by_reg = {}
+            vr_by_frm = {}
+            try:
+                for cps_r in conn.execute("SELECT customer_id, phone_normalized, call_status, is_wrong_number, is_verified_right, notes, updated_by, updated_at FROM customer_phone_statuses").fetchall():
+                    ph_k = clean_mobile_str(cps_r["phone_normalized"])
+                    if cps_r["customer_id"] and ph_k:
+                        cps_by_cid.setdefault(cps_r["customer_id"], {})[ph_k] = dict(cps_r)
+                        if int(cps_r["is_verified_right"] or 0) == 1 and not vr_by_cid.get(cps_r["customer_id"]):
+                            vr_by_cid[cps_r["customer_id"]] = ph_k
+                        if int(cps_r["is_wrong_number"] or 0) == 1:
+                            wn_by_cid.setdefault(cps_r["customer_id"], set()).add(ph_k)
+                for wn_r in conn.execute("SELECT customer_id, reg_no, frame_no, wrong_phone, verified_right_phone FROM wrong_numbers_registry WHERE is_active = 1").fetchall():
+                    wp = clean_mobile_str(wn_r["wrong_phone"])
+                    vrp = clean_mobile_str(wn_r["verified_right_phone"])
+                    rk_w = clean_vehicle_id(wn_r["reg_no"]).upper()
+                    fk_w = clean_vehicle_id(wn_r["frame_no"]).upper()
+                    if wp:
+                        if wn_r["customer_id"]:
+                            wn_by_cid.setdefault(wn_r["customer_id"], set()).add(wp)
+                        if rk_w:
+                            wn_by_reg.setdefault(rk_w, set()).add(wp)
+                        if fk_w:
+                            wn_by_frm.setdefault(fk_w, set()).add(wp)
+                    if vrp:
+                        if wn_r["customer_id"] and not vr_by_cid.get(wn_r["customer_id"]):
+                            vr_by_cid[wn_r["customer_id"]] = vrp
+                        if rk_w and not vr_by_reg.get(rk_w):
+                            vr_by_reg[rk_w] = vrp
+                        if fk_w and not vr_by_frm.get(fk_w):
+                            vr_by_frm[fk_w] = vrp
+            except Exception:
+                pass
+
             pd_rows = conn.execute("SELECT * FROM pickup_drop ORDER BY id ASC").fetchall()
             for pr in pd_rows:
                 raw_src = str(pr["revised_created_through"] or pr["source"] or "").strip()
@@ -1864,12 +1905,23 @@ def get_followup_customers():
                 d_win = "" if is_p_only else ((d_comm_raw or format_commitment_window(d_req_raw)) if (conf_st.lower() == "confirmed" or "cce" in raw_src.lower()) else "")
 
                 alloc_tech_str = str(pr["allocated_technician"] or "").strip()
-                first_tech_nm = alloc_tech_str.replace("(Bus)", "").split(",")[0].strip()
-                first_tech_mob = str((tech_lookup.get(first_tech_nm.lower()) or {}).get("mobile") or "").strip()
                 alloc_drop_str = str(pr["allocated_drop_person"] or "").strip() if "allocated_drop_person" in pr.keys() else ""
-                drop_first_nm = (alloc_drop_str or alloc_tech_str).replace("(Bus)", "").split(",")[0].strip()
-                drop_person_mob = str((tech_lookup.get(drop_first_nm.lower()) or {}).get("mobile") or "").strip()
+                tech_contacts_bundle = extract_tech_contacts(conn, alloc_tech_str, alloc_drop_str, tech_lookup=tech_lookup)
+                first_tech_mob = (tech_contacts_bundle["pickup"][0]["mobile"] if tech_contacts_bundle["pickup"] else "")
+                drop_person_mob = (tech_contacts_bundle["drop"][0]["mobile"] if tech_contacts_bundle["drop"] else first_tech_mob)
                 pd_mode_val = str(pr["pd_mode"] or "pair").strip() if "pd_mode" in pr.keys() else "pair"
+                pd_mobs_all = []
+                for pm_col in ("mobile_1", "mobile_2", "mobile_3", "mobile_4"):
+                    if pm_col in pr.keys():
+                        pv = clean_mobile_str(pr[pm_col])
+                        if pv and pv not in pd_mobs_all:
+                            pd_mobs_all.append(pv)
+                raw_share_targets = []
+                if "duty_card_share_targets_json" in pr.keys() and pr["duty_card_share_targets_json"]:
+                    try:
+                        raw_share_targets = json.loads(pr["duty_card_share_targets_json"])
+                    except Exception:
+                        raw_share_targets = []
 
                 alloc_adv_str = str(pr["allocated_advisor"] or "").strip()
                 adv_mob_val = adv_mob_map.get(alloc_adv_str.lower(), "") if alloc_adv_str else ""
@@ -1893,7 +1945,8 @@ def get_followup_customers():
                     "pd_reg_no": str(pr["reg_no"] or "").strip(),
                     "pd_frame_no": str(pr["frame_no"] or "").strip(),
                     "pd_customer_name": str(pr["customer_name"] or "").strip(),
-                    "pd_mobile": str(pr["mobile_1"] or pr["mobile_2"] or pr["mobile_3"] or "").strip(),
+                    "pd_mobile": pd_mobs_all[0] if pd_mobs_all else "",
+                    "pd_mobiles": pd_mobs_all,
                     "pd_model": str(pr["model"] or "").strip(),
                     "pd_pickup_req_time": str(pr["pickup_req_time"] or "").strip(),
                     "pd_branch": str(pr["branch"] or "").strip(),
@@ -1923,9 +1976,14 @@ def get_followup_customers():
                     "pd_drop_status": "" if is_p_only else (str(pr["drop_status"] or "Pending").strip()),
                     "pd_allocated_person": alloc_tech_str,
                     "pd_first_tech_mobile": first_tech_mob,
+                    "pd_tech_contacts": tech_contacts_bundle["pickup"],
                     "pd_allocated_drop_person": alloc_drop_str,
                     "pd_drop_person_mobile": drop_person_mob,
+                    "pd_drop_tech_contacts": tech_contacts_bundle["drop"],
                     "pd_mode": pd_mode_val,
+                    "duty_card_shared_at": str(pr["duty_card_shared_at"] or "").strip() if "duty_card_shared_at" in pr.keys() else "",
+                    "duty_card_shared_by": str(pr["duty_card_shared_by"] or "").strip() if "duty_card_shared_by" in pr.keys() else "",
+                    "duty_card_share_targets": raw_share_targets,
                     "pd_drop_otp": "" if is_p_only else str(pr["drop_otp"] or "").strip(),
                     "pd_allow_revised": str(pr["allow_revised"] or "Yes").strip(),
                     "pd_pickup_charge": str(round_charge_clean(pr["pickup_charge"] or 0)),
@@ -2143,12 +2201,6 @@ def get_followup_customers():
                 display_vehicle_id = reg_no if reg_no else frame_no
                 model = str(r["model"] or "").strip()
 
-                mobiles = []
-                for m_col in ("mobile_1", "mobile_2", "mobile_3", "mobile_4"):
-                    m_val = clean_mobile_str(r[m_col])
-                    if m_val and m_val not in mobiles:
-                        mobiles.append(m_val)
-
                 pd_match = (
                     pd_by_cid.get(r["id"])
                     or pd_by_reg.get(clean_vehicle_id(reg_no).lower())
@@ -2156,6 +2208,48 @@ def get_followup_customers():
                     or {}
                 )
                 has_pickup_drop = bool(pd_match)
+
+                rk_u = clean_vehicle_id(reg_no).upper()
+                fk_u = clean_vehicle_id(frame_no).upper()
+                row_wrong_set = set(wn_by_cid.get(r["id"]) or set())
+                if rk_u:
+                    row_wrong_set.update(wn_by_reg.get(rk_u) or set())
+                if fk_u:
+                    row_wrong_set.update(wn_by_frm.get(fk_u) or set())
+                row_vr = vr_by_cid.get(r["id"]) or (vr_by_reg.get(rk_u) if rk_u else "") or (vr_by_frm.get(fk_u) if fk_u else "") or ""
+                row_cps = cps_by_cid.get(r["id"]) or {}
+
+                raw_all_m = []
+                seen_m = set()
+                for cand_m in ([row_vr] + [r[c] for c in ("mobile_1", "mobile_2", "mobile_3", "mobile_4")] + list(pd_match.get("pd_mobiles") or []) + list(row_cps.keys())):
+                    m_val = clean_mobile_str(cand_m)
+                    if m_val and m_val not in seen_m:
+                        seen_m.add(m_val)
+                        raw_all_m.append(m_val)
+
+                mobiles = []
+                blocked_wrong_list = []
+                phone_details = []
+                v_slot = 0
+                for ph_m in raw_all_m:
+                    st_d = row_cps.get(ph_m) or {}
+                    is_w = (ph_m in row_wrong_set) or int(st_d.get("is_wrong_number") or 0) == 1
+                    is_vr = (ph_m == row_vr) or int(st_d.get("is_verified_right") or 0) == 1
+                    c_st = str(st_d.get("call_status") or ("Wrong Number" if is_w else ("Verified" if is_vr else ""))).strip()
+                    if is_w:
+                        blocked_wrong_list.append(ph_m)
+                        lbl_m = "Wrong Number (Blocked)"
+                    else:
+                        v_slot += 1
+                        lbl_m = "Verified Right" if is_vr else ("Primary" if v_slot == 1 else f"Alt {v_slot - 1}")
+                        mobiles.append(ph_m)
+                    phone_details.append({
+                        "phone": ph_m,
+                        "label": lbl_m,
+                        "call_status": c_st,
+                        "is_wrong_number": is_w,
+                        "is_verified_right": is_vr,
+                    })
 
                 # Live 90-Day (3-Month Hold) Filter even on previously uploaded / un-synced records
                 is_h90, _, _ = is_customer_within_90d_hold(
@@ -2216,6 +2310,9 @@ def get_followup_customers():
                     "raw_model": model,
                     "mobile": mobiles[0] if mobiles else "N/A",
                     "all_mobiles": mobiles,
+                    "phone_details": phone_details,
+                    "blocked_wrong_phones": blocked_wrong_list,
+                    "verified_right_phone": row_vr,
                     "branch": branch_val,
                     "address": pd_match.get("pd_address") or str(r["address"] or "").strip(),
                     "landmark": pd_match.get("pd_landmark") or str(r["landmark"] or "").strip(),
@@ -2238,9 +2335,15 @@ def get_followup_customers():
                     "pd_drop_status": "" if is_p_only_final else (pd_match.get("pd_drop_status", "Pending")),
                     "pd_allocated_person": pd_match.get("pd_allocated_person", ""),
                     "pd_first_tech_mobile": pd_match.get("pd_first_tech_mobile", ""),
+                    "pd_tech_contacts": pd_match.get("pd_tech_contacts") or [],
                     "pd_allocated_drop_person": pd_match.get("pd_allocated_drop_person", ""),
                     "pd_drop_person_mobile": pd_match.get("pd_drop_person_mobile", ""),
+                    "pd_drop_tech_contacts": pd_match.get("pd_drop_tech_contacts") or [],
                     "pd_mode": pd_match.get("pd_mode", "pair"),
+                    "duty_card_url": f"/tech_duty/{r['id']}?s={customer_link_sig(r['id'])}",
+                    "duty_card_shared_at": pd_match.get("duty_card_shared_at", ""),
+                    "duty_card_shared_by": pd_match.get("duty_card_shared_by", ""),
+                    "duty_card_share_targets": pd_match.get("duty_card_share_targets") or [],
                     "pd_drop_otp": "" if is_p_only_final else pd_match.get("pd_drop_otp", ""),
                     "pd_allow_revised": pd_match.get("pd_allow_revised", "Yes"),
                     "pd_created_by": pd_src_val,
@@ -2357,15 +2460,21 @@ def get_followup_customers():
                     continue
                 if cce_filter and alloc_cce_p.lower() != cce_filter.lower():
                     continue
-                p_mob = clean_mobile_str(p_item.get("pd_mobile") or "")
+                psf_mobs = [clean_mobile_str(x) for x in (p_item.get("pd_mobiles") or []) if clean_mobile_str(x)]
+                p_mob = psf_mobs[0] if psf_mobs else clean_mobile_str(p_item.get("pd_mobile") or "")
+                if p_mob and p_mob not in psf_mobs:
+                    psf_mobs.insert(0, p_mob)
+                psf_cid = p_item.get("pd_customer_id") or (9000000 + int(p_item["pd_id"]))
                 filtered_data.append({
-                    "row_index": p_item.get("pd_customer_id") or (9000000 + int(p_item["pd_id"])),
-                    "link_sig": customer_link_sig(p_item.get("pd_customer_id") or (9000000 + int(p_item["pd_id"]))),
+                    "row_index": psf_cid,
+                    "link_sig": customer_link_sig(psf_cid),
+                    "duty_card_url": f"/tech_duty/{psf_cid}?s={customer_link_sig(psf_cid)}",
                     "customer_name": p_item.get("pd_customer_name") or "PSF Customer",
                     "vehicle_id": p_item.get("pd_reg_no") or p_item.get("pd_frame_no") or "N/A",
                     "model": p_item.get("pd_model") or "TVS",
                     "mobile": p_mob or "N/A",
-                    "all_mobiles": [p_mob] if p_mob else [],
+                    "all_mobiles": psf_mobs,
+                    "phone_details": [{"phone": m, "label": "Primary" if idx == 0 else f"Alt {idx}", "call_status": "", "is_wrong_number": False, "is_verified_right": False} for idx, m in enumerate(psf_mobs)],
                     "branch": p_item.get("pd_branch") or "Rathinam Nagar",
                     "service_type": "PSF Complaint P&D",
                     "cce_name": alloc_cce_p or "Unassigned",

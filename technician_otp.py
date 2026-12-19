@@ -4,16 +4,20 @@ from flask import Blueprint, jsonify, render_template, request, session
 from security import otp_limiter, verify_customer_link_sig
 
 from db import (
+    build_normalized_phone_list,
     create_cce_overtake_alert,
     customer_row_to_sheet_dict,
     db_session,
     extract_customer_mobiles,
+    format_commitment_window,
     get_customer_by_ref,
     get_existing_pickup_row,
+    get_place_display_for_location,
     init_db,
     log_followup_transition,
     normalize_branch_label,
     pick_next_advisor_round_robin,
+    round_charge_clean,
 )
 
 tech_otp_bp = Blueprint("tech_otp_bp", __name__)
@@ -25,8 +29,30 @@ def _load_context(conn, ref_id):
     if not cust_row:
         return None
     cust_dict = customer_row_to_sheet_dict(cust_row)
-    mobiles = extract_customer_mobiles(cust_dict)
     pd_row = get_existing_pickup_row(conn, cust_row)
+    phone_bundle = build_normalized_phone_list(conn, cust_row=cust_row, pd_row=pd_row)
+    mobiles = phone_bundle.get("active_mobiles") or extract_customer_mobiles(cust_dict)
+
+    pr = dict(pd_row) if pd_row else {}
+    req_t = str(pr.get("type_of_request") or pr.get("revised_request_type") or "Pickup & Drop").strip()
+    is_p_only = req_t.lower() == "pickup only"
+    p_loc = str(pr.get("pickup_location") or "").strip()
+    d_loc = "" if is_p_only else str(pr.get("dropping_location") or p_loc or "").strip()
+    p_place = str(pr.get("pickup_place_name") or "").strip() or (
+        get_place_display_for_location(p_loc, allow_external=False) if p_loc else ""
+    )
+    d_place = "" if is_p_only else (
+        str(pr.get("drop_place_name") or "").strip()
+        or (get_place_display_for_location(d_loc, allow_external=False) if d_loc else p_place)
+    )
+    p_req = str(pr.get("pickup_req_time") or pr.get("revised_pickup_req_date") or "").strip()
+    d_req = str(pr.get("drop_req_time") or "").strip()
+    p_comm = str(pr.get("pickup_commitment_time") or "").strip() or (format_commitment_window(p_req) if p_req else "")
+    d_comm = "" if is_p_only else (str(pr.get("drop_commitment_time") or "").strip() or (format_commitment_window(d_req) if d_req else ""))
+    p_chg = round_charge_clean(pr.get("pickup_charge") or 0)
+    d_chg = 0 if is_p_only else round_charge_clean(pr.get("drop_charge") or 0)
+    tot_chg = round_charge_clean(pr.get("total_pd_charge") or (p_chg + d_chg))
+
     return {
         "cust_row": cust_row,
         "cust_dict": cust_dict,
@@ -35,13 +61,34 @@ def _load_context(conn, ref_id):
         "vehicle_no": cust_dict.get("Regn. No") or cust_dict.get("Frame Number") or "-",
         "model": cust_dict.get("Model") or "-",
         "phone_no": ", ".join(mobiles) if mobiles else "-",
+        "mobiles": mobiles,
+        "phone_details": phone_bundle.get("phone_details") or [],
+        "branch": str(pr.get("branch") or cust_dict.get("Branch") or "").strip() or "-",
+        "address": str(pr.get("address") or cust_dict.get("Address") or "").strip() or "-",
+        "landmark": str(pr.get("landmark") or cust_dict.get("Near By Land Mark") or "").strip() or "-",
+        "allocated_person": str(pr.get("allocated_technician") or "").strip() or "Assigned",
+        "allocated_drop_person": str(pr.get("allocated_drop_person") or "").strip(),
+        "pd_mode": str(pr.get("pd_mode") or "pair").strip().lower(),
+        "type_of_request": req_t,
+        "is_pickup_only": is_p_only,
+        "pickup_place": p_place or "-",
+        "drop_place": d_place or "-",
+        "pickup_map_url": p_loc,
+        "drop_map_url": d_loc,
+        "pickup_commitment": p_comm or p_req or "-",
+        "drop_commitment": d_comm or d_req or "-",
+        "pickup_charge": p_chg,
+        "drop_charge": d_chg,
+        "total_charge": tot_chg,
     }
 
 
 @tech_otp_bp.route("/tech_otp/<int:row_index>")
+@tech_otp_bp.route("/tech_duty/<int:row_index>")
 def tech_otp_page(row_index):
     try:
         init_db()
+        is_duty_view = request.path.startswith("/tech_duty/")
         with db_session() as conn:
             ctx = _load_context(conn, row_index)
             if not ctx:
@@ -56,10 +103,30 @@ def tech_otp_page(row_index):
                 vehicle_no=ctx["vehicle_no"],
                 model=ctx["model"],
                 phone_no=ctx["phone_no"],
+                mobiles=ctx["mobiles"],
+                phone_details=ctx["phone_details"],
+                branch=ctx["branch"],
+                address=ctx["address"],
+                landmark=ctx["landmark"],
+                allocated_person=ctx["allocated_person"],
+                allocated_drop_person=ctx["allocated_drop_person"],
+                pd_mode=ctx["pd_mode"],
+                type_of_request=ctx["type_of_request"],
+                is_pickup_only=ctx["is_pickup_only"],
+                pickup_place=ctx["pickup_place"],
+                drop_place=ctx["drop_place"],
+                pickup_map_url=ctx["pickup_map_url"],
+                drop_map_url=ctx["drop_map_url"],
+                pickup_commitment=ctx["pickup_commitment"],
+                drop_commitment=ctx["drop_commitment"],
+                pickup_charge=ctx["pickup_charge"],
+                drop_charge=ctx["drop_charge"],
+                total_charge=ctx["total_charge"],
+                is_duty_view=is_duty_view,
                 already_verified=already_verified,
             )
     except Exception as e:
-        return f"Unable to load Technician OTP page: {e}", 500
+        return f"Unable to load Technician Duty Card / OTP page: {e}", 500
 
 
 @tech_otp_bp.route("/api/technician_otp/verify", methods=["POST"])

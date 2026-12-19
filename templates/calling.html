@@ -633,27 +633,160 @@
                     const callBox = document.getElementById('callActionsBox');
                     window._openEventId = customerData.open_event_id || null;
                     startCallingDurationTimer();
-                    callBox.innerHTML = '';
-                    if (customerData.extracted_mobiles && customerData.extracted_mobiles.length > 0) {
-                        customerData.extracted_mobiles.forEach((mob, i) => {
-                            callBox.innerHTML += `
-                                <div>
-                                    <span style="font-size: 11px; font-weight: bold;">Mob ${i+1}: ${mob}</span><br>
-                                    <a href="tel:${mob}" class="call-btn" data-cid="${rowIndex}">📞 Call</a>
-                                    <a href="https://wa.me/91${mob}?text=Hello%20from%20Shri%20Murugesan%20Motor%20LLP" target="_blank" class="wa-btn">💬 WA</a>
-                                </div>
-                            `;
-                        });
-                        callBox.innerHTML += `<div id="callTimerBadge" style="width:100%; font-size:11.5px; color:#0f766e; font-weight:700; margin-top:4px;">⏱️ Card Time: 00:00</div>`;
-                    } else {
-                        callBox.innerHTML = '<span style="color: #718096; font-size: 12px;">No mobile numbers available.</span>';
-                    }
+                    renderPerPhoneOutcomePanel(callBox, customerData, 'callTimerBadge');
                 } else {
                     alert("Error loading customer details: " + data.message);
                 }
             } catch (e) {
                 document.getElementById('loadingMsg').innerText = "Connection error loading details!";
             }
+        }
+
+        function copyCallingPhone(num, btnEl) {
+            if (!num) return;
+            navigator.clipboard?.writeText(String(num)).then(() => {
+                if (btnEl) {
+                    const prev = btnEl.innerText;
+                    btnEl.innerText = '✅';
+                    setTimeout(() => { btnEl.innerText = prev; }, 1000);
+                }
+            }).catch(() => {});
+        }
+
+        function renderPerPhoneOutcomePanel(callBox, custObj, timerId) {
+            if (!callBox) return;
+            const pDetails = (Array.isArray(custObj.phone_details) && custObj.phone_details.length)
+                ? custObj.phone_details
+                : (custObj.extracted_mobiles || []).map((m, idx) => ({
+                    phone: m, label: idx === 0 ? 'Primary' : `Alt ${idx}`, call_status: '', is_wrong_number: false, is_verified_right: false
+                }));
+            if (!pDetails.length) {
+                callBox.innerHTML = '<span style="color: #718096; font-size: 12px;">No mobile numbers available.</span>';
+                return;
+            }
+            const opts = ['', 'Connected', 'Not Reachable', 'Switched Off', 'RNR', 'Wrong Number'];
+            const rowsHtml = pDetails.map((pd, i) => {
+                const mob = pd.phone;
+                const stLow = (pd.call_status || '').toLowerCase();
+                const isWr = Boolean(pd.is_wrong_number);
+                const badgeBg = isWr ? '#fee2e2;color:#991b1b' : (pd.is_verified_right ? '#dcfce7;color:#166534' : '#e2e8f0;color:#334155');
+                const selHtml = isWr
+                    ? `<button type="button" onclick="undoWrongPhoneOutcome('${mob}')" style="background:#475569; color:#fff; border:none; border-radius:4px; padding:4px 8px; font-size:11px; font-weight:700; cursor:pointer;">↩️ Mark Valid</button>`
+                    : `<select id="perPhoneSel_${i}" onchange="toggleVerifiedRightInput(${i})" style="font-size:11px; padding:3px 5px; border:1px solid #94a3b8; border-radius:4px;">
+                            ${opts.map(o => `<option value="${o}" ${stLow === o.toLowerCase() ? 'selected' : ''}>${o || '-- Call Status --'}</option>`).join('')}
+                       </select>
+                       <button type="button" onclick="savePerPhoneOutcome(${i}, '${mob}')" style="background:#1e3a8a; color:#fff; border:none; border-radius:4px; padding:4px 8px; font-size:11px; font-weight:700; cursor:pointer;">Save</button>`;
+                return `
+                    <div style="width:100%; background:${isWr ? '#fff5f5' : '#f8fafc'}; border:1px solid ${isWr ? '#fecaca' : '#cbd5e1'}; border-radius:6px; padding:6px 8px; margin-bottom:6px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+                            <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                                <span style="background:${badgeBg}; padding:2px 6px; border-radius:4px; font-size:10px; font-weight:700;">${pd.label}</span>
+                                <b style="font-size:12.5px; ${isWr ? 'text-decoration:line-through; color:#991b1b;' : ''}">${mob}</b>
+                                ${pd.call_status && !isWr ? `<span style="background:#fef3c7; color:#92400e; padding:1px 5px; border-radius:4px; font-size:10px; font-weight:700;">${pd.call_status}</span>` : ''}
+                                ${!isWr ? `<a href="tel:${mob}" class="call-btn" data-cid="${rowIndex}">📞 Call</a>
+                                <a href="https://wa.me/91${mob}?text=Hello%20from%20Shri%20Murugesan%20Motor%20LLP" target="_blank" class="wa-btn">💬 WA</a>
+                                <button type="button" onclick="copyCallingPhone('${mob}', this)" style="border:1px solid #cbd5e1; background:#fff; border-radius:4px; padding:2px 6px; cursor:pointer; font-size:11px;">📋</button>` : `<span style="font-size:10.5px; color:#991b1b; font-weight:700;">🚫 DMS Re-Import Blocked</span>`}
+                            </div>
+                            <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                                ${selHtml}
+                            </div>
+                        </div>
+                        <div id="vrInputWrap_${i}" style="display:none; margin-top:6px; padding-top:6px; border-top:1px dashed #fca5a5;">
+                            <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                                <input type="text" id="vrNewMob_${i}" maxlength="12" placeholder="Enter Verified Right Number (10 digits)" style="flex:1; min-width:170px; padding:5px 8px; border:1px solid #dc2626; border-radius:4px; font-size:12px;">
+                                <input type="text" id="vrNote_${i}" placeholder="Note / Reason (Optional)" style="flex:1; min-width:130px; padding:5px 8px; border:1px solid #cbd5e1; border-radius:4px; font-size:12px;">
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            const auditRows = Array.isArray(custObj.phone_audit_history) ? custObj.phone_audit_history.slice(0, 5) : [];
+            const auditHtml = auditRows.length
+                ? `<details style="width:100%; margin-top:4px; font-size:11px; color:#334155;"><summary style="cursor:pointer; font-weight:700; color:#1e3a8a;">🛡️ Phone Audit History (${auditRows.length})</summary><div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:4px; padding:6px; margin-top:4px; line-height:1.45;">${auditRows.map(a => `• <b>${a.action_type}</b> [${a.created_at || ''}] ${a.old_phone || ''} ${a.new_phone ? '→ ' + a.new_phone : ''} (${a.call_status || ''}) by <b>${a.actor_name || a.source || 'System'}</b>`).join('<br>')}</div></details>`
+                : '';
+
+            callBox.innerHTML = rowsHtml + `<div id="perPhoneMsgBanner" style="width:100%; font-size:11.5px; font-weight:700; margin-top:2px;"></div>` + auditHtml + `<div id="${timerId}" style="width:100%; font-size:11.5px; color:#0f766e; font-weight:700; margin-top:4px;">⏱️ Card Time: 00:00</div>`;
+        }
+
+        function toggleVerifiedRightInput(idx) {
+            const sel = document.getElementById(`perPhoneSel_${idx}`);
+            const wrap = document.getElementById(`vrInputWrap_${idx}`);
+            if (sel && wrap) {
+                wrap.style.display = (sel.value === 'Wrong Number') ? 'block' : 'none';
+            }
+        }
+
+        async function savePerPhoneOutcome(idx, phoneNum) {
+            const sel = document.getElementById(`perPhoneSel_${idx}`);
+            const banner = document.getElementById('perPhoneMsgBanner');
+            const st = sel ? sel.value : '';
+            if (!st) {
+                if (banner) { banner.style.color = '#b91c1c'; banner.innerText = 'Select a Call Status first!'; }
+                return;
+            }
+            const vrMob = document.getElementById(`vrNewMob_${idx}`)?.value.trim() || '';
+            const vrNote = document.getElementById(`vrNote_${idx}`)?.value.trim() || '';
+            try {
+                const res = await fetch('/api/calling/tag_phone_status', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        row_index: rowIndex,
+                        phone: phoneNum,
+                        call_status: st,
+                        verified_right_phone: vrMob,
+                        notes: vrNote,
+                        actor_name: localStorage.getItem('userName') || '',
+                        actor_role: localStorage.getItem('userRole') || ''
+                    })
+                });
+                const d = await res.json();
+                if (!res.ok) {
+                    if (banner) { banner.style.color = '#b91c1c'; banner.innerText = d.message || 'Save failed'; }
+                    return;
+                }
+                const bundle = d.data || {};
+                customerData.extracted_mobiles = bundle.active_mobiles || [];
+                customerData.phone_details = bundle.phone_details || [];
+                customerData.blocked_wrong_phones = bundle.blocked_wrong_phones || [];
+                customerData.verified_right_phone = bundle.verified_right_phone || '';
+                customerData.phone_audit_history = bundle.audit_history || [];
+                renderPerPhoneOutcomePanel(document.getElementById('callActionsBox'), customerData, 'callTimerBadge');
+                const b2 = document.getElementById('perPhoneMsgBanner');
+                if (b2) {
+                    b2.style.color = '#047857';
+                    b2.innerText = bundle.all_numbers_wrong
+                        ? '⚠️ All numbers flagged Wrong Number — please add Verified Right Number or save Wrong Number status.'
+                        : `✅ ${phoneNum} tagged as ${st}.${vrMob ? ` Verified Right ${vrMob} set as Primary!` : (bundle.remaining_valid_count > 0 ? ` ${bundle.remaining_valid_count} valid number(s) still active.` : '')}`;
+                }
+            } catch (e) {
+                if (banner) { banner.style.color = '#b91c1c'; banner.innerText = 'Connection error saving phone outcome!'; }
+            }
+        }
+
+        async function undoWrongPhoneOutcome(phoneNum) {
+            try {
+                const res = await fetch('/api/calling/unblock_wrong_number', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        row_index: rowIndex,
+                        phone: phoneNum,
+                        actor_name: localStorage.getItem('userName') || '',
+                        actor_role: localStorage.getItem('userRole') || ''
+                    })
+                });
+                const d = await res.json();
+                if (res.ok && d.data) {
+                    customerData.extracted_mobiles = d.data.active_mobiles || [];
+                    customerData.phone_details = d.data.phone_details || [];
+                    customerData.blocked_wrong_phones = d.data.blocked_wrong_phones || [];
+                    customerData.verified_right_phone = d.data.verified_right_phone || '';
+                    customerData.phone_audit_history = d.data.audit_history || [];
+                    renderPerPhoneOutcomePanel(document.getElementById('callActionsBox'), customerData, 'callTimerBadge');
+                }
+            } catch (e) {}
         }
 
         function startCallingDurationTimer() {

@@ -1729,9 +1729,11 @@
             <span class="close-btn" onclick="closeModal('pickupDropModal')">&times;</span>
             <div class="modal-title" id="pdModalTitleText">Pickup & Drop Confirmation & Allocation</div>
 
-            <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+            <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items:center; margin-bottom: 10px;">
                 <button type="button" class="pdf-btn" onclick="printPickupDropPdf()" title="Download or Print Mechanic Pickup Duty Card PDF">🖨️ Download / Print Pickup Duty Card</button>
-                <a id="pdTechSendWaBtn" href="#" target="_blank" class="wa-btn" style="background:#0f766e; padding: 6px 12px; font-size: 12px;" title="Send Pickup Duty Details via WhatsApp">📲 Send to Technician (WA)</a>
+                <a id="pdTechSendWaBtn" href="#" target="_blank" onclick="return handleModalTechWaClick(event)" class="wa-btn" style="background:#0f766e; padding: 6px 12px; font-size: 12px;" title="Send Pickup Duty Details via WhatsApp">📲 Send to Technician (WA)</a>
+                <span id="pdModalTechShareBtns" style="display:inline-flex; gap:6px; flex-wrap:wrap; align-items:center;"></span>
+                <span id="pdModalShareStatusBadge" style="display:none; font-size:11px; font-weight:700; color:#047857; background:#ecfdf5; border:1px solid #a7f3d0; padding:3px 8px; border-radius:4px;"></span>
             </div>
 
             <div id="pdDetailsSummary" class="history-box"></div>
@@ -4691,6 +4693,9 @@
                     if (cust.pd_drop_closed_without_otp) {
                         pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:700; color:#047857; background:#ecfdf5; border:1px solid #a7f3d0; padding:2px 6px; border-radius:4px;">✅ Closed Without OTP: ${escHtml(cust.pd_drop_close_reason || 'Self-Pickup')}</div>`;
                     }
+                    if (cust.duty_card_shared_at) {
+                        pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:700; color:#0369a1; background:#e0f2fe; border:1px solid #bae6fd; padding:2px 6px; border-radius:4px;">📲 Duty Card Shared (${escHtml(cust.duty_card_shared_at)}${cust.duty_card_shared_by ? ' • ' + escHtml(cust.duty_card_shared_by) : ''})</div>`;
+                    }
                 }
 
                 const isClosedCard = isClosedSectionKey(sec);
@@ -4831,7 +4836,7 @@
                             { label: 'Service Due', val: dueDtDisplay, valStyle: 'color:#b91c1c;' },
                             { label: 'Last Service', val: lastSvcDisplay + gapBadgeStr },
                             { label: 'Date of Sale', val: cust.sale_date ? formatReadableDate(cust.sale_date) : 'N/A' },
-                            { label: 'Mobile', val: mobsList.join(', ') || 'N/A', style: 'grid-column:1/-1;' }
+                            { label: 'Mobile(s)', val: renderCardMobilesHtml(cust), style: 'grid-column:1/-1;' }
                         ])}
                         <div class="card-actions-bar">
                             ${histBtnHtml}${transferBtnHtml}${transferReqBtnHtml}${firstMsgBtnHtml}${superAdminOverrideBtn}
@@ -5347,17 +5352,155 @@
             `;
         }
 
+        function copyPhoneText(num, btnEl) {
+            if (!num) return;
+            navigator.clipboard?.writeText(String(num)).then(() => {
+                if (btnEl) {
+                    const prev = btnEl.innerText;
+                    btnEl.innerText = '✅';
+                    setTimeout(() => { btnEl.innerText = prev; }, 1100);
+                }
+            }).catch(() => {});
+        }
+
+        function getNormalizedPhoneDetails(cust) {
+            if (!cust) return [];
+            if (Array.isArray(cust.phone_details) && cust.phone_details.length) {
+                return cust.phone_details.filter(p => p && p.phone && !p.is_wrong_number);
+            }
+            const arr = (Array.isArray(cust.all_mobiles) && cust.all_mobiles.length)
+                ? cust.all_mobiles
+                : (cust.mobile && cust.mobile !== 'N/A' ? [cust.mobile] : []);
+            return arr.filter(Boolean).map((m, idx) => ({
+                phone: String(m).trim(),
+                label: idx === 0 ? 'Primary' : `Alt ${idx}`,
+                call_status: '',
+                is_wrong_number: false,
+                is_verified_right: false
+            }));
+        }
+
+        function renderCardMobilesHtml(cust) {
+            const items = getNormalizedPhoneDetails(cust);
+            if (!items.length) return 'N/A';
+            return items.map(it => {
+                const ph = escHtml(it.phone);
+                const digits = String(it.phone).replace(/\D/g, '');
+                const lbl = escHtml(it.label || 'Mob');
+                const badgeBg = it.is_verified_right ? '#dcfce7;color:#166534' : '#e2e8f0;color:#334155';
+                return `<span onclick="event.stopPropagation()" style="display:inline-flex; align-items:center; gap:4px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:4px; padding:1px 5px; margin:2px 4px 2px 0; font-size:11px;">
+                    <span style="background:${badgeBg}; padding:0 4px; border-radius:3px; font-size:9.5px; font-weight:700;">${lbl}</span>
+                    <b>${ph}</b>
+                    <a href="tel:${digits}" title="Call ${ph}" style="text-decoration:none;">📞</a>
+                    <button type="button" onclick="event.stopPropagation(); copyPhoneText('${ph}', this)" title="Copy ${ph}" style="border:none; background:transparent; cursor:pointer; font-size:11px; padding:0 2px;">📋</button>
+                </span>`;
+            }).join('');
+        }
+
+        function buildDutyCardWaMessage(cust, overrides = {}) {
+            const isPickupOnly = isPickupOnlyCustomer(cust);
+            const pPlace = overrides.pPlace || pdModalPlaceLabels.pickup || cust.pd_pickup_place_label || 'Not Selected';
+            const dPlace = isPickupOnly ? '' : (overrides.dPlace || pdModalPlaceLabels.drop || cust.pd_drop_place_label || pPlace);
+            const pMapLink = overrides.pMapLink || document.getElementById('pdPickupLocInput')?.value.trim() || cust.pd_pickup_location || '';
+            const dMapLink = isPickupOnly ? '' : (overrides.dMapLink || document.getElementById('pdDropLocInput')?.value.trim() || cust.pd_dropping_location || pMapLink);
+            const techName = overrides.techName || document.getElementById('pdAllocatedPersonInput')?.value.trim() || cust.pd_allocated_person || 'Assigned';
+            const dropTech = overrides.dropTech || document.getElementById('pdAllocatedDropPersonInput')?.value.trim() || cust.pd_allocated_drop_person || '';
+            const allMobs = getNormalizedPhoneDetails(cust).map(x => `${x.label}: ${x.phone}`).join(' | ') || cust.mobile || 'N/A';
+            const pCommit = cust.pd_pickup_commitment || buildCommitmentWindowFromDateTime(cust.pd_pickup_req || cust['Appointment Date']) || 'Pending';
+            const dCommit = isPickupOnly ? '' : (cust.pd_drop_commitment || buildCommitmentWindowFromDateTime(cust.pd_drop_req) || 'Pending');
+            const dutyUrl = `${window.location.origin}${cust.duty_card_url || `/tech_duty/${cust.row_index}?s=${encodeURIComponent(cust.link_sig || '')}`}`;
+            const rTot = roundChargeClean(cust.pd_pickup_charge) + (isPickupOnly ? 0 : roundChargeClean(cust.pd_drop_charge));
+
+            const lines = [
+                `PICKUP DUTY CARD (${cust.branch || '-'})`,
+                `• Tech(s) [${(cust.pd_mode || 'pair').toUpperCase()}]: ${techName}${(!isPickupOnly && dropTech) ? ` | Drop: ${dropTech}` : ''}`,
+                `• Customer: ${cust.customer_name || '-'}`,
+                `• Mobile(s): ${allMobs}`,
+                `• Vehicle: ${cust.model || '-'} (${cust.vehicle_id || 'N/A'})`,
+                `• Address: ${cust.address || pPlace}${cust.landmark ? ` (Landmark: ${cust.landmark})` : ''}`,
+                `• Pickup Time: ${pCommit}`,
+                `• Pickup Place: ${pPlace}${pMapLink ? ` | Map: ${pMapLink}` : ''}`,
+            ];
+            if (!isPickupOnly) {
+                lines.push(`• Drop Time: ${dCommit}`);
+                lines.push(`• Drop Place: ${dPlace}${dMapLink ? ` | Map: ${dMapLink}` : ''}`);
+            }
+            lines.push(`• Total Charge: ₹${rTot}`);
+            lines.push(`• Mobile Duty Card & OTP Link: ${dutyUrl}`);
+            return lines.join('\n');
+        }
+
+        async function triggerDutyCardWhatsAppShare(cust, techMob, techName, slotLabel) {
+            if (!cust) return false;
+            const msg = buildDutyCardWaMessage(cust);
+            const digits = String(techMob || '').replace(/\D/g, '');
+            const waUrl = digits
+                ? `https://wa.me/91${digits}?text=${encodeURIComponent(msg)}`
+                : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+            window.open(waUrl, '_blank');
+            try {
+                const res = await fetch('/api/pickup_drop/log_duty_share', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        row_index: cust.row_index,
+                        channel: 'whatsapp',
+                        targets: [{ name: techName || cust.pd_allocated_person || 'Technician', mobile: digits, slot: slotLabel || 'Pickup' }]
+                    })
+                });
+                const d = await res.json();
+                if (res.ok && d.duty_card_shared_at) {
+                    cust.duty_card_shared_at = d.duty_card_shared_at;
+                    cust.duty_card_shared_by = d.duty_card_shared_by || '';
+                    updateDutyShareStatusBadge(cust);
+                }
+            } catch (e) {}
+            return false;
+        }
+
+        function updateDutyShareStatusBadge(cust) {
+            const b = document.getElementById('pdModalShareStatusBadge');
+            if (!b) return;
+            if (cust && cust.duty_card_shared_at) {
+                b.style.display = 'inline-block';
+                b.innerText = `✅ Duty Card Shared: ${cust.duty_card_shared_at}${cust.duty_card_shared_by ? ' by ' + cust.duty_card_shared_by : ''}`;
+            } else {
+                b.style.display = 'none';
+                b.innerText = '';
+            }
+        }
+
+        function handleModalTechWaClick(ev) {
+            if (ev) ev.preventDefault();
+            if (!activeCustomerObj) return false;
+            const firstMob = (activeCustomerObj.pd_tech_contacts && activeCustomerObj.pd_tech_contacts[0]?.mobile) || activeCustomerObj.pd_first_tech_mobile || '';
+            const firstNm = (activeCustomerObj.pd_tech_contacts && activeCustomerObj.pd_tech_contacts[0]?.name) || activeCustomerObj.pd_allocated_person || '';
+            return triggerDutyCardWhatsAppShare(activeCustomerObj, firstMob, firstNm, 'Pickup Tech 1');
+        }
+
         function refreshTechShareLink(cust) {
             const techLinkEl = document.getElementById('pdTechSendWaBtn');
+            const multiBox = document.getElementById('pdModalTechShareBtns');
             if (!techLinkEl || !cust) return;
-            const otpEntryUrl = `${window.location.origin}/tech_otp/${cust.row_index}?s=${encodeURIComponent(cust.link_sig || '')}`;
-            const pPlace = pdModalPlaceLabels.pickup || cust.pd_pickup_place_label || 'Not Selected';
-            const pMapLink = document.getElementById('pdPickupLocInput')?.value.trim() || cust.pd_pickup_location || '';
-            const techName = document.getElementById('pdAllocatedPersonInput')?.value.trim() || cust.pd_allocated_person || 'Assigned';
-            const msg = `PICKUP DUTY\n• Technician(s): ${techName}\n• Customer: ${cust.customer_name} (${cust.mobile})\n• Vehicle: ${cust.model} (${cust.vehicle_id || 'N/A'})\n• Pickup Location: ${pPlace}${pMapLink ? ` | Map: ${pMapLink}` : ''}\n• OTP Entry Link: ${otpEntryUrl}`;
-            const rawTechMob = (cust.pd_first_tech_mobile || '').replace(/\D/g, '');
+            const msg = buildDutyCardWaMessage(cust);
+            const contacts = Array.isArray(cust.pd_tech_contacts) && cust.pd_tech_contacts.length
+                ? cust.pd_tech_contacts
+                : (cust.pd_first_tech_mobile ? [{ name: cust.pd_allocated_person || 'Tech 1', mobile: cust.pd_first_tech_mobile, slot: 'Tech 1' }] : []);
+            const rawTechMob = (contacts[0]?.mobile || cust.pd_first_tech_mobile || '').replace(/\D/g, '');
             const waTarget = rawTechMob ? `https://wa.me/91${rawTechMob}?text=${encodeURIComponent(msg)}` : `https://wa.me/?text=${encodeURIComponent(msg)}`;
             techLinkEl.href = waTarget;
+            if (multiBox) {
+                if (contacts.length > 1) {
+                    multiBox.innerHTML = contacts.map((tc, idx) => {
+                        const nm = escHtml(tc.name || `Tech ${idx + 1}`);
+                        const mob = escHtml(tc.mobile || '');
+                        return `<button type="button" onclick="triggerDutyCardWhatsAppShare(activeCustomerObj, '${mob}', '${nm}', 'Tech ${idx + 1}')" class="wa-btn" style="background:#047857; border:none; padding:6px 10px; font-size:11.5px; cursor:pointer;">📲 Share Tech ${idx + 1}: ${nm}${mob ? '' : ' (Pick Contact)'}</button>`;
+                    }).join('');
+                } else {
+                    multiBox.innerHTML = '';
+                }
+            }
+            updateDutyShareStatusBadge(cust);
         }
 
         async function confirmOnlinePdAndGenerateOtpMessage() {
@@ -5543,7 +5686,8 @@
             document.getElementById('pdDetailsSummary').innerHTML = `
                 <b>🚚 ${isPickupOnly ? 'Pickup Details' : 'Pickup & Drop Details'}:</b><br>
                 • <b>கிளை:</b> ${cust.branch || 'N/A'} | <b>Status:</b> ${cust.pd_booking_confirmation_status || 'Pending'}<br>
-                • <b>Customer:</b> ${cust.customer_name} | <b>Mobile(s):</b> ${(cust.all_mobiles || []).join(', ') || cust.mobile}<br>
+                • <b>Customer:</b> ${cust.customer_name}<br>
+                • <b>Mobile(s):</b> ${renderCardMobilesHtml(cust)}<br>
                 • <b>Vehicle:</b> ${cust.model || 'N/A'} | <b>Regn / Frame:</b> ${cust.vehicle_id || 'N/A'}<br>
                 • <b>Request Type:</b> ${reqType} | <b>Booking Source:</b> ${(String(cust.pd_created_by || cust.pd_source || '').toLowerCase().includes('online') || String(cust.pd_created_by || cust.pd_source || '').toLowerCase().includes('customer')) ? '🌐 Online Booking (Customer)' : `📞 CCE Booking (${cust.pd_created_by || cust.pd_source || 'CCE'})`}<br>
                 • <b>Pickup Place:</b> <span style="color:#0f766e; font-weight:bold;">${pAreaText}</span><br>
@@ -5641,9 +5785,27 @@
                 return;
             }
 
-            const allMobiles = (cust.all_mobiles || []).filter(Boolean).join(', ') || cust.mobile || 'N/A';
+            const allMobDetails = getNormalizedPhoneDetails(cust);
+            const allMobilesHtml = allMobDetails.length
+                ? allMobDetails.map(it => {
+                    const digits = String(it.phone).replace(/\D/g, '');
+                    return `<span style="display:inline-flex; align-items:center; gap:5px; border:1px solid #cbd5e1; border-radius:4px; padding:2px 6px; margin:2px 4px 2px 0; background:#f8fafc;">
+                        <b style="color:#475569; font-size:11px;">${escHtml(it.label)}:</b> <b>${escHtml(it.phone)}</b>
+                        <a href="tel:${digits}" class="no-print" style="text-decoration:none;">📞</a>
+                    </span>`;
+                }).join('')
+                : (cust.mobile || 'N/A');
             const addrLine = cust.address || pPlace;
             const dropPers = document.getElementById('pdAllocatedDropPersonInput')?.value.trim() || cust.pd_allocated_drop_person || '-';
+            const dutyShareWaMsg = encodeURIComponent(buildDutyCardWaMessage(cust, { pPlace, dPlace, pMapLink: pFullLoc, dMapLink: dFullLoc, techName: allocPerson, dropTech: dropPers }));
+            const dutyContacts = Array.isArray(cust.pd_tech_contacts) && cust.pd_tech_contacts.length ? cust.pd_tech_contacts : [];
+            const dutyShareBtnsHtml = dutyContacts.length
+                ? dutyContacts.map((tc, i) => {
+                    const dMob = String(tc.mobile || '').replace(/\D/g, '');
+                    const href = dMob ? `https://wa.me/91${dMob}?text=${dutyShareWaMsg}` : `https://wa.me/?text=${dutyShareWaMsg}`;
+                    return `<a href="${href}" target="_blank" style="padding: 8px 12px; background: #15803d; color: #fff; border-radius: 4px; font-weight: bold; text-decoration: none; font-size: 12px;">📲 Share WhatsApp (${escHtml(tc.name || ('Tech ' + (i+1)))})</a>`;
+                }).join(' ')
+                : `<a href="https://wa.me/?text=${dutyShareWaMsg}" target="_blank" style="padding: 8px 12px; background: #15803d; color: #fff; border-radius: 4px; font-weight: bold; text-decoration: none; font-size: 12px;">📲 Share on WhatsApp</a>`;
 
             printWin.document.write(`
                 <!DOCTYPE html>
@@ -5664,8 +5826,9 @@
                     </style>
                 </head>
                 <body>
-                    <div class="no-print" style="margin-bottom: 12px; text-align: right;">
-                        <button onclick="window.print()" style="padding: 8px 16px; background: #1a365d; color: #fff; border: none; border-radius: 4px; font-weight: bold; cursor: pointer;">Print / Save as PDF</button>
+                    <div class="no-print" style="margin-bottom: 12px; display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap;">
+                        ${dutyShareBtnsHtml}
+                        <button onclick="window.print()" style="padding: 8px 16px; background: #1a365d; color: #fff; border: none; border-radius: 4px; font-weight: bold; cursor: pointer;">🖨️ Print / Save as PDF</button>
                     </div>
                     <div class="sheet-box">
                         <div class="hdr">
@@ -5679,7 +5842,7 @@
                             <tr><td class="lbl">Allocated Pickup Tech(s)</td><td><b>${allocPerson}</b></td></tr>
                             ${!isPickupOnly ? `<tr><td class="lbl">Allocated Dropping Tech</td><td><b>${dropPers}</b></td></tr>` : ''}
                             <tr><td class="lbl">Customer Name</td><td><b>${cust.customer_name || 'N/A'}</b></td></tr>
-                            <tr><td class="lbl">All Mobile Numbers</td><td><b>${allMobiles}</b></td></tr>
+                            <tr><td class="lbl">All Mobile Numbers</td><td>${allMobilesHtml}</td></tr>
                             <tr><td class="lbl">Vehicle Model &amp; Regn/Frame</td><td><b>${cust.model || 'N/A'}</b> — <b>${cust.vehicle_id || 'N/A'}</b></td></tr>
                             <tr><td class="lbl">Customer Address / Area</td><td>${addrLine}</td></tr>
                             <tr><td class="lbl">Near By Landmark</td><td>${cust.landmark || 'N/A'}</td></tr>

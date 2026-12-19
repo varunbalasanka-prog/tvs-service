@@ -6,6 +6,7 @@ from db import (
     ALL_TIME_SLOTS,
     BRANCH_LOCATIONS,
     auto_pick_technician_pair,
+    build_normalized_phone_list,
     calculate_distance_charge,
     clean_mobile_str,
     clean_vehicle_id,
@@ -27,7 +28,9 @@ from db import (
     get_dynamic_super_admin_whatsapp,
     get_customer_by_ref,
     get_pd_charge_config,
+    get_phone_statuses_and_wrong_registry,
     record_card_open_event,
+    record_per_number_call_status,
     haversine_km,
     init_db,
     is_valid_location_link,
@@ -43,6 +46,7 @@ from db import (
     sanitize_4digit_otp,
     skip_sunday_date,
     sync_pickup_drop_row,
+    unblock_wrong_number_entry,
     validate_future_horizon,
     validate_not_backdated,
     check_card_mutable,
@@ -342,6 +346,21 @@ def public_online_booking(row_index):
                 f"UPDATE customers SET {set_sql} WHERE id = ?",
                 list(updates.values()) + [cust_row["id"]],
             )
+            if new_mobile and (was_wrong_no or update_mode == "wrong_number" or old_mobile):
+                old_target_ph = old_mobile or str(cust_row["mobile_1"] or "").strip()
+                if old_target_ph and clean_mobile_str(old_target_ph) != clean_mobile_str(new_mobile):
+                    record_per_number_call_status(
+                        conn,
+                        cust_row,
+                        old_target_ph,
+                        "Wrong Number" if (was_wrong_no or update_mode == "wrong_number") else "Replaced",
+                        actor_name=str(session.get("user_name") or "CCE / Staff").strip(),
+                        actor_role=str(session.get("user_role") or "cce").strip(),
+                        notes="Replaced via Mobile Update",
+                        verified_right_phone=new_mobile,
+                        source="Contact Update",
+                    )
+
             log_followup_transition(
                 conn,
                 cust_row,
@@ -489,7 +508,12 @@ def get_customer_details():
             cce_name = str(cust_data.get("CCE Name") or "").strip()
             cce_mob = str(cust_data.get("CCE Mobile") or cce_mob_map.get(cce_name.lower(), "") or get_dynamic_super_admin_whatsapp(conn)).strip()
             cust_data["CCE Mobile"] = cce_mob
-            cust_data["extracted_mobiles"] = extract_customer_mobiles(cust_data)
+            phone_bundle = build_normalized_phone_list(conn, cust_row=cust_row)
+            cust_data["extracted_mobiles"] = phone_bundle["active_mobiles"] or extract_customer_mobiles(cust_data)
+            cust_data["phone_details"] = phone_bundle["phone_details"]
+            cust_data["blocked_wrong_phones"] = phone_bundle["blocked_wrong_phones"]
+            cust_data["verified_right_phone"] = phone_bundle["verified_right_phone"]
+            cust_data["phone_audit_history"] = phone_bundle["audit_history"]
             cust_data["branch_locations"] = BRANCH_LOCATIONS
             cust_data["pd_charge_config"] = get_pd_charge_config(conn)
             cust_data["open_event_id"] = record_card_open_event(
@@ -503,6 +527,102 @@ def get_customer_details():
             )
 
         return jsonify({"status": "success", "data": cust_data})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@calling_bp.route("/api/calling/phone_details", methods=["GET"])
+def api_get_calling_phone_details():
+    """Return per-number call outcomes, blocked wrong numbers, and phone audit history."""
+    row_index = request.args.get("row_index")
+    if not row_index:
+        return jsonify({"status": "error", "message": "row_index is required!"}), 400
+    init_db()
+    try:
+        with db_session() as conn:
+            cust_row = get_customer_by_ref(conn, row_index)
+            if not cust_row:
+                return jsonify({"status": "error", "message": "Customer record not found!"}), 404
+            bundle = build_normalized_phone_list(conn, cust_row=cust_row)
+            return jsonify({"status": "success", "data": bundle})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@calling_bp.route("/api/calling/tag_phone_status", methods=["POST"])
+def api_tag_per_phone_status():
+    """Tag call status on an individual phone number and optionally save Verified Right Number."""
+    data = request.get_json() or {}
+    row_index = data.get("row_index")
+    phone_raw = str(data.get("phone") or "").strip()
+    call_status = str(data.get("call_status") or "").strip()
+    verified_right = str(data.get("verified_right_phone") or "").strip()
+    notes = str(data.get("notes") or "").strip()
+    if not row_index or not phone_raw or not call_status:
+        return jsonify({"status": "error", "message": "row_index, phone, and call_status are required!"}), 400
+    if verified_right and len(clean_mobile_str(verified_right)) < 10:
+        return jsonify({"status": "error", "message": "Valid 10-digit Verified Right Number is required!"}), 400
+
+    actor_name = str(session.get("user_name") or data.get("actor_name") or "Staff").strip()
+    actor_role = str(session.get("user_role") or data.get("actor_role") or "cce").strip()
+
+    init_db()
+    try:
+        with db_session() as conn:
+            cust_row = get_customer_by_ref(conn, row_index)
+            if not cust_row:
+                return jsonify({"status": "error", "message": "Customer record not found!"}), 404
+            res = record_per_number_call_status(
+                conn,
+                cust_row,
+                phone_raw,
+                call_status,
+                actor_name=actor_name,
+                actor_role=actor_role,
+                notes=notes,
+                verified_right_phone=verified_right,
+                source=str(data.get("source") or "Calling Pipeline").strip(),
+            )
+            if not res.get("ok"):
+                return jsonify({"status": "error", "message": res.get("message") or "Unable to save status"}), 400
+            return jsonify({"status": "success", "data": res, "message": f"Phone {phone_raw} tagged as {call_status}."})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@calling_bp.route("/api/calling/unblock_wrong_number", methods=["POST"])
+def api_unblock_wrong_number():
+    """Undo/unblock an accidentally flagged Wrong Number with audit trail."""
+    data = request.get_json() or {}
+    row_index = data.get("row_index")
+    phone_raw = str(data.get("phone") or "").strip()
+    notes = str(data.get("notes") or "").strip()
+    if not row_index or not phone_raw:
+        return jsonify({"status": "error", "message": "row_index and phone are required!"}), 400
+
+    actor_name = str(session.get("user_name") or data.get("actor_name") or "Staff").strip()
+    actor_role = str(session.get("user_role") or data.get("actor_role") or "cce").strip()
+
+    init_db()
+    try:
+        with db_session() as conn:
+            cust_row = get_customer_by_ref(conn, row_index)
+            if not cust_row:
+                return jsonify({"status": "error", "message": "Customer record not found!"}), 404
+            res = unblock_wrong_number_entry(
+                conn,
+                customer_id=cust_row["id"],
+                reg_no=cust_row["reg_no"],
+                frame_no=cust_row["frame_no"],
+                phone_raw=phone_raw,
+                actor_name=actor_name,
+                actor_role=actor_role,
+                notes=notes or "Marked Valid / Unblocked",
+            )
+            if not res.get("ok"):
+                return jsonify({"status": "error", "message": res.get("message") or "Unblock failed"}), 400
+            bundle = build_normalized_phone_list(conn, cust_row=conn.execute("SELECT * FROM customers WHERE id = ?", (cust_row["id"],)).fetchone())
+            return jsonify({"status": "success", "data": bundle, "message": f"Phone {phone_raw} unblocked and marked valid."})
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
 
@@ -664,6 +784,21 @@ def update_wrong_number_mobile():
                     conn.execute(
                         f"UPDATE pickup_drop SET {pd_set}, updated_at = ? WHERE customer_id = ?",
                         list(pd_upd.values()) + [now_str, cust_row["id"]],
+                    )
+
+            if new_mobile and (was_wrong_no or update_mode == "wrong_number" or old_mobile):
+                old_target_ph = old_mobile or str(cust_row["mobile_1"] or "").strip()
+                if old_target_ph and clean_mobile_str(old_target_ph) != clean_mobile_str(new_mobile):
+                    record_per_number_call_status(
+                        conn,
+                        cust_row,
+                        old_target_ph,
+                        "Wrong Number" if (was_wrong_no or update_mode == "wrong_number") else "Replaced",
+                        actor_name=str(session.get("user_name") or "CCE / Staff").strip(),
+                        actor_role=str(session.get("user_role") or "cce").strip(),
+                        notes="Replaced via Mobile Update",
+                        verified_right_phone=new_mobile,
+                        source="Contact Update",
                     )
 
             log_followup_transition(
@@ -1149,6 +1284,21 @@ def save_calling_status():
                 f"UPDATE customers SET {set_sql} WHERE id = ?",
                 list(updates.values()) + [cust_row["id"]],
             )
+            if new_mobile and (was_wrong_no or update_mode == "wrong_number" or old_mobile):
+                old_target_ph = old_mobile or str(cust_row["mobile_1"] or "").strip()
+                if old_target_ph and clean_mobile_str(old_target_ph) != clean_mobile_str(new_mobile):
+                    record_per_number_call_status(
+                        conn,
+                        cust_row,
+                        old_target_ph,
+                        "Wrong Number" if (was_wrong_no or update_mode == "wrong_number") else "Replaced",
+                        actor_name=str(session.get("user_name") or "CCE / Staff").strip(),
+                        actor_role=str(session.get("user_role") or "cce").strip(),
+                        notes="Replaced via Mobile Update",
+                        verified_right_phone=new_mobile,
+                        source="Contact Update",
+                    )
+
             log_followup_transition(
                 conn,
                 cust_row,

@@ -4,10 +4,12 @@ from security import otp_limiter
 
 from db import (
     BRANCH_LOCATIONS,
+    build_normalized_phone_list,
     compose_pickup_otp_messages,
     customer_row_to_sheet_dict,
     db_session,
     extract_customer_mobiles,
+    extract_tech_contacts,
     format_commitment_window,
     generate_4digit_otp,
     get_advisor_mobile_mapping,
@@ -28,6 +30,7 @@ from db import (
     validate_future_horizon,
     validate_not_backdated,
 )
+from security import customer_link_sig
 
 pickup_drop_bp = Blueprint("pickup_drop_bp", __name__)
 
@@ -81,10 +84,11 @@ def get_pickup_drop_details():
                 return jsonify({"status": "error", "message": "Customer record not found!"}), 404
 
             cust_dict = customer_row_to_sheet_dict(cust_row)
-            mobiles = extract_customer_mobiles(cust_dict)
             tech_lookup = get_tech_mobile_lookup(conn)
             adv_mob_map = get_advisor_mobile_mapping(conn)
             pd_row = get_existing_pickup_row(conn, cust_row)
+            phone_bundle = build_normalized_phone_list(conn, cust_row=cust_row, pd_row=pd_row)
+            mobiles = phone_bundle.get("active_mobiles") or extract_customer_mobiles(cust_dict)
 
             cust_name = cust_dict.get("Customer Name") or ""
             reg_no = cust_dict.get("Regn. No") or ""
@@ -118,8 +122,16 @@ def get_pickup_drop_details():
                 d_comm = "" if is_p_only else (format_commitment_window(d_comm_raw or d_req) if (conf_st.lower() == "confirmed" or "cce" in raw_src.lower()) else "")
 
                 alloc_tech_str = str(pr.get("allocated_technician") or "").strip()
-                first_tech_nm = alloc_tech_str.replace("(Bus)", "").split(",")[0].strip()
-                first_tech_mob = str((tech_lookup.get(first_tech_nm.lower()) or {}).get("mobile") or "").strip()
+                alloc_drop_str = str(pr.get("allocated_drop_person") or "").strip()
+                tech_contacts_bundle = extract_tech_contacts(conn, alloc_tech_str, alloc_drop_str, tech_lookup=tech_lookup)
+                first_tech_mob = (tech_contacts_bundle["pickup"][0]["mobile"] if tech_contacts_bundle["pickup"] else "")
+                raw_share_targets = []
+                if pr.get("duty_card_share_targets_json"):
+                    try:
+                        import json as _json
+                        raw_share_targets = _json.loads(pr["duty_card_share_targets_json"])
+                    except Exception:
+                        raw_share_targets = []
 
                 alloc_adv_str = str(pr.get("allocated_advisor") or "").strip()
                 adv_mob = adv_mob_map.get(alloc_adv_str.lower(), "") if alloc_adv_str else ""
@@ -159,7 +171,14 @@ def get_pickup_drop_details():
                     "pickup_status": str(pr.get("pickup_status") or "Pending"),
                     "drop_status": "N/A" if is_p_only else str(pr.get("drop_status") or "Pending"),
                     "allocated_person": alloc_tech_str,
+                    "allocated_drop_person": alloc_drop_str,
+                    "pd_mode": str(pr.get("pd_mode") or "pair").strip().lower(),
                     "first_tech_mobile": first_tech_mob,
+                    "tech_contacts": tech_contacts_bundle["pickup"],
+                    "drop_tech_contacts": tech_contacts_bundle["drop"],
+                    "duty_card_shared_at": str(pr.get("duty_card_shared_at") or "").strip(),
+                    "duty_card_shared_by": str(pr.get("duty_card_shared_by") or "").strip(),
+                    "duty_card_share_targets": raw_share_targets,
                     "allocated_advisor": alloc_adv_str,
                     "advisor_mobile": adv_mob,
                     "advisor_status": str(pr.get("advisor_assigned_status") or ""),
@@ -199,7 +218,14 @@ def get_pickup_drop_details():
                     "pickup_status": "Pending",
                     "drop_status": "Pending",
                     "allocated_person": "",
+                    "allocated_drop_person": "",
+                    "pd_mode": "pair",
                     "first_tech_mobile": "",
+                    "tech_contacts": [],
+                    "drop_tech_contacts": [],
+                    "duty_card_shared_at": "",
+                    "duty_card_shared_by": "",
+                    "duty_card_share_targets": [],
                     "allocated_advisor": "",
                     "advisor_mobile": "",
                     "advisor_status": "",
@@ -223,8 +249,13 @@ def get_pickup_drop_details():
             "status": "success",
             "data": {
                 "row_index": cust_row["id"],
+                "link_sig": customer_link_sig(cust_row["id"]),
+                "duty_card_url": f"/tech_duty/{cust_row['id']}?s={customer_link_sig(cust_row['id'])}",
                 "customer_name": cust_name or "N/A",
                 "mobiles": mobiles,
+                "phone_details": phone_bundle.get("phone_details") or [],
+                "blocked_wrong_phones": phone_bundle.get("blocked_wrong_phones") or [],
+                "verified_right_phone": phone_bundle.get("verified_right_phone") or "",
                 "mobile": mobiles[0] if mobiles else "N/A",
                 "model": model or "N/A",
                 "reg_no": reg_no,
@@ -552,6 +583,86 @@ def update_pickup_drop_record():
             "total_charge": out_tot_chg,
             "pickup_commitment": out_p_comm,
             "drop_commitment": out_d_comm,
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@pickup_drop_bp.route("/api/pickup_drop/log_duty_share", methods=["POST"])
+def log_duty_card_whatsapp_share():
+    """Log WhatsApp Duty Card share timestamp, actor, and target technician(s)."""
+    import json as _json
+    data = request.get_json() or {}
+    row_index = data.get("row_index")
+    targets = data.get("targets") or []
+    channel = str(data.get("channel") or "whatsapp").strip()
+    if not row_index:
+        return jsonify({"status": "error", "message": "row_index is required!"}), 400
+
+    actor_name = str(session.get("user_name") or data.get("actor_name") or "Staff").strip()
+    actor_role = str(session.get("user_role") or data.get("actor_role") or "staff").strip()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    init_db()
+    try:
+        with db_session() as conn:
+            cust_row = get_customer_by_ref(conn, row_index)
+            if not cust_row:
+                return jsonify({"status": "error", "message": "Customer record not found!"}), 404
+            pd_row = get_existing_pickup_row(conn, cust_row)
+            targets_clean = []
+            if isinstance(targets, list):
+                for t in targets:
+                    if isinstance(t, dict):
+                        targets_clean.append({
+                            "name": str(t.get("name") or "").strip(),
+                            "mobile": str(t.get("mobile") or "").strip(),
+                            "slot": str(t.get("slot") or "").strip(),
+                            "channel": channel,
+                            "shared_at": now_str,
+                        })
+            prev_targets = []
+            if pd_row and pd_row["duty_card_share_targets_json"]:
+                try:
+                    prev_targets = _json.loads(pd_row["duty_card_share_targets_json"])
+                    if not isinstance(prev_targets, list):
+                        prev_targets = []
+                except Exception:
+                    prev_targets = []
+            merged_targets = (prev_targets + targets_clean)[-15:]
+
+            if pd_row:
+                conn.execute(
+                    """
+                    UPDATE pickup_drop
+                    SET duty_card_shared_at = ?,
+                        duty_card_shared_by = ?,
+                        duty_card_share_targets_json = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (now_str, actor_name, _json.dumps(merged_targets), now_str, pd_row["id"]),
+                )
+
+            target_desc = ", ".join(
+                f"{t.get('name') or 'Tech'}{(' (' + t.get('mobile') + ')') if t.get('mobile') else ''}"
+                for t in targets_clean
+            ) or "WhatsApp"
+            log_followup_transition(
+                conn,
+                cust_row,
+                action_type="duty_card_whatsapp_share",
+                actor_name=actor_name,
+                actor_role=actor_role,
+                updates_applied={"duty_card_shared_at": now_str, "targets": targets_clean},
+                notes=f"Duty Card shared via WhatsApp to {target_desc}",
+            )
+
+        return jsonify({
+            "status": "success",
+            "duty_card_shared_at": now_str,
+            "duty_card_shared_by": actor_name,
+            "duty_card_share_targets": merged_targets,
         })
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500

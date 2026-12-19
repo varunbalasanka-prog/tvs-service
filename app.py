@@ -105,7 +105,7 @@ _PUBLIC_API_PATHS = {
 # Pages only staff may open (they show customer data).
 _STAFF_PAGE_PREFIXES = ('/dashboard', '/user_access', '/guide', '/followup_dashboard', '/calling/', '/callback/', '/complaint/', '/pickup_drop/')
 # Customer / technician facing pages: need a signed link (?s=...) unless a staff member is logged in.
-_SIGNED_PAGE_RE = re.compile(r'^/(revised_booking|tech_otp|booking)/(\d+)/?$')
+_SIGNED_PAGE_RE = re.compile(r'^/(revised_booking|tech_otp|tech_duty|booking)/(\d+)/?$')
 
 # Minimum role per API path (exact path or prefix ending in '/'). Checked in order; first match wins.
 _ROUTE_MIN_ROLE = [

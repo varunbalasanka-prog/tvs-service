@@ -4,6 +4,7 @@ from flask import Blueprint, jsonify, render_template, request, session
 from db import (
     BRANCH_LOCATIONS,
     auto_pick_technician_pair,
+    build_normalized_phone_list,
     compute_earliest_drop_dt,
     compute_next_working_day_10am,
     customer_row_to_sheet_dict,
@@ -60,7 +61,12 @@ def get_callback_customer_details():
 
             cce_mob_map = get_cce_mobile_mapping(conn)
             cust_data = customer_row_to_sheet_dict(cust_row, cce_mobile_map=cce_mob_map)
-            cust_data["extracted_mobiles"] = extract_customer_mobiles(cust_data)
+            phone_bundle = build_normalized_phone_list(conn, cust_row=cust_row)
+            cust_data["extracted_mobiles"] = phone_bundle["active_mobiles"] or extract_customer_mobiles(cust_data)
+            cust_data["phone_details"] = phone_bundle["phone_details"]
+            cust_data["blocked_wrong_phones"] = phone_bundle["blocked_wrong_phones"]
+            cust_data["verified_right_phone"] = phone_bundle["verified_right_phone"]
+            cust_data["phone_audit_history"] = phone_bundle["audit_history"]
             cust_data["branch_locations"] = BRANCH_LOCATIONS
             cust_data["pd_charge_config"] = get_pd_charge_config(conn)
 
