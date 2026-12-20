@@ -944,6 +944,9 @@ def _compute_cce_followup_and_appts(conn, from_date, to_date, branch_filter=""):
                 "fu_total_period": 0,
                 "not_contacted_period": 0,
                 "contacted_period": 0,
+                "mtd_allocated": 0,
+                "mtd_followed": 0,
+                "mtd_pending": 0,
                 "old_pending": 0,
                 "today_due_pending": 0,
                 "pending_today": 0,
@@ -1057,7 +1060,7 @@ def _compute_cce_followup_and_appts(conn, from_date, to_date, branch_filter=""):
     cust_rows = conn.execute(
         """
         SELECT id, reg_no, frame_no, customer_name, mobile_1, model, branch, cce_name, service_type,
-               service_due_date, current_status, contacted_status, f1_date,
+               service_due_date, uploaded_at, created_at, current_status, contacted_status, f1_date,
                cb1_date, cb1_actual, cb2_date, cb2_actual, cb3_date, cb3_actual,
                f2_due, f2_actual, f3_due, f3_actual,
                appointment_date, first_appointment_date, first_appt_created_at, appointment_calling_date,
@@ -1089,16 +1092,33 @@ def _compute_cce_followup_and_appts(conn, from_date, to_date, branch_filter=""):
             "remarks": str(cr["dropped_reason"] or cr["appointment_not_done_reason"] or ""),
         }
 
-        # Remaining Pending Today: split into Old Pending (< today) vs Today Pending (== today or unscheduled due)
+        # Monthly Allocation (MTD): Allocated / Followed / Pending (within [from_date, to_date])
+        due_iso = normalize_date_iso(cr["service_due_date"])
+        up_iso = normalize_date_iso(cr["uploaded_at"] or cr["created_at"])
+        in_mtd_alloc = bool((due_iso and from_date <= due_iso <= to_date) or (not due_iso and up_iso and from_date <= up_iso <= to_date))
         is_closed = any(tok in st_l for tok in CLOSED_OR_DONE_STATUS_TOKENS) or ("dissatisfied" in st_l) or ("local service" in st_l) or ("other dealer" in st_l) or st_l == "deferred - within 90 days"
+        if in_mtd_alloc:
+            ent["mtd_allocated"] += 1
+            _append_drill(drilldowns, f"cce_mtd_alloc_{cn}", det_c)
+            _append_drill(drilldowns, "cce_mtd_alloc_all", det_c)
+            has_fu_started_m = bool(str(cr["f1_date"] or "").strip()) or st_l not in ("", "pending", "not started", "follow-up not started") or is_closed
+            if has_fu_started_m:
+                ent["mtd_followed"] += 1
+                _append_drill(drilldowns, f"cce_mtd_followed_{cn}", det_c)
+                _append_drill(drilldowns, "cce_mtd_followed_all", det_c)
+            else:
+                ent["mtd_pending"] += 1
+                _append_drill(drilldowns, f"cce_mtd_pend_{cn}", det_c)
+                _append_drill(drilldowns, "cce_mtd_pend_all", det_c)
+
+        # Remaining Pending Today: only count dated dues (never dump blank-due-date backlog into Today Pending)
         if not is_closed:
-            due_iso = normalize_date_iso(cr["service_due_date"])
             if st_l in ("", "pending", "not started", "follow-up not started"):
-                if not due_iso or due_iso <= ref_end_iso:
+                if due_iso and due_iso <= ref_end_iso:
                     ent["pending_today"] += 1
                     _append_drill(drilldowns, f"cce_pend_{cn}", det_c)
                     _append_drill(drilldowns, "cce_pend_all", det_c)
-                    if due_iso and due_iso < ref_end_iso:
+                    if due_iso < ref_end_iso:
                         ent["old_pending"] += 1
                         _append_drill(drilldowns, f"cce_old_pend_{cn}", det_c)
                         _append_drill(drilldowns, "cce_old_pend_all", det_c)
@@ -1150,9 +1170,7 @@ def _compute_cce_followup_and_appts(conn, from_date, to_date, branch_filter=""):
 
         rs1_call_iso = normalize_date_iso(cr["resched_1_calling_date"])
         rs2_call_iso = normalize_date_iso(cr["resched_2_calling_date"])
-        rs1_dt_iso = normalize_date_iso(cr["resched_1_date"])
-        rs2_dt_iso = normalize_date_iso(cr["resched_2_date"])
-        if ref_end_iso in (rs1_call_iso, rs2_call_iso) or ("resched" in st_l and ref_end_iso in (rs1_dt_iso, rs2_dt_iso)):
+        if ref_end_iso in (rs1_call_iso, rs2_call_iso):
             ent["resched_today"] += 1
             _append_drill(drilldowns, f"appt_resched_today_{cn}", det_c)
             _append_drill(drilldowns, "appt_resched_today_all", det_c)
@@ -1218,6 +1236,9 @@ def _compute_cce_followup_and_appts(conn, from_date, to_date, branch_filter=""):
         "fu_total_period": sum(r["fu_total_period"] for r in rows_out),
         "not_contacted_period": sum(r["not_contacted_period"] for r in rows_out),
         "contacted_period": sum(r["contacted_period"] for r in rows_out),
+        "mtd_allocated": sum(r["mtd_allocated"] for r in rows_out),
+        "mtd_followed": sum(r["mtd_followed"] for r in rows_out),
+        "mtd_pending": sum(r["mtd_pending"] for r in rows_out),
         "old_pending": sum(r["old_pending"] for r in rows_out),
         "today_due_pending": sum(r["today_due_pending"] for r in rows_out),
         "pending_today": sum(r["pending_today"] for r in rows_out),
