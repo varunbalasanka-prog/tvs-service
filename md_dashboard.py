@@ -993,7 +993,7 @@ def _compute_cce_followup_and_appts(conn, from_date, to_date, branch_filter=""):
     seen_log_cust_day = set()
     for lr in logs:
         d = dict(lr)
-        if str(d.get("actor_role") or "").strip().lower() == "system":
+        if str(d.get("actor_role") or "").strip().lower() in ("system", "super_admin", "admin", "uploader"):
             continue
         act_low = str(d.get("action_type") or "").strip().lower()
         if act_low == "cherry_pick_blocked":
@@ -1004,13 +1004,13 @@ def _compute_cce_followup_and_appts(conn, from_date, to_date, branch_filter=""):
 
         raw_actor = str(d.get("actor_name") or "").strip()
         raw_cce = str(d.get("cce_name") or "").strip()
-        if raw_actor and raw_actor.lower() in cce_cmap:
-            cn = cce_cmap[raw_actor.lower()]
-        elif raw_cce and raw_cce.lower() in cce_cmap:
+        if raw_cce and raw_cce.lower() in cce_cmap:
             cn = cce_cmap[raw_cce.lower()]
+        elif raw_actor and raw_actor.lower() in cce_cmap:
+            cn = cce_cmap[raw_actor.lower()]
         else:
-            cn = _canon_staff_name(raw_actor or raw_cce, cce_cmap, fallback="")
-        if not cn or cn.lower() in ("system", "unassigned", "online customer"):
+            continue
+        if not cn or cn.lower() not in cce_info:
             continue
         cce_br = normalize_branch_label((cce_info.get(cn.lower()) or {}).get("branch") or d.get("cust_branch") or "")
         if br_norm and cce_br and cce_br.lower() != br_norm.lower():
@@ -1075,7 +1075,7 @@ def _compute_cce_followup_and_appts(conn, from_date, to_date, branch_filter=""):
         if br_norm and br and br.lower() != br_norm.lower():
             continue
         cn = _canon_staff_name(cr["cce_name"], cce_cmap, fallback="")
-        if not cn or cn.lower() in ("unassigned", "system", "cce", "deferred (within 90d)"):
+        if not cn or cn.lower() not in cce_info:
             continue
         ent = _ensure_cce(cn, br)
         st_l = str(cr["current_status"] or "").strip().lower()

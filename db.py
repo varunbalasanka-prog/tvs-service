@@ -1941,6 +1941,25 @@ def _init_db_impl():
 
         _seed_default_saved_locations(conn)
         try:
+            conn.execute(
+                """
+                UPDATE followup_activity_logs
+                SET cce_name = (
+                    SELECT c.cce_name FROM customers c WHERE c.id = followup_activity_logs.customer_id
+                )
+                WHERE customer_id IS NOT NULL
+                  AND TRIM(COALESCE(cce_name, '')) != ''
+                  AND LOWER(TRIM(cce_name)) NOT IN (SELECT LOWER(TRIM(name)) FROM cces WHERE TRIM(COALESCE(name, '')) != '')
+                  AND EXISTS (
+                      SELECT 1 FROM customers c
+                      WHERE c.id = followup_activity_logs.customer_id
+                        AND LOWER(TRIM(COALESCE(c.cce_name, ''))) IN (SELECT LOWER(TRIM(name)) FROM cces WHERE TRIM(COALESCE(name, '')) != '')
+                  )
+                """
+            )
+        except Exception:
+            pass
+        try:
             run_safe_db_hygiene(conn)
         except Exception:
             pass

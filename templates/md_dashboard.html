@@ -485,11 +485,10 @@
             <button type="button" class="pill-btn" data-br="Palanichettipatti" onclick="setBranch('Palanichettipatti', this)">Palanichettipatti</button>
         </div>
         <div class="date-controls">
-            <button type="button" class="pill-btn preset-btn" id="presetTodayBtn" onclick="setPresetRange('today', this)">Today Only</button>
-            <button type="button" class="pill-btn preset-btn active" id="presetMtdBtn" onclick="setPresetRange('mtd', this)">MTD (1st – Today)</button>
+            <span>Month / Period:</span>
             <span>From:</span><input type="date" id="mdFromDate">
             <span>To:</span><input type="date" id="mdToDate">
-            <button type="button" class="apply-btn" onclick="loadMdDashboard(true)">Apply</button>
+            <button type="button" class="apply-btn" onclick="loadMdDashboard(true)">Refresh Report</button>
         </div>
     </div>
 
@@ -1312,29 +1311,29 @@
                 html += `
                 <section class="exec-card">
                     <div class="card-hdr indigo">
-                        <h2>📞 CCE Follow-up, Monthly Allocation &amp; Appointment Summary</h2>
-                        <span class="hdr-note">Today Spoke (Fresh / Old) · Month Allocated / Followed / Pending · Appt Created &amp; Arrived</span>
+                        <h2>📞 CCE Follow-up, Monthly Allocation &amp; Appointment Report</h2>
+                        <span class="hdr-note">Today Calls · This Month Allocation &amp; Balance · Appointments Booked &amp; Arrived</span>
                     </div>
                     <div class="card-body">
                         <div class="mini-kpi-grid">
                             <div class="mini-kpi-box">
-                                <div class="m-lbl">Today Spoke Customers (இன்று பேசியவை)</div>
+                                <div class="m-lbl">Today Follow-up Calls (இன்று பேசியவை)</div>
                                 <div class="m-main">${numBtn(totalFuToday, 'cce_spoke_today_all', 'Total Customers Spoken Today')}</div>
                                 <div class="m-sub">Fresh: ${numBtn(ct.fresh_today, 'cce_fresh_today_all', 'Fresh Customer Spoken Today', 'ok')} · Old: ${numBtn(ct.prev_today, 'cce_prev_today_all', 'Old Customer Spoken Today')}</div>
                             </div>
                             <div class="mini-kpi-box">
-                                <div class="m-lbl">This Month Allocation (இந்த மாத ஒதுக்கீடு — MTD)</div>
-                                <div class="m-main">${numBtn(ct.mtd_allocated || 0, 'cce_mtd_alloc_all', 'Month Allocated As-on-Date')}</div>
-                                <div class="m-sub">Followed: ${numBtn(ct.mtd_followed || 0, 'cce_mtd_followed_all', 'Month Followed Up', 'ok')} · Pending: ${numBtn(ct.mtd_pending || 0, 'cce_mtd_pend_all', 'Month Pending', 'danger')}</div>
+                                <div class="m-lbl">This Month Vehicles (இந்த மாத ஒதுக்கீடு)</div>
+                                <div class="m-main">${numBtn(ct.mtd_allocated || 0, 'cce_mtd_alloc_all', 'This Month Total Vehicles')}</div>
+                                <div class="m-sub">Done: ${numBtn(ct.mtd_followed || 0, 'cce_mtd_followed_all', 'This Month Done', 'ok')} · Balance: ${numBtn(ct.mtd_pending || 0, 'cce_mtd_pend_all', 'This Month Balance', 'danger')}</div>
                             </div>
                             <div class="mini-kpi-box">
-                                <div class="m-lbl">Appointments Created &amp; Today Due</div>
-                                <div class="m-main">${numBtn(ct.appt_created_today, 'appt_today_all', 'Today Appointment Creation')} <small style="font-size:12px; color:#64748b;">Today</small> / ${numBtn(ct.appt_created_period, 'appt_period_all', 'MTD Appointment Creation')} <small style="font-size:12px; color:#64748b;">MTD</small></div>
-                                <div class="m-sub">Rescheduled Today: ${numBtn(ct.resched_today || 0, 'appt_resched_today_all', 'Rescheduled Today', 'warn')} · Today Due: ${numBtn(ct.appt_open_today || 0, 'appt_open_today_all', 'Today Open Appt Due')} / ${numBtn(ct.commitment_today || 0, 'appt_commit_today_all', 'Total Today Appt Due')}</div>
+                                <div class="m-lbl">Appointments Booked &amp; Today Pending</div>
+                                <div class="m-main">${numBtn(ct.appt_created_today, 'appt_today_all', 'Today Appt Booked')} <small style="font-size:12px; color:#64748b;">Today</small> / ${numBtn(ct.appt_created_period, 'appt_period_all', 'This Month Appt Booked')} <small style="font-size:12px; color:#64748b;">This Month</small></div>
+                                <div class="m-sub">Today Rescheduled: ${numBtn(ct.resched_today || 0, 'appt_resched_today_all', 'Today Rescheduled', 'warn')} · Today Appt Pending: ${numBtn(ct.appt_open_today || 0, 'appt_open_today_all', 'Today Appt Pending')}</div>
                             </div>
                             <div class="mini-kpi-box">
                                 <div class="m-lbl">Appointment Arrived (வந்த வண்டிகள்)</div>
-                                <div class="m-main">${numBtn(ct.appt_arrived_today || 0, 'appt_arr_today_all', 'Arrived Today', 'ok')} <small style="font-size:12px; color:#64748b;">Today</small> / ${numBtn(ct.appt_arrived_period, 'appt_arr_all', 'Arrived MTD', 'ok')} <small style="font-size:12px; color:#047857;">MTD (${ct.conversion_pct}%)</small></div>
+                                <div class="m-main">${numBtn(ct.appt_arrived_today || 0, 'appt_arr_today_all', 'Today Arrived', 'ok')} <small style="font-size:12px; color:#64748b;">Today</small> / ${numBtn(ct.appt_arrived_period, 'appt_arr_all', 'This Month Arrived', 'ok')} <small style="font-size:12px; color:#047857;">This Month (${ct.conversion_pct}%)</small></div>
                                 <div class="m-sub">All Open Appts Pending: ${numBtn(ct.appt_pending_now, 'appt_pend_all', 'Open Appts Pending', 'warn')}</div>
                             </div>
                         </div>
@@ -1347,47 +1346,47 @@
                                         <th>Today Fresh</th>
                                         <th>Today Old</th>
                                         <th>Today Total</th>
-                                        <th>Month Allocated<small>(MTD)</small></th>
-                                        <th>Month Followed<small>(MTD)</small></th>
-                                        <th>Month Pending<small>(MTD)</small></th>
-                                        <th>Appt Today<small>(Created)</small></th>
-                                        <th>Appt MTD<small>(Created)</small></th>
-                                        <th>Rescheduled Today<small>(Action)</small></th>
-                                        <th>Today Due<small>(Open / Total)</small></th>
-                                        <th>Arrived Today</th>
-                                        <th>Arrived MTD</th>
+                                        <th>This Month Total</th>
+                                        <th>This Month Done</th>
+                                        <th>This Month Balance</th>
+                                        <th>Today Appt Booked</th>
+                                        <th>This Month Appt Booked</th>
+                                        <th>Today Rescheduled</th>
+                                        <th>Today Appt Pending</th>
+                                        <th>Today Arrived</th>
+                                        <th>This Month Arrived</th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     ${cce.by_cce.map(r => `<tr>
                                         <td>${esc(r.cce_name)}</td>
-                                        <td>${numBtn(r.fresh_today, `cce_fresh_today_${r.cce_name}`, `Fresh Customer Today — ${r.cce_name}`, 'ok')}</td>
-                                        <td>${numBtn(r.prev_today, `cce_prev_today_${r.cce_name}`, `Old Customer Today — ${r.cce_name}`)}</td>
-                                        <td>${numBtn(r.spoke_today || (r.fresh_today + r.prev_today), `cce_spoke_today_${r.cce_name}`, `Total Spoke Today — ${r.cce_name}`)}</td>
-                                        <td>${numBtn(r.mtd_allocated || 0, `cce_mtd_alloc_${r.cce_name}`, `Month Allocated (MTD) — ${r.cce_name}`)}</td>
-                                        <td>${numBtn(r.mtd_followed || 0, `cce_mtd_followed_${r.cce_name}`, `Month Followed (MTD) — ${r.cce_name}`, 'ok')}</td>
-                                        <td>${numBtn(r.mtd_pending || 0, `cce_mtd_pend_${r.cce_name}`, `Month Pending (MTD) — ${r.cce_name}`, 'danger')}</td>
-                                        <td>${numBtn(r.appt_created_today, `appt_today_${r.cce_name}`, `Appt Created Today — ${r.cce_name}`)}</td>
-                                        <td>${numBtn(r.appt_created_period, `appt_period_${r.cce_name}`, `Appt Created MTD — ${r.cce_name}`)}</td>
-                                        <td>${numBtn(r.resched_today || 0, `appt_resched_today_${r.cce_name}`, `Rescheduled Today — ${r.cce_name}`, 'warn')}</td>
-                                        <td>${numBtn(r.appt_open_today || 0, `appt_open_today_${r.cce_name}`, `Today Due Open — ${r.cce_name}`)} / ${numBtn(r.commitment_today || 0, `appt_commit_today_${r.cce_name}`, `Today Due Total — ${r.cce_name}`)}</td>
-                                        <td>${numBtn(r.appt_arrived_today || 0, `appt_arr_today_${r.cce_name}`, `Arrived Today — ${r.cce_name}`, 'ok')}</td>
-                                        <td>${numBtn(r.appt_arrived_period, `appt_arr_${r.cce_name}`, `Arrived MTD — ${r.cce_name}`, 'ok')} <small>(${r.conversion_pct}%)</small></td>
+                                        <td>${numBtn(r.fresh_today, `cce_fresh_today_${r.cce_name}`, `Today Fresh — ${r.cce_name}`, 'ok')}</td>
+                                        <td>${numBtn(r.prev_today, `cce_prev_today_${r.cce_name}`, `Today Old — ${r.cce_name}`)}</td>
+                                        <td>${numBtn(r.spoke_today || (r.fresh_today + r.prev_today), `cce_spoke_today_${r.cce_name}`, `Today Total — ${r.cce_name}`)}</td>
+                                        <td>${numBtn(r.mtd_allocated || 0, `cce_mtd_alloc_${r.cce_name}`, `This Month Total — ${r.cce_name}`)}</td>
+                                        <td>${numBtn(r.mtd_followed || 0, `cce_mtd_followed_${r.cce_name}`, `This Month Done — ${r.cce_name}`, 'ok')}</td>
+                                        <td>${numBtn(r.mtd_pending || 0, `cce_mtd_pend_${r.cce_name}`, `This Month Balance — ${r.cce_name}`, 'danger')}</td>
+                                        <td>${numBtn(r.appt_created_today, `appt_today_${r.cce_name}`, `Today Appt Booked — ${r.cce_name}`)}</td>
+                                        <td>${numBtn(r.appt_created_period, `appt_period_${r.cce_name}`, `This Month Appt Booked — ${r.cce_name}`)}</td>
+                                        <td>${numBtn(r.resched_today || 0, `appt_resched_today_${r.cce_name}`, `Today Rescheduled — ${r.cce_name}`, 'warn')}</td>
+                                        <td>${numBtn(r.appt_open_today || 0, `appt_open_today_${r.cce_name}`, `Today Appt Pending — ${r.cce_name}`)}</td>
+                                        <td>${numBtn(r.appt_arrived_today || 0, `appt_arr_today_${r.cce_name}`, `Today Arrived — ${r.cce_name}`, 'ok')}</td>
+                                        <td>${numBtn(r.appt_arrived_period, `appt_arr_${r.cce_name}`, `This Month Arrived — ${r.cce_name}`, 'ok')} <small>(${r.conversion_pct}%)</small></td>
                                     </tr>`).join('')}
                                     <tr class="row-total">
                                         <td>Total</td>
-                                        <td>${numBtn(ct.fresh_today, 'cce_fresh_today_all', 'Total Fresh Customer Today', 'ok')}</td>
-                                        <td>${numBtn(ct.prev_today, 'cce_prev_today_all', 'Total Old Customer Today')}</td>
-                                        <td>${numBtn(totalFuToday, 'cce_spoke_today_all', 'Total Spoke Today')}</td>
-                                        <td>${numBtn(ct.mtd_allocated || 0, 'cce_mtd_alloc_all', 'Total Month Allocated (MTD)')}</td>
-                                        <td>${numBtn(ct.mtd_followed || 0, 'cce_mtd_followed_all', 'Total Month Followed (MTD)', 'ok')}</td>
-                                        <td>${numBtn(ct.mtd_pending || 0, 'cce_mtd_pend_all', 'Total Month Pending (MTD)', 'danger')}</td>
-                                        <td>${numBtn(ct.appt_created_today, 'appt_today_all', 'Total Appt Created Today')}</td>
-                                        <td>${numBtn(ct.appt_created_period, 'appt_period_all', 'Total Appt Created MTD')}</td>
-                                        <td>${numBtn(ct.resched_today || 0, 'appt_resched_today_all', 'Total Rescheduled Today', 'warn')}</td>
-                                        <td>${numBtn(ct.appt_open_today || 0, 'appt_open_today_all', 'Total Today Due Open')} / ${numBtn(ct.commitment_today || 0, 'appt_commit_today_all', 'Total Today Due')}</td>
-                                        <td>${numBtn(ct.appt_arrived_today || 0, 'appt_arr_today_all', 'Total Arrived Today', 'ok')}</td>
-                                        <td>${numBtn(ct.appt_arrived_period, 'appt_arr_all', 'Total Arrived MTD', 'ok')} <small>(${ct.conversion_pct}%)</small></td>
+                                        <td>${numBtn(ct.fresh_today, 'cce_fresh_today_all', 'Total Today Fresh', 'ok')}</td>
+                                        <td>${numBtn(ct.prev_today, 'cce_prev_today_all', 'Total Today Old')}</td>
+                                        <td>${numBtn(totalFuToday, 'cce_spoke_today_all', 'Total Today Spoken')}</td>
+                                        <td>${numBtn(ct.mtd_allocated || 0, 'cce_mtd_alloc_all', 'This Month Total Vehicles')}</td>
+                                        <td>${numBtn(ct.mtd_followed || 0, 'cce_mtd_followed_all', 'This Month Done', 'ok')}</td>
+                                        <td>${numBtn(ct.mtd_pending || 0, 'cce_mtd_pend_all', 'This Month Balance', 'danger')}</td>
+                                        <td>${numBtn(ct.appt_created_today, 'appt_today_all', 'Total Today Appt Booked')}</td>
+                                        <td>${numBtn(ct.appt_created_period, 'appt_period_all', 'Total This Month Appt Booked')}</td>
+                                        <td>${numBtn(ct.resched_today || 0, 'appt_resched_today_all', 'Total Today Rescheduled', 'warn')}</td>
+                                        <td>${numBtn(ct.appt_open_today || 0, 'appt_open_today_all', 'Total Today Appt Pending')}</td>
+                                        <td>${numBtn(ct.appt_arrived_today || 0, 'appt_arr_today_all', 'Total Today Arrived', 'ok')}</td>
+                                        <td>${numBtn(ct.appt_arrived_period, 'appt_arr_all', 'Total This Month Arrived', 'ok')} <small>(${ct.conversion_pct}%)</small></td>
                                     </tr>
                                 </tbody>
                             </table>
@@ -1395,10 +1394,10 @@
                         <div style="margin-top:10px; padding:10px 14px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; font-size:11.5px; color:#475569; line-height:1.6;">
                             <b>விளக்கம் (Legend):</b>
                             <b>Today Fresh / Old:</b> இன்று புதிதாகப் பேசியவை vs பழைய Follow-up-ல் இன்று பேசியவை |
-                            <b>Month Allocated / Followed / Pending (MTD):</b> இந்த மாதம் 1-ம் தேதி முதல் இன்று வரை ஒதுக்கப்பட்ட வண்டிகள், பேசியவை &amp; பாக்கி |
-                            <b>Rescheduled Today:</b> இன்று CCE ரீஷெட்யூல் செய்தவை |
-                            <b>Today Due (Open / Total):</b> இன்று சர்வீஸிற்கு வர வேண்டிய அப்பாயின்ட்மென்ட்கள் (வராத பாக்கி / மொத்தம்) |
-                            <b>Arrived Today:</b> இன்று சர்வீஸிற்கு வந்த அப்பாயின்ட்மென்ட் வண்டிகள்.
+                            <b>This Month Total / Done / Balance:</b> இந்த மாதம் 1-ம் தேதி முதல் இன்று வரை ஒதுக்கப்பட்ட வண்டிகள், பேசியவை &amp; பாக்கி |
+                            <b>Today Rescheduled:</b> இன்று CCE ரீஷெட்யூல் செய்த வண்டிகள் |
+                            <b>Today Appt Pending:</b> இன்று வர வேண்டிய அப்பாயின்ட்மென்ட்களில் இன்னும் வராதவை |
+                            <b>Today Arrived:</b> இன்று சர்வீஸிற்கு வந்த அப்பாயின்ட்மென்ட் வண்டிகள்.
                         </div>
                     </div>
                 </section>`;

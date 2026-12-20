@@ -7997,15 +7997,7 @@ def api_cce_live_ticker():
                     cn = _canon_staff_name(raw_name, cce_canon_map, fallback="")
                     if not cn or cn.lower() in ("unassigned", "cce", "system"):
                         return None
-                    return board.setdefault(cn.lower(), {
-                        "cce_name": cn, "mobile": "", "branch": "", "followup_type": "",
-                        "followups": 0, "contacted": 0, "appointments": 0,
-                        "exact_appt_conv": 0, "exact_first_conv": 0, "exact_resched_conv": 0,
-                        "shifted_appt_conv": 0, "followup_only_conv": 0,
-                        "arrived_conversions": 0, "overdue_pending_cnt": overdue_map.get(cn.lower(), 0),
-                        "exact_appt_pct": 0.0, "revenue": 0.0, "conversion_pct": 0.0,
-                        "plus_pts": 0.0, "minus_pts": 0.0, "score": 0.0, "rank": 0,
-                    })
+                    return board.get(cn.lower())
 
                 for lg in logs:
                     ent = _ensure_cce_ent(lg["cce_name"])
