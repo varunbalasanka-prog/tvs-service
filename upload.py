@@ -1410,7 +1410,7 @@ def sync_pickup_drop_from_service_vehicles(conn, target_keys=None):
         """
         SELECT pd.id, pd.customer_id, pd.reg_no, pd.frame_no, pd.pickup_req_time, pd.created_at,
                pd.pickup_status, pd.drop_status, pd.actual_pickup_time, pd.advisor_assigned_status,
-               pd.type_of_request, pd.booking_confirmation_status,
+               pd.allocated_advisor, pd.type_of_request, pd.booking_confirmation_status,
                COALESCE(c.current_status, '') AS cust_status,
                COALESCE(c.actual_service_date, '') AS cust_act_svc_date
         FROM pickup_drop pd
@@ -1423,12 +1423,30 @@ def sync_pickup_drop_from_service_vehicles(conn, target_keys=None):
         return {"cleared_count": 0, "jc_opened_count": 0, "serviced_count": 0}
 
     norm_target = {str(k).strip().lower() for k in (target_keys or ()) if str(k or "").strip()}
+    adv_alias_map = {}
+    for ar in conn.execute("SELECT name, dms_aliases FROM advisors ORDER BY id ASC").fetchall():
+        cn = str(ar["name"] or "").strip()
+        if not cn:
+            continue
+        adv_alias_map[cn.lower()] = cn
+        for al in re.split(r"[,;/|\n]+", str(ar["dms_aliases"] or "")):
+            a_l = al.strip().lower()
+            if a_l:
+                adv_alias_map.setdefault(a_l, cn)
+
+    def _canon_adv_pd(raw_nm):
+        s = re.sub(r"\s+", " ", str(raw_nm or "").strip())
+        if not s:
+            return ""
+        return adv_alias_map.get(s.lower(), s)
+
     sv_by_reg = {}
     sv_by_frame = {}
     sv_rows = conn.execute(
         """
         SELECT reg_no, frame_no, jc_no, job_card_date, inflow_date, delivery_date,
                jc_closed_time, veh_in_time, veh_out_time, jc_status, sheet_type,
+               advisor_name,
                COALESCE(has_s604, 0) AS has_s604,
                COALESCE(has_s904, 0) AS has_s904,
                COALESCE(has_s605, 0) AS has_s605
@@ -1458,6 +1476,7 @@ def sync_pickup_drop_from_service_vehicles(conn, target_keys=None):
             "jc_no": str(sr["jc_no"] or "").strip(),
             "has_605": has_605,
             "veh_in": str(sr["veh_in_time"] or "").strip(),
+            "advisor_name": _canon_adv_pd(sr["advisor_name"]),
             "del_iso": format_date_iso(parse_date_obj(sr["delivery_date"] or sr["jc_closed_time"] or sr["veh_out_time"])) or format_date_iso(jc_d),
         }
         if rk:
@@ -1482,8 +1501,6 @@ def sync_pickup_drop_from_service_vehicles(conn, target_keys=None):
 
         p_done_already = any(tok in p_st_low for tok in ("done", "picked", "complet", "jc opened"))
         d_done_already = is_p_only or any(tok in d_st_low for tok in ("done", "deliver", "complet", "closed"))
-        if p_done_already and d_done_already and "pending" not in adv_st_low:
-            continue
 
         pd_anchor = (
             parse_date_obj(pr["pickup_req_time"])
@@ -1500,6 +1517,12 @@ def sync_pickup_drop_from_service_vehicles(conn, target_keys=None):
             if matched_sv is None or (c_sv["has_605"] and not matched_sv["has_605"]) or c_sv["jc_date"] > matched_sv["jc_date"]:
                 matched_sv = c_sv
 
+        dms_adv = str((matched_sv or {}).get("advisor_name") or "").strip()
+        cur_pd_adv = str(pr["allocated_advisor"] or "").strip()
+        adv_needs_override = bool(dms_adv and _canon_adv_pd(cur_pd_adv).lower() != dms_adv.lower())
+        if p_done_already and d_done_already and "pending" not in adv_st_low and not adv_needs_override:
+            continue
+
         is_invoiced = bool(
             (matched_sv and matched_sv["has_605"])
             or (cust_sd and (not pd_anchor or not cust_sd_dt or (cust_sd_dt - pd_anchor).days >= -2))
@@ -1509,8 +1532,9 @@ def sync_pickup_drop_from_service_vehicles(conn, target_keys=None):
         new_p_st = pr["pickup_status"]
         new_d_st = pr["drop_status"]
         new_adv_st = pr["advisor_assigned_status"]
+        new_alloc_adv = dms_adv if adv_needs_override else cur_pd_adv
         new_act_p = str(pr["actual_pickup_time"] or "").strip()
-        changed = False
+        changed = adv_needs_override
 
         if is_invoiced:
             if not p_done_already:
@@ -1545,11 +1569,12 @@ def sync_pickup_drop_from_service_vehicles(conn, target_keys=None):
                 SET pickup_status = ?,
                     drop_status = ?,
                     advisor_assigned_status = ?,
+                    allocated_advisor = ?,
                     actual_pickup_time = CASE WHEN TRIM(COALESCE(actual_pickup_time, '')) = '' THEN ? ELSE actual_pickup_time END,
                     updated_at = ?
                 WHERE id = ?
                 """,
-                (new_p_st, new_d_st, new_adv_st, new_act_p, now_str, pr["id"]),
+                (new_p_st, new_d_st, new_adv_st, new_alloc_adv, new_act_p, now_str, pr["id"]),
             )
 
     return {"cleared_count": jc_opened_cnt + serviced_cnt, "jc_opened_count": jc_opened_cnt, "serviced_count": serviced_cnt}
@@ -3618,6 +3643,8 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             if pidx is not None:
                 # Duplicate row inside same S604 file: update pending insert tuple in-place
                 pend = insert_rows_604[pidx]
+                if adv_name_604:
+                    pend[15] = adv_name_604
                 if jtype_raw:
                     pend[18] = cls_info["label"]
                     pend[19] = cls_info["category"]
@@ -3635,12 +3662,12 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                 rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), "Duplicate S604 (Already Exists)"))
                 continue
             if existing_row["has_s604"]:
-                if jtype_raw or jstat_raw or jc_closed_604:
-                    dup_upd_params.append((jstat_raw, jc_closed_604, del_604_val, del_604_val, del_604_val, jstat_raw, jc_comp_val_604, jc_comp_val_604, existing_row["id"], jtype_raw, cls_info["label"], cls_info["category"]))
+                if jtype_raw or jstat_raw or jc_closed_604 or adv_name_604:
+                    dup_upd_params.append((jstat_raw, jc_closed_604, del_604_val, del_604_val, del_604_val, jstat_raw, jc_comp_val_604, jc_comp_val_604, existing_row["id"], jtype_raw, cls_info["label"], cls_info["category"], adv_name_604))
                 dup += 1
                 rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), "Duplicate S604 (Already Exists)"))
                 continue
-            merge_upd_params.append((inflow_iso, jc_no, jstat_raw, jc_closed_604, del_604_val, del_604_val, adv_name_604, resolved_br_604, jc_comp_val_604, jc_comp_val_604, jtype_raw, cls_info["label"], jtype_raw, cls_info["category"], existing_row["id"]))
+            merge_upd_params.append((inflow_iso, jc_no, jstat_raw, jc_closed_604, del_604_val, del_604_val, adv_name_604, adv_name_604, resolved_br_604, jc_comp_val_604, jc_comp_val_604, jtype_raw, cls_info["label"], jtype_raw, cls_info["category"], existing_row["id"]))
             merged += 1
             if jc_no:
                 by_jcno[jc_no] = {"id": existing_row["id"], "has_s604": 1, "jc_no": jc_no}
@@ -3682,7 +3709,7 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                     WHEN COALESCE(has_s605, 0) = 0 THEN ''
                     ELSE delivery_date
                 END,
-                advisor_name = COALESCE(NULLIF(advisor_name, ''), ?),
+                advisor_name = CASE WHEN TRIM(COALESCE(?, '')) != '' AND COALESCE(has_s605, 0) = 0 THEN ? ELSE advisor_name END,
                 resolved_branch = COALESCE(NULLIF(resolved_branch, ''), ?),
                 job_completed_at = CASE WHEN TRIM(COALESCE(job_completed_at, '')) = '' AND ? != '' THEN ? ELSE job_completed_at END,
                 service_type = CASE
@@ -3714,10 +3741,11 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                 END,
                 job_completed_at = CASE WHEN TRIM(COALESCE(job_completed_at, '')) = '' AND ? != '' THEN ? ELSE job_completed_at END,
                 service_type = CASE WHEN TRIM(COALESCE(?, '')) != '' AND COALESCE(has_s605, 0) = 0 THEN ? ELSE service_type END,
-                service_category = CASE WHEN TRIM(COALESCE(?, '')) != '' AND COALESCE(has_s605, 0) = 0 THEN ? ELSE service_category END
+                service_category = CASE WHEN TRIM(COALESCE(?, '')) != '' AND COALESCE(has_s605, 0) = 0 THEN ? ELSE service_category END,
+                advisor_name = CASE WHEN TRIM(COALESCE(?, '')) != '' AND COALESCE(has_s605, 0) = 0 THEN ? ELSE advisor_name END
             WHERE id = ?
             """,
-            [(p[0], p[1], p[1], p[5], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[9], p[10], p[9], p[11], p[8]) for p in dup_upd_params],
+            [(p[0], p[1], p[1], p[5], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[9], p[10], p[9], p[11], p[12], p[12], p[8]) for p in dup_upd_params],
         )
     if insert_rows_604:
         conn.executemany(
@@ -4033,7 +4061,7 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                 delivery_date = COALESCE(NULLIF(?, ''), delivery_date),
                 service_type = ?, service_category = ?, km = ?,
                 veh_in_time = CASE WHEN TRIM(COALESCE(veh_in_time, '')) = '' THEN ? ELSE veh_in_time END,
-                veh_out_time = ?, sale_date = ?, advisor_name = ?, technician_name = ?,
+                veh_out_time = ?, sale_date = ?, advisor_name = COALESCE(NULLIF(?, ''), advisor_name), technician_name = ?,
                 service_mode = ?, convenience_mode = ?, invoiced_parts = ?, invoiced_labour = ?, total_bill = ?,
                 parts_discount = ?, labour_disc = ?, header_disc = ?, is_amc = ?,
                 psf_rating = ?, psf_status = ?, psf_date = ?, psf_remarks = ?,
@@ -4202,7 +4230,7 @@ def _process_s904_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             elif existing["has_s605"]:
                 upd_s605_904.append((jc_start_str, inflow_iso, existing["id"]))
             else:
-                upd_open_904.append((jc_start_str, inflow_iso, adv_name, tech_name, jstat_raw, jstat_raw, resolved_br, jc_comp_val_904, jc_comp_val_904, existing["id"]))
+                upd_open_904.append((jc_start_str, inflow_iso, adv_name, adv_name, tech_name, jstat_raw, jstat_raw, resolved_br, jc_comp_val_904, jc_comp_val_904, existing["id"]))
             updated += 1
             continue
 
@@ -4242,7 +4270,7 @@ def _process_s904_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             SET has_s904 = 1,
                 veh_in_time = COALESCE(NULLIF(?, ''), veh_in_time),
                 inflow_date = COALESCE(NULLIF(inflow_date, ''), ?),
-                advisor_name = COALESCE(NULLIF(advisor_name, ''), ?),
+                advisor_name = CASE WHEN TRIM(COALESCE(?, '')) != '' AND COALESCE(has_s605, 0) = 0 THEN ? ELSE advisor_name END,
                 technician_name = COALESCE(NULLIF(?, ''), technician_name),
                 jc_status = CASE
                     WHEN LOWER(TRIM(COALESCE(jc_status, ''))) IN ('closed', 'jc closed', 'job card closed') THEN jc_status

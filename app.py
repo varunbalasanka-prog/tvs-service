@@ -305,6 +305,26 @@ def enforce_access_policy():
         return jsonify({'status': 'error', 'message': 'Authentication required. Please login.'}), 401
 
     need = _required_role(path)
+    if path.startswith('/api/reports/') and path != '/api/reports/advisor_stock_details':
+        try:
+            from db import db_session, get_effective_user_permissions
+            with db_session() as conn_r:
+                sess_uname = str(session.get('user_name') or '').strip()
+                sess_lid = str(session.get('login_id') or '').strip()
+                eff_r, is_cust_r = get_effective_user_permissions(conn_r, sess_role, sess_uname)
+                if not is_cust_r and sess_lid and sess_lid.lower() != sess_uname.lower():
+                    eff_lid, is_cust_lid = get_effective_user_permissions(conn_r, sess_role, sess_lid)
+                    if is_cust_lid:
+                        eff_r, is_cust_r = eff_lid, True
+                if is_cust_r:
+                    if not eff_r.get('reports', False):
+                        return jsonify({'status': 'error', 'message': 'Business Reports access is disabled for your user account.'}), 403
+                elif sess_role == 'advisor':
+                    return jsonify({'status': 'error', 'message': 'You do not have permission for Business Reports.'}), 403
+        except Exception:
+            if sess_role == 'advisor':
+                return jsonify({'status': 'error', 'message': 'You do not have permission for Business Reports.'}), 403
+
     if need and role_rank(sess_role) < role_rank(need):
         perm_key = None
         if path in ('/api/upload_excel', '/api/upload_smart', '/api/upload_service_vehicles', '/api/allocate_cce', '/api/allocation/summary', '/api/sync_service_done') or path.startswith('/api/upload/'):
@@ -320,7 +340,11 @@ def enforce_access_policy():
             try:
                 from db import db_session, user_has_feature_perm
                 with db_session() as conn_p:
-                    allowed_override = user_has_feature_perm(conn_p, sess_role, session.get('user_name') or '', perm_key)
+                    sess_uname = str(session.get('user_name') or '').strip()
+                    sess_lid = str(session.get('login_id') or '').strip()
+                    allowed_override = user_has_feature_perm(conn_p, sess_role, sess_uname, perm_key)
+                    if not allowed_override and sess_lid and sess_lid.lower() != sess_uname.lower():
+                        allowed_override = user_has_feature_perm(conn_p, sess_role, sess_lid, perm_key)
             except Exception:
                 allowed_override = False
         if not allowed_override:
@@ -332,8 +356,23 @@ def enforce_access_policy():
             return jsonify({'status': 'error', 'message': 'Role mismatch with your login session.'}), 403
 
     if path.endswith('/export') or path == '/api/reports/zero_short_export':
-        if sess_role not in ('super_admin', 'admin', 'uploader'):
-            return jsonify({'status': 'error', 'message': 'Export restricted to Admin / Super Admin.'}), 403
+        has_rpt_perm = sess_role in ('super_admin', 'admin', 'uploader')
+        if not has_rpt_perm:
+            try:
+                from db import db_session, get_effective_user_permissions
+                with db_session() as conn_e:
+                    sess_uname = str(session.get('user_name') or '').strip()
+                    sess_lid = str(session.get('login_id') or '').strip()
+                    eff_e, is_cust_e = get_effective_user_permissions(conn_e, sess_role, sess_uname)
+                    if not is_cust_e and sess_lid and sess_lid.lower() != sess_uname.lower():
+                        eff_e2, is_cust_e2 = get_effective_user_permissions(conn_e, sess_role, sess_lid)
+                        if is_cust_e2:
+                            eff_e, is_cust_e = eff_e2, True
+                    has_rpt_perm = bool(is_cust_e and eff_e.get('reports', False))
+            except Exception:
+                has_rpt_perm = False
+        if not has_rpt_perm:
+            return jsonify({'status': 'error', 'message': 'Export restricted to authorized Reports users / Admin.'}), 403
     return None
 
 

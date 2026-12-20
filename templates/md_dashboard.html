@@ -740,9 +740,9 @@
             if (cmp) {
                 html += `
                 <div class="kpi-tile rose">
-                    <div class="kpi-lbl">Complaints (PSF / SFU Pending)</div>
-                    <div class="kpi-val">${numBtn(cmp.psf.till.pending, 'psf_till_pending', 'PSF Till-Date Pending', 'danger')} <small style="font-size:12px; color:#64748b;">PSF</small> / ${numBtn(cmp.service_dissatisfied.till.open_not_started + cmp.service_dissatisfied.till.in_followup, 'sfu_till_total', 'Service Follow-up Dissatisfied', 'warn')} <small style="font-size:12px; color:#64748b;">SFU</small></div>
-                    <div class="kpi-sub">PSF Untouched: ${numBtn(cmp.psf.till.not_started, 'psf_till_not_started', 'PSF Not Started', 'danger')} · In FU: ${numBtn(cmp.psf.till.in_followup, 'psf_till_in_followup', 'PSF In Follow-up', 'warn')}</div>
+                    <div class="kpi-lbl">PSF Complaints (MTD Total / Closed / Pending)</div>
+                    <div class="kpi-val">${numBtn(cmp.psf.mtd.total, 'psf_mtd_total', 'PSF MTD Total Received')} <small style="font-size:11px; color:#475569;">Rec</small> · ${numBtn(cmp.psf.mtd.closed, 'psf_mtd_closed', 'PSF MTD Closed', 'ok')} <small style="font-size:11px; color:#15803d;">Cls</small> · ${numBtn(cmp.psf.mtd.pending, 'psf_mtd_pending', 'PSF MTD Pending', 'danger')} <small style="font-size:11px; color:#991b1b;">Pend</small></div>
+                    <div class="kpi-sub">Till Pending: ${numBtn(cmp.psf.till.pending, 'psf_till_pending', 'PSF Till-Date Pending', 'danger')} (Untouched: ${numBtn(cmp.psf.till.not_started, 'psf_till_not_started', 'PSF Not Started', 'danger')} · In FU: ${numBtn(cmp.psf.till.in_followup, 'psf_till_in_followup', 'PSF In Follow-up', 'warn')}) · SFU: ${numBtn(cmp.service_dissatisfied.till.open_not_started + cmp.service_dissatisfied.till.in_followup, 'sfu_till_total', 'Service Follow-up Dissatisfied', 'warn')}</div>
                 </div>`;
             }
             html += `</div>`;

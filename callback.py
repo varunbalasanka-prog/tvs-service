@@ -25,16 +25,18 @@ from db import (
     get_customer_by_ref,
     get_pd_charge_config,
     init_db,
+    is_sunday_date,
     is_valid_location_link,
     log_followup_transition,
     normalize_date_iso,
     parse_dt_flexible,
-    parse_dt_flexible,
+    pd_slot_transaction,
     record_card_open_event,
     sanitize_4digit_otp,
     sync_pickup_drop_row,
     validate_future_horizon,
     validate_not_backdated,
+    validate_pd_schedule_slots,
     check_card_mutable,
     check_cce_card_ownership,
     reject_with_misuse_log,
@@ -56,7 +58,7 @@ def get_callback_customer_details():
 
     init_db()
     try:
-        with db_session() as conn:
+        with db_session() as conn, pd_slot_transaction(conn):
             cust_row = get_customer_by_ref(conn, row_index)
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer not found!"}), 404
@@ -162,7 +164,7 @@ def save_callback_status():
 
     init_db()
     try:
-        with db_session() as conn:
+        with db_session() as conn, pd_slot_transaction(conn):
             cust_row = get_customer_by_ref(conn, row_index)
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer not found!"}), 404
@@ -325,27 +327,26 @@ def save_callback_status():
                 drop_commitment = ""
 
                 if pickup_required in ["Yes", "ஆம்"]:
+                    ok_sch, err_sch, code_sch = validate_pd_schedule_slots(
+                        conn,
+                        branch=selected_branch,
+                        pickup_date=pickup_date,
+                        pickup_time=pickup_time,
+                        drop_date=drop_date,
+                        drop_time=drop_time,
+                        appt_date=normalize_date_iso(sub_date),
+                        pickup_required=True,
+                        type_of_request=type_of_request,
+                        exclude_customer_id=cust_row["id"],
+                    )
+                    if not ok_sch:
+                        return jsonify({"status": "error", "message": err_sch}), code_sch
                     if type_of_request in ["Pickup Only", "Pickup & Drop"]:
-                        booked_p = get_booked_slots_for_date(conn, pickup_date, selected_branch, exclude_customer_id=cust_row["id"])
-                        if pickup_time in booked_p:
-                            return jsonify({"status": "error", "message": f"{selected_branch} ({pickup_date} - {pickup_time}) Pickup slot is already booked!"}), 400
                         pickup_req_time = f"{pickup_date} {pickup_time}".strip()
                         pickup_commitment = format_commitment_window(pickup_req_time)
                         if not final_appt_dt:
                             final_appt_dt = pickup_req_time
                     if type_of_request in ["Drop Only", "Pickup & Drop"]:
-                        booked_d = get_booked_slots_for_date(conn, drop_date, selected_branch, exclude_customer_id=cust_row["id"])
-                        if drop_time in booked_d:
-                            return jsonify({"status": "error", "message": f"{selected_branch} ({drop_date} - {drop_time}) Dropping slot is already booked!"}), 400
-                        if type_of_request == "Pickup & Drop" and pickup_req_time:
-                            p_dt_obj = parse_dt_flexible(pickup_req_time)
-                            d_dt_obj = parse_dt_flexible(f"{drop_date} {drop_time}")
-                            earliest_drop = compute_earliest_drop_dt(p_dt_obj)
-                            if p_dt_obj and d_dt_obj and earliest_drop and d_dt_obj < earliest_drop:
-                                return jsonify({
-                                    "status": "error",
-                                    "message": f"Dropping date/time must be at or after {earliest_drop.strftime('%Y-%m-%d')} {format_time_12h(earliest_drop)}!",
-                                }), 400
                         drop_req_time = f"{drop_date} {drop_time}".strip()
                         drop_commitment = format_commitment_window(drop_req_time)
                         if not final_appt_dt:
@@ -357,6 +358,17 @@ def save_callback_status():
                     if type_of_request in ["Drop Only", "Pickup & Drop"]:
                         generated_d_otp = client_drop_otp or generate_4digit_otp()
                 else:
+                    a_d_cb, a_s_cb = extract_date_and_slot_12h(sub_date)
+                    ok_sch, err_sch, code_sch = validate_pd_schedule_slots(
+                        conn,
+                        branch=selected_branch,
+                        appt_date=a_d_cb,
+                        appt_time=a_s_cb,
+                        pickup_required=False,
+                        exclude_customer_id=cust_row["id"],
+                    )
+                    if not ok_sch:
+                        return jsonify({"status": "error", "message": err_sch}), code_sch
                     updates["current_status"] = f"Appointment Fixed ({final_appt_dt})"
 
                 updates["appointment_date"] = final_appt_dt

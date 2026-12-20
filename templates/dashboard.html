@@ -1429,10 +1429,12 @@
                     mdBtn.style.display = 'inline-block';
                 }
                 try {
-                    const mpRes = await fetch(`/api/user/my_permissions?role=${encodeURIComponent(role)}&user_name=${encodeURIComponent(savedName || '')}`);
+                    const mpRes = await fetch(`/api/user/my_permissions?role=${encodeURIComponent(role)}&user_name=${encodeURIComponent(savedName || '')}&_t=${Date.now()}`, { cache: 'no-store' });
                     const mpData = await mpRes.json();
-                    if (mpRes.ok && mpData.is_custom && mpData.permissions && mdBtn) {
-                        mdBtn.style.display = mpData.permissions.md_live_screen ? 'inline-block' : 'none';
+                    if (mpRes.ok && mpData.is_custom && mpData.permissions) {
+                        if (mdBtn) mdBtn.style.display = mpData.permissions.md_live_screen ? 'inline-block' : 'none';
+                        const rb2 = document.getElementById('businessReportNavBtn');
+                        if (rb2) rb2.style.display = mpData.permissions.reports ? 'inline-block' : 'none';
                     }
                 } catch (e) {}
             }

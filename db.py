@@ -3622,6 +3622,112 @@ def get_existing_pickup_row(conn, cust_row):
     return None
 
 
+_PD_SLOT_LOCK = threading.RLock()
+
+
+@contextmanager
+def pd_slot_transaction(conn):
+    """Unified thread + DB lock preventing double-booking across concurrent P&D/service slot saves."""
+    with _PD_SLOT_LOCK:
+        if USE_POSTGRES:
+            try:
+                conn.execute("SELECT pg_advisory_xact_lock(984261091)")
+            except Exception:
+                pass
+        yield
+
+
+def is_sunday_date(d_val):
+    """Return True if the given date string/object falls on Sunday."""
+    d_obj = parse_date_obj(d_val)
+    return bool(d_obj and d_obj.weekday() == 6)
+
+
+def validate_pd_schedule_slots(
+    conn,
+    branch,
+    pickup_date="",
+    pickup_time="",
+    drop_date="",
+    drop_time="",
+    appt_date="",
+    appt_time="",
+    pickup_required=True,
+    type_of_request="Pickup & Drop",
+    exclude_customer_id=None,
+    max_days=30,
+):
+    """
+    Single Shared Scheduling Validator used by ALL Pickup & Drop and Appointment entry points:
+      1) Global Sunday Block (Pickup, Drop, and P&D appointments)
+      2) Not-backdated + Future-horizon check
+      3) Drop >= earliest drop time (compute_earliest_drop_dt)
+      4) Unified Time-Slot Lock conflict check across all active bookings for same branch + date
+    Returns (ok: bool, err_msg: str, status_code: int).
+    """
+    req_t = str(type_of_request or "Pickup & Drop").strip()
+    is_p_only = req_t.lower() == "pickup only"
+    is_d_only = req_t.lower() == "drop only"
+    is_pd = bool(pickup_required)
+
+    # 1) Global Sunday Block
+    if is_pd:
+        if not is_d_only and pickup_date and is_sunday_date(pickup_date):
+            return False, "ஞாயிற்றுக்கிழமைகளில் பிக்கப் வசதி கிடையாது (Sundays Blocked for Pickup & Drop).", 400
+        if not is_p_only and drop_date and is_sunday_date(drop_date):
+            return False, "ஞாயிற்றுக்கிழமைகளில் டிராப்பிங் வசதி கிடையாது (Sundays Blocked for Pickup & Drop).", 400
+        if is_d_only and appt_date and is_sunday_date(appt_date):
+            return False, "ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது (Sundays Blocked).", 400
+
+    # 2) Date range validation
+    date_checks = []
+    if is_pd:
+        if not is_d_only and pickup_date:
+            date_checks.append((pickup_date, "Pickup Date", max_days))
+        if not is_p_only and drop_date:
+            date_checks.append((drop_date, "Dropping Date", max_days + 5))
+    if appt_date:
+        date_checks.append((appt_date, "Appointment Date", max_days))
+
+    for d_val, d_lbl, md in date_checks:
+        ok_bd, err_bd = validate_not_backdated(d_val, d_lbl)
+        if not ok_bd:
+            return False, err_bd, 400
+        ok_fh, err_fh = validate_future_horizon(d_val, d_lbl, max_days=md)
+        if not ok_fh:
+            return False, err_fh, 400
+
+    # 3) Drop >= earliest drop check
+    if is_pd and not is_p_only and not is_d_only and pickup_date and pickup_time and drop_date and drop_time:
+        p_dt_obj = parse_dt_flexible(f"{pickup_date} {pickup_time}")
+        d_dt_obj = parse_dt_flexible(f"{drop_date} {drop_time}")
+        earliest_drop = compute_earliest_drop_dt(p_dt_obj)
+        if p_dt_obj and d_dt_obj and earliest_drop and d_dt_obj < earliest_drop:
+            return (
+                False,
+                f"டிராப்பிங் தேதி/நேரம் குறைந்தபட்சம் {earliest_drop.strftime('%d-%m-%Y')} {format_time_12h(earliest_drop)} அல்லது அதற்குப் பிறகு இருக்க வேண்டும்.",
+                400,
+            )
+
+    # 4) Unified Slot Lock availability check
+    eff_br = normalize_branch_label(branch) or str(branch or "").strip()
+    if is_pd:
+        if not is_d_only and pickup_date and pickup_time:
+            booked_p = get_booked_slots_for_date(conn, pickup_date, eff_br, exclude_customer_id=exclude_customer_id)
+            if pickup_time in booked_p:
+                return False, f"{eff_br} ({pickup_date} - {pickup_time}) Pickup slot is already booked!", 409
+        if not is_p_only and drop_date and drop_time:
+            booked_d = get_booked_slots_for_date(conn, drop_date, eff_br, exclude_customer_id=exclude_customer_id)
+            if drop_time in booked_d:
+                return False, f"{eff_br} ({drop_date} - {drop_time}) Dropping slot is already booked!", 409
+    elif eff_br and appt_date and appt_time:
+        booked_a = get_booked_slots_for_date(conn, appt_date, eff_br, exclude_customer_id=exclude_customer_id)
+        if appt_time in booked_a:
+            return False, f"{eff_br} ({appt_date} - {appt_time}) slot is already booked!", 409
+
+    return True, "", 200
+
+
 def get_booked_slots_for_date(conn, target_date, branch_filter="", exclude_customer_id=None):
     """
     Return booked time slot strings ('HH:MM AM/PM') for a target YYYY-MM-DD date & branch
@@ -3630,7 +3736,7 @@ def get_booked_slots_for_date(conn, target_date, branch_filter="", exclude_custo
     iso = normalize_date_iso(target_date)
     if not iso:
         return []
-    br_norm = (branch_filter or "").strip().lower()
+    br_norm = _norm_pd_branch(branch_filter)
     sql = """
         SELECT customer_id, branch, pickup_req_time, drop_req_time,
                resched_1_pickup_date, resched_2_pickup_date, revised_pickup_req_date,
@@ -3638,16 +3744,14 @@ def get_booked_slots_for_date(conn, target_date, branch_filter="", exclude_custo
         FROM pickup_drop
         WHERE COALESCE(booking_confirmation_status, '') != 'Cancelled'
           AND LOWER(COALESCE(pickup_status, '')) NOT IN ('dropped / cancelled', 'cancelled')
+          AND LOWER(COALESCE(pickup_status, '')) NOT LIKE '%deferred%'
     """
-    params = []
-    if br_norm and br_norm != "all":
-        sql += " AND LOWER(TRIM(branch)) = LOWER(TRIM(?))"
-        params.append(br_norm)
-
-    rows = conn.execute(sql, params).fetchall()
+    rows = conn.execute(sql).fetchall()
     booked = []
     for r in rows:
         if exclude_customer_id is not None and r["customer_id"] == exclude_customer_id:
+            continue
+        if br_norm and _norm_pd_branch(r["branch"]) != br_norm:
             continue
         for col in ("pickup_req_time", "drop_req_time", "resched_1_pickup_date", "resched_2_pickup_date", "revised_pickup_req_date"):
             val = str(r[col] or "").strip()
@@ -3666,12 +3770,10 @@ def get_booked_slots_for_date(conn, target_date, branch_filter="", exclude_custo
           AND LOWER(COALESCE(current_status, '')) NOT LIKE '%dropped%'
           AND LOWER(COALESCE(current_status, '')) NOT LIKE '%cancel%'
     """
-    c_params = []
-    if br_norm and br_norm != "all":
-        c_sql += " AND LOWER(TRIM(COALESCE(branch, ''))) = LOWER(TRIM(?))"
-        c_params.append(br_norm)
-    for cr in conn.execute(c_sql, c_params).fetchall():
+    for cr in conn.execute(c_sql).fetchall():
         if exclude_customer_id is not None and cr["id"] == exclude_customer_id:
+            continue
+        if br_norm and _norm_pd_branch(cr["branch"]) != br_norm:
             continue
         for col in ("appointment_date", "resched_1_date", "resched_2_date", "reentry_due_date"):
             val = str(cr[col] or "").strip()

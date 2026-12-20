@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="/static/free_map_autocomplete.js"></script>
+    <script src="/static/pd_scheduling.js"></script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
         body { background-color: #f0f4f8; padding: 20px; }
@@ -983,9 +984,9 @@
             if (!dEl || !tEl) return;
 
             const curVal = tEl.value;
-            const isSun = isSundayDate(dEl.value);
+            const isSun = window.PdScheduling ? window.PdScheduling.isSundayDate(dEl.value) : isSundayDate(dEl.value);
             const blockedSet = dEl.value ? new Set(await fetchCbBookedSlots(dEl.value)) : new Set();
-            const allowed = (isSun ? slotList.filter(s => s.minutes <= 750) : slotList).filter(s => !blockedSet.has(s.label));
+            const allowed = isSun ? [] : slotList.filter(s => !blockedSet.has(s.label));
             tEl.innerHTML = '<option value="">-- Select Time --</option>';
             allowed.forEach(s => {
                 const opt = document.createElement('option');

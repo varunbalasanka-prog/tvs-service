@@ -21,9 +21,11 @@ from db import (
     get_place_display_for_location,
     get_tech_mobile_lookup,
     init_db,
+    is_sunday_date,
     is_valid_location_link,
     log_followup_transition,
     normalize_branch_label,
+    pd_slot_transaction,
     pick_next_advisor_round_robin,
     reject_with_misuse_log,
     round_charge_clean,
@@ -31,6 +33,7 @@ from db import (
     sync_pickup_drop_row,
     validate_future_horizon,
     validate_not_backdated,
+    validate_pd_schedule_slots,
 )
 from security import customer_link_sig
 
@@ -437,20 +440,33 @@ def update_pickup_drop_record():
                     pd_updates["dropping_location"] = active_d_loc
 
                 if full_resched_str:
-                    p_comm = format_commitment_window(full_resched_str)
-                    if pd_row and str(pd_row["resched_1_pickup_date"] or "").strip():
-                        pd_updates["resched_2_pickup_date"] = full_resched_str
-                        pd_updates["resched_2_pickup_commitment"] = p_comm
-                        pd_updates["resched_2_pickup_status"] = "Pending"
-                    else:
-                        pd_updates["resched_1_pickup_date"] = full_resched_str
-                        pd_updates["resched_1_pickup_commitment"] = p_comm
-                        pd_updates["resched_1_pickup_status"] = "Pending"
-                    pd_updates["pickup_req_time"] = full_resched_str
-                    pd_updates["pickup_commitment_time"] = p_comm
-
-                # Sync locations / charges first
-                pd_id, pd_saved = sync_pickup_drop_row(conn, cust_row, pd_updates, pd_charge_config=cfg, allow_external_geo=False)
+                    with pd_slot_transaction(conn):
+                        ok_sch, err_sch, code_sch = validate_pd_schedule_slots(
+                            conn,
+                            branch=active_br,
+                            pickup_date=reschedule_dt,
+                            pickup_time=reschedule_slot,
+                            pickup_required=True,
+                            type_of_request="Pickup Only",
+                            exclude_customer_id=cust_row["id"],
+                        )
+                        if not ok_sch:
+                            return jsonify({"status": "error", "message": err_sch}), code_sch
+                        p_comm = format_commitment_window(full_resched_str)
+                        if pd_row and str(pd_row["resched_1_pickup_date"] or "").strip():
+                            pd_updates["resched_2_pickup_date"] = full_resched_str
+                            pd_updates["resched_2_pickup_commitment"] = p_comm
+                            pd_updates["resched_2_pickup_status"] = "Pending"
+                        else:
+                            pd_updates["resched_1_pickup_date"] = full_resched_str
+                            pd_updates["resched_1_pickup_commitment"] = p_comm
+                            pd_updates["resched_1_pickup_status"] = "Pending"
+                        pd_updates["pickup_req_time"] = full_resched_str
+                        pd_updates["pickup_commitment_time"] = p_comm
+                        pd_id, pd_saved = sync_pickup_drop_row(conn, cust_row, pd_updates, pd_charge_config=cfg, allow_external_geo=False)
+                else:
+                    # Sync locations / charges first
+                    pd_id, pd_saved = sync_pickup_drop_row(conn, cust_row, pd_updates, pd_charge_config=cfg, allow_external_geo=False)
 
                 out_p_km = round_km_half_up(pd_saved.get("pickup_km") or 0)
                 out_d_km = round_km_half_up(pd_saved.get("drop_km") or 0)

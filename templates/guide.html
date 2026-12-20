@@ -589,6 +589,14 @@
                         </li>
                         <li><span class="badge-num">3</span> <b>அடுத்த வேலை நாள் விதி (Strict Next-Day Cycle):</b> Not Contacted ஆனால், அந்த வாகனம் <i>In Follow-up</i> பிரிவுக்குச் சென்று <b>அடுத்த வேலை நாளில் (Due Date)</b> மீண்டும் உங்கள் பட்டியலில் தோன்றும் (Round 1 → Round 2 → Round 3). 3 வெவ்வேறு நாட்களில் முயற்சித்த பின்னரே <i>Follow-up Dropped</i> பிரிவுக்குச் செல்லும்.</li>
                         <li><span class="badge-num">4</span> <b>Round 1 Contacted பிறகு Not Contactable தடை:</b> முதல் சுற்றில் <i>Contacted</i> எனப் பதிவான பிறகு மீண்டும் Calling பக்கத்தில் Not Reachable என Drop செய்ய இயலாது; <b>Call Back / Reschedule</b> மூலம் மட்டுமே தொடர வேண்டும்.</li>
+                        <li><span class="badge-num">5</span> <b>💬 CCE வாடிக்கையாளர் செய்தி (Customer WhatsApp / SMS) அனுப்பும் முழு முறை:</b>
+                            <ul>
+                                <li><b>அழைப்புக்கு முன் / 1st Follow-up செய்தி:</b> கார்டிற்குள் உள்ள <b>💬 Send WhatsApp / ✉️ SMS</b> வழியாக Service Due + Online Booking Link செய்தியை அனுப்பவும் (First Free / Periodic Paid-க்கு ஏற்ற template தானாகத் தயாராகும்).</li>
+                                <li><b>Appointment Fixed உறுதிச் செய்தி:</b> கிளை + 30-நிமிட நேரம் தேர்வு செய்து Save செய்ததும் தோன்றும் <b>Appointment Confirmation WA / SMS</b> மூலம் நேரத்தையும் Online / Revised Booking லிங்க்கையும் அனுப்பவும்.</li>
+                                <li><b>Pickup &amp; Drop OTP செய்தி:</b> P&amp;D Booking உறுதி செய்ததும் <b>Confirmed Pickup Contact Number</b> தேர்வு செய்து, <b>4-இலக்க OTP + Commitment Window</b> செய்தியை Customer WhatsApp / SMS-ல் அனுப்பவும்.</li>
+                                <li><b>Not Contactable (Switch Off / RNR) நினைவூட்டல்:</b> வாடிக்கையாளர் போன் எடுக்காவிட்டாலும் <i>We tried calling you for your service due</i> + Booking Link செய்தியை WA/SMS-ல் அனுப்பி வைக்கலாம்.</li>
+                            </ul>
+                        </li>
                     </ol>
                     <div class="mockup">
                         <div class="mockup-title"><span>UI மாதிரி: Follow-up Call Pipeline</span><span>Inside Card</span></div>
@@ -687,13 +695,19 @@
                 </div>
                 <div class="grid-2">
                     <ol class="steps">
-                        <li><span class="badge-num">1</span> <b>Map Location &amp; KM கட்டணம்:</b> Pickup &amp; Drop பக்கத்தில் <b>Choose on Map</b> மூலம் Pickup இடம் மற்றும் Drop இடத்தைத் தேர்ந்தெடுத்தால், தேர்ந்தெடுக்கப்பட்ட கிளையிலிருந்து தூரம் (KM) மற்றும் Slab கட்டணம் தானாகக் கணக்கிடப்படும்.</li>
-                        <li><span class="badge-num">2</span> <b>Running Condition விதி:</b> <i>Not in Running Condition</i> தேர்வு &amp; கட்டணம் <b>Pickup பிரிவில் மட்டுமே</b> உண்டு; சர்வீஸ் முடிந்து திரும்பும்போது <b>Drop பிரிவில்</b> சாதாரண Running கட்டணம் மட்டுமே கணக்கிடப்படும்.</li>
-                        <li><span class="badge-num">3</span> <b>📲 Admin Link WA (Allocation Request):</b> P&amp;D முன்பதிவு சேமித்ததும் தோன்றும் <b>Send to Admin on WhatsApp</b> பட்டன் மூலம் நேரடி கார்டு லிங்க்குடன் Admin-க்கு Allocation கோரிக்கை அனுப்பவும்.</li>
+                        <li><span class="badge-num">1</span> <b>Map Location, Global Sunday Block &amp; Unified Time-Slot Lock:</b> Pickup &amp; Drop பக்கத்தில் <b>Choose on Map</b> மூலம் Pickup &amp; Drop இடத்தைத் தேர்ந்தெடுத்தால் KM &amp; Slab கட்டணம் தானாகக் கணக்கிடப்படும்.
+                            <ul>
+                                <li><b>⛔ ஞாயிறு விடுமுறை (Global Sunday Block):</b> CCE Calling / Callback / Reschedule / New Enquiry, Online Booking, Revised P&amp;D, Advisor PSF Complaint Pickup, மற்றும் Admin P&amp;D அனைத்திலும் ஞாயிற்றுக்கிழமை Pickup &amp; Drop முற்றிலும் தடுக்கப்பட்டுள்ளது.</li>
+                                <li><b>🔒 ஒரே Slot பூட்டு (Zero Double-Booking):</b> ஒரே கிளை + ஒரே தேதியில் எந்தத் திரை வழியாக (Online / CCE / PSF / Admin) ஒரு 30-நிமிட நேரம் (எ.கா: <i>09:00 AM</i>) புக் செய்யப்பட்டாலும், மற்ற எல்லாத் திரைகளிலும் அந்த நேரம் உடனே மறைக்கப்பட்டு/பூட்டப்பட்டுவிடும்.</li>
+                            </ul>
+                        </li>
+                        <li><span class="badge-num">2</span> <b>Strict Branch Isolation &amp; Running Condition:</b> <b>Rathinam Nagar</b> வாகனங்களுக்கு Rathinam Nagar Advisor &amp; Technician/Pair மட்டுமே; <b>Palanichettipatti</b> வாகனங்களுக்கு Palanichettipatti Staff மட்டுமே (Cross-branch கலப்பு கிடையாது). <i>Not in Running Condition</i> கட்டணம் Pickup-ல் மட்டுமே உண்டு.</li>
+                        <li><span class="badge-num">3</span> <b>📲 Admin Link WA &amp; Confirmed Contact Number:</b> P&amp;D சேமிக்கும்போது வாடிக்கையாளரிடம் எந்த மொபைல் எண்ணில் Confirm செய்தீர்களோ அதை <b>Confirmed Pickup Contact</b>-ஆகத் தேர்வு செய்யவும் (அந்த எண் Duty Card-ல் முதன்மையாகத் தெரியும்; மற்ற எண்களும் Alternate-ஆக இருக்கும்). பின் <b>Send to Admin on WhatsApp</b> மூலம் Allocation கோரிக்கை அனுப்பவும். <i>(P&amp;D Allocate ஆகாவிட்டால் 6:00 PM மற்றும் உடனடி Override Alert CCE திரையில் தோன்றும்).</i></li>
                         <li><span class="badge-num">4</span> <b>Confirmed Booking &amp; OTP (Customer WA / SMS):</b> Confirm &amp; Generate OTP அழுத்தியதும் <b>Send via WhatsApp / SMS</b> மூலம் வாடிக்கையாளருக்கு OTP மற்றும் உறுதிச் செய்தி அனுப்பவும்.</li>
                         <li><span class="badge-num">5</span> <b>🛠️ Direct WhatsApp Duty Card Links (Single / Pair — Pickup &amp; Drop தனித்தனி லிங்க்):</b> Admin Technician-ஐ Allocate செய்த பிறகு <b>Send to Technician / Pickup Tech 1 &amp; 2 WA</b> அழுத்தினால் <b>Pickup Duty Card Link</b> (<code>?stage=pickup</code> — அனைத்து Customer எண்கள் Call/Copy, Map, Pickup OTP) WhatsApp-ல் செல்லும்; சர்வீஸ் முடிந்தபின் <b>🚚 Share Drop Duty (WA)</b> வழியாக Drop Tech-க்குத் தனி <b>Drop Duty Card Link</b> (<code>?stage=drop</code> — Drop Map, Charges, Drop OTP) அனுப்பலாம். Share செய்த நேரம் தானாகப் பதிவாகும்; <b>Print Duty Card</b> உள்ளேயும் வாடிக்கையாளரின் அனைத்து எண்களும் + WA Share பட்டனும் உள்ளன.</li>
                         <li><span class="badge-num">6</span> <b>🧑‍🔧 Dual Messages, Self-Pickup &amp; Cancel/Defer:</b> Pickup OTP சரிபார்த்ததும் Advisor WA &amp; Customer WA/SMS அனுப்பவும். வாகனம் Invoiced ஆகி வாடிக்கையாளர் நேரில் எடுத்துச் சென்றால் <b>Close Dropping (Self-Pickup / No OTP)</b> மூலம் Drop slot-ஐ விடுவிக்கலாம்; Pickup-க்கு முன் வாடிக்கையாளர் வேண்டாம் என்றால் <b>Cancel / Defer Pickup</b> பயன்படுத்தவும்.</li>
-                        <li><span class="badge-num">7</span> <b>ஒரு வாடிக்கையாளருக்கு 2 வாகனங்கள்:</b> ஒரே வாடிக்கையாளர் பெயரில் 2 வாகனங்கள் இருந்தாலும், அந்தந்த <i>Reg No / Frame No</i>-க்கு மட்டுமே P&amp;D ஒதுக்கப்படும். கார்டில் கிளையை மாற்றும்போது நேரப் போட்டி (Slot Conflict) ஏற்பட்டால் புதிய 30-நிமிட நேரத்தைத் தேர்ந்தெடுக்கலாம்.</li>
+                        <li><span class="badge-num">7</span> <b>ஒரு வாடிக்கையாளருக்கு 2 வாகனங்கள் &amp; Today/Tomorrow பிரிவு:</b> ஒரே வாடிக்கையாளருக்கு 2 வாகனங்கள் இருந்தாலும் அந்தந்த <i>Reg No / Frame No</i>-க்கு மட்டுமே P&amp;D ஒதுக்கப்படும். P&amp;D பட்டியல் <b>Today Pickup</b>, <b>Tomorrow Pickup</b>, <b>Pickup Completed</b> (அந்த தேதி முடிந்ததும் தானாக மறையும்), மற்றும் <b>Waiting for Dropping / Drop Completed</b> எனத் தனித்தனிப் பிரிவுகளாகக் காட்டப்படும்.</li>
+                        <li><span class="badge-num">8</span> <b>Job Card திறந்தால் Waiting for Pickup தானாக நீங்கும் &amp; DMS Advisor Override:</b> S604 / S904 / S605-ல் Job Card வந்தவுடன் OTP இல்லாவிட்டாலும் <i>Waiting for Pickup</i> தானாக முடிவுக்கு வரும். மேலும் முன்பு System வேறு Advisor பெயரை ஒதுக்கியிருந்தாலும், <b>S604 / S605 / S904-ல் உள்ள உண்மையான Advisor பெயரே இறுதியானது</b> (தானாக Overwrite ஆகும்).</li>
                     </ol>
                     <div class="mockup">
                         <div class="mockup-title"><span>UI மாதிரி: P&amp;D Card Actions</span><span>CCE P&amp;D</span></div>
@@ -722,12 +736,12 @@
                 </div>
                 <div class="grid-2">
                     <ol class="steps">
-                        <li><span class="badge-num">1</span> <b>🚚 Command Window திறப்பு:</b> இடது பக்கம் <b>Pickup &amp; Drop</b> பிரிவுக்குள் மேலே உள்ள <b>🚚 P&amp;D Command Window</b> பட்டனை கிளிக் செய்து கிளை மற்றும் தேதியைத் (Today / Next Day) தேர்ந்தெடுக்கவும்.</li>
-                        <li><span class="badge-num">2</span> <b>👥 அன்றைய Manpower Save &amp; Allocate:</b> <i>1. Pickup &amp; Drop Staff</i> மற்றும் <i>2. Assistant Technicians</i> (தேவைப்படின் Backup Technician) பெயர்களைத் தேர்ந்தெடுத்து, விடுப்பில் உள்ளவர்களை <b>Remove Today</b> மூலம் நீக்கி <b>💾 Save &amp; Allocate</b> அழுத்தவும் (மறுநாள் நீக்கப்பட்டவர்கள் தானாகப் பட்டியலில் வருவார்கள்).</li>
-                        <li><span class="badge-num">3</span> <b>⚡ Auto-Allocate (2-Person Pair):</b> Date &amp; Branch தேர்ந்தெடுத்து <b>Allocate Selected Staff in Pairs</b> அழுத்தினால் ஒவ்வொரு Trip-க்கும் 2 பேர் ஜோடியாக ஒதுக்கப்படுவார்கள்.</li>
-                        <li><span class="badge-num">4</span> <b>🚌 Single (Bus) vs Pair மாற்றம்:</b> 10 KM-க்கு மேல் ஒரே பகுதியில் (4 KM சுற்றளவு) 2+ வாகனங்கள் இருந்தால் Cluster-ல் <b>Set Single (Bus)</b> மூலம் 1 நபர் பஸ் வழியாகச் செல்லும்படி மாற்றலாம்; Schedule அட்டவணையில் <b>Drop Person</b>-ஐத் தனியாக மாற்றவும் வசதி உள்ளது.</li>
-                        <li><span class="badge-num">5</span> <b>🧑‍🔧 Advisor நிலை (Active / Busy / Leave):</b> Command Window-ல் ஒவ்வொரு Advisor-க்கும் உள்ள Pending Job Card எண்ணிக்கையைப் பார்த்து <i>Active / Busy / Leave</i> என நிலையை மாற்றலாம்.</li>
-                        <li><span class="badge-num">6</span> <b>🔀 Reshuffle &amp; Leave Replacement:</b> ஒதுக்கப்பட்ட பணியாளர் விடுப்பு எடுத்தால் <b>🔀 Reshuffle</b> அழுத்தி → சம்பந்தப்பட்ட நபரைத் தேர்வு செய்து → <b>+ Add Replacement Person</b> சேர்த்து → <b>Reshuffle Now</b> அழுத்தவும்.</li>
+                        <li><span class="badge-num">1</span> <b>🚚 Command Window திறப்பு:</b> இடது பக்கம் <b>Pickup &amp; Drop</b> பிரிவுக்குள் மேலே உள்ள <b>🚚 P&amp;D Command Window</b> பட்டனை கிளிக் செய்து கிளை மற்றும் தேதியைத் (Today / Tomorrow) தேர்ந்தெடுக்கவும். ஒவ்வொரு கார்டிலும் <b>Online Booking (Customer)</b>-ஆ அல்லது <b>CCE Booking</b>-ஆ என்ற Booking Source தெளிவாகத் தெரியும்.</li>
+                        <li><span class="badge-num">2</span> <b>👥 Tomorrow &amp; Today Manpower Selection &amp; Auto-Allocation:</b> Tomorrow Manpower-ஐத் தேர்வு செய்து <b>💾 Save &amp; Allocate</b> அழுத்தியவுடன் அடுத்த நாள் வாகனங்கள் அனைத்திற்கும் அந்தந்தக் கிளை Staff மட்டும் <b>Single / 2-Person Pair</b>-ஆகத் தானாக ஒதுக்கப்படுவார்கள் (Nearby location இருந்தால் <i>Single / Double / Not Modify / Modify</i> Modal காட்டப்படும்). Today view-ல் Live Presentees-க்கு Tick/Untick செய்து <b>Reshuffle</b> அழுத்தினால் மட்டுமே மாற்றம் நடக்கும்.</li>
+                        <li><span class="badge-num">3</span> <b>🔄 Card-Level Dual Slot Edit + Auto-Swap:</b> Pair mode கார்டுகளில் <b>Slot 1 &amp; Slot 2 இரண்டு நபர்களையும்</b> Admin எப்போது வேண்டுமானாலும் மாற்றலாம் (Duplicate &amp; Cross-branch தடுக்கப்படும்; வேறொரு கார்டில் உள்ள நபரை மாற்றினால் அதே கிளையில் Available staff கொண்டு Auto-Swap/Rebalance ஆகும்; Completed/Locked கார்டுகள் மாறாது).</li>
+                        <li><span class="badge-num">4</span> <b>⚡ EV / ICE / Both Advisor Eligibility:</b> Advisor Master / P&amp;D Allotment-ல் ஒவ்வொரு Advisor-க்கும் <i>EV Only / ICE Only / EV &amp; ICE (Both)</i> மற்றும் கிளை விதிப்படியே கார்டுகள் ஒதுக்கப்படும்.</li>
+                        <li><span class="badge-num">5</span> <b>🧑‍🔧 Advisor நிலை (Active / Busy / Leave) &amp; 🚌 Single (Bus):</b> 10 KM+ ஒரே பகுதியில் 2+ வாகனங்கள் இருந்தால் Cluster-ல் <b>Set Single (Bus)</b> மாற்றலாம்; Command Window-ல் Advisor நிலையை <i>Active / Busy / Leave</i> என மாற்றலாம்.</li>
+                        <li><span class="badge-num">6</span> <b>🚫 Morning Cancel/Defer &amp; Self-Pickup Close Without OTP:</b> காலை Pickup-க்கு முன் வாடிக்கையாளர் வேண்டாம் என்றால் <b>Cancel / Defer Pickup</b> மூலம் Technician Slot விடுவிக்கப்பட்டு கார்டு Callback-க்குச் செல்லும். Invoice ஆகி Customer Self-Pickup எடுத்தால் <b>Close Dropping (No OTP)</b> மூலம் Audit Log-உடன் Drop-ஐ முடிக்கலாம்.</li>
                     </ol>
                     <div class="mockup">
                         <div class="mockup-title"><span>UI மாதிரி: Admin Command Window</span><span>Admin Only</span></div>
@@ -782,25 +796,41 @@
                             </ul>
                         </li>
                         <li><span class="badge-num">2</span> <b>Advisor PSF / Dissatisfied Pending எச்சரிக்கை:</b> உங்கள் பெயரில் PSF அல்லது Dissatisfied கார்டு நிலுவையில் இருந்தால் திரையில் எச்சரிக்கை தோன்றும் — அதைப் படித்து <b>Accept / சரி</b> அழுத்தி உடனே வாடிக்கையாளரைத் தொடர்பு கொள்ளவும்.</li>
-                        <li><span class="badge-num">3</span> <b>CCE Follow-up Dissatisfied (புகார் தீர்வு விதிகள்):</b>
+                        <li><span class="badge-num">3</span> <b>Flow A — CCE Follow-up Dissatisfied (சர்வீஸ் ஃபாலோ-அப் புகார் தீர்வு):</b>
                             <ul>
-                                <li>கார்டில் <b>Advisor, Technician, Last Service Date, Complaint Date/Time</b> மற்றும் வாடிக்கையாளரின் <b>புகார் (Read-Only)</b> தெளிவாகக் காண்பிக்கப்படும்.</li>
-                                <li><b>💬 Apology WA / ✉️ SMS:</b> Dissatisfied வாடிக்கையாளருக்கு ஒருபோதும் <i>"10/10 Full Mark"</i> செய்தி அனுப்பக் கூடாது — கார்டில் உள்ள <b>💬 Apology WA / ✉️ SMS</b> மூலம் <i>"மனமார்ந்த வருத்தம்; இனி இதுபோல் நடக்காமல் பார்த்துக் கொள்வோம்; முழுப் பொறுப்பும் நானே ஏற்றுப் புகாரைச் சரிசெய்து தருகிறேன்"</i> என்ற பொறுப்புறுதிச் செய்தியை அனுப்பவும்.</li>
-                                <li>புகார் <b>Resolved / Satisfied</b> என்றால் கட்டாயம் <b>Appointment Fixed</b> அல்லது <b>Call Back Date (30 நாட்களுக்குள்)</b> தேர்வு செய்ய வேண்டும் (சர்வீஸ் / தொடர்பு இன்றி வெறுமனே Close செய்ய இயலாது). <b>Unresolved</b> எனத் தொடர்ந்தால் மட்டுமே Admin Decision-க்குச் செல்லும்.</li>
+                                <li>கார்டில் <b>Advisor, Technician, Last Service Date, Complaint Date/Time</b> மற்றும் வாடிக்கையாளரின் <b>புகார் (Read-Only)</b> தெரியும்.</li>
+                                <li><b>💬 Apology WA / ✉️ SMS:</b> ஒருபோதும் <i>"10/10 Full Mark"</i> செய்தி அனுப்பக் கூடாது! <b>💬 Apology WA / ✉️ SMS</b> மூலம் <i>"மனமார்ந்த வருத்தம்; முழுப் பொறுப்பும் நானே ஏற்றுப் புகாரைச் சரிசெய்து தருகிறேன்"</i> என்ற பொறுப்புறுதிச் செய்தியை அனுப்பவும்.</li>
+                                <li><b>Dropdown தேர்வு விதிகள்:</b> வாடிக்கையாளர் வர சம்மதித்தால் → <b>Complaint Resolved / Satisfied</b> தேர்வு செய்து கட்டாயம் <b>Appointment Fixed</b> அல்லது <b>Call Back Date (30 நாட்களுக்குள்)</b> பதியவும். இன்னும் கோபமாக/தீராமல் இருந்தால் <b>Unresolved / Escalated</b> எனப் பதியவும் (Admin முடிவு எடுப்பார்). போன் எடுக்காவிட்டால் <b>Not Contactable / Call Back</b> பதியவும்.</li>
                             </ul>
                         </li>
-                        <li><span class="badge-num">4</span> <b>PSF Complaint (S702 — Delivery + 7 Days &amp; 72h SLA):</b>
+                        <li><span class="badge-num">4</span> <b>Flow B — S702 PSF Complaint (📋 Advisor PSF Cards — 72h SLA — Re-FU-லிருந்து தனி):</b>
                             <ul>
-                                <li><b>72 மணி நேரத்திற்குள் (3 நாட்கள்)</b> தீர்க்க வேண்டும் (1-Day, 2-Day, 3-Day Closure-க்கு + புள்ளி; 3 நாட்களுக்கு மேல் 4-Day+ ஆனால் - புள்ளி). 3h / 15h-க்குள் தொடங்கவில்லை எனில் Not Started பட்டியலில் காண்பிக்கப்படும்.</li>
-                                <li><b>Contacted / Not Contacted</b> மட்டும் உண்டு; <b>PSF Free P&amp;D (₹0)</b> மூலம் Pickup &amp; Drop முற்றிலும் இலவசமாக வழங்கலாம்.</li>
-                                <li><b>Mechanic 2 WhatsApp:</b> (1) புகார் பதிவானவுடன், (2) PSF Appointment உறுதியானவுடன் Mechanic-க்கு WhatsApp அனுப்பலாம் (கஸ்டமர் போன் எண் இல்லாமல்).</li>
-                                <li><b>Job Card இல்லாமல் Close இல்லை:</b> புதிய Rework Job Card (JC) போட்டு முடித்த பின்னரே Final Close செய்ய இயலும்; <i>Customer Not Available</i> போன்ற அரிதான காரணங்களுக்கு <b>Admin Approval</b> அவசியம்.</li>
+                                <li><b>72 மணி நேரத்திற்குள் (3 நாட்கள்)</b> தீர்க்க வேண்டும் (1D/2D/3D-க்கு + புள்ளி; 4D+ ஆனால் - புள்ளி; 3h/15h-க்குள் தொடங்காவிட்டால் Not Started பட்டியலில் வரும்).</li>
+                                <li><b>Dropdown செயல்முறை:</b> போன் எடுக்காவிட்டால் → <b>Not Contacted</b> (RNR / Switch Off); பிறகு பேசச் சொன்னால் → <b>Callback</b>; வரச் சம்மதித்தால் → <b>PSF Appointment</b> (தேவைப்படின் <b>Free ₹0 P&amp;D</b> தேர்வு செய்தால் அதே கிளை CCE-க்குச் செல்லும் — ஞாயிறு தடை &amp; Shared Slot Lock பொருந்தும்!).</li>
+                                <li><b>Mechanic 1️⃣ &amp; 2️⃣ WA:</b> புகார் வந்ததும் 1️⃣, Appointment ஆனதும் 2️⃣ Mechanic-க்கு WhatsApp அனுப்பவும் (Customer எண் இல்லாமல்).</li>
+                                <li><b>Rework JC கட்டாயம்:</b> புதிய <b>Rework Job Card (JC)</b> போட்டு முடித்த பின்னரே <b>Final Close</b> செய்ய இயலும்; Customer Refused / Not Available போன்ற அரிதான காரணங்களுக்கு <b>Request Rare Close</b> (Admin Approval) பயன்படுத்தவும்.</li>
                             </ul>
                         </li>
-                        <li><span class="badge-num">5</span> <b>🎯 Advisor PSF Re-Follow-up (Head Office NPS — 10th &amp; 25th சுழற்சி):</b>
+                        <li><span class="badge-num">5</span> <b>Flow C — 🎯 Advisor PSF Re-Follow-up (Head Office NPS — முழு வழிமுறை &amp; Dropdown பட்டியல்):</b>
                             <ul>
-                                <li><b>எப்போது வரும்?</b> மாதம் <b>10-ஆம் தேதி</b> (முந்தைய மாதம் 16–30/31 Delivery) மற்றும் மாதம் <b>25-ஆம் தேதி</b> (இதே மாதம் 1–15 Delivery) வாகனங்கள் (PDI தவிர்த்து, 5 வருடத்திற்குள்) இதில் தோன்றும்.</li>
-                                <li><b>செயல்முறை:</b> திருப்தியான வாடிக்கையாளர்களுக்கு <b>10/10 Full Mark Thanks WA/SMS</b> அனுப்பி Head Office NPS அழைப்பில் முழு மதிப்பெண் வழங்குமாறு அன்பாகக் கேட்கவும். வாடிக்கையாளர் அதிருப்தி தெரிவித்தால், அவரை ஒர்க்ஷாப்பிற்கு வரவழைத்துப் புகாரைச் சரிசெய்து <b>Self-Check</b> செய்த பின்பே Complete செய்ய வேண்டும்.</li>
+                                <li><b>எப்போது பட்டியலில் வரும்?</b><br>
+                                    • <b>மாதம் 1–15 Delivery/Service</b> → <b>அடுத்த மாதம் 25-ஆம் தேதி</b> Batch-ல் வரும்.<br>
+                                    • <b>மாதம் 16–30/31 Delivery/Service</b> → <b>அடுத்த மாதம் 10-ஆம் தேதி</b> Batch-ல் வரும்.<br>
+                                    • <i>(Pending Guard: Open தேதி வராத Scheduled கார்டுகள் &amp; தொடங்கப்படாத 1st-time follow-up கார்டுகள் Pending எனக் கணக்கிடப்படாது. <b>அடுத்த மாதம் 5-ஆம் தேதிக்குப் பிறகு</b> பழைய Active Pending/Dissatisfied கார்டுகள் Active திரையிலிருந்து நீங்கும் — ஆனால் Report-ல் வரலாறு பாதுகாக்கப்படும்).</i></li>
+                                <li><b>தனித்தனி Queue Tabs (குழப்பமின்றி அழைக்க):</b>
+                                    <br>• <b>🆕 Fresh / New Customers:</b> முதலில் பேச வேண்டிய புதிய வாடிக்கையாளர்கள் (Callback-ஆல் தடுக்கப்படாது).
+                                    <br>• <b>📞 Not Contacted / Callback Queue:</b> Switch Off / RNR / Callback வாடிக்கையாளர்களுக்கான தனிப் பட்டியல்.
+                                    <br>• <b>⚠️ Re-Follow-up Dissatisfied:</b> Head Office NPS Re-follow-up-ல் கண்டறியப்பட்ட அதிருப்தி வாடிக்கையாளர்கள் (<i>S702 PSF Complaints-உடன் ஒருபோதும் கலக்காது</i>).</li>
+                                <li><b>வாடிக்கையாளர் பதில் → அனுப்ப வேண்டிய Msg &amp; தேர்ந்தெடுக்க வேண்டிய Dropdown:</b>
+                                    <table class="tbl" style="margin-top:6px; font-size:11.5px;">
+                                        <tr><th>வாடிக்கையாளர் பதில்</th><th>செய்தி (Msg)</th><th>Call Status Dropdown</th><th>NPS Assurance / Action &amp; விளைவு</th></tr>
+                                        <tr><td><b>1. திருப்தி — HO Call-ல் 10/10 Full Mark தருகிறேன்</b></td><td><b>💬 WA (Thanks) / ✉️ SMS</b> (10/10 NPS நன்றி செய்தி அனுப்பவும்)</td><td><b>Contacted</b></td><td><b>Will Give Full Mark (10/10 Satisfied)</b> → Save அழுத்திய உடனே Active பட்டியலிலிருந்து உடனடியாக நீங்கும்!</td></tr>
+                                        <tr><td><b>2. குறை உள்ளது / Full Mark தர மாட்டேன் (இன்னும் சரிசெய்யவில்லை)</b></td><td><b>💬 Apology WA / ✉️ SMS</b> அனுப்பவும் (10/10 Msg அனுப்பக் கூடாது!)</td><td><b>Contacted</b></td><td><b>Dissatisfied / Issue</b> → Remarks + Action தேர்வு செய்து <b>Self-Check Untick</b> நிலையில் Save செய்தால் <b>⚠️ Re-FU Dissatisfied</b> பட்டியலுக்குச் செல்லும்.</td></tr>
+                                        <tr><td><b>3. குறை சரிசெய்யப்பட்டு Customer இப்போது Full Mark உறுதி</b></td><td><b>💬 Thanks WA / Call</b> மூலம் உறுதி செய்யவும்</td><td><b>Contacted</b></td><td><b>Dissatisfied / Issue</b> → Resolution Action தேர்வு + <b>☑ Self-Check Tick</b> செய்து Save → <i>Dissatisfied Resolved</i>.</td></tr>
+                                        <tr><td><b>4. இப்போது பிஸி / பிறகு கூப்பிடுங்கள்</b></td><td>—</td><td><b>Call Back</b></td><td>Call Back Date தேர்வு செய்து Save → <b>📞 Callback Queue</b>-க்குச் செல்லும்.</td></tr>
+                                        <tr><td><b>5. போன் எடுக்கவில்லை / Switch Off / Cut</b></td><td>தேவைப்படின் Reminder SMS</td><td><b>Switch Off / Not Reachable / Ringing Not Response / Cut the Call</b></td><td>Save → <b>📞 Not Contacted / Callback Queue</b>-க்குச் செல்லும் <i>(Wrong Number தேர்வு இதில் அனுமதியில்லை).</i></td></tr>
+                                    </table>
+                                </li>
                             </ul>
                         </li>
                     </ol>
@@ -891,7 +921,7 @@
                     <tr><td><b>📞 CCE</b></td><td><b>⏰ CCE Hourly Activity (9:00–10:00... Old Pending vs New Fresh — Clickable Customer List)</b>, CCE Productivity (Tried/Connected/Appt/Conv), Date-wise Follow-ups, <b>CCE Exact-Date &amp; Reschedule Appointment Effectiveness</b> (உண்மையான Appointment துல்லியம்), Serviced Before Follow-up, Dropped Reasons.</td></tr>
                     <tr><td><b>🧑‍💼 Advisor | 🔧 Technician</b></td><td>Advisor Hourly JC, Date-wise JC, <b>Advisor-wise Vehicle Stock (Branch Split &amp; Allocate)</b>, <b>Stock Aging (0D to &gt;5D)</b>, <b>Delivery Turnaround (Same-Day/1D/2D/3D+)</b>, Same-Day %, Technician Productivity &amp; Date-wise Matrix.</td></tr>
                     <tr><td><b>🚚 Pickup &amp; Drop</b></td><td>Staff-wise Paired &amp; Daily Duties, Advisor P&amp;D Count, மற்றும் P&amp;D On-Time / Advance / Late &amp; Turnaround (TAT).</td></tr>
-                    <tr><td><b>🛠️ Service &amp; 🚨 PSF Complaints</b></td><td>Service Follow-up Complaints, <b>PSF S702 (3h/15h Not Started, 1d/2d/3d/4d+ Ageing, 72h SLA)</b>, மற்றும் <b>Advisor PSF Re-Follow-up (10th / 25th NPS)</b>.</td></tr>
+                    <tr><td><b>🛠️ Service &amp; 🚨 PSF Complaints</b></td><td>Service Follow-up Complaints, <b>PSF S702 (3h/15h Not Started, 1d/2d/3d/4d+ Ageing, 72h SLA — MD Live-ல் Received / Closed / Pending தனித்தனியாக)</b>, மற்றும் <b>Advisor PSF Re-Follow-up Clickable Report (Due / Contacted / Pending / Re-FU Dissatisfied எண்களை கிளிக் செய்தால் முழு வாகனப் பட்டியல் திறக்கும்; S702-உடன் கலக்காது)</b>.</td></tr>
                     <tr><td><b>💰 Discount &amp; ⬇ Export CSV</b></td><td>AMC vs Non-AMC தள்ளுபடி விவரங்கள், Same-Date Appt Done, Cross-Branch Service மற்றும் அனைத்து அட்டவணைகளையும் <b>Export CSV / Excel</b> செய்யும் வசதி.</td></tr>
                 </table>
             </section>
@@ -923,7 +953,7 @@
                             <li><b>Section 4 (🚨 Same-Day &amp; Far-Future Misuse Audit &amp; Reversal):</b> தவறான முறையில் ஒரே நாளில் F1→F3 / CB1→CB3 / R1→R2 செய்த அல்லது நீண்ட காலத் தேதியில் மறைக்கப்பட்ட கார்டுகளை <b>CCE வாரியாகப்</b> பார்த்து முந்தைய நிலைக்கு <b>Reverse</b> செய்யலாம் (<i>Super Admin</i>-க்கு <b>🕵️ Misuse Log</b> பொத்தானும் உண்டு).</li>
                         </ul>
                     </li>
-                    <li><b>⚙️ Master Settings (Admin / Super Admin):</b> CCE / Advisor / Technician Masters (Aliases &amp; Branch History), P&amp;D Charge Slabs, Free/Paid Service Schedule Master, WhatsApp Template Manager, Security Code (8 AM / 8 PM + Force Rotate), Role Permissions &amp; Blacklist Re-Entry Audit.</li>
+                    <li><b>⚙️ Master Settings &amp; 🔐 User Access Permissions (Admin / Super Admin):</b> Super Admin <b>🔐 User Access (`/user_access`)</b> வழியாக எந்த ஒரு குறிப்பிட்ட நபருக்கும் (எ.கா: Admin-க்கு MD Live Screen, CCE-க்கு Master Uploading, Advisor-க்கு Business Reports) Checkbox மூலம் நேரடி அனுமதி வழங்கலாம்/நீக்கலாம் (Menu + API இரண்டிலும் உடனடியாகப் பொருந்தும்). மேலும் Staff Masters, P&amp;D Charge Slabs, WhatsApp Template Manager, Security Code (8 AM / 8 PM + Force Rotate), &amp; Blacklist Re-Entry Audit உண்டு.</li>
                 </ol>
                 <div class="do-dont">
                     <div class="box-do"><b>✅ செய்ய வேண்டியவை (DO):</b><br>• S604 → S605 → S702 என்ற வரிசையில் தினமும் சரியான நேரத்தில் பதிவேற்றம் செய்யவும்.<br>• P1 அறிவிப்புகள் &amp; Rare Close கோரிக்கைகளை உடனுக்குடன் பரிசீலித்து முடிவு எடுக்கவும்.<br>• ஏதேனும் போர்ட்டல் பிழை கண்டால் Top Bar-ல் 🐞 Error Report (Voice/Text) அனுப்பவும்.</div>
@@ -1032,15 +1062,27 @@
     </script>
     <script type="application/json" id="guideUpdateManifest">
     {
-        "version": "2026-12-19.1",
+        "version": "2026-12-19.2",
         "updated_at": "19-12-2026",
-        "title": "போர்ட்டல் வழிகாட்டி (Portal Guide) புதுப்பிக்கப்பட்டுள்ளது!",
+        "title": "போர்ட்டல் வழிகாட்டி (Portal Guide) முழுமையாகப் புதுப்பிக்கப்பட்டுள்ளது!",
         "highlights": [
             {
+                "section_id": "s10",
+                "roles": ["advisor", "admin", "super_admin", "all"],
+                "badge": "🎯 Advisor PSF, Dissatisfied & NPS Re-Follow-up Guide",
+                "summary": "PSF Re-Follow-up (1–15 → அடுத்த மாதம் 25, 16–30/31 → அடுத்த மாதம் 10; 5th Cutoff), Fresh vs Callback Queue, வாடிக்கையாளர் பதிலுக்கேற்ற Msg & Dropdown அட்டவணை மற்றும் S702 vs Re-FU தனித்தனி வழிமுறை."
+            },
+            {
+                "section_id": "s4",
+                "roles": ["cce", "admin", "super_admin", "all"],
+                "badge": "💬 CCE Customer WA / SMS & Audit Flow",
+                "summary": "CCE Service Follow-up அழைப்புக்கு முன்/பின் WhatsApp/SMS அனுப்பும் முறை, Confirmed Pickup Contact தேர்வு மற்றும் 1st Free Pending Audit விவரங்கள்."
+            },
+            {
                 "section_id": "s8",
-                "roles": ["cce", "technician", "admin", "super_admin", "all"],
-                "badge": "📲 Pickup & Drop Separate WA Duty Links",
-                "summary": "P&D Duty Card-ஐ Single/Pair Technician-களுக்கு நேரடியாக WhatsApp-ல் அனுப்பலாம்: Pickup-க்கு தனி ?stage=pickup லிங்க் மற்றும் Drop-க்கு தனி ?stage=drop லிங்க் + அனைத்து Customer எண்கள் (Call/Copy) & Share Log."
+                "roles": ["cce", "advisor", "technician", "admin", "super_admin", "all"],
+                "badge": "⛔ Global Sunday Block, Unified Slot Lock & DMS Advisor Override",
+                "summary": "அனைத்து P&D திரைகளிலும் ஞாயிறு விடுமுறைத் தடை, ஒரே நேரப் பூட்டு (Zero Double-Booking), Branch Isolation, Separate Tech WA Duty Links & S604/S605/S904 Advisor Override."
             },
             {
                 "section_id": "s5",

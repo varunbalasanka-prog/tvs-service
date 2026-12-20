@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="/static/free_map_autocomplete.js"></script>
+    <script src="/static/pd_scheduling.js"></script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
         body { background-color: #f0f4f8; padding: 20px; display: flex; justify-content: center; align-items: center; min-height: 100vh; }
@@ -248,7 +249,7 @@
             <div class="note-box">
                 <b>Workshop Timings & Notes:</b><br>
                 • Mon - Sat: 08:00 AM to 08:00 PM<br>
-                • Sunday: 09:00 AM to 02:00 PM<br>
+                • Sunday: Pickup &amp; Drop Closed (ஞாயிறு விடுமுறை)<br>
                 • Pickup & Drop facility available (Mon - Sat).
             </div>
 
@@ -587,15 +588,15 @@
             if (!dateInput || !timeSelect) return;
 
             const currentSelected = timeSelect.value;
-            const isSunday = isSundayDate(dateInput.value);
+            const isSunday = window.PdScheduling ? window.PdScheduling.isSundayDate(dateInput.value) : isSundayDate(dateInput.value);
             let blockedSet = new Set();
 
-            if (timeSelectId === 'pickup_time' && dateInput.value) {
+            if ((timeSelectId === 'pickup_time' || timeSelectId === 'appointment_time') && dateInput.value) {
                 const booked = await fetchBookedSlots(dateInput.value);
                 blockedSet = new Set(booked.pickup);
             }
 
-            const allowedSlots = (isSunday ? slotList.filter(s => s.minutes <= 750) : slotList).filter(s => !blockedSet.has(s.label));
+            const allowedSlots = isSunday ? [] : slotList.filter(s => !blockedSet.has(s.label));
             timeSelect.innerHTML = '<option value="">-- நேரம் தேர்ந்தெடுக்கவும் --</option>';
             allowedSlots.forEach(slot => {
                 const opt = document.createElement('option');

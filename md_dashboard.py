@@ -737,10 +737,8 @@ def _compute_complaints_data(conn, from_date, to_date, branch_filter="", advisor
     psf_rows = conn.execute(
         """
         SELECT * FROM psf_cards
-        WHERE COALESCE(NULLIF(TRIM(psf_date), ''), TRIM(jc_date), '') >= ?
-        ORDER BY psf_date DESC, id DESC
-        """,
-        (PSF_COMPLAINT_CUTOFF_DATE,),
+        ORDER BY id DESC
+        """
     ).fetchall()
 
     for r in psf_rows:
@@ -754,12 +752,15 @@ def _compute_complaints_data(conn, from_date, to_date, branch_filter="", advisor
             continue
 
         ref_iso = normalize_date_iso(d.get("psf_date") or d.get("delivery_date") or d.get("jc_date") or d.get("created_at"))
+        if ref_iso and ref_iso < PSF_COMPLAINT_CUTOFF_DATE:
+            continue
         if ref_iso and ref_iso > ref_end_iso:
             continue
         in_mtd = bool(ref_iso and from_date <= ref_iso <= to_date)
 
         st_low = str(d.get("status") or "").strip().lower()
-        is_closed = ("clos" in st_low) or ("resolv" in st_low)
+        adm_app_low = str(d.get("admin_approval_status") or "").strip().lower()
+        is_closed = ("clos" in st_low) or ("resolv" in st_low) or ("complet" in st_low) or (adm_app_low == "approved")
         has_started = bool(str(d.get("first_followup_at") or "").strip()) or (st_low not in ("", "open"))
         bucket = "closed" if is_closed else ("in_followup" if has_started else "not_started")
 

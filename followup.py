@@ -70,6 +70,7 @@ from db import (
     init_db,
     is_customer_within_90d_hold,
     is_not_contactable_token,
+    is_sunday_date,
     is_valid_location_link,
     log_followup_transition,
     log_misuse_event,
@@ -79,7 +80,9 @@ from db import (
     normalize_date_iso,
     normalize_master_vehicle_model,
     parse_date_obj,
+    pd_slot_transaction,
     reject_with_misuse_log,
+    validate_pd_schedule_slots,
     resolve_branch_by_jc_or_staff,
     resolve_branch_from_jc_no,
     resolve_staff_branch,
@@ -753,69 +756,70 @@ def change_customer_branch():
             p_date, p_slot = extract_date_and_slot_12h(p_req_raw)
             d_date, d_slot = extract_date_and_slot_12h(d_req_raw)
 
-            booked_on_p = set(get_booked_slots_for_date(conn, p_date, new_branch, exclude_customer_id=cust_row["id"])) if p_date else set()
-            booked_on_d = set(get_booked_slots_for_date(conn, d_date, new_branch, exclude_customer_id=cust_row["id"])) if (d_date and not is_p_only) else set()
+            with pd_slot_transaction(conn):
+                booked_on_p = set(get_booked_slots_for_date(conn, p_date, new_branch, exclude_customer_id=cust_row["id"])) if p_date else set()
+                booked_on_d = set(get_booked_slots_for_date(conn, d_date, new_branch, exclude_customer_id=cust_row["id"])) if (d_date and not is_p_only) else set()
 
-            pickup_conflict = bool(p_date and p_slot and (p_slot in booked_on_p))
-            drop_conflict = False if is_p_only else bool(d_date and d_slot and (d_slot in booked_on_d))
+                pickup_conflict = bool(p_date and p_slot and (p_slot in booked_on_p))
+                drop_conflict = False if is_p_only else bool(d_date and d_slot and (d_slot in booked_on_d))
 
-            if (pickup_conflict and not new_pickup_time) or (drop_conflict and not new_drop_time):
-                return jsonify({
-                    "status": "conflict",
-                    "message": f"{new_branch} கிளையில் இந்த நேரத்தில் புக்கிங் ஏற்கனவே உள்ளது. வேறு நேரத்தைத் தேர்ந்தெடுக்கவும்.",
-                    "branch": new_branch,
-                    "pickup_date": p_date,
-                    "current_pickup_time": p_slot,
-                    "pickup_conflict": pickup_conflict,
-                    "available_pickup_slots": [s for s in ALL_TIME_SLOTS if s not in booked_on_p] if p_date else [],
-                    "drop_date": "" if is_p_only else d_date,
-                    "current_drop_time": "" if is_p_only else d_slot,
-                    "drop_conflict": drop_conflict,
-                    "available_drop_slots": [] if is_p_only else ([s for s in ALL_TIME_SLOTS if s not in booked_on_d] if d_date else []),
-                }), 409
+                if (pickup_conflict and not new_pickup_time) or (drop_conflict and not new_drop_time):
+                    return jsonify({
+                        "status": "conflict",
+                        "message": f"{new_branch} கிளையில் இந்த நேரத்தில் புக்கிங் ஏற்கனவே உள்ளது. வேறு நேரத்தைத் தேர்ந்தெடுக்கவும்.",
+                        "branch": new_branch,
+                        "pickup_date": p_date,
+                        "current_pickup_time": p_slot,
+                        "pickup_conflict": pickup_conflict,
+                        "available_pickup_slots": [] if is_sunday_date(p_date) else ([s for s in ALL_TIME_SLOTS if s not in booked_on_p] if p_date else []),
+                        "drop_date": "" if is_p_only else d_date,
+                        "current_drop_time": "" if is_p_only else d_slot,
+                        "drop_conflict": drop_conflict,
+                        "available_drop_slots": [] if (is_p_only or is_sunday_date(d_date)) else ([s for s in ALL_TIME_SLOTS if s not in booked_on_d] if d_date else []),
+                    }), 409
 
-            if pickup_conflict and new_pickup_time and new_pickup_time in booked_on_p:
-                return jsonify({"status": "error", "message": f"{new_pickup_time} is also booked on {p_date} in {new_branch}!"}), 409
-            if drop_conflict and new_drop_time and new_drop_time in booked_on_d:
-                return jsonify({"status": "error", "message": f"{new_drop_time} is also booked on {d_date} in {new_branch}!"}), 409
+                if pickup_conflict and new_pickup_time and new_pickup_time in booked_on_p:
+                    return jsonify({"status": "error", "message": f"{new_pickup_time} is also booked on {p_date} in {new_branch}!"}), 409
+                if drop_conflict and new_drop_time and new_drop_time in booked_on_d:
+                    return jsonify({"status": "error", "message": f"{new_drop_time} is also booked on {d_date} in {new_branch}!"}), 409
 
-            final_p_str = f"{p_date} {new_pickup_time}" if (pickup_conflict and new_pickup_time and p_date) else ""
-            final_d_str = "" if is_p_only else (f"{d_date} {new_drop_time}" if (drop_conflict and new_drop_time and d_date) else "")
+                final_p_str = f"{p_date} {new_pickup_time}" if (pickup_conflict and new_pickup_time and p_date) else ""
+                final_d_str = "" if is_p_only else (f"{d_date} {new_drop_time}" if (drop_conflict and new_drop_time and d_date) else "")
 
-            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            cust_updates = {"branch": new_branch, "updated_at": now_str}
-            if final_p_str:
-                cust_updates["appointment_date"] = final_p_str
-                cur_st = str(cust_row["current_status"] or "").strip()
-                if "online" in cur_st.lower():
-                    cust_updates["current_status"] = f"Appointment Fixed ({final_p_str}) - Online"
-                else:
-                    cust_updates["current_status"] = f"Appointment Fixed (P&D: {final_p_str})"
+                now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                cust_updates = {"branch": new_branch, "updated_at": now_str}
+                if final_p_str:
+                    cust_updates["appointment_date"] = final_p_str
+                    cur_st = str(cust_row["current_status"] or "").strip()
+                    if "online" in cur_st.lower():
+                        cust_updates["current_status"] = f"Appointment Fixed ({final_p_str}) - Online"
+                    else:
+                        cust_updates["current_status"] = f"Appointment Fixed (P&D: {final_p_str})"
 
-            set_c_sql = ", ".join(f"{k} = ?" for k in cust_updates.keys())
-            conn.execute(
-                f"UPDATE customers SET {set_c_sql} WHERE id = ?",
-                list(cust_updates.values()) + [cust_row["id"]],
-            )
-            if final_p_str:
-                log_followup_transition(
-                    conn,
-                    cust_row,
-                    action_type="change_branch_slot",
-                    actor_role="admin",
-                    updates_applied=cust_updates,
-                    notes=f"Branch changed to {new_branch} ({final_p_str})",
+                set_c_sql = ", ".join(f"{k} = ?" for k in cust_updates.keys())
+                conn.execute(
+                    f"UPDATE customers SET {set_c_sql} WHERE id = ?",
+                    list(cust_updates.values()) + [cust_row["id"]],
                 )
+                if final_p_str:
+                    log_followup_transition(
+                        conn,
+                        cust_row,
+                        action_type="change_branch_slot",
+                        actor_role="admin",
+                        updates_applied=cust_updates,
+                        notes=f"Branch changed to {new_branch} ({final_p_str})",
+                    )
 
-            pd_updates = {"branch": new_branch}
-            if final_p_str:
-                pd_updates["pickup_req_time"] = final_p_str
-                pd_updates["pickup_commitment_time"] = format_commitment_window(final_p_str)
-            if final_d_str:
-                pd_updates["drop_req_time"] = final_d_str
-                pd_updates["drop_commitment_time"] = format_commitment_window(final_d_str)
+                pd_updates = {"branch": new_branch}
+                if final_p_str:
+                    pd_updates["pickup_req_time"] = final_p_str
+                    pd_updates["pickup_commitment_time"] = format_commitment_window(final_p_str)
+                if final_d_str:
+                    pd_updates["drop_req_time"] = final_d_str
+                    pd_updates["drop_commitment_time"] = format_commitment_window(final_d_str)
 
-            sync_pickup_drop_row(conn, cust_row, pd_updates, allow_external_geo=False)
+                sync_pickup_drop_row(conn, cust_row, pd_updates, allow_external_geo=False)
 
         return jsonify({
             "status": "success",
@@ -1107,49 +1111,51 @@ def revised_booking_page(row_index):
             d_req_time = ""
             reentry_appt_str = ""
 
-            if pickup_req == "ஆம்":
-                if is_p_only:
-                    p_date = request.form.get("pickup_date")
-                    p_time = request.form.get("pickup_time")
-                    if not p_date or not p_time:
-                        return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg="பிக்கப் தேதி மற்றும் நேரத்தைத் தேர்ந்தெடுக்கவும்.")
-                    p_dt_check = parse_dt_flexible(p_date)
-                    if p_dt_check and p_dt_check.weekday() == 6:
-                        return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg="ஞாயிற்றுக்கிழமைகளில் பிக்கப் வசதி கிடையாது.")
-                    if p_time in get_booked_slots_for_date(conn, p_date, selected_branch, exclude_customer_id=cust_row["id"]):
-                        return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg=f"{selected_branch} ({p_date} - {p_time}) நேரம் ஏற்கனவே புக் செய்யப்பட்டுவிட்டது.")
-                    p_req_time = f"{p_date} {p_time}"
-                    reentry_appt_str = p_req_time
+            with pd_slot_transaction(conn):
+                if pickup_req == "ஆம்":
+                    if is_p_only:
+                        p_date = request.form.get("pickup_date")
+                        p_time = request.form.get("pickup_time")
+                        if not p_date or not p_time:
+                            return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg="பிக்கப் தேதி மற்றும் நேரத்தைத் தேர்ந்தெடுக்கவும்.")
+                        ok_sch, err_sch, _ = validate_pd_schedule_slots(
+                            conn, branch=selected_branch, pickup_date=p_date, pickup_time=p_time,
+                            pickup_required=True, type_of_request="Pickup Only", exclude_customer_id=cust_row["id"],
+                        )
+                        if not ok_sch:
+                            return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg=err_sch)
+                        p_req_time = f"{p_date} {p_time}"
+                        reentry_appt_str = p_req_time
+                    else:
+                        type_of_request = "Pickup & Drop"
+                        p_date = request.form.get("pickup_date")
+                        p_time = request.form.get("pickup_time")
+                        d_date = request.form.get("drop_date")
+                        d_time = request.form.get("drop_time")
+                        if not p_date or not p_time or not d_date or not d_time:
+                            return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg="பிக்கப் மற்றும் டிராப்பிங் தேதி/நேரத்தைத் தேர்ந்தெடுக்கவும்.")
+                        ok_sch, err_sch, _ = validate_pd_schedule_slots(
+                            conn, branch=selected_branch, pickup_date=p_date, pickup_time=p_time,
+                            drop_date=d_date, drop_time=d_time, pickup_required=True, type_of_request="Pickup & Drop",
+                            exclude_customer_id=cust_row["id"],
+                        )
+                        if not ok_sch:
+                            return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg=err_sch)
+                        p_req_time = f"{p_date} {p_time}"
+                        d_req_time = f"{d_date} {d_time}"
+                        reentry_appt_str = p_req_time
                 else:
-                    type_of_request = "Pickup & Drop"
-                    p_date = request.form.get("pickup_date")
-                    p_time = request.form.get("pickup_time")
-                    d_date = request.form.get("drop_date")
-                    d_time = request.form.get("drop_time")
-                    if not p_date or not p_time or not d_date or not d_time:
-                        return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg="பிக்கப் மற்றும் டிராப்பிங் தேதி/நேரத்தைத் தேர்ந்தெடுக்கவும்.")
-                    p_dt_check = parse_dt_flexible(p_date)
-                    d_dt_check = parse_dt_flexible(d_date)
-                    if (p_dt_check and p_dt_check.weekday() == 6) or (d_dt_check and d_dt_check.weekday() == 6):
-                        return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg="ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது.")
-                    if p_time in get_booked_slots_for_date(conn, p_date, selected_branch, exclude_customer_id=cust_row["id"]):
-                        return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg=f"{selected_branch} ({p_date} - {p_time}) பிக்கப் நேரம் ஏற்கனவே புக் செய்யப்பட்டுவிட்டது.")
-                    if d_time in get_booked_slots_for_date(conn, d_date, selected_branch, exclude_customer_id=cust_row["id"]):
-                        return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg=f"{selected_branch} ({d_date} - {d_time}) டிராப்பிங் நேரம் ஏற்கனவே புக் செய்யப்பட்டுவிட்டது.")
-                    p_req_time = f"{p_date} {p_time}"
-                    d_req_time = f"{d_date} {d_time}"
-                    p_dt_obj = parse_dt_flexible(p_req_time)
-                    d_dt_obj = parse_dt_flexible(d_req_time)
-                    earliest_drop = compute_earliest_drop_dt(p_dt_obj)
-                    if p_dt_obj and d_dt_obj and earliest_drop and d_dt_obj < earliest_drop:
-                        return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg=f"டிராப்பிங் தேதி/நேரம் {earliest_drop.strftime('%d-%m-%Y')} {format_time_12h(earliest_drop)}-க்குப் பிறகு இருக்க வேண்டும்.")
-                    reentry_appt_str = p_req_time
-            else:
-                a_date = request.form.get("appointment_date")
-                a_time = request.form.get("appointment_time")
-                if not a_date or not a_time:
-                    return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg="ரீ-என்ட்ரி சர்வீஸ் தேதி மற்றும் நேரத்தைத் தேர்ந்தெடுக்கவும்.")
-                reentry_appt_str = f"{a_date} {a_time}"
+                    a_date = request.form.get("appointment_date")
+                    a_time = request.form.get("appointment_time")
+                    if not a_date or not a_time:
+                        return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg="ரீ-என்ட்ரி சர்வீஸ் தேதி மற்றும் நேரத்தைத் தேர்ந்தெடுக்கவும்.")
+                    ok_sch, err_sch, _ = validate_pd_schedule_slots(
+                        conn, branch=selected_branch, appt_date=a_date, appt_time=a_time,
+                        pickup_required=False, exclude_customer_id=cust_row["id"],
+                    )
+                    if not ok_sch:
+                        return render_template("revised_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, has_prev_pickup=has_prev_pickup, allow_revised_pickup=allow_revised_pickup, prev_pickup_date=prev_pickup_date, error_msg=err_sch)
+                    reentry_appt_str = f"{a_date} {a_time}"
 
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             has_prior_appt = bool(
@@ -3466,15 +3472,33 @@ def reschedule_appointment():
                     )
             is_pd_flag = pickup_required in ["Yes", "ஆம்"]
             eff_br = pd_branch or str(cust_row["branch"] or "").strip()
-            if is_pd_flag:
-                if pd_pickup_dt:
-                    p_d, p_s = extract_date_and_slot_12h(pd_pickup_dt)
-                    if p_d and p_s and p_s in get_booked_slots_for_date(conn, p_d, eff_br, exclude_customer_id=cust_row["id"]):
-                        return jsonify({"status": "error", "message": f"{eff_br} ({p_d} - {p_s}) Pickup slot is already booked!"}), 400
-                if not is_p_only and pd_drop_dt:
-                    d_d, d_s = extract_date_and_slot_12h(pd_drop_dt)
-                    if d_d and d_s and d_s in get_booked_slots_for_date(conn, d_d, eff_br, exclude_customer_id=cust_row["id"]):
-                        return jsonify({"status": "error", "message": f"{eff_br} ({d_d} - {d_s}) Dropping slot is already booked!"}), 400
+            with pd_slot_transaction(conn):
+                if is_pd_flag:
+                    p_d, p_s = extract_date_and_slot_12h(pd_pickup_dt) if pd_pickup_dt else ("", "")
+                    d_d, d_s = extract_date_and_slot_12h(pd_drop_dt) if (not is_p_only and pd_drop_dt) else ("", "")
+                    ok_sch, err_sch, code_sch = validate_pd_schedule_slots(
+                        conn,
+                        branch=eff_br,
+                        pickup_date=p_d,
+                        pickup_time=p_s,
+                        drop_date=d_d,
+                        drop_time=d_s,
+                        appt_date=normalize_date_iso(reschedule_date),
+                        pickup_required=True,
+                        type_of_request=pd_req_type,
+                        exclude_customer_id=cust_row["id"],
+                    )
+                    if not ok_sch:
+                        return jsonify({"status": "error", "message": err_sch}), code_sch
+                else:
+                    a_d_r, a_s_r = extract_date_and_slot_12h(reschedule_date)
+                    if a_d_r and a_s_r and eff_br:
+                        ok_sch, err_sch, code_sch = validate_pd_schedule_slots(
+                            conn, branch=eff_br, appt_date=a_d_r, appt_time=a_s_r,
+                            pickup_required=False, exclude_customer_id=cust_row["id"],
+                        )
+                        if not ok_sch:
+                            return jsonify({"status": "error", "message": err_sch}), code_sch
             eff_resched = (pd_pickup_dt or reschedule_date) if is_pd_flag else reschedule_date
             if not str(cust_row["first_appointment_date"] or "").strip() and str(cust_row["appointment_date"] or "").strip():
                 updates["first_appointment_date"] = str(cust_row["appointment_date"]).strip()
@@ -4818,46 +4842,51 @@ def api_enquiry_create():
             generated_d_otp = ""
             assigned_tech = ""
 
-            if pickup_required in ["Yes", "ஆம்"]:
-                booked_p = get_booked_slots_for_date(conn, pickup_date, branch)
-                if pickup_time in booked_p:
-                    return jsonify({"status": "error", "message": f"{branch} ({pickup_date} - {pickup_time}) Pickup slot is already booked!"}), 400
-                if type_of_request == "Pickup & Drop" and drop_date and drop_time:
-                    booked_d = get_booked_slots_for_date(conn, drop_date, branch)
-                    if drop_time in booked_d:
-                        return jsonify({"status": "error", "message": f"{branch} ({drop_date} - {drop_time}) Dropping slot is already booked!"}), 400
-                    p_dt_obj = parse_dt_flexible(p_req_time)
-                    d_dt_obj = parse_dt_flexible(d_req_time)
-                    earliest_drop = compute_earliest_drop_dt(p_dt_obj)
-                    if p_dt_obj and d_dt_obj and earliest_drop and d_dt_obj < earliest_drop:
-                        return jsonify({"status": "error", "message": f"Dropping time must be at or after {format_time_12h(earliest_drop)}!"}), 400
-                final_appt_dt = appt_full or p_req_time
-                current_status = f"Appointment Fixed (P&D: {final_appt_dt})"
-                contacted_status = "Appointment Fixed"
-                f1_status = "Contacted"
-                f1_date = now_str
-                appt_through = f"{enquiry_source} ({assigned_cce})"
-                appt_status = "Pending"
-                generated_p_otp = generate_4digit_otp()
-                if type_of_request != "Pickup Only":
-                    generated_d_otp = generate_4digit_otp()
-            elif final_appt_dt := appt_full:
-                if branch and appt_date and appt_time and appt_time in get_booked_slots_for_date(conn, appt_date, branch):
-                    return jsonify({"status": "error", "message": f"{branch} ({appt_date} - {appt_time}) slot is already booked!"}), 400
-                current_status = f"Appointment Fixed ({final_appt_dt}) - {enquiry_source}"
-                contacted_status = "Appointment Fixed"
-                f1_status = "Contacted"
-                f1_date = now_str
-                appt_through = f"{enquiry_source} ({assigned_cce})"
-                appt_status = "Pending"
-            else:
-                final_appt_dt = ""
-                current_status = ""
-                contacted_status = ""
-                f1_status = ""
-                f1_date = ""
-                appt_through = ""
-                appt_status = ""
+            with pd_slot_transaction(conn):
+                if pickup_required in ["Yes", "ஆம்"]:
+                    ok_sch, err_sch, code_sch = validate_pd_schedule_slots(
+                        conn,
+                        branch=branch,
+                        pickup_date=pickup_date,
+                        pickup_time=pickup_time,
+                        drop_date=drop_date,
+                        drop_time=drop_time,
+                        appt_date=appt_date,
+                        pickup_required=True,
+                        type_of_request=type_of_request,
+                    )
+                    if not ok_sch:
+                        return jsonify({"status": "error", "message": err_sch}), code_sch
+                    final_appt_dt = appt_full or p_req_time
+                    current_status = f"Appointment Fixed (P&D: {final_appt_dt})"
+                    contacted_status = "Appointment Fixed"
+                    f1_status = "Contacted"
+                    f1_date = now_str
+                    appt_through = f"{enquiry_source} ({assigned_cce})"
+                    appt_status = "Pending"
+                    generated_p_otp = generate_4digit_otp()
+                    if type_of_request != "Pickup Only":
+                        generated_d_otp = generate_4digit_otp()
+                elif final_appt_dt := appt_full:
+                    ok_sch, err_sch, code_sch = validate_pd_schedule_slots(
+                        conn, branch=branch, appt_date=appt_date, appt_time=appt_time, pickup_required=False
+                    )
+                    if not ok_sch:
+                        return jsonify({"status": "error", "message": err_sch}), code_sch
+                    current_status = f"Appointment Fixed ({final_appt_dt}) - {enquiry_source}"
+                    contacted_status = "Appointment Fixed"
+                    f1_status = "Contacted"
+                    f1_date = now_str
+                    appt_through = f"{enquiry_source} ({assigned_cce})"
+                    appt_status = "Pending"
+                else:
+                    final_appt_dt = ""
+                    current_status = ""
+                    contacted_status = ""
+                    f1_status = ""
+                    f1_date = ""
+                    appt_through = ""
+                    appt_status = ""
 
             max_sno_row = conn.execute("SELECT COALESCE(MAX(s_no), MAX(id), 0) AS mx FROM customers").fetchone()
             next_sno = int(max_sno_row["mx"] or 0) + 1
@@ -8268,60 +8297,72 @@ def api_psf_card_action():
 
             pd_id_val = c_dict.get("pd_id")
             assigned_cce = str(c_dict.get("assigned_cce") or "").strip()
-            if pd_req in ("Yes", "ஆம்"):
-                p_dt = str(data.get("pd_pickup_dt") or appt_dt).strip()
-                d_dt = str(data.get("pd_drop_dt") or "").strip()
-                p_loc = str(data.get("pd_pickup_location") or "").strip()
-                d_loc = str(data.get("pd_dropping_location") or p_loc).strip()
-                p_d, p_s = extract_date_and_slot_12h(p_dt)
-                if p_d and p_s and p_s in get_booked_slots_for_date(conn, p_d, eff_br):
-                    return jsonify({"status": "error", "message": f"{eff_br} ({p_d} - {p_s}) Pickup slot is already booked!"}), 400
-                if d_dt:
-                    d_d, d_s = extract_date_and_slot_12h(d_dt)
-                    if d_d and d_s and d_s in get_booked_slots_for_date(conn, d_d, eff_br):
-                        return jsonify({"status": "error", "message": f"{eff_br} ({d_d} - {d_s}) Drop slot is already booked!"}), 400
-
-                # Allocate CCE: existing followup CCE if any, else random active CCE in same branch
-                if not assigned_cce and c_dict.get("customer_id"):
-                    cu_r = conn.execute("SELECT cce_name, f1_status FROM customers WHERE id = ?", (c_dict["customer_id"],)).fetchone()
-                    if cu_r and str(cu_r["cce_name"] or "").strip() and str(cu_r["f1_status"] or "").strip():
-                        assigned_cce = str(cu_r["cce_name"]).strip()
-                eff_br_norm = normalize_branch_label(eff_br) or eff_br
-                if not assigned_cce:
-                    br_cces = [
-                        str(r["name"]).strip()
-                        for r in conn.execute("SELECT name, branch FROM cces WHERE COALESCE(is_left, 0) = 0 ORDER BY id ASC").fetchall()
-                        if normalize_branch_label(r["branch"] or "").lower() == eff_br_norm.lower()
-                    ]
-                    if br_cces:
-                        assigned_cce = br_cces[int(card_id) % len(br_cces)]
-
-                p_otp = generate_4digit_otp()
-                d_otp = generate_4digit_otp()
-                cur_pd = conn.execute(
-                    """
-                    INSERT INTO pickup_drop (
-                        customer_id, reg_no, frame_no, customer_name, mobile, model,
-                        branch, source, type_of_request, vehicle_condition,
-                        pickup_req_time, drop_req_time, pickup_location, dropping_location,
-                        pickup_km, drop_km, pickup_charge, drop_charge, total_pd_charge,
-                        pickup_otp, drop_otp, pickup_status, drop_status,
-                        booking_confirmation_status, allocated_advisor, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, ?, ?, 'Pending', 'Pending', 'Confirmed', ?, ?, ?)
-                    """,
-                    (
-                        c_dict.get("customer_id"), c_dict.get("reg_no") or "", c_dict.get("frame_no") or "",
-                        c_dict.get("customer_name") or "", c_dict.get("mobile") or "", c_dict.get("model") or "",
-                        eff_br, f"PSF Complaint Pickup & Drop ({assigned_cce})", "Pickup & Drop", "Running Condition",
-                        p_dt, d_dt, p_loc, d_loc, p_otp, d_otp, c_dict.get("advisor_name") or "", now_str, now_str,
-                    ),
-                )
-                pd_id_val = cur_pd.lastrowid
-                if c_dict.get("customer_id") and assigned_cce:
-                    conn.execute(
-                        "UPDATE customers SET cce_name = COALESCE(NULLIF(TRIM(cce_name), ''), ?) WHERE id = ?",
-                        (assigned_cce, c_dict["customer_id"]),
+            with pd_slot_transaction(conn):
+                if pd_req in ("Yes", "ஆம்"):
+                    p_dt = str(data.get("pd_pickup_dt") or appt_dt).strip()
+                    d_dt = str(data.get("pd_drop_dt") or "").strip()
+                    p_loc = str(data.get("pd_pickup_location") or "").strip()
+                    d_loc = str(data.get("pd_dropping_location") or p_loc).strip()
+                    p_d, p_s = extract_date_and_slot_12h(p_dt)
+                    d_d, d_s = extract_date_and_slot_12h(d_dt) if d_dt else ("", "")
+                    req_t_psf = "Pickup & Drop" if d_dt else "Pickup Only"
+                    ok_sch, err_sch, code_sch = validate_pd_schedule_slots(
+                        conn,
+                        branch=eff_br,
+                        pickup_date=p_d,
+                        pickup_time=p_s,
+                        drop_date=d_d,
+                        drop_time=d_s,
+                        pickup_required=True,
+                        type_of_request=req_t_psf,
+                        exclude_customer_id=c_dict.get("customer_id"),
                     )
+                    if not ok_sch:
+                        return jsonify({"status": "error", "message": err_sch}), code_sch
+
+                    # Allocate CCE: existing followup CCE if any, else random active CCE in same branch
+                    if not assigned_cce and c_dict.get("customer_id"):
+                        cu_r = conn.execute("SELECT cce_name, f1_status FROM customers WHERE id = ?", (c_dict["customer_id"],)).fetchone()
+                        if cu_r and str(cu_r["cce_name"] or "").strip() and str(cu_r["f1_status"] or "").strip():
+                            assigned_cce = str(cu_r["cce_name"]).strip()
+                    eff_br_norm = normalize_branch_label(eff_br) or eff_br
+                    if not assigned_cce:
+                        br_cces = [
+                            str(r["name"]).strip()
+                            for r in conn.execute("SELECT name, branch FROM cces WHERE COALESCE(is_left, 0) = 0 ORDER BY id ASC").fetchall()
+                            if normalize_branch_label(r["branch"] or "").lower() == eff_br_norm.lower()
+                        ]
+                        if br_cces:
+                            assigned_cce = br_cces[int(card_id) % len(br_cces)]
+
+                    p_otp = generate_4digit_otp()
+                    d_otp = generate_4digit_otp()
+                    cur_pd = conn.execute(
+                        """
+                        INSERT INTO pickup_drop (
+                            customer_id, reg_no, frame_no, customer_name, mobile_1, model,
+                            branch, source, type_of_request, vehicle_condition,
+                            pickup_req_time, drop_req_time, pickup_commitment_time, drop_commitment_time,
+                            pickup_location, dropping_location,
+                            pickup_km, drop_km, pickup_charge, drop_charge, total_pd_charge,
+                            pickup_otp, drop_otp, pickup_status, drop_status,
+                            booking_confirmation_status, allocated_advisor, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, ?, ?, 'Pending', 'Pending', 'Confirmed', ?, ?, ?)
+                        """,
+                        (
+                            c_dict.get("customer_id"), c_dict.get("reg_no") or "", c_dict.get("frame_no") or "",
+                            c_dict.get("customer_name") or "", c_dict.get("mobile") or "", c_dict.get("model") or "",
+                            eff_br, f"PSF Complaint Pickup & Drop ({assigned_cce})", req_t_psf, "Running Condition",
+                            p_dt, d_dt, format_commitment_window(p_dt), (format_commitment_window(d_dt) if d_dt else ""),
+                            p_loc, d_loc, p_otp, d_otp, c_dict.get("advisor_name") or "", now_str, now_str,
+                        ),
+                    )
+                    pd_id_val = cur_pd.lastrowid
+                    if c_dict.get("customer_id") and assigned_cce:
+                        conn.execute(
+                            "UPDATE customers SET cce_name = COALESCE(NULLIF(TRIM(cce_name), ''), ?) WHERE id = ?",
+                            (assigned_cce, c_dict["customer_id"]),
+                        )
 
             new_st = f"PSF Appointment Created ({appt_dt})" + (" [Free P&D]" if pd_req in ("Yes", "ஆம்") else "")
             conn.execute(
@@ -11801,24 +11842,285 @@ def api_reports_free_service_simple_summary():
     })
 
 
+def _shift_year_month(y, m, delta_months):
+    tot = (y * 12 + (m - 1)) + delta_months
+    return tot // 12, (tot % 12) + 1
+
+
 def _compute_psf_refollowup_window(batch_param, ref_dt=None):
-    """Return (batch_key, window_start_iso, window_end_iso, open_date_iso, label) for 10th or 25th NPS batch."""
+    """
+    Return (batch_key, window_start_iso, window_end_iso, open_date_iso, cutoff_date_iso, label)
+    Rules:
+      - 1st–15th service/delivery -> next month's 25th PSF Re-follow-up
+      - 16th–30/31st service/delivery -> next month's 10th PSF Re-follow-up
+      - Active working list cutoff -> 5th of the month AFTER open_date (keeps historical reports)
+    """
     d = ref_dt or datetime.now().date()
     b = str(batch_param or "auto").strip().lower()
-    y, m = d.year, d.month
-    if b in ("auto", ""):
-        b = "25th" if d.day >= 25 else "10th"
+
+    # Support explicit historical YYYY-MM-10 / YYYY-MM-25 keys
+    m_exp = re.match(r"^(\d{4})-(\d{2})-(10|25)$", b)
+    if m_exp:
+        oy, om, oday = int(m_exp.group(1)), int(m_exp.group(2)), int(m_exp.group(3))
+        b = "25th" if oday == 25 else "10th"
+        open_d = datetime(oy, om, oday).date()
+    else:
+        y, m = d.year, d.month
+        if b in ("auto", ""):
+            if d.day <= 5:
+                # 1st..5th of month: previous month's 25th batch is still within the 5th cutoff
+                oy, om = _shift_year_month(y, m, -1)
+                b = "25th"
+                open_d = datetime(oy, om, 25).date()
+            elif d.day >= 25:
+                oy, om = y, m
+                b = "25th"
+                open_d = datetime(oy, om, 25).date()
+            else:
+                oy, om = y, m
+                b = "10th"
+                open_d = datetime(oy, om, 10).date()
+        elif b == "25th":
+            oy, om = (y, m) if d.day >= 6 else _shift_year_month(y, m, -1)
+            open_d = datetime(oy, om, 25).date()
+        else:
+            oy, om = y, m
+            b = "10th"
+            open_d = datetime(oy, om, 10).date()
+
+    # Service/delivery month is ALWAYS the month BEFORE open_d
+    sy, sm = _shift_year_month(open_d.year, open_d.month, -1)
     if b == "25th":
-        start_d = datetime(y, m, 1).date()
-        end_d = datetime(y, m, 15).date()
-        open_d = datetime(y, m, 25).date()
-        return (f"{y:04d}-{m:02d}-25", start_d.isoformat(), end_d.isoformat(), open_d.isoformat(), f"25th Batch ({start_d.strftime('%d-%b')} to {end_d.strftime('%d-%b')})")
-    # 10th batch = previous month 16 to end of previous month
-    first_cur = datetime(y, m, 1).date()
-    prev_end = first_cur - timedelta(days=1)
-    prev_start = datetime(prev_end.year, prev_end.month, 16).date()
-    open_d = datetime(y, m, 10).date()
-    return (f"{y:04d}-{m:02d}-10", prev_start.isoformat(), prev_end.isoformat(), open_d.isoformat(), f"10th Batch ({prev_start.strftime('%d-%b')} to {prev_end.strftime('%d-%b')})")
+        start_d = datetime(sy, sm, 1).date()
+        end_d = datetime(sy, sm, 15).date()
+        lbl = f"25th Batch ({start_d.strftime('%d-%b-%Y')} to {end_d.strftime('%d-%b-%Y')} → Opens {open_d.strftime('%d-%b-%Y')})"
+    else:
+        start_d = datetime(sy, sm, 16).date()
+        ny, nm = _shift_year_month(sy, sm, 1)
+        end_d = datetime(ny, nm, 1).date() - timedelta(days=1)
+        lbl = f"10th Batch ({start_d.strftime('%d-%b-%Y')} to {end_d.strftime('%d-%b-%Y')} → Opens {open_d.strftime('%d-%b-%Y')})"
+
+    cy, cm = _shift_year_month(open_d.year, open_d.month, 1)
+    cutoff_d = datetime(cy, cm, 5).date()
+    return (f"{open_d.year:04d}-{open_d.month:02d}-{open_d.day:02d}", start_d.isoformat(), end_d.isoformat(), open_d.isoformat(), cutoff_d.isoformat(), lbl)
+
+
+def _classify_psf_refollowup_card_state(log_r, psf_done_flag, del_dt, open_dt, today_d):
+    """
+    Determine canonical (refollowup_status, queue_bucket, is_pending, is_satisfied_done, is_dissat)
+    for a PSF Re-follow-up vehicle:
+      - Unstarted before open_dt OR unstarted first-time follow-up within 10d of delivery -> NOT Pending ('scheduled')
+      - 'Completed (Full Mark Assured)' -> removed immediately from active working list ('completed_satisfied')
+      - 'Dissatisfied Resolved' -> ('completed_dissat')
+      - 'Re-Follow-up Dissatisfied (Pending)' -> ('dissat_pending', is_pending=True, is_dissat=True)
+      - 'Call Back' / 'Not Contacted (...)' -> ('callback', is_pending=True)
+      - Untouched & due -> ('Pending (Fresh)', 'fresh', is_pending=True)
+    """
+    raw_st = str((log_r or {}).get("status") or "").strip()
+    call_st = str((log_r or {}).get("call_status") or "").strip()
+    nps_val = str((log_r or {}).get("nps_assurance") or "").strip()
+
+    if raw_st:
+        st_l = raw_st.lower()
+        if "dissatisfied resolved" in st_l or ("resolved" in st_l and "dissat" in st_l):
+            return raw_st, "completed_dissat", False, False, True
+        if "dissat" in st_l or "dissat" in nps_val.lower():
+            return "Re-Follow-up Dissatisfied (Pending)", "dissat_pending", True, False, True
+        if "completed" in st_l or "full mark" in st_l:
+            return raw_st, "completed_satisfied", False, True, False
+        if "not contacted" in st_l or "call back" in st_l or "callback" in st_l or call_st.lower() in ("switch off", "not reachable", "ringing not response", "cut the call", "call back"):
+            return raw_st, "callback", True, False, False
+
+    if today_d < open_dt:
+        return f"Scheduled (Opens {open_dt.strftime('%d-%b')})", "scheduled", False, False, False
+    if not psf_done_flag and del_dt and (today_d - del_dt).days < 10:
+        return "First-Time Follow-up Pending (Wait)", "scheduled", False, False, False
+    return "Pending (Fresh)", "fresh", True, False, False
+
+
+def _build_psf_refollowup_payload(conn, advisor_filter="", batch_param="auto", include_history=False, ref_dt=None):
+    today_d = ref_dt or datetime.now().date()
+    batch_key, w_start, w_end, open_iso, cutoff_iso, batch_label = _compute_psf_refollowup_window(batch_param, ref_dt=today_d)
+    open_dt = parse_date_obj(open_iso) or today_d
+    cutoff_dt = parse_date_obj(cutoff_iso) or today_d
+    is_expired_after_5th = bool(today_d > cutoff_dt)
+
+    age_years = ensure_psf_refollowup_table(conn)
+    cutoff_sale_dt = today_d - timedelta(days=age_years * 365)
+    sv_det_reg, sv_det_frame = build_sv_latest_details_map(conn)
+
+    psf_by_key = {}
+    for pr in conn.execute("SELECT reg_no, frame_no, psf_date, rating, status, complaint_text, admin_approval_status, advisor_name, technician_name FROM psf_cards ORDER BY id DESC").fetchall():
+        for k in (clean_vehicle_id(pr["reg_no"]).lower(), clean_vehicle_id(pr["frame_no"]).lower()):
+            if k and k not in psf_by_key:
+                psf_by_key[k] = dict(pr)
+
+    logs_by_sv = {int(r["sv_id"]): dict(r) for r in conn.execute("SELECT * FROM psf_refollowup_logs WHERE batch_key = ?", (batch_key,)).fetchall()}
+    cust_mobs_re = {}
+    cust_meta_re = {}
+    for cmr in conn.execute("SELECT reg_no, frame_no, mobile_1, mobile_2, mobile_3, mobile_4, prev_service_advisor, prev_service_technician, psf_rating FROM customers ORDER BY id DESC").fetchall():
+        ml = [clean_mobile_str(cmr[mc]) for mc in ("mobile_1", "mobile_2", "mobile_3", "mobile_4") if clean_mobile_str(cmr[mc])]
+        d_cm = dict(cmr)
+        for vk in (clean_vehicle_id(cmr["reg_no"]).lower(), clean_vehicle_id(cmr["frame_no"]).lower()):
+            if not vk:
+                continue
+            if ml:
+                cust_mobs_re.setdefault(vk, []).extend(ml)
+            if vk not in cust_meta_re:
+                cust_meta_re[vk] = d_cm
+
+    adv_cmap_re, _ = _build_staff_canon_map(conn, "advisors")
+    adv_filter_canon = _canon_staff_name(advisor_filter, adv_cmap_re, fallback=advisor_filter).lower() if advisor_filter else ""
+    adv_names_re = {
+        str(ar["name"] or "").strip()
+        for ar in conn.execute("SELECT name FROM advisors ORDER BY name ASC").fetchall()
+        if str(ar["name"] or "").strip()
+    }
+
+    sv_rows = conn.execute(
+        """
+        SELECT id, reg_no, frame_no, model, customer_name, mobile, mobile_1, mobile_2,
+               branch, resolved_branch, advisor_name, technician_name, job_card_date,
+               delivery_date, jc_closed_time, veh_out_time, service_type, sale_date,
+               psf_status, psf_rating, psf_date, is_pdi, jc_status
+        FROM service_vehicles
+        WHERE COALESCE(is_pdi, 0) = 0
+          AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
+          AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+        ORDER BY id DESC
+        """
+    ).fetchall()
+
+    all_cards = []
+    seen_veh = set()
+    for sv in sv_rows:
+        del_raw = str(sv["delivery_date"] or sv["jc_closed_time"] or sv["veh_out_time"] or "").strip()
+        del_dt = parse_date_obj(del_raw)
+        if not del_dt:
+            continue
+        del_iso = del_dt.strftime("%Y-%m-%d")
+        if not (w_start <= del_iso <= w_end):
+            continue
+        s_dt = parse_date_obj(sv["sale_date"])
+        if s_dt and s_dt < cutoff_sale_dt:
+            continue
+        rk = clean_vehicle_id(sv["reg_no"]).lower()
+        fk = clean_vehicle_id(sv["frame_no"]).lower()
+        vkey = rk or fk
+        if not vkey or vkey in seen_veh:
+            continue
+        seen_veh.add(vkey)
+
+        p_info = (psf_by_key.get(rk) if rk else None) or (psf_by_key.get(fk) if fk else None)
+        sv_det = (sv_det_reg.get(rk) if rk else None) or (sv_det_frame.get(fk) if fk else None) or {}
+        cm_re = (cust_meta_re.get(rk) if rk else None) or (cust_meta_re.get(fk) if fk else None) or {}
+
+        raw_adv_nm = (
+            str(sv["advisor_name"] or "").strip()
+            or str((p_info or {}).get("advisor_name") or "").strip()
+            or str(sv_det.get("prev_service_advisor") or "").strip()
+            or str(cm_re.get("prev_service_advisor") or "").strip()
+        )
+        adv_nm = _canon_staff_name(raw_adv_nm, adv_cmap_re, fallback=raw_adv_nm)
+        if adv_nm:
+            adv_names_re.add(adv_nm)
+        if adv_filter_canon and adv_nm.lower() != adv_filter_canon:
+            continue
+
+        tech_nm = (
+            str(sv["technician_name"] or "").strip()
+            or str((p_info or {}).get("technician_name") or "").strip()
+            or str(sv_det.get("prev_service_technician") or "").strip()
+            or str(cm_re.get("prev_service_technician") or "").strip()
+        )
+
+        psf_done_flag = bool(p_info or str(sv["psf_status"] or "").strip() or str(sv["psf_date"] or "").strip())
+        psf_st_lbl = (str(sv["psf_status"] or "").strip() or ("S702 Complaint" if p_info else ("Done" if psf_done_flag else "Not Done")))
+        psf_rating_val = str((p_info.get("rating") if p_info else "") or sv["psf_rating"] or cm_re.get("psf_rating") or "").strip()
+        psf_date_val = str((p_info.get("psf_date") if p_info else "") or sv["psf_date"] or "").strip()
+        comp_resolved = True
+        if p_info:
+            p_st_low = str(p_info.get("status") or "").strip().lower()
+            if not (p_st_low.startswith("closed") or "resolved" in p_st_low or "complet" in p_st_low):
+                comp_resolved = False
+
+        log_r = logs_by_sv.get(int(sv["id"])) or {}
+        ref_status, q_bucket, is_pending, is_sat_done, is_re_dissat = _classify_psf_refollowup_card_state(
+            log_r, psf_done_flag, del_dt, open_dt, today_d
+        )
+
+        sv_mobs = [clean_mobile_str(sv["mobile_1"]), clean_mobile_str(sv["mobile"]), clean_mobile_str(sv["mobile_2"])] + (cust_mobs_re.get(rk, []) if rk else []) + (cust_mobs_re.get(fk, []) if fk else [])
+        all_mobs_re = list(dict.fromkeys([m for m in sv_mobs if m]))
+        all_cards.append({
+            "sv_id": sv["id"],
+            "reg_no": str(sv["reg_no"] or "").strip(),
+            "frame_no": str(sv["frame_no"] or "").strip(),
+            "customer_name": str(sv["customer_name"] or "").strip(),
+            "mobile": all_mobs_re[0] if all_mobs_re else "",
+            "all_mobiles": all_mobs_re,
+            "model": str(sv["model"] or "").strip(),
+            "branch": str(sv["resolved_branch"] or sv["branch"] or "").strip(),
+            "advisor_name": adv_nm,
+            "technician_name": tech_nm,
+            "service_type": str(sv["service_type"] or "").strip(),
+            "delivery_date": del_iso,
+            "sale_date": s_dt.strftime("%Y-%m-%d") if s_dt else "-",
+            "psf_done": psf_done_flag,
+            "psf_status": psf_st_lbl,
+            "psf_rating": psf_rating_val or "-",
+            "psf_date": psf_date_val or "-",
+            "complaint_resolved": comp_resolved,
+            "s702_complaint": bool(p_info),
+            "batch_key": batch_key,
+            "open_date": open_iso,
+            "cutoff_date": cutoff_iso,
+            "refollowup_status": ref_status,
+            "queue_bucket": q_bucket,
+            "is_pending": is_pending,
+            "is_satisfied_done": is_sat_done,
+            "is_refollowup_dissatisfied": is_re_dissat,
+            "call_status": log_r.get("call_status") or "",
+            "nps_assurance": log_r.get("nps_assurance") or "",
+            "resolution_action": log_r.get("resolution_action") or "",
+            "self_checked": bool(log_r.get("self_checked")),
+            "attempts": int(log_r.get("attempts") or 0),
+            "remarks": log_r.get("remarks") or "",
+        })
+
+    # Active working list rules:
+    # 1) After 5th of next month -> clear old pending/dissatisfied rows from active list (preserving history in reports)
+    # 2) Remove Satisfied (Full Mark Assured) customers immediately from active working list
+    if include_history:
+        out_cards = all_cards
+    elif is_expired_after_5th:
+        out_cards = []
+    else:
+        out_cards = [c for c in all_cards if c["queue_bucket"] not in ("completed_satisfied", "completed_dissat")]
+
+    summary = {
+        "due": len(all_cards),
+        "fresh": sum(1 for c in out_cards if c["queue_bucket"] == "fresh"),
+        "callback": sum(1 for c in out_cards if c["queue_bucket"] == "callback"),
+        "dissat_pending": sum(1 for c in out_cards if c["queue_bucket"] == "dissat_pending"),
+        "scheduled": sum(1 for c in out_cards if c["queue_bucket"] == "scheduled"),
+        "full_mark": sum(1 for c in all_cards if c["queue_bucket"] == "completed_satisfied"),
+        "dissat_resolved": sum(1 for c in all_cards if c["queue_bucket"] == "completed_dissat"),
+        "pending": sum(1 for c in out_cards if c["is_pending"]),
+    }
+
+    return {
+        "status": "success",
+        "batch_key": batch_key,
+        "batch_label": batch_label,
+        "open_date": open_iso,
+        "cutoff_date": cutoff_iso,
+        "is_expired_after_5th": is_expired_after_5th,
+        "is_before_open": bool(today_d < open_dt),
+        "age_limit_years": age_years,
+        "advisors": sorted(adv_names_re),
+        "summary": summary,
+        "cards": out_cards,
+    }
 
 
 @followup_bp.route("/api/advisor/psf_refollowup_cards", methods=["GET"])
@@ -11828,152 +12130,21 @@ def api_advisor_psf_refollowup_cards():
     sess_user = str(session.get("user_name") or "").strip()
     advisor_filter = sess_user if (sess_role == "advisor" and sess_user) else str(request.args.get("advisor") or "").strip()
     batch_param = str(request.args.get("batch") or "auto").strip()
-    batch_key, w_start, w_end, open_iso, batch_label = _compute_psf_refollowup_window(batch_param)
-
+    include_hist = str(request.args.get("include_history") or "").strip() in ("1", "true", "yes")
     init_db()
-    today_d = datetime.now().date()
     with db_session() as conn:
-        age_years = ensure_psf_refollowup_table(conn)
-        cutoff_sale_dt = today_d - timedelta(days=age_years * 365)
-        sv_det_reg, sv_det_frame = build_sv_latest_details_map(conn)
-
-        psf_by_key = {}
-        for pr in conn.execute("SELECT reg_no, frame_no, psf_date, rating, status, complaint_text, admin_approval_status, advisor_name, technician_name FROM psf_cards ORDER BY id DESC").fetchall():
-            for k in (clean_vehicle_id(pr["reg_no"]).lower(), clean_vehicle_id(pr["frame_no"]).lower()):
-                if k and k not in psf_by_key:
-                    psf_by_key[k] = dict(pr)
-
-        logs_by_sv = {int(r["sv_id"]): dict(r) for r in conn.execute("SELECT * FROM psf_refollowup_logs WHERE batch_key = ?", (batch_key,)).fetchall()}
-        cust_mobs_re = {}
-        cust_meta_re = {}
-        for cmr in conn.execute("SELECT reg_no, frame_no, mobile_1, mobile_2, mobile_3, mobile_4, prev_service_advisor, prev_service_technician, psf_rating FROM customers ORDER BY id DESC").fetchall():
-            ml = [clean_mobile_str(cmr[mc]) for mc in ("mobile_1", "mobile_2", "mobile_3", "mobile_4") if clean_mobile_str(cmr[mc])]
-            d_cm = dict(cmr)
-            for vk in (clean_vehicle_id(cmr["reg_no"]).lower(), clean_vehicle_id(cmr["frame_no"]).lower()):
-                if not vk:
-                    continue
-                if ml:
-                    cust_mobs_re.setdefault(vk, []).extend(ml)
-                if vk not in cust_meta_re:
-                    cust_meta_re[vk] = d_cm
-
-        adv_names_re = {
-            str(ar["name"] or "").strip()
-            for ar in conn.execute("SELECT name FROM advisors ORDER BY name ASC").fetchall()
-            if str(ar["name"] or "").strip()
-        }
-
-        sv_rows = conn.execute(
-            """
-            SELECT id, reg_no, frame_no, model, customer_name, mobile, mobile_1, mobile_2,
-                   branch, resolved_branch, advisor_name, technician_name, job_card_date,
-                   delivery_date, jc_closed_time, veh_out_time, service_type, sale_date,
-                   psf_status, psf_rating, psf_date, is_pdi, jc_status
-            FROM service_vehicles
-            WHERE COALESCE(is_pdi, 0) = 0
-              AND LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
-              AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
-            ORDER BY id DESC
-            """
-        ).fetchall()
-
-        cards = []
-        seen_veh = set()
-        for sv in sv_rows:
-            del_raw = str(sv["delivery_date"] or sv["jc_closed_time"] or sv["veh_out_time"] or "").strip()
-            del_dt = parse_date_obj(del_raw)
-            if not del_dt:
-                continue
-            del_iso = del_dt.strftime("%Y-%m-%d")
-            if not (w_start <= del_iso <= w_end):
-                continue
-            s_dt = parse_date_obj(sv["sale_date"])
-            if s_dt and s_dt < cutoff_sale_dt:
-                continue
-            rk = clean_vehicle_id(sv["reg_no"]).lower()
-            fk = clean_vehicle_id(sv["frame_no"]).lower()
-            vkey = rk or fk
-            if not vkey or vkey in seen_veh:
-                continue
-            seen_veh.add(vkey)
-
-            p_info = (psf_by_key.get(rk) if rk else None) or (psf_by_key.get(fk) if fk else None)
-            sv_det = (sv_det_reg.get(rk) if rk else None) or (sv_det_frame.get(fk) if fk else None) or {}
-            cm_re = (cust_meta_re.get(rk) if rk else None) or (cust_meta_re.get(fk) if fk else None) or {}
-
-            adv_nm = (
-                str(sv["advisor_name"] or "").strip()
-                or str((p_info or {}).get("advisor_name") or "").strip()
-                or str(sv_det.get("prev_service_advisor") or "").strip()
-                or str(cm_re.get("prev_service_advisor") or "").strip()
-            )
-            if adv_nm:
-                adv_names_re.add(adv_nm)
-            if advisor_filter and adv_nm.lower() != advisor_filter.lower():
-                continue
-
-            tech_nm = (
-                str(sv["technician_name"] or "").strip()
-                or str((p_info or {}).get("technician_name") or "").strip()
-                or str(sv_det.get("prev_service_technician") or "").strip()
-                or str(cm_re.get("prev_service_technician") or "").strip()
-            )
-
-            psf_done_flag = bool(p_info or str(sv["psf_status"] or "").strip() or str(sv["psf_date"] or "").strip())
-            psf_st_lbl = (str(sv["psf_status"] or "").strip() or ("Dissatisfied" if p_info else ("Done" if psf_done_flag else "Not Done")))
-            psf_rating_val = str((p_info.get("rating") if p_info else "") or sv["psf_rating"] or cm_re.get("psf_rating") or "").strip()
-            psf_date_val = str((p_info.get("psf_date") if p_info else "") or sv["psf_date"] or "").strip()
-            comp_resolved = True
-            if p_info:
-                p_st_low = str(p_info.get("status") or "").strip().lower()
-                if not (p_st_low.startswith("closed") or "resolved" in p_st_low):
-                    comp_resolved = False
-
-            log_r = logs_by_sv.get(int(sv["id"])) or {}
-            sv_mobs = [clean_mobile_str(sv["mobile_1"]), clean_mobile_str(sv["mobile"]), clean_mobile_str(sv["mobile_2"])] + (cust_mobs_re.get(rk, []) if rk else []) + (cust_mobs_re.get(fk, []) if fk else [])
-            all_mobs_re = list(dict.fromkeys([m for m in sv_mobs if m]))
-            cards.append({
-                "sv_id": sv["id"],
-                "reg_no": str(sv["reg_no"] or "").strip(),
-                "frame_no": str(sv["frame_no"] or "").strip(),
-                "customer_name": str(sv["customer_name"] or "").strip(),
-                "mobile": all_mobs_re[0] if all_mobs_re else "",
-                "all_mobiles": all_mobs_re,
-                "model": str(sv["model"] or "").strip(),
-                "branch": str(sv["resolved_branch"] or sv["branch"] or "").strip(),
-                "advisor_name": adv_nm,
-                "technician_name": tech_nm,
-                "service_type": str(sv["service_type"] or "").strip(),
-                "delivery_date": del_iso,
-                "sale_date": s_dt.strftime("%Y-%m-%d") if s_dt else "-",
-                "psf_done": psf_done_flag,
-                "psf_status": psf_st_lbl,
-                "psf_rating": psf_rating_val or "-",
-                "psf_date": psf_date_val or "-",
-                "complaint_resolved": comp_resolved,
-                "batch_key": batch_key,
-                "refollowup_status": log_r.get("status") or "Pending",
-                "call_status": log_r.get("call_status") or "",
-                "nps_assurance": log_r.get("nps_assurance") or "",
-                "resolution_action": log_r.get("resolution_action") or "",
-                "self_checked": bool(log_r.get("self_checked")),
-                "remarks": log_r.get("remarks") or "",
-            })
-
-    return jsonify({
-        "status": "success",
-        "batch_key": batch_key,
-        "batch_label": batch_label,
-        "open_date": open_iso,
-        "age_limit_years": age_years,
-        "advisors": sorted(adv_names_re),
-        "cards": cards,
-    })
+        payload = _build_psf_refollowup_payload(
+            conn,
+            advisor_filter=advisor_filter,
+            batch_param=batch_param,
+            include_history=include_hist,
+        )
+    return jsonify(payload)
 
 
 @followup_bp.route("/api/advisor/psf_refollowup_update", methods=["POST"])
 def api_advisor_psf_refollowup_update():
-    """Save Advisor PSF Re-Follow-up call status, NPS full-mark assurance & Dissatisfied self-check."""
+    """Save Advisor PSF Re-Follow-up call status, NPS full-mark assurance & Re-Follow-up Dissatisfied tracking."""
     data = request.get_json(silent=True) or {}
     sv_id = data.get("sv_id")
     batch_key = str(data.get("batch_key") or "").strip()
@@ -11982,20 +12153,29 @@ def api_advisor_psf_refollowup_update():
     resolution_action = str(data.get("resolution_action") or "").strip()
     self_checked = bool(data.get("self_checked", False))
     remarks = str(data.get("remarks") or "").strip()
+    cb_date = str(data.get("callback_date") or "").strip()
 
     if not sv_id or not batch_key or not call_status:
         return jsonify({"status": "error", "message": "sv_id, batch_key and call_status are required."}), 400
     if "wrong" in call_status.lower():
         return jsonify({"status": "error", "message": "Wrong Number option is not allowed in PSF Re-Follow-up."}), 400
 
-    final_status = "Pending"
+    final_status = "Pending (Fresh)"
     if call_status.lower() == "contacted":
-        if "full mark" in nps_assurance.lower() or "satisfied" in nps_assurance.lower():
+        nps_low = nps_assurance.lower()
+        if "dissat" not in nps_low and ("full mark" in nps_low or bool(re.search(r"\bsatisfied\b", nps_low))):
             final_status = "Completed (Full Mark Assured)"
         else:
-            if not resolution_action or not self_checked:
-                return jsonify({"status": "error", "message": "Dissatisfied கஸ்டமருக்கு தீர்வு (Workshop/Call) மற்றும் Self-Check உறுதிப்படுத்தல் கட்டாயம்!"}), 400
-            final_status = "Dissatisfied Resolved"
+            if resolution_action and self_checked:
+                final_status = "Dissatisfied Resolved"
+            else:
+                if not remarks and not resolution_action:
+                    return jsonify({"status": "error", "message": "Dissatisfied கஸ்டமருக்கு புகார் விவரம் (Remarks) அல்லது Action தேர்வு செய்யவும்!"}), 400
+                final_status = "Re-Follow-up Dissatisfied (Pending)"
+    elif call_status.lower() in ("call back", "callback"):
+        final_status = f"Call Back ({cb_date})" if cb_date else "Call Back"
+        if cb_date and cb_date not in remarks:
+            remarks = f"[Callback: {cb_date}] {remarks}".strip()
     else:
         final_status = f"Not Contacted ({call_status})"
 
@@ -12061,30 +12241,65 @@ def api_admin_psf_refollowup_settings():
 
 @followup_bp.route("/api/reports/psf_refollowup", methods=["GET"])
 def api_reports_psf_refollowup():
-    """Advisor-wise PSF Re-Follow-up (10th / 25th NPS Batch) summary report."""
+    """Advisor-wise PSF Re-Follow-up (10th / 25th NPS Batch) summary report with clickable drilldown lists (strictly separate from S702 PSF)."""
+    sess_role = str(session.get("user_role") or "").strip().lower()
+    sess_user = str(session.get("user_name") or "").strip()
+    advisor_filter = sess_user if (sess_role == "advisor" and sess_user) else str(request.args.get("advisor") or "").strip()
     batch_param = str(request.args.get("batch") or "auto").strip()
-    resp = api_advisor_psf_refollowup_cards()
-    d = resp.get_json()
+    init_db()
+    with db_session() as conn:
+        d = _build_psf_refollowup_payload(
+            conn,
+            advisor_filter=advisor_filter,
+            batch_param=batch_param,
+            include_history=True,
+        )
     cards = d.get("cards") or []
     by_adv = {}
     for c in cards:
         adv = c["advisor_name"] or "Unassigned"
-        ent = by_adv.setdefault(adv, {"advisor": adv, "total": 0, "full_mark": 0, "dissat_resolved": 0, "not_contacted": 0, "pending": 0})
+        ent = by_adv.setdefault(adv, {
+            "advisor": adv,
+            "due": 0,
+            "total": 0,
+            "contacted": 0,
+            "full_mark": 0,
+            "dissatisfied": 0,
+            "dissat_pending": 0,
+            "dissat_resolved": 0,
+            "not_contacted": 0,
+            "pending": 0,
+            "scheduled": 0,
+        })
+        ent["due"] += 1
         ent["total"] += 1
-        st = str(c["refollowup_status"] or "Pending")
-        if "Completed" in st:
+        qb = c.get("queue_bucket") or "fresh"
+        if qb == "completed_satisfied":
+            ent["contacted"] += 1
             ent["full_mark"] += 1
-        elif "Resolved" in st:
+        elif qb == "completed_dissat":
+            ent["contacted"] += 1
+            ent["dissatisfied"] += 1
             ent["dissat_resolved"] += 1
-        elif "Not Contacted" in st:
+        elif qb == "dissat_pending":
+            ent["contacted"] += 1
+            ent["dissatisfied"] += 1
+            ent["dissat_pending"] += 1
+            ent["pending"] += 1
+        elif qb == "callback":
             ent["not_contacted"] += 1
+            ent["pending"] += 1
+        elif qb == "scheduled":
+            ent["scheduled"] += 1
         else:
             ent["pending"] += 1
     return jsonify({
         "status": "success",
         "batch_key": d.get("batch_key"),
         "batch_label": d.get("batch_label"),
-        "rows": sorted(by_adv.values(), key=lambda x: x["total"], reverse=True),
+        "open_date": d.get("open_date"),
+        "cutoff_date": d.get("cutoff_date"),
+        "rows": sorted(by_adv.values(), key=lambda x: (-x["due"], x["advisor"])),
         "cards": cards,
     })
 

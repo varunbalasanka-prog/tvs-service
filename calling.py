@@ -34,14 +34,17 @@ from db import (
     record_per_number_call_status,
     haversine_km,
     init_db,
+    is_sunday_date,
     is_valid_location_link,
     issue_customer_booking_link,
     log_followup_transition,
     normalize_date_iso,
     parse_date_obj,
     parse_dt_flexible,
+    pd_slot_transaction,
     reject_with_misuse_log,
     validate_customer_booking_link,
+    validate_pd_schedule_slots,
     round_charge_clean,
     round_km_half_up,
     sanitize_4digit_otp,
@@ -125,21 +128,26 @@ def api_booked_slots():
     branch_filter = request.args.get("branch", "").strip()
     excl_raw = request.args.get("exclude_row_index", "").strip()
     excl_cid = int(excl_raw) if excl_raw.isdigit() else None
+    for_pd = str(request.args.get("for_pd", "1")).strip().lower() not in ("0", "false", "no")
     if not target_date:
         return jsonify({"status": "error", "message": "Date is required!"}), 400
 
     init_db()
     try:
+        is_sun = is_sunday_date(target_date)
         with db_session() as conn:
             if excl_cid:
                 cust_ex = get_customer_by_ref(conn, excl_cid)
                 excl_cid = cust_ex["id"] if cust_ex else excl_cid
             booked = get_booked_slots_for_date(conn, target_date, branch_filter, exclude_customer_id=excl_cid)
-            avail = [s for s in ALL_TIME_SLOTS if s not in set(booked)]
+            avail = [] if (is_sun and for_pd) else [s for s in ALL_TIME_SLOTS if s not in set(booked)]
         return jsonify({
             "status": "success",
             "date": normalize_date_iso(target_date),
             "branch": branch_filter,
+            "is_sunday": is_sun,
+            "sunday_blocked": bool(is_sun and for_pd),
+            "message": "ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது (Sundays Blocked)." if (is_sun and for_pd) else "",
             "booked_slots": booked,
             "booked_pickup_slots": booked,
             "booked_drop_slots": booked,
@@ -148,6 +156,44 @@ def api_booked_slots():
         })
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@calling_bp.route("/api/scheduling/validate_slot", methods=["POST"])
+def api_scheduling_validate_slot():
+    """Single shared endpoint to validate Sunday block & slot availability across all flows."""
+    data = request.get_json(silent=True) or {}
+    branch = str(data.get("branch") or "").strip()
+    p_req = str(data.get("pickup_required") or "Yes").strip().lower() in ("yes", "true", "1", "ஆம்")
+    req_type = str(data.get("type_of_request") or "Pickup & Drop").strip()
+    p_date = str(data.get("pickup_date") or "").strip()
+    p_time = str(data.get("pickup_time") or "").strip()
+    d_date = str(data.get("drop_date") or "").strip()
+    d_time = str(data.get("drop_time") or "").strip()
+    a_date = str(data.get("appt_date") or "").strip()
+    a_time = str(data.get("appt_time") or "").strip()
+    excl_raw = str(data.get("exclude_row_index") or "").strip()
+    excl_cid = int(excl_raw) if excl_raw.isdigit() else None
+    init_db()
+    with db_session() as conn:
+        if excl_cid:
+            cex = get_customer_by_ref(conn, excl_cid)
+            excl_cid = cex["id"] if cex else excl_cid
+        ok, msg, code = validate_pd_schedule_slots(
+            conn,
+            branch=branch,
+            pickup_date=p_date,
+            pickup_time=p_time,
+            drop_date=d_date,
+            drop_time=d_time,
+            appt_date=a_date,
+            appt_time=a_time,
+            pickup_required=p_req,
+            type_of_request=req_type,
+            exclude_customer_id=excl_cid,
+        )
+    if not ok:
+        return jsonify({"status": "error", "valid": False, "message": msg}), code
+    return jsonify({"status": "success", "valid": True})
 
 
 @calling_bp.route("/calling/<int:row_index>", methods=["GET"])
@@ -239,82 +285,57 @@ def public_online_booking(row_index):
             d_req_time = ""
             appt_datetime = ""
 
-            if pickup_req == "ஆம்":
-                if not type_of_request:
-                    type_of_request = "Pickup & Drop"
+            with pd_slot_transaction(conn):
+                if pickup_req == "ஆம்":
+                    if not type_of_request:
+                        type_of_request = "Pickup & Drop"
 
-                if type_of_request == "Pickup Only":
-                    p_date = request.form.get("pickup_date")
-                    p_time = request.form.get("pickup_time")
-                    if not p_date or not p_time:
-                        return render_template("online_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, error_msg="பிக்கப் தேதி மற்றும் நேரத்தைத் தேர்ந்தெடுக்கவும்.")
-                    ok_bd, err_bd = validate_not_backdated(p_date, "Pickup Date")
-                    if not ok_bd:
-                        return render_template("online_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, error_msg=err_bd)
-                    p_dt_check = parse_dt_flexible(p_date)
-                    if p_dt_check and p_dt_check.weekday() == 6:
-                        return render_template("online_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, error_msg="ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது.")
-                    booked = get_booked_slots_for_date(conn, p_date, selected_branch, exclude_customer_id=cust_row["id"])
-                    if p_time in booked:
-                        return render_template("online_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, error_msg=f"{selected_branch} ({p_date} - {p_time}) பிக்கப் நேரம் ஏற்கனவே புக் செய்யப்பட்டுவிட்டது.")
-                    p_req_time = f"{p_date} {p_time}"
-                    appt_datetime = p_req_time
-                else:
-                    type_of_request = "Pickup & Drop"
-                    p_date = request.form.get("pickup_date")
-                    p_time = request.form.get("pickup_time")
-                    d_date = request.form.get("drop_date")
-                    d_time = request.form.get("drop_time")
-                    if not p_date or not p_time or not d_date or not d_time:
-                        return render_template("online_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, error_msg="பிக்கப் மற்றும் டிராப்பிங் தேதி/நேரத்தைத் தேர்ந்தெடுக்கவும்.")
-                    for chk_d, chk_lbl in ((p_date, "Pickup Date"), (d_date, "Dropping Date")):
-                        ok_bd, err_bd = validate_not_backdated(chk_d, chk_lbl)
-                        if not ok_bd:
-                            return render_template("online_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, error_msg=err_bd)
-                    p_dt_check = parse_dt_flexible(p_date)
-                    d_dt_check = parse_dt_flexible(d_date)
-                    if (p_dt_check and p_dt_check.weekday() == 6) or (d_dt_check and d_dt_check.weekday() == 6):
-                        return render_template("online_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, error_msg="ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது.")
-
-                    booked_p = get_booked_slots_for_date(conn, p_date, selected_branch, exclude_customer_id=cust_row["id"])
-                    if p_time in booked_p:
-                        return render_template("online_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, error_msg=f"{selected_branch} ({p_date} - {p_time}) பிக்கப் நேரம் ஏற்கனவே புக் செய்யப்பட்டுவிட்டது.")
-
-                    p_dt_obj = parse_dt_flexible(f"{p_date} {p_time}")
-                    d_dt_obj = parse_dt_flexible(f"{d_date} {d_time}")
-                    earliest_drop = compute_earliest_drop_dt(p_dt_obj)
-                    if p_dt_obj and d_dt_obj and earliest_drop and d_dt_obj < earliest_drop:
-                        return render_template(
-                            "online_booking.html",
-                            cust=cust_data,
-                            row_index=cust_row["id"],
-                            cce_mobile=cce_mobile,
-                            mobiles=mobiles,
-                            min_date=min_date,
-                            error_msg=f"டிராப்பிங் நேரம் குறைந்தபட்சம் {format_time_12h(earliest_drop)} அல்லது அதற்குப் பிறகு இருக்க வேண்டும்.",
+                    if type_of_request == "Pickup Only":
+                        p_date = request.form.get("pickup_date")
+                        p_time = request.form.get("pickup_time")
+                        if not p_date or not p_time:
+                            return render_template("online_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, error_msg="பிக்கப் தேதி மற்றும் நேரத்தைத் தேர்ந்தெடுக்கவும்.")
+                        ok_sch, err_sch, _ = validate_pd_schedule_slots(
+                            conn, branch=selected_branch, pickup_date=p_date, pickup_time=p_time,
+                            pickup_required=True, type_of_request="Pickup Only", exclude_customer_id=cust_row["id"],
                         )
+                        if not ok_sch:
+                            return render_template("online_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, error_msg=err_sch)
+                        p_req_time = f"{p_date} {p_time}"
+                        appt_datetime = p_req_time
+                    else:
+                        type_of_request = "Pickup & Drop"
+                        p_date = request.form.get("pickup_date")
+                        p_time = request.form.get("pickup_time")
+                        d_date = request.form.get("drop_date")
+                        d_time = request.form.get("drop_time")
+                        if not p_date or not p_time or not d_date or not d_time:
+                            return render_template("online_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, error_msg="பிக்கப் மற்றும் டிராப்பிங் தேதி/நேரத்தைத் தேர்ந்தெடுக்கவும்.")
+                        ok_sch, err_sch, _ = validate_pd_schedule_slots(
+                            conn, branch=selected_branch, pickup_date=p_date, pickup_time=p_time,
+                            drop_date=d_date, drop_time=d_time, pickup_required=True, type_of_request="Pickup & Drop",
+                            exclude_customer_id=cust_row["id"],
+                        )
+                        if not ok_sch:
+                            return render_template("online_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, error_msg=err_sch)
+                        p_req_time = f"{p_date} {p_time}"
+                        d_req_time = f"{d_date} {d_time}"
+                        appt_datetime = p_req_time
 
-                    booked_d = get_booked_slots_for_date(conn, d_date, selected_branch, exclude_customer_id=cust_row["id"])
-                    if d_time in booked_d:
-                        return render_template("online_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, error_msg=f"{selected_branch} ({d_date} - {d_time}) டிராப்பிங் நேரம் ஏற்கனவே புக் செய்யப்பட்டுவிட்டது.")
-
-                    p_req_time = f"{p_date} {p_time}"
-                    d_req_time = f"{d_date} {d_time}"
-                    appt_datetime = p_req_time
-
-                if not loc_selected or not is_valid_location_link(pickup_location):
-                    return render_template("online_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, error_msg="Choose Pickup Location (Map) மூலம் பிக்கப் இடத்தை தேர்வு செய்யவும்.")
-            else:
-                a_date = request.form.get("appointment_date")
-                a_time = request.form.get("appointment_time")
-                if not a_date or not a_time:
-                    return render_template("online_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, error_msg="சர்வீஸ் தேதி மற்றும் நேரத்தைத் தேர்ந்தெடுக்கவும்.")
-                ok_bd, err_bd = validate_not_backdated(a_date, "Appointment Date")
-                if not ok_bd:
-                    return render_template("online_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, error_msg=err_bd)
-                if a_time in get_booked_slots_for_date(conn, a_date, selected_branch, exclude_customer_id=cust_row["id"]):
-                    return render_template("online_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, error_msg=f"{selected_branch} ({a_date} - {a_time}) நேரம் ஏற்கனவே புக் செய்யப்பட்டுவிட்டது.")
-                appt_datetime = f"{a_date} {a_time}"
+                    if not loc_selected or not is_valid_location_link(pickup_location):
+                        return render_template("online_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, error_msg="Choose Pickup Location (Map) மூலம் பிக்கப் இடத்தை தேர்வு செய்யவும்.")
+                else:
+                    a_date = request.form.get("appointment_date")
+                    a_time = request.form.get("appointment_time")
+                    if not a_date or not a_time:
+                        return render_template("online_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, error_msg="சர்வீஸ் தேதி மற்றும் நேரத்தைத் தேர்ந்தெடுக்கவும்.")
+                    ok_sch, err_sch, _ = validate_pd_schedule_slots(
+                        conn, branch=selected_branch, appt_date=a_date, appt_time=a_time,
+                        pickup_required=False, exclude_customer_id=cust_row["id"],
+                    )
+                    if not ok_sch:
+                        return render_template("online_booking.html", cust=cust_data, row_index=cust_row["id"], cce_mobile=cce_mobile, mobiles=mobiles, min_date=min_date, error_msg=err_sch)
+                    appt_datetime = f"{a_date} {a_time}"
 
             created_dt_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             updates = {
@@ -470,7 +491,7 @@ def get_customer_details():
 
     init_db()
     try:
-        with db_session() as conn:
+        with db_session() as conn, pd_slot_transaction(conn):
             cust_row = get_customer_by_ref(conn, row_index)
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer data not found!"}), 404
@@ -540,7 +561,7 @@ def api_get_calling_phone_details():
         return jsonify({"status": "error", "message": "row_index is required!"}), 400
     init_db()
     try:
-        with db_session() as conn:
+        with db_session() as conn, pd_slot_transaction(conn):
             cust_row = get_customer_by_ref(conn, row_index)
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer record not found!"}), 404
@@ -569,7 +590,7 @@ def api_tag_per_phone_status():
 
     init_db()
     try:
-        with db_session() as conn:
+        with db_session() as conn, pd_slot_transaction(conn):
             cust_row = get_customer_by_ref(conn, row_index)
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer record not found!"}), 404
@@ -606,7 +627,7 @@ def api_unblock_wrong_number():
 
     init_db()
     try:
-        with db_session() as conn:
+        with db_session() as conn, pd_slot_transaction(conn):
             cust_row = get_customer_by_ref(conn, row_index)
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer record not found!"}), 404
@@ -723,7 +744,7 @@ def update_wrong_number_mobile():
 
     init_db()
     try:
-        with db_session() as conn:
+        with db_session() as conn, pd_slot_transaction(conn):
             cust_row = get_customer_by_ref(conn, row_index)
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer record not found!"}), 404
@@ -926,7 +947,7 @@ def save_calling_status():
 
     init_db()
     try:
-        with db_session() as conn:
+        with db_session() as conn, pd_slot_transaction(conn):
             cust_row = get_customer_by_ref(conn, row_index)
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer not found!"}), 404
@@ -1058,16 +1079,20 @@ def save_calling_status():
                     drop_commitment = ""
 
                     if pickup_required in ["Yes", "ஆம்"]:
-                        if type_of_request in ["Pickup Only", "Pickup & Drop"]:
-                            booked_p = get_booked_slots_for_date(conn, pickup_date, selected_branch, exclude_customer_id=cust_row["id"])
-                            if pickup_time in booked_p:
-                                return jsonify({"status": "error", "message": f"{selected_branch} ({pickup_date} - {pickup_time}) Pickup slot is already booked!"}), 400
-
-                        if type_of_request in ["Drop Only", "Pickup & Drop"]:
-                            booked_d = get_booked_slots_for_date(conn, drop_date, selected_branch, exclude_customer_id=cust_row["id"])
-                            if drop_time in booked_d:
-                                return jsonify({"status": "error", "message": f"{selected_branch} ({drop_date} - {drop_time}) Dropping slot is already booked!"}), 400
-
+                        ok_sch, err_sch, code_sch = validate_pd_schedule_slots(
+                            conn,
+                            branch=selected_branch,
+                            pickup_date=pickup_date,
+                            pickup_time=pickup_time,
+                            drop_date=drop_date,
+                            drop_time=drop_time,
+                            appt_date=normalize_date_iso(sub_date),
+                            pickup_required=True,
+                            type_of_request=type_of_request,
+                            exclude_customer_id=cust_row["id"],
+                        )
+                        if not ok_sch:
+                            return jsonify({"status": "error", "message": err_sch}), code_sch
                         if type_of_request == "Pickup Only" and pickup_date and pickup_time:
                             pickup_req_time = f"{pickup_date} {pickup_time}"
                             pickup_commitment = format_commitment_window(pickup_req_time)
@@ -1081,14 +1106,6 @@ def save_calling_status():
                             pickup_commitment = format_commitment_window(pickup_req_time)
                             final_appt_dt = final_appt_dt or pickup_req_time
                             if drop_date and drop_time:
-                                p_dt_obj = parse_dt_flexible(pickup_req_time)
-                                d_dt_obj = parse_dt_flexible(f"{drop_date} {drop_time}")
-                                earliest_drop = compute_earliest_drop_dt(p_dt_obj)
-                                if p_dt_obj and d_dt_obj and earliest_drop and d_dt_obj < earliest_drop:
-                                    return jsonify({
-                                        "status": "error",
-                                        "message": f"Dropping time must be at or after {format_time_12h(earliest_drop)}",
-                                    }), 400
                                 drop_req_time = f"{drop_date} {drop_time}"
                                 drop_commitment = format_commitment_window(drop_req_time)
 
@@ -1099,6 +1116,17 @@ def save_calling_status():
 
                         updates["current_status"] = f"Appointment Fixed (P&D: {final_appt_dt})"
                     else:
+                        a_d_c, a_s_c = extract_date_and_slot_12h(sub_date)
+                        ok_sch, err_sch, code_sch = validate_pd_schedule_slots(
+                            conn,
+                            branch=selected_branch,
+                            appt_date=a_d_c,
+                            appt_time=a_s_c,
+                            pickup_required=False,
+                            exclude_customer_id=cust_row["id"],
+                        )
+                        if not ok_sch:
+                            return jsonify({"status": "error", "message": err_sch}), code_sch
                         updates["current_status"] = f"Appointment Fixed ({final_appt_dt})"
 
                     if custom_address:

@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="/static/free_map_autocomplete.js"></script>
+    <script src="/static/pd_scheduling.js"></script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
         body { background-color: #f0f4f8; padding: 20px; }
@@ -459,11 +460,7 @@
             return `${y}-${m}-${day}`;
         }
 
-        function isSundayDate(dateStr) {
-            if (!dateStr) return false;
-            const d = new Date(dateStr + "T00:00:00");
-            return d.getDay() === 0;
-        }
+        function isSundayDate(dateStr) { return window.PdScheduling.isSundayDate(dateStr); }
 
         function formatDateISO(dateObj) {
             const y = dateObj.getFullYear();
@@ -1178,12 +1175,22 @@
         }
 
         async function populateCallSlots(dateId, timeId) {
+            const dateEl = document.getElementById(dateId);
+            if (window.PdScheduling && dateEl && window.PdScheduling.isSundayDate(dateEl.value)) {
+                return window.PdScheduling.populateOpenSlots({
+                    dateStr: dateEl.value,
+                    branch: '',
+                    selectEl: document.getElementById(timeId),
+                    placeholder: '-- Select Time --',
+                    defaultSlots: slotList.map(s => s.label),
+                });
+            }
             const dEl = document.getElementById(dateId);
             const tEl = document.getElementById(timeId);
             if (!dEl || !tEl) return;
 
             const currentVal = tEl.value;
-            const isSun = isSundayDate(dEl.value);
+            const isSun = window.PdScheduling ? window.PdScheduling.isSundayDate(dEl.value) : false;
             let blockedSet = new Set();
 
             if (dEl.value) {
@@ -1191,7 +1198,7 @@
                 blockedSet = new Set(booked.pickup);
             }
 
-            const allowed = (isSun ? slotList.filter(s => s.minutes <= 750) : slotList).filter(s => !blockedSet.has(s.label));
+            const allowed = isSun ? [] : slotList.filter(s => !blockedSet.has(s.label));
             tEl.innerHTML = '<option value="">-- Select Time --</option>';
             allowed.forEach(s => {
                 const opt = document.createElement('option');

@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="/static/free_map_autocomplete.js"></script>
+    <script src="/static/pd_scheduling.js"></script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
         body { background-color: #eef2f6; padding: 0; color: #1e293b; }
@@ -1217,9 +1218,11 @@
                             <option value="25th">25th Batch (1 - 15)</option>
                         </select>
                         <select id="psfRefollowupViewFilter" class="form-control-select" style="width:auto;" onchange="renderPsfRefollowupGrid()">
-                            <option value="pending">Pending Only (Auto List-Out)</option>
-                            <option value="completed">Completed / Resolved</option>
-                            <option value="all">All</option>
+                            <option value="fresh">🆕 Fresh / New Customers</option>
+                            <option value="callback">📞 Not Contacted / Callback Queue</option>
+                            <option value="dissat_pending">⚠️ Re-Follow-up Dissatisfied</option>
+                            <option value="scheduled">🗓️ Scheduled (Upcoming)</option>
+                            <option value="all_active">📋 All Active Working</option>
                         </select>
                         <div id="psfRefollowupAgeLimitWrap" style="display:none; align-items:center; gap:4px; background:#fffbeb; border:1px solid #fcd34d; padding:3px 7px; border-radius:6px;">
                             <span style="font-size:11px; font-weight:700; color:#92400e;">Max Age (Yrs):</span>
@@ -2129,10 +2132,15 @@
                 const now = new Date();
                 curMin = now.getHours() * 60 + now.getMinutes();
             }
-            const isSun = dVal ? (new Date(dVal + 'T00:00:00').getDay() === 0) : false;
+            const isSun = window.PdScheduling ? window.PdScheduling.isSundayDate(dVal) : false;
+            if (isSun) {
+                sEl.innerHTML = '<option value="">-- ஞாயிறு விடுமுறை (Sunday Blocked) --</option>';
+                sEl.value = '';
+                sync12hSlotsForPair(dateId, slotId, hiddenId);
+                return;
+            }
             const allowed = reschedSlotList.filter(lbl => {
                 const mins = _slot12hMinutes(lbl);
-                if (isSun && mins > 750) return false;
                 if (curMin >= 0 && mins < curMin) return false;
                 return true;
             });
@@ -3041,8 +3049,11 @@
 
             const navRptBtn = document.getElementById('nav-business_report');
             if (navRptBtn) {
-                const canSeeRpt = (role === 'super_admin') || (role === 'uploader') || (role === 'cce') || (role === 'admin' && (hasUserPerm('view_reports') || hasUserPerm('all')));
-                navRptBtn.style.display = canSeeRpt ? 'flex' : 'none';
+                navRptBtn.style.display = canCurrentUserOpenReports() ? 'flex' : 'none';
+            }
+            const topRptBtnUi = document.getElementById('topBusinessReportBtn');
+            if (topRptBtnUi) {
+                topRptBtnUi.style.display = canCurrentUserOpenReports() ? 'inline-flex' : 'none';
             }
             const topMsgBtn = document.getElementById('topMessagesBtn');
             if (topMsgBtn) {
@@ -3409,12 +3420,24 @@
             return 'Follow-up Dashboard';
         }
 
+        function canCurrentUserOpenReports() {
+            const role = getCurrentRole();
+            if (role === 'super_admin') return true;
+            if (window._effectiveFeaturePerms && window._effectiveFeaturePermsIsCustom) {
+                return Boolean(window._effectiveFeaturePerms.reports);
+            }
+            if (role === 'uploader' || role === 'cce') return true;
+            if (role === 'admin') return hasUserPerm('view_reports') || hasUserPerm('all');
+            return false;
+        }
+
         function selectPipelineSection(secKey) {
             const role = getCurrentRole();
-            if (role === 'advisor' && secKey !== 'psf_cards' && secKey !== 'psf_refollowup') secKey = 'dissatisfied';
+            const canRpt = canCurrentUserOpenReports();
+            if (role === 'advisor' && secKey !== 'psf_cards' && secKey !== 'psf_refollowup' && !(secKey === 'business_report' && canRpt)) secKey = 'dissatisfied';
             if (secKey === 'closed') secKey = 'blacklisted';
             if (secKey === 'admin_otp_list' && !(isSuperAdmin() || role === 'admin')) secKey = 'not_started';
-            if (secKey === 'business_report' && role === 'admin' && !hasUserPerm('view_reports')) secKey = 'not_started';
+            if (secKey === 'business_report' && !canRpt) secKey = (role === 'advisor' ? 'dissatisfied' : 'not_started');
             const sb = document.querySelector('.sidebar');
             if (sb && window.innerWidth <= 900) sb.classList.remove('mobile-open');
 
@@ -6500,37 +6523,31 @@
 
         async function refreshBookedSlotSelect(dateStr, branchVal, selectEl, placeholder = '-- Select Open Slot --', excludeRowIdx = null, minMinutesFilter = null) {
             if (!selectEl) return;
-            const prevVal = selectEl.value;
-            let slots = [...reschedSlotList];
-            let bookedSet = new Set();
-            if (dateStr && branchVal) {
-                try {
-                    const params = new URLSearchParams({ date: dateStr, branch: branchVal, _t: String(Date.now()) });
-                    if (excludeRowIdx) params.set('exclude_row_index', String(excludeRowIdx));
-                    const res = await fetch(`/api/pickup_drop/booked_slots?${params.toString()}`, { cache: 'no-store' });
-                    const d = await res.json();
-                    if (res.ok) {
-                        bookedSet = new Set(d.booked_slots || d.booked_pickup_slots || []);
-                        if (Array.isArray(d.all_slots) && d.all_slots.length) slots = d.all_slots;
-                    }
-                } catch (e) {}
+            if (window.PdScheduling) {
+                return await window.PdScheduling.populateOpenSlots({
+                    dateStr,
+                    branch: branchVal,
+                    selectEl,
+                    placeholder,
+                    excludeRowIndex: excludeRowIdx,
+                    defaultSlots: reschedSlotList,
+                    minMinutesFilter,
+                });
             }
-            const isSun = dateStr ? (new Date(dateStr + 'T00:00:00').getDay() === 0) : false;
-            const openSlots = slots.filter(lbl => {
-                if (bookedSet.has(lbl)) return false;
-                const m = lbl.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
-                if (!m) return true;
-                let hr = parseInt(m[1], 10);
-                const mn = parseInt(m[2], 10);
-                const ap = m[3].toUpperCase();
-                if (ap === 'PM' && hr < 12) hr += 12;
-                if (ap === 'AM' && hr === 12) hr = 0;
-                const totM = hr * 60 + mn;
-                if (isSun && totM > 750) return false;
-                if (minMinutesFilter !== null && totM < minMinutesFilter) return false;
-                return true;
-            });
-            selectEl.innerHTML = `<option value="">${placeholder}</option>` + openSlots.map(s => `<option value="${s}" ${s === prevVal ? 'selected' : ''}>${s}</option>`).join('');
+        }
+
+        async function refreshPsfPdSlots() {
+            const br = document.getElementById('psfApptBr')?.value || 'Rathinam Nagar';
+            const pDt = document.getElementById('psfPdPDate')?.value || '';
+            const dDt = document.getElementById('psfPdDDate')?.value || '';
+            const pEl = document.getElementById('psfPdPDate');
+            const dEl = document.getElementById('psfPdDDate');
+            if (window.PdScheduling) {
+                if (pEl && window.PdScheduling.guardDateNotSunday(pEl, null, document.getElementById('psfPdPSlot'))) return;
+                if (dEl && window.PdScheduling.guardDateNotSunday(dEl, null, document.getElementById('psfPdDSlot'))) return;
+            }
+            await refreshBookedSlotSelect(pDt, br, document.getElementById('psfPdPSlot'), '-- Open Pickup Slot --');
+            await refreshBookedSlotSelect(dDt, br, document.getElementById('psfPdDSlot'), '-- Open Drop Slot --');
         }
 
         async function refreshReschedBookedSlots() {
@@ -10207,15 +10224,37 @@
                     return;
                 }
                 if (rType === 'psf_refollowup_rpt') {
-                    const resPr = await fetch(`/api/reports/psf_refollowup?advisor=${encodeURIComponent(staff)}`);
+                    const bSel = document.getElementById('psfReRptBatchSel')?.value || 'auto';
+                    const resPr = await fetch(`/api/reports/psf_refollowup?advisor=${encodeURIComponent(staff)}&batch=${encodeURIComponent(bSel)}`);
                     const dPr = await resPr.json();
                     if (!resPr.ok || dPr.status !== 'success') { box.innerHTML = `<span style="color:red;">${dPr.message || 'Error'}</span>`; return; }
-                    const pRows = (dPr.rows || []).map(r => `<tr><td><b>${r.advisor}</b></td><td>${r.total}</td><td style="color:#15803d; font-weight:700;">${r.full_mark}</td><td style="color:#0f766e; font-weight:700;">${r.dissat_resolved}</td><td style="color:#b45309; font-weight:700;">${r.not_contacted}</td><td style="color:#dc2626; font-weight:700;">${r.pending}</td></tr>`).join('');
+                    window._psfReRptCards = dPr.cards || [];
+                    const mkPrClk = (adv, bkt, val, clr) => {
+                        const n = Number(val || 0);
+                        if (!n) return `<span style="color:#94a3b8;">0</span>`;
+                        return `<button type="button" onclick="openPsfRefollowupDrill('${String(adv).replace(/'/g, "\\'")}','${bkt}')" style="background:none; border:none; padding:0; cursor:pointer; text-decoration:underline; font-weight:800; color:${clr || '#1e3a8a'}; font-size:13px;">${n}</button>`;
+                    };
+                    const pRows = (dPr.rows || []).map(r => `<tr>
+                        <td><b>${escHtml(r.advisor)}</b></td>
+                        <td>${mkPrClk(r.advisor, 'due', r.due, '#1e3a8a')}</td>
+                        <td>${mkPrClk(r.advisor, 'contacted', r.contacted, '#0369a1')}</td>
+                        <td>${mkPrClk(r.advisor, 'full_mark', r.full_mark, '#15803d')}</td>
+                        <td>${mkPrClk(r.advisor, 'dissatisfied', r.dissatisfied, '#b91c1c')}</td>
+                        <td>${mkPrClk(r.advisor, 'not_contacted', r.not_contacted, '#b45309')}</td>
+                        <td>${mkPrClk(r.advisor, 'pending', r.pending, '#dc2626')}</td>
+                    </tr>`).join('');
                     box.innerHTML = `
-                        <div style="margin-bottom:8px; font-size:12px; color:#92400e; font-weight:700;">🎯 ${dPr.batch_label || ''}</div>
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                            <div style="font-size:12px; color:#92400e; font-weight:700;">🎯 ${escHtml(dPr.batch_label || '')} · Cutoff: ${escHtml(dPr.cutoff_date || '-')} <span style="color:#64748b; font-weight:600;">(Strict Separation: PSF Re-Follow-up Dissatisfied only — S702 PSF Complaints தனி)</span></div>
+                            <select id="psfReRptBatchSel" class="form-control-select" style="width:auto;" onchange="loadCleanSingleReport()">
+                                <option value="auto" ${bSel==='auto'?'selected':''}>Auto (Current Batch)</option>
+                                <option value="10th" ${bSel==='10th'?'selected':''}>10th Batch (16–End → Next 10)</option>
+                                <option value="25th" ${bSel==='25th'?'selected':''}>25th Batch (1–15 → Next 25)</option>
+                            </select>
+                        </div>
                         <table class="boxed-report-table">
-                            <thead><tr style="background:#92400e; color:#fff;"><th>Advisor</th><th>Total</th><th>Full Mark Assured</th><th>Dissatisfied Resolved</th><th>Not Contacted</th><th>Pending</th></tr></thead>
-                            <tbody>${pRows || '<tr><td colspan="6">No records in this batch.</td></tr>'}</tbody>
+                            <thead><tr style="background:#92400e; color:#fff;"><th>Advisor</th><th>Due</th><th>Contacted</th><th>Satisfied (10/10)</th><th>Re-FU Dissatisfied</th><th>Callback / Not Contacted</th><th>Pending</th></tr></thead>
+                            <tbody>${pRows || '<tr><td colspan="7">No records in this batch.</td></tr>'}</tbody>
                         </table>`;
                     return;
                 }
@@ -10860,10 +10899,11 @@
             const role = getCurrentRole();
             const uname = localStorage.getItem('userName') || '';
             try {
-                const res = await fetch(`/api/user/my_permissions?role=${encodeURIComponent(role)}&user_name=${encodeURIComponent(uname)}`);
+                const res = await fetch(`/api/user/my_permissions?role=${encodeURIComponent(role)}&user_name=${encodeURIComponent(uname)}&_t=${Date.now()}`, { cache: 'no-store' });
                 const d = await res.json();
                 if (res.ok && d.permissions) {
                     window._effectiveFeaturePerms = d.permissions;
+                    window._effectiveFeaturePermsIsCustom = Boolean(d.is_custom);
                     if (!d.is_custom) return; // Preserve exact existing role defaults unless custom per-user overrides exist!
                     const p = d.permissions;
                     const dashBtn = document.getElementById('superAdminDashboardBtn');
@@ -10876,10 +10916,17 @@
                     if (logBtn) logBtn.style.display = p.logs_view ? 'inline-flex' : 'none';
                     const mdBtn = document.getElementById('mdLiveScreenBtn');
                     if (mdBtn) mdBtn.style.display = p.md_live_screen ? 'inline-flex' : 'none';
+                    const rptNavBtn = document.getElementById('nav-business_report');
+                    if (rptNavBtn) rptNavBtn.style.display = p.reports ? 'flex' : 'none';
+                    const topRptBtn = document.getElementById('topBusinessReportBtn');
+                    if (topRptBtn) topRptBtn.style.display = p.reports ? 'inline-flex' : 'none';
                     const scBtn = document.getElementById('topSelfCheckBtn');
                     if (scBtn) scBtn.style.display = p.self_check ? 'inline-flex' : 'none';
                     const trBtn = document.getElementById('topTransferReqBtn');
                     if (trBtn) trBtn.style.display = p.transfer_requests ? 'inline-flex' : 'none';
+                    if (currentSection === 'business_report' && !p.reports) {
+                        selectPipelineSection(role === 'advisor' ? 'dissatisfied' : 'not_started');
+                    }
                 }
             } catch (e) {}
         }
@@ -11950,22 +11997,22 @@
                     </div>
                     <input type="hidden" id="psfApptDt" value="">
                     <label style="font-weight:700;">Branch:</label>
-                    <select id="psfApptBr" class="form-input" style="width:100%; margin-bottom:6px;">
+                    <select id="psfApptBr" class="form-input" style="width:100%; margin-bottom:6px;" onchange="refreshPsfPdSlots()">
                         <option value="Rathinam Nagar" ${br==='Rathinam Nagar'?'selected':''}>Rathinam Nagar</option>
                         <option value="Palanichettipatti" ${br==='Palanichettipatti'?'selected':''}>Palanichettipatti</option>
                     </select>
                     <label style="font-weight:700;">Free Pickup &amp; Drop Needed? (₹0 Free of Cost — Shared Slots):</label>
-                    <select id="psfPdReq" class="form-input" style="width:100%; margin-bottom:6px;" onchange="document.getElementById('psfPdBox').style.display=(this.value==='Yes'?'block':'none')">
+                    <select id="psfPdReq" class="form-input" style="width:100%; margin-bottom:6px;" onchange="document.getElementById('psfPdBox').style.display=(this.value==='Yes'?'block':'none'); if(this.value==='Yes') refreshPsfPdSlots();">
                         <option value="No">No (Customer Walk-in)</option>
                         <option value="Yes">Yes (Free ₹0 P&amp;D — Routes to Branch CCE)</option>
                     </select>
                     <div id="psfPdBox" style="display:none; background:#fdf2f8; border:1px solid #f472b6; padding:8px; border-radius:6px; margin-bottom:6px;">
                         <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:6px;">
-                            <input type="date" id="psfPdPDate" class="form-input" value="${tmrw}">
+                            <input type="date" id="psfPdPDate" class="form-input" min="${todayPsfIso}" value="${tmrw}" onchange="refreshPsfPdSlots()">
                             <select id="psfPdPSlot" class="form-input"><option value="">-- Pickup Slot --</option>${slotOpts}</select>
                         </div>
                         <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:6px;">
-                            <input type="date" id="psfPdDDate" class="form-input" value="${tmrw}">
+                            <input type="date" id="psfPdDDate" class="form-input" min="${todayPsfIso}" value="${tmrw}" onchange="refreshPsfPdSlots()">
                             <select id="psfPdDSlot" class="form-input"><option value="">-- Drop Slot --</option>${slotOpts}</select>
                         </div>
                         <input type="text" id="psfPdLoc" class="form-input" placeholder="Pickup / Drop Address or Location Link" style="width:100%;">
@@ -12685,11 +12732,16 @@
             <select id="psfReCallStatus" class="form-input" style="margin-bottom:8px;" onchange="togglePsfReContacted()">
                 <option value="">-- Select Status --</option>
                 <option value="Contacted">Contacted</option>
+                <option value="Call Back">Call Back (Later Time)</option>
                 <option value="Switch Off">Switch Off</option>
                 <option value="Not Reachable">Not Reachable</option>
                 <option value="Ringing Not Response">Ringing Not Response</option>
                 <option value="Cut the Call">Cut the Call</option>
             </select>
+            <div id="psfReCallbackWrap" style="display:none; margin-bottom:8px;">
+                <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">Next Call Back Date (Optional):</label>
+                <input type="date" id="psfReCallbackDate" class="form-input">
+            </div>
             <div id="psfReContactedWrap" style="display:none;">
                 <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">Customer NPS Assurance (Head Office Call):</label>
                 <select id="psfReNpsAssurance" class="form-input" style="margin-bottom:8px;" onchange="togglePsfReDissat()">
@@ -12705,7 +12757,7 @@
                         <option value="Explained & Satisfied">Explained &amp; Customer Satisfied</option>
                     </select>
                     <label style="display:flex; align-items:center; gap:6px; font-size:12px; font-weight:700; color:#991b1b; cursor:pointer;">
-                        <input type="checkbox" id="psfReSelfCheck"> Self-Check: புகாரை முழுமையாகச் சரிசெய்து கஸ்டமர் இப்போது Full Mark கொடுப்பார் என உறுதி செய்கிறேன்
+                        <input type="checkbox" id="psfReSelfCheck"> Self-Check (Completed &amp; Verified): புகாரை முழுமையாகச் சரிசெய்து கஸ்டமர் இப்போது Full Mark கொடுப்பார் என உறுதி செய்கிறேன் <small style="color:#475569; font-weight:500;">(இன்னும் தீர்க்கவில்லை என்றால் Untick-உடன் Save செய்து Re-FU Dissatisfied Queue-ல் வைக்கலாம்)</small>
                     </label>
                 </div>
             </div>
@@ -12750,6 +12802,45 @@
             return `<div style="margin:4px 0; background:#f8fafc; padding:5px 7px; border-radius:6px; border:1px solid #cbd5e1;">${rows}</div>`;
         }
         let _psfReCardsCache = [];
+        let _psfReMeta = {};
+        function openPsfRefollowupDrill(advName, bucket) {
+            const list = (window._psfReRptCards || []).filter(c => {
+                if ((c.advisor_name || 'Unassigned') !== advName) return false;
+                const qb = c.queue_bucket || 'fresh';
+                if (bucket === 'due') return true;
+                if (bucket === 'contacted') return qb === 'completed_satisfied' || qb === 'completed_dissat' || qb === 'dissat_pending';
+                if (bucket === 'full_mark') return qb === 'completed_satisfied';
+                if (bucket === 'dissatisfied') return qb === 'dissat_pending' || qb === 'completed_dissat';
+                if (bucket === 'not_contacted') return qb === 'callback';
+                if (bucket === 'pending') return Boolean(c.is_pending);
+                return true;
+            });
+            const old = document.getElementById('psfReDrillModal');
+            if (old) old.remove();
+            const wrap = document.createElement('div');
+            wrap.id = 'psfReDrillModal';
+            wrap.style.cssText = 'position:fixed; inset:0; background:rgba(15,23,42,0.6); z-index:99999; display:flex; align-items:center; justify-content:center; padding:16px;';
+            wrap.innerHTML = `<div style="background:#fff; border-radius:12px; max-width:920px; width:100%; max-height:85vh; overflow:auto; padding:16px 18px; border-top:4px solid #92400e;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                    <h3 style="margin:0; font-size:15px; color:#92400e;">🎯 ${escHtml(advName)} — ${escHtml(bucket.toUpperCase())} (${list.length})</h3>
+                    <button type="button" onclick="document.getElementById('psfReDrillModal').remove()" style="border:none; background:#ef4444; color:#fff; border-radius:6px; padding:4px 10px; font-weight:700; cursor:pointer;">✖ Close</button>
+                </div>
+                <table class="boxed-report-table">
+                    <thead><tr style="background:#f8fafc;"><th>Regn</th><th>Customer</th><th>Mobile</th><th>Model</th><th>Delivery</th><th>Technician</th><th>Re-FU Status</th><th>Remarks</th></tr></thead>
+                    <tbody>${list.map(c => `<tr>
+                        <td><b>${escHtml(c.reg_no || c.frame_no || '-')}</b></td>
+                        <td>${escHtml(c.customer_name || '-')}</td>
+                        <td>${c.mobile ? `<a href="tel:${escHtml(c.mobile)}">${escHtml(c.mobile)}</a>` : '-'}</td>
+                        <td>${escHtml(c.model || '-')}</td>
+                        <td>${escHtml(c.delivery_date || '-')}</td>
+                        <td>${escHtml(c.technician_name || '-')}</td>
+                        <td><b>${escHtml(c.refollowup_status || '-')}</b></td>
+                        <td>${escHtml(c.remarks || '-')}</td>
+                    </tr>`).join('') || '<tr><td colspan="8">No vehicles found.</td></tr>'}</tbody>
+                </table>
+            </div>`;
+            document.body.appendChild(wrap);
+        }
         async function loadAdvisorPsfRefollowup() {
             const role = getCurrentRole();
             const uname = localStorage.getItem('userName') || '';
@@ -12761,48 +12852,70 @@
             if (advWrap) advWrap.style.display = (role === 'advisor') ? 'none' : 'flex';
             const grid = document.getElementById('psfRefollowupGrid');
             if (grid) grid.innerHTML = 'Loading PSF Re-Follow-up cards...';
-            const res = await fetch(`/api/advisor/psf_refollowup_cards?advisor=${encodeURIComponent(advParam)}&batch=${encodeURIComponent(batch)}`);
+            const res = await fetch(`/api/advisor/psf_refollowup_cards?advisor=${encodeURIComponent(advParam)}&batch=${encodeURIComponent(batch)}&_t=${Date.now()}`, { cache: 'no-store' });
             const d = await res.json();
             if (!res.ok || d.status !== 'success') { if (grid) grid.innerHTML = 'Error loading.'; return; }
             _psfReCardsCache = d.cards || [];
+            _psfReMeta = d || {};
             if (role !== 'advisor' && Array.isArray(d.advisors) && d.advisors.length) {
                 populateAdvisorSelectEl(document.getElementById('psfReAdvisorSelect'), d.advisors);
             }
             const lbl = document.getElementById('psfRefollowupBatchLabel');
-            if (lbl) lbl.innerText = `${d.batch_label} | Max Vehicle Age: ${d.age_limit_years} Years | Delivered Vehicles Only`;
+            if (lbl) lbl.innerText = `${d.batch_label} | Cutoff: ${d.cutoff_date || '-'} | Max Age: ${d.age_limit_years} Yrs${d.is_expired_after_5th ? ' | ✅ After 5th Cutoff Active List Cleared' : ''}`;
             const ageInp = document.getElementById('psfRefollowupAgeInput');
             if (ageInp && d.age_limit_years) ageInp.value = d.age_limit_years;
-            const tot = _psfReCardsCache.length;
-            const comp = _psfReCardsCache.filter(c => c.refollowup_status.includes('Completed') || c.refollowup_status.includes('Resolved')).length;
-            const pend = tot - comp;
+            const s = d.summary || {};
             const sumBar = document.getElementById('psfRefollowupSummaryBar');
-            if (sumBar) sumBar.innerHTML = `<span class="badge" style="background:#dbeafe; color:#1e40af;">Total: ${tot}</span> <span class="badge" style="background:#dcfce7; color:#166534;">Completed (Listed Out): ${comp}</span> <span class="badge" style="background:#fee2e2; color:#991b1b;">Pending: ${pend}</span>`;
+            if (sumBar) {
+                sumBar.innerHTML = `
+                    <button type="button" class="badge" onclick="setPsfReTab('fresh')" style="background:#fef3c7; color:#92400e; border:1px solid #f59e0b; cursor:pointer;">🆕 Fresh / To Call: ${s.fresh ?? 0}</button>
+                    <button type="button" class="badge" onclick="setPsfReTab('callback')" style="background:#e0f2fe; color:#0369a1; border:1px solid #38bdf8; cursor:pointer;">📞 Callback / Not Contacted: ${s.callback ?? 0}</button>
+                    <button type="button" class="badge" onclick="setPsfReTab('dissat_pending')" style="background:#fee2e2; color:#991b1b; border:1px solid #f87171; cursor:pointer;">⚠️ Re-FU Dissatisfied: ${s.dissat_pending ?? 0}</button>
+                    <span class="badge" style="background:#dcfce7; color:#166534;">✅ Satisfied Removed: ${s.full_mark ?? 0}</span>
+                    ${s.scheduled ? `<button type="button" class="badge" onclick="setPsfReTab('scheduled')" style="background:#f1f5f9; color:#475569; border:1px solid #cbd5e1; cursor:pointer;">🗓️ Scheduled (Not Due): ${s.scheduled}</button>` : ''}
+                `;
+            }
+            const vSel = document.getElementById('psfRefollowupViewFilter');
+            if (vSel && vSel.value === 'fresh' && !(s.fresh > 0)) {
+                if (s.callback > 0) vSel.value = 'callback';
+                else if (s.dissat_pending > 0) vSel.value = 'dissat_pending';
+                else if (s.scheduled > 0) vSel.value = 'scheduled';
+            }
+            renderPsfRefollowupGrid();
+        }
+        function setPsfReTab(tabKey) {
+            const vSel = document.getElementById('psfRefollowupViewFilter');
+            if (vSel) vSel.value = tabKey;
             renderPsfRefollowupGrid();
         }
         function renderPsfRefollowupGrid() {
             const grid = document.getElementById('psfRefollowupGrid');
             if (!grid) return;
-            const viewMode = document.getElementById('psfRefollowupViewFilter')?.value || 'pending';
+            const viewMode = document.getElementById('psfRefollowupViewFilter')?.value || 'fresh';
             const reSearch = (document.getElementById('psfReSearchInput')?.value || '').trim().toLowerCase();
             const list = _psfReCardsCache.filter(c => {
                 if (reSearch) {
                     const hay = `${c.reg_no || ''} ${c.frame_no || ''} ${c.customer_name || ''} ${c.model || ''} ${c.advisor_name || ''} ${c.technician_name || ''} ${c.mobile || ''}`.toLowerCase();
                     if (!hay.includes(reSearch)) return false;
                 }
-                const isDone = c.refollowup_status.includes('Completed') || c.refollowup_status.includes('Resolved');
-                if (viewMode === 'pending') return !isDone;
-                if (viewMode === 'completed') return isDone;
-                return true;
+                const qb = c.queue_bucket || 'fresh';
+                if (viewMode === 'fresh') return qb === 'fresh';
+                if (viewMode === 'callback') return qb === 'callback';
+                if (viewMode === 'dissat_pending') return qb === 'dissat_pending';
+                if (viewMode === 'scheduled') return qb === 'scheduled';
+                return qb !== 'completed_satisfied' && qb !== 'completed_dissat';
             });
             grid.innerHTML = list.length ? list.map(c => {
-                const isDone = c.refollowup_status.includes('Completed') || c.refollowup_status.includes('Resolved');
-                const isDissatRe = String(c.psf_status || '').toLowerCase().includes('dissat') || c.complaint_resolved === false;
-                const psfTag = c.psf_done ? `PSF Done: <b>Yes</b> (${c.psf_status} | Score: <b>${c.psf_rating} ★</b> | ${c.psf_date})` : 'PSF Done: <b>No (Not Done Yet)</b>';
-                const resTag = isDissatRe ? `<br><span style="color:${c.complaint_resolved ? '#15803d' : '#dc2626'}; font-weight:700;">Complaint Resolved: ${c.complaint_resolved ? 'Yes ✅' : 'No ⚠️'}</span>` : '';
+                const qb = c.queue_bucket || 'fresh';
+                const isDissatRe = (qb === 'dissat_pending');
+                const isCallback = (qb === 'callback');
+                const psfTag = c.psf_done ? `1st PSF: <b>Yes</b> (${c.psf_status} | Score: <b>${c.psf_rating} ★</b> | ${c.psf_date})` : '1st PSF: <b>Not Started Yet</b>';
+                const resTag = c.s702_complaint ? `<br><span style="color:${c.complaint_resolved ? '#15803d' : '#dc2626'}; font-weight:700;">S702 Complaint Resolved: ${c.complaint_resolved ? 'Yes ✅' : 'No ⚠️'}</span>` : '';
                 const mobs = (c.all_mobiles && c.all_mobiles.length) ? c.all_mobiles : (c.mobile ? [c.mobile] : []);
-                return `<div class="customer-card" style="border-left:4px solid ${isDone ? '#16a34a' : (isDissatRe ? '#dc2626' : '#f59e0b')}; cursor:pointer;" onclick="openPsfRefollowupModal(${c.sv_id})">
+                const bdrClr = isDissatRe ? '#dc2626' : (isCallback ? '#0284c7' : (qb === 'scheduled' ? '#94a3b8' : '#f59e0b'));
+                return `<div class="customer-card" style="border-left:4px solid ${bdrClr}; cursor:pointer;" onclick="openPsfRefollowupModal(${c.sv_id})">
                     <div class="card-header"><span class="service-badge">${c.service_type || 'Service'}</span><span class="cce-badge">Adv: ${c.advisor_name || '-'}</span></div>
-                    <div style="font-size:11px; font-weight:700; margin-bottom:5px; color:${isDone ? '#15803d' : '#b45309'};">${c.refollowup_status}</div>
+                    <div style="font-size:11px; font-weight:700; margin-bottom:5px; color:${bdrClr};">${escHtml(c.refollowup_status)}${c.attempts ? ` (Attempts: ${c.attempts})` : ''}</div>
                     <div class="card-body">
                         ${renderCardMetaGrid([
                             { label: 'Customer', val: c.customer_name || '-' },
@@ -12811,11 +12924,11 @@
                             { label: 'Technician', val: c.technician_name || '-' }
                         ])}
                         ${buildPsfMultiContactActions(mobs, c)}
-                        <p style="background:${isDissatRe ? '#fef2f2' : '#fffbeb'}; padding:5px 7px; border-radius:5px; border:1px solid ${isDissatRe ? '#fecaca' : '#fde68a'}; font-size:11.5px;">${psfTag}${resTag}</p>
+                        <p style="background:${isDissatRe ? '#fef2f2' : '#fffbeb'}; padding:5px 7px; border-radius:5px; border:1px solid ${isDissatRe ? '#fecaca' : '#fde68a'}; font-size:11.5px;">${psfTag}${resTag}${c.remarks ? `<br><i>Note: ${escHtml(c.remarks)}</i>` : ''}</p>
                         <div class="card-actions-bar"><button type="button" class="pill-btn" style="background:#b45309; color:#fff; margin-left:auto;" onclick="event.stopPropagation(); openPsfRefollowupModal(${c.sv_id})">📝 Update Status</button></div>
                     </div>
                 </div>`;
-            }).join('') : '<div style="color:#475569; padding:12px;">No pending vehicles in this batch (all completed cards are listed out).</div>';
+            }).join('') : `<div style="color:#475569; padding:12px;">${_psfReMeta.is_expired_after_5th ? '✅ After 5th of next month cutoff: old active pending rows cleared (Historical Report preserved).' : 'No vehicles in this queue tab.'}</div>`;
         }
         function openPsfRefollowupModal(svId) {
             const c = _psfReCardsCache.find(x => x.sv_id === svId);
@@ -12833,6 +12946,8 @@
         function togglePsfReContacted() {
             const st = document.getElementById('psfReCallStatus').value;
             document.getElementById('psfReContactedWrap').style.display = (st === 'Contacted') ? 'block' : 'none';
+            const cbW = document.getElementById('psfReCallbackWrap');
+            if (cbW) cbW.style.display = (st === 'Call Back') ? 'block' : 'none';
             togglePsfReDissat();
         }
         function togglePsfReDissat() {
@@ -12844,6 +12959,7 @@
                 sv_id: document.getElementById('psfReSvId').value,
                 batch_key: document.getElementById('psfReBatchKey').value,
                 call_status: document.getElementById('psfReCallStatus').value,
+                callback_date: document.getElementById('psfReCallbackDate')?.value || '',
                 nps_assurance: document.getElementById('psfReNpsAssurance').value,
                 resolution_action: document.getElementById('psfReResAction').value,
                 self_checked: document.getElementById('psfReSelfCheck').checked,
