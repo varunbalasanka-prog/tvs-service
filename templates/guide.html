@@ -660,11 +660,11 @@
                     <li><b>✅ Appointment Done (Awaiting S604):</b> முன்பதிவு செய்த வாகனம் சர்வீஸ்க்கு வந்துவிட்டால் <b>Appointment Done (Awaiting S604)</b> மட்டுமே தேர்வு செய்ய வேண்டும் (CCE நேரடியாக Service Done செய்ய இயலாது). S604 பதிவேற்றம் ஆனதும் தானாக <i>Service Done (With Appointment)</i> ஆகும்; <b>3 நாட்களுக்குள் S604 வரவில்லை எனில்</b> தானாகவே முந்தைய Appointment நிலைக்குத் திரும்பும்.</li>
                     <li><b>📞 Inbound Appt vs ➕ Add New Enquiry (Walk-in / Telecalling):</b>
                         <ul>
-                            <li><b>📞 Inbound Appt (Pickup &amp; Drop வசதியுடன்):</b> எந்த ஒரு வாகனத்திற்கும் (வேறொரு CCE-க்கு ஒதுக்கப்பட்டிருந்தாலும்) வாடிக்கையாளர் நேரடியாகத் தொடர்பு கொண்டு Appointment கேட்டால் இதன் மூலம் முன்பதிவு செய்யலாம். இப்போது Inbound Appt உள்ளேயே <b>Branch</b>, <b>Walk-in vs 🚗 Pickup &amp; Drop Required</b>, <b>Pickup/Drop Open Slot</b>, மற்றும் <b>Location</b> அனைத்தையும் ஒரே நேரத்தில் பதிவு செய்யலாம்!</li>
+                            <li><b>📞 Inbound Appt (Pickup &amp; Drop + CCE தேர்வு வசதியுடன்):</b> எந்த ஒரு வாகனத்திற்கும் (வேறொரு CCE-க்கு ஒதுக்கப்பட்டிருந்தாலும்) வாடிக்கையாளர் நேரடியாகத் தொடர்பு கொண்டு Appointment கேட்டால் இதன் மூலம் முன்பதிவு செய்யலாம். இப்போது Inbound Appt உள்ளேயே <b>Branch</b>, <b>Walk-in vs 🚗 Pickup &amp; Drop Required</b>, <b>Pickup/Drop Open Slot</b>, மற்றும் <b>Location</b> அனைத்தையும் ஒரே நேரத்தில் பதிவு செய்யலாம்! <b>Super Admin / Admin / Uploader</b> உள்நுழைந்து Inbound Appt அல்லது Add New Enquiry போடும்போது <b>எந்த CCE பெயரில் பதிவு செய்ய வேண்டும்</b> என்ற Dropdown கட்டாயம் தோன்றும் (Admin பெயர் CCE Rank-ல் சேராது).</li>
                             <li><b>➕ Add New Enquiry:</b> போர்ட்டலில் இல்லாத புதிய வாடிக்கையாளர் நேரடியாகவோ தொலைபேசியிலோ முன்பதிவு செய்யும்போது இதன் மூலம் சேர்க்கலாம்.</li>
                         </ul>
                     </li>
-                    <li><b>🔄 Transfer Follow-up &amp; 📩 Transfer Request:</b> Appointment நிலையில் உள்ள கார்டை வேறு CCE-க்கு மாற்ற <i>Transfer Appt</i> பயன்படுத்தலாம்; Follow-up தொடங்கிய கார்டுக்கு CCE மாற்றக் கோரிக்கை (<b>Transfer Request</b>) அனுப்பினால் Uploader &amp; Admin திரையில் <b>First Priority</b>-ஆகத் தோன்றி Approval ஆனதும் மாறும்.</li>
+                    <li><b>🔄 Transfer Follow-up &amp; 📩 Transfer Request (Ranking Credit Sync):</b> Appointment நிலையில் உள்ள கார்டை வேறு CCE-க்கு மாற்ற <i>Transfer Appt</i> பயன்படுத்தலாம்; Follow-up தொடங்கிய கார்டுக்கு CCE மாற்றக் கோரிக்கை (<b>Transfer Request</b>) அனுப்பினால் Uploader &amp; Admin திரையில் <b>First Priority</b>-ஆகத் தோன்றி Approval ஆனதும் மாறும். Transfer ஆன உடனே அந்த Appointment-க்கான <b>CCE Ranking Credit</b> பழையவரிடமிருந்து நீங்கிப் புதிய CCE கணக்கிற்குத் தானாக மாறிவிடும்.</li>
                 </ol>
             </section>
 
@@ -1070,10 +1070,16 @@
     </script>
     <script type="application/json" id="guideUpdateManifest">
     {
-        "version": "2026-12-20.2",
+        "version": "2026-12-20.3",
         "updated_at": "20-12-2026",
-        "title": "போர்ட்டல் வழிகாட்டி (Portal Guide) — கார்டு மொபைல் சேமிப்பு, Add Alternate Number & Auto DB Hygiene!",
+        "title": "போர்ட்டல் வழிகாட்டி (Portal Guide) — Admin CCE தேர்வு & Transfer Ranking Credit Sync!",
         "highlights": [
+            {
+                "section_id": "s6",
+                "roles": ["cce", "admin", "super_admin", "all"],
+                "badge": "👤 Admin CCE தேர்வு & Transfer Ranking Sync",
+                "summary": "Super Admin/Admin Inbound Appt & New Enquiry போடும்போது CCE Dropdown தேர்வு; Transfer ஆனதும் Ranking Credit தானாகப் புதிய CCE-க்கு மாறும்."
+            },
             {
                 "section_id": "s5",
                 "roles": ["cce", "admin", "super_admin", "all"],

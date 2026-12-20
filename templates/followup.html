@@ -1349,8 +1349,11 @@
                         <select id="qwApptTime" class="form-control-select"></select>
                     </div>
                 </div>
-                <div style="display:flex; gap:8px; margin-top:8px; align-items:center;">
-                    <input type="text" id="qwRemarks" class="form-input" placeholder="Remarks / Notes (Optional)" style="flex:1;">
+                <div style="display:flex; gap:8px; margin-top:8px; align-items:center; flex-wrap:wrap;">
+                    <select id="qwTargetCce" class="form-control-select" style="display:none; width:auto; min-width:170px;" title="Select CCE for this Appointment">
+                        <option value="">-- Keep Current CCE --</option>
+                    </select>
+                    <input type="text" id="qwRemarks" class="form-input" placeholder="Remarks / Notes (Optional)" style="flex:1; min-width:180px;">
                     <button type="button" class="top-btn" style="background:#059669;" onclick="saveQuickWalkinExisting()">Save Appointment</button>
                 </div>
                 <div id="qwMsg" style="font-size:12px; font-weight:700; margin-top:6px;"></div>
@@ -1437,6 +1440,12 @@
                     <div>
                         <label style="font-size:11.5px; font-weight:700;">Address / Landmark</label>
                         <input type="text" id="enqAddress" class="form-input" placeholder="Customer Address">
+                    </div>
+                    <div id="enqRequestedCceWrap" style="display:none;">
+                        <label style="font-size:11.5px; font-weight:700; color:#1e3a8a;">Allot to CCE (Admin/Super Admin)</label>
+                        <select id="enqRequestedCce" class="form-control-select">
+                            <option value="">Auto-Allot by Branch &amp; Service</option>
+                        </select>
                     </div>
                 </div>
 
@@ -7586,6 +7595,18 @@
             document.getElementById('qwMsg').innerText = '';
             const modSel = document.getElementById('enqModel');
             if (modSel) modSel.innerHTML = buildMasterModelOptionsHtml('');
+            const isNonCceEnq = (typeof getCurrentRole === 'function' ? getCurrentRole() : 'cce') !== 'cce';
+            const qwCceEl = document.getElementById('qwTargetCce');
+            const reqCceEl = document.getElementById('enqRequestedCce');
+            const reqCceWrap = document.getElementById('enqRequestedCceWrap');
+            if (qwCceEl) qwCceEl.style.display = isNonCceEnq ? 'inline-block' : 'none';
+            if (reqCceWrap) reqCceWrap.style.display = isNonCceEnq ? 'block' : 'none';
+            if (isNonCceEnq) {
+                const srcCce = document.getElementById('cceSelect');
+                const cNames = srcCce ? Array.from(srcCce.options).map(o => (o.value || '').trim()).filter(Boolean) : [];
+                if (qwCceEl) qwCceEl.innerHTML = '<option value="">-- Keep Current CCE --</option>' + cNames.map(n => `<option value="${escHtml(n)}">${escHtml(n)}</option>`).join('');
+                if (reqCceEl) reqCceEl.innerHTML = '<option value="">Auto-Allot by Branch &amp; Service</option>' + cNames.map(n => `<option value="${escHtml(n)}">${escHtml(n)}</option>`).join('');
+            }
             document.getElementById('newEnquiryModal').style.display = 'flex';
             setTimeout(() => document.getElementById('enqLookupReg').focus(), 100);
         }
@@ -8010,6 +8031,7 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         row_index, branch, appointment_date, appointment_time, enquiry_source, remarks,
+                        target_cce_name: document.getElementById('qwTargetCce')?.value || '',
                         actor_name: localStorage.getItem('userName') || '',
                         actor_role: getCurrentRole()
                     })
@@ -8054,6 +8076,7 @@
                     : document.getElementById('enqPdLocation').value.trim()),
                 address: document.getElementById('enqAddress').value.trim(),
                 remarks: document.getElementById('enqRemarks').value.trim(),
+                requested_cce: document.getElementById('enqRequestedCce')?.value || '',
                 actor_name: localStorage.getItem('userName') || '',
                 actor_role: getCurrentRole()
             };
@@ -12057,6 +12080,19 @@
             if (!rows.length) { box.innerHTML = '<div style="color:#64748b; font-size:12px;">No matching active vehicles found.</div>'; return; }
             const todayInbIso = getTodayIsoLocal();
             const tmrwInbIso = getTomorrowDateISO();
+            const isNonCceInb = (typeof getCurrentRole === 'function' ? getCurrentRole() : 'cce') !== 'cce';
+            const cceSelectOptsHtml = (selName) => {
+                const srcEl = document.getElementById('cceSelect');
+                const names = [];
+                if (srcEl) {
+                    Array.from(srcEl.options).forEach(o => {
+                        const v = (o.value || '').trim();
+                        if (v && !names.includes(v)) names.push(v);
+                    });
+                }
+                const selLow = String(selName || '').trim().toLowerCase();
+                return '<option value="">-- எந்த CCE பெயரில் பதிய வேண்டும்? --</option>' + names.map(n => `<option value="${escHtml(n)}" ${n.toLowerCase() === selLow ? 'selected' : ''}>${escHtml(n)}</option>`).join('');
+            };
             box.innerHTML = rows.map(r => {
                 const curBr = r.branch || 'Rathinam Nagar';
                 return `
@@ -12068,6 +12104,14 @@
                     <div style="color:#475569; margin-bottom:6px;">Model: ${r.model || '-'} · Mobile(s): ${(r.all_mobiles || []).join(', ') || '-'} · Status: <b>${r.current_status || 'Follow-up Not Started'}</b></div>
                     ${r.can_book ? `
                         <div style="display:flex; flex-direction:column; gap:6px;">
+                            ${isNonCceInb ? `
+                                <div style="background:#eff6ff; border:1px solid #93c5fd; border-radius:6px; padding:6px 8px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                                    <label style="font-size:11.5px; font-weight:800; color:#1e3a8a;">👤 Book Under CCE *:</label>
+                                    <select id="inbBookCce_${r.id}" class="form-input" style="padding:4px 6px; flex:1; min-width:190px;">
+                                        ${cceSelectOptsHtml(r.cce_name || '')}
+                                    </select>
+                                </div>
+                            ` : ''}
                             <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
                                 <select id="inbBranch_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" onchange="onInboundPdToggle(${r.id})">
                                     <option value="Rathinam Nagar" ${curBr === 'Rathinam Nagar' ? 'selected' : ''}>Rathinam Nagar</option>
@@ -12180,14 +12224,24 @@
                 return;
             }
             const rem = document.getElementById(`inbRem_${cid}`)?.value || '';
-            const me = localStorage.getItem('userName') || 'CCE';
+            const curRoleInb = (typeof getCurrentRole === 'function' ? getCurrentRole() : 'cce');
+            const chosenCceEl = document.getElementById(`inbBookCce_${cid}`);
+            let bookingCceVal = localStorage.getItem('userName') || 'CCE';
+            if (curRoleInb !== 'cce') {
+                bookingCceVal = (chosenCceEl?.value || '').trim();
+                if (!bookingCceVal) {
+                    alert('Super Admin / Admin உள்நுழைந்திருக்கும்போது எந்த CCE பெயரில் Appointment பதிய வேண்டும் என்பதை Dropdown-ல் தேர்ந்தெடுக்கவும்!');
+                    return;
+                }
+            }
             const res = await fetch('/api/followup/inbound_book_appointment', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     customer_id: cid,
                     appointment_date: dt,
-                    booking_cce_name: me,
+                    booking_cce_name: bookingCceVal,
+                    actor_role: curRoleInb,
                     remarks: rem,
                     branch: br,
                     pickup_required: pReq,

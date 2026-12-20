@@ -2774,6 +2774,47 @@ def api_list_transfer_requests():
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
+def _reassign_active_cycle_logs_on_transfer(conn, customer_id, old_cce, new_cce):
+    """Move open-cycle followup_activity_logs credit from old_cce to new_cce on ownership transfer."""
+    old_c = str(old_cce or "").strip()
+    new_c = str(new_cce or "").strip()
+    if not customer_id or not new_c or old_c.lower() == new_c.lower():
+        return 0
+    last_sd = conn.execute(
+        """
+        SELECT COALESCE(MAX(id), 0) AS mx_id
+        FROM followup_activity_logs
+        WHERE customer_id = ?
+          AND LOWER(COALESCE(action_type, '')) IN ('service_done', 'service_done_sync')
+        """,
+        (int(customer_id),),
+    ).fetchone()
+    min_id = int(last_sd["mx_id"] or 0) if last_sd else 0
+    if old_c:
+        res = conn.execute(
+            """
+            UPDATE followup_activity_logs
+            SET cce_name = ?
+            WHERE customer_id = ?
+              AND id > ?
+              AND LOWER(TRIM(COALESCE(cce_name, ''))) = LOWER(TRIM(?))
+            """,
+            (new_c, int(customer_id), min_id, old_c),
+        )
+    else:
+        res = conn.execute(
+            """
+            UPDATE followup_activity_logs
+            SET cce_name = ?
+            WHERE customer_id = ?
+              AND id > ?
+              AND TRIM(COALESCE(cce_name, '')) = ''
+            """,
+            (new_c, int(customer_id), min_id),
+        )
+    return int(res.rowcount or 0)
+
+
 @followup_bp.route("/api/followup/transfer_request_action", methods=["POST"])
 def api_action_transfer_request():
     data = request.get_json(silent=True) or {}
@@ -2817,6 +2858,7 @@ def api_action_transfer_request():
                     "UPDATE transfer_requests SET status = 'approved', reviewed_by = ?, reviewed_at = ? WHERE id = ?",
                     (reviewer, now_str, req_id),
                 )
+                _reassign_active_cycle_logs_on_transfer(conn, tr["customer_id"], tr["from_cce"], canon_target)
                 msg = f"Approved! Transferred to {canon_target}."
             else:
                 conn.execute(
@@ -2883,9 +2925,11 @@ def api_transfer_cce():
             log_followup_transition(
                 conn, cust, action_type="cce_transfer",
                 actor_name=actor,
+                actor_role=role_chk or "super_admin",
                 updates_applied={"cce_name": canon_target},
                 notes=t_note,
             )
+            _reassign_active_cycle_logs_on_transfer(conn, cid, old_cce, canon_target)
         return jsonify({
             "status": "success",
             "from_cce": old_cce,
@@ -4662,7 +4706,10 @@ def api_enquiry_quick_walkin():
     enquiry_source = str(data.get("enquiry_source", "Walk-in")).strip() or "Walk-in"
     remarks = str(data.get("remarks", "")).strip()
     actor_name = str(data.get("actor_name", "")).strip()
-    actor_role = str(data.get("actor_role", "")).strip()
+    actor_role = str(session.get("user_role") or data.get("actor_role") or "").strip().lower().replace(" ", "_")
+    if session.get("user_name"):
+        actor_name = str(session.get("user_name") or "").strip()
+    target_cce_in = str(data.get("target_cce_name") or "").strip()
 
     if not row_index or not branch_val or not appt_date:
         return jsonify({"status": "error", "message": "Customer ID, Branch, and Appointment Date are required!"}), 400
@@ -4732,8 +4779,23 @@ def api_enquiry_quick_walkin():
                 "remarks": final_rem,
                 "updated_at": now_str,
             }
-            if (not fu_started) and actor_role.lower() == "cce" and actor_name and actor_name.lower() != orig_cce.lower():
+            final_cce_qw = orig_cce
+            if actor_role.lower() != "cce" and target_cce_in:
+                cce_r_qw = conn.execute(
+                    "SELECT name, COALESCE(NULLIF(TRIM(official_mobile), ''), mobile) AS mob FROM cces WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND COALESCE(is_left, 0) = 0 LIMIT 1",
+                    (target_cce_in,),
+                ).fetchone()
+                if not cce_r_qw:
+                    return jsonify({"status": "error", "message": f"Selected CCE '{target_cce_in}' not found in active CCE list!"}), 400
+                final_cce_qw = str(cce_r_qw["name"]).strip()
+                if final_cce_qw.lower() != orig_cce.lower():
+                    updates["cce_name"] = final_cce_qw
+                    updates["cce_mobile"] = clean_mobile_str(cce_r_qw["mob"])
+                    if orig_cce:
+                        updates["cce_transfer_note"] = f"Assigned by {actor_role} ({actor_name}): {orig_cce} -> {final_cce_qw}"
+            elif (not fu_started) and actor_role.lower() == "cce" and actor_name and actor_name.lower() != orig_cce.lower():
                 updates["cce_name"] = actor_name
+                final_cce_qw = actor_name
                 new_mob = cce_map.get(actor_name.lower(), "")
                 if new_mob:
                     updates["cce_mobile"] = new_mob
@@ -4748,11 +4810,15 @@ def api_enquiry_quick_walkin():
                 f"UPDATE customers SET {set_sql} WHERE id = ?",
                 list(updates.values()) + [cust_row["id"]],
             )
+            if final_cce_qw and orig_cce and final_cce_qw.lower() != orig_cce.lower():
+                _reassign_active_cycle_logs_on_transfer(conn, cust_row["id"], orig_cce, final_cce_qw)
+            log_cust_qw = dict(cust_row)
+            log_cust_qw["cce_name"] = final_cce_qw or orig_cce
             log_followup_transition(
                 conn,
-                cust_row,
+                log_cust_qw,
                 action_type="inbound_existing_appointment",
-                actor_name=actor_name or str(cust_row["cce_name"] or ""),
+                actor_name=actor_name or final_cce_qw or "Portal",
                 actor_role=actor_role or "cce",
                 updates_applied=updates,
                 notes=note,
@@ -4800,7 +4866,10 @@ def api_enquiry_create():
     landmark = str(data.get("landmark", "")).strip()
     remarks = str(data.get("remarks", "")).strip()
     actor_name = str(data.get("actor_name", "")).strip()
-    actor_role = str(data.get("actor_role", "")).strip().lower()
+    actor_role = str(session.get("user_role") or data.get("actor_role") or "").strip().lower().replace(" ", "_")
+    if session.get("user_name"):
+        actor_name = str(session.get("user_name") or "").strip()
+    target_cce_in = str(data.get("target_cce_name") or "").strip().lower()
     requested_cce = str(data.get("cce_name", "")).strip()
 
     if not cust_name or not mob_1:
@@ -10346,14 +10415,31 @@ def api_inbound_book_appointment():
         sib = find_sibling_customer_with_active_appointment(conn, r.get("reg_no", ""), r.get("frame_no", ""), exclude_customer_id=int(cid))
         if sib:
             return jsonify({"status": "error", "message": f"Appointment already exists for this vehicle on #{sib['id']} under {sib.get('cce_name') or 'CCE'}!"}), 400
+        actor_role_inb = str(session.get("user_role") or data.get("actor_role") or "cce").strip().lower().replace(" ", "_")
+        actor_name_inb = str(session.get("user_name") or booking_cce or "").strip()
         old_cce = str(r.get("cce_name") or "").strip()
-        is_cross_cce = bool(old_cce and old_cce.lower() != booking_cce.lower())
-        fu_already_started = has_followup_started(r)
-        auto_transferred = bool(is_cross_cce and not fu_already_started)
 
         canon_target = booking_cce
         target_mob = str(r.get("cce_mobile") or "").strip()
-        if auto_transferred:
+        if actor_role_inb != "cce":
+            cce_r = conn.execute(
+                "SELECT name, COALESCE(NULLIF(TRIM(official_mobile), ''), mobile) AS mob FROM cces WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND COALESCE(is_left, 0) = 0 LIMIT 1",
+                (booking_cce,),
+            ).fetchone()
+            if not cce_r:
+                return jsonify({
+                    "status": "error",
+                    "message": "Super Admin / Admin / Uploader உள்நுழைந்திருக்கும்போது எந்த CCE பெயரில் Appointment பதிய வேண்டும் என்பதை Dropdown-ல் தேர்ந்தெடுக்கவும்!",
+                }), 400
+            canon_target = str(cce_r["name"]).strip()
+            target_mob = clean_mobile_str(cce_r["mob"])
+
+        is_cross_cce = bool(old_cce and old_cce.lower() != canon_target.lower())
+        fu_already_started = has_followup_started(r)
+        direct_admin_assign = (actor_role_inb in ("super_admin", "admin")) and is_cross_cce
+        auto_transferred = bool((is_cross_cce and not fu_already_started) or direct_admin_assign or (not old_cce and canon_target))
+
+        if auto_transferred and actor_role_inb == "cce":
             cce_r = conn.execute(
                 "SELECT name, COALESCE(NULLIF(TRIM(official_mobile), ''), mobile) AS mob FROM cces WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1",
                 (booking_cce,),
@@ -10363,11 +10449,11 @@ def api_inbound_book_appointment():
                 target_mob = clean_mobile_str(cce_r["mob"])
 
         if auto_transferred:
-            note = f"Auto-Transferred via Inbound Call: {old_cce} -> {canon_target} (Follow-up not started)"
+            note = f"Auto-Transferred via Inbound Call: {old_cce or 'Unassigned'} -> {canon_target}" + (f" (by {actor_name_inb})" if actor_role_inb != "cce" else " (Follow-up not started)")
         elif is_cross_cce:
-            note = f"Inbound Appt by {booking_cce} (Pending Super Admin Transfer Approval from {old_cce})"
+            note = f"Inbound Appt by {canon_target} (Pending Super Admin Transfer Approval from {old_cce})"
         else:
-            note = "Booked on Inbound Call"
+            note = f"Booked on Inbound Call" + (f" (by {actor_name_inb})" if actor_role_inb != "cce" else "")
         old_rem = str(r.get("remarks") or "").strip()
         final_rem = f"{old_rem} | {note}" + (f" ({remarks})" if remarks else "") if old_rem else (note + (f" ({remarks})" if remarks else ""))
         new_st = f"Appointment Fixed ({'P&D: ' if is_pd else ''}{final_appt_dt}) - Inbound Call"
@@ -10450,11 +10536,15 @@ def api_inbound_book_appointment():
                 "drop_status": "Pending",
                 "allow_revised": "Yes",
             }, allow_external_geo=True)
+        if auto_transferred and is_cross_cce:
+            _reassign_active_cycle_logs_on_transfer(conn, int(cid), old_cce, canon_target)
+        log_cust_inb = dict(r)
+        log_cust_inb["cce_name"] = canon_target if auto_transferred else (old_cce or canon_target)
         log_followup_transition(
-            conn, r,
+            conn, log_cust_inb,
             action_type="inbound_appointment_book",
-            actor_name=booking_cce,
-            actor_role="cce",
+            actor_name=actor_name_inb or canon_target,
+            actor_role=actor_role_inb or "cce",
             updates_applied={"appointment_date": final_appt_dt, "current_status": new_st, "cce_name": canon_target if auto_transferred else old_cce},
             to_stage_override="Appointment Fixed",
             notes=note,
