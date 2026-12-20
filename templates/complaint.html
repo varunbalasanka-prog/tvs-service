@@ -30,7 +30,13 @@
         .btn-red { background: #c53030; color: white; border: none; padding: 11px 18px; border-radius: 6px; font-size: 14px; font-weight: bold; cursor: pointer; width: 100%; }
         .btn-blue { background: #1a365d; color: white; border: none; padding: 11px 18px; border-radius: 6px; font-size: 14px; font-weight: bold; cursor: pointer; width: 100%; }
         .status-msg { margin-top: 10px; font-weight: bold; font-size: 13px; text-align: center; }
-        @media (max-width: 768px) { .info-grid, .grid-2, .adv-split-grid { grid-template-columns: 1fr; } }
+        @media (max-width: 768px) {
+            .info-grid, .grid-2, .adv-split-grid { grid-template-columns: 1fr; font-size: 15px; }
+            body { font-size: 15px; }
+            .ro-box, .wa-card { font-size: 14.5px; }
+            .wa-btn, .sms-btn, .call-btn { font-size: 14px; padding: 8px 12px; }
+            select, input, textarea { font-size: 16px !important; }
+        }
     </style>
 </head>
 <body>

@@ -32,6 +32,16 @@
         .call-action-box { display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
         .call-btn { background-color: #319795; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-size: 12px; font-weight: bold; }
         .wa-btn { background-color: #38a169; color: white; padding: 6px 12px; border-radius: 4px; text-decoration: none; font-size: 12px; font-weight: bold; }
+        @media (max-width: 768px) {
+            body { padding: 10px; font-size: 15px; }
+            .container { padding: 14px; }
+            .header h2 { font-size: 18px; }
+            .section-box h3 { font-size: 16.5px; }
+            .info-grid { grid-template-columns: 1fr; font-size: 15px; }
+            .call-btn, .wa-btn, .back-btn { font-size: 14px; padding: 8px 12px; }
+            label { font-size: 14.5px; }
+            select, input, textarea { font-size: 16px !important; }
+        }
 
         .form-group { margin-bottom: 12px; }
         .form-group label { display: block; font-weight: bold; color: #2d3748; font-size: 13px; margin-bottom: 4px; }
