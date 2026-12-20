@@ -127,6 +127,7 @@ def save_callback_status():
     if not row_index or not cb_status:
         return jsonify({"status": "error", "message": "Missing required fields!"}), 400
 
+    is_cb_same_day_tc = (str(data.get("action_mode") or "").strip().lower() == "same_day_time_change") or (cb_status == "Same-Day Time Change")
     if cb_status == "Appointment Fixed":
         if not selected_branch:
             return jsonify({"status": "error", "message": "Please select Branch!"}), 400
@@ -148,6 +149,8 @@ def save_callback_status():
                 return jsonify({"status": "error", "message": "Please select Appointment Date & Time!"}), 400
     elif cb_status == "Call Back" and not sub_date:
         return jsonify({"status": "error", "message": "Please select Next Call Back Date & Time!"}), 400
+    elif is_cb_same_day_tc and not sub_date:
+        return jsonify({"status": "error", "message": "Please select a new Time Slot for Today!"}), 400
     for chk_val, chk_lbl in ((sub_date, "Appointment / Call Back Date"), (pickup_date, "Pickup Date"), (drop_date, "Dropping Date")):
         if chk_val:
             ok_bd, err_bd = validate_not_backdated(chk_val, chk_lbl)
@@ -233,7 +236,7 @@ def save_callback_status():
                         conn=conn,
                         cust_row=cust_row,
                     )
-                if cb_status != "Appointment Fixed" and prev_cb_iso and prev_cb_iso == today_iso:
+                if (not is_cb_same_day_tc) and cb_status != "Appointment Fixed" and prev_cb_iso and prev_cb_iso == today_iso:
                     return reject_with_misuse_log(
                         f"ஒரே நாளில் Call Back #{active_cb - 1} மற்றும் Call Back #{active_cb}-ஐ '{cb_status}' செய்ய முடியாது! அடுத்த Call Back தேதியில் முயற்சிக்கவும்.",
                         "Same-Day Call Back Blocked",
@@ -267,7 +270,33 @@ def save_callback_status():
             if custom_landmark:
                 updates["landmark"] = custom_landmark
 
-            if cb_status == "Wrong Number":
+            if is_cb_same_day_tc:
+                target_cb_iso = normalize_date_iso(sub_date)
+                if not target_cb_iso or target_cb_iso != today_iso:
+                    return jsonify({"status": "error", "message": "Same-Day Time Change-க்கு இன்றைய தேதி மட்டுமே அனுமதிக்கப்படும்!"}), 400
+                t_cb_dt = parse_dt_flexible(sub_date)
+                if not t_cb_dt or t_cb_dt <= now_dt:
+                    return jsonify({"status": "error", "message": "கடந்த நேரத்தைத் தேர்ந்தெடுக்க முடியாது! வரவிருக்கும் நேரத்தைத் தேர்ந்தெடுக்கவும்."}), 400
+                tc_cnt_cb = conn.execute(
+                    "SELECT COUNT(*) FROM followup_activity_logs WHERE customer_id = ? AND action_type = 'same_day_time_change' AND event_date = ?",
+                    (cust_row["id"], today_iso),
+                ).fetchone()[0]
+                if tc_cnt_cb >= 2:
+                    return reject_with_misuse_log(
+                        "ஒரே நாளில் 2 முறைக்கு மேல் Time Change செய்ய முடியாது! மாற்றம் தேவைப்பட்டால் Call Back / Reschedule செய்யவும்.",
+                        "Excess Same-Day Time Change Blocked",
+                        conn=conn,
+                        cust_row=cust_row,
+                    )
+                updates["blacklist_status"] = ""
+                if active_cb == 1:
+                    updates["cb1_date"] = sub_date
+                elif active_cb == 2:
+                    updates["cb2_date"] = sub_date
+                else:
+                    updates["cb3_date"] = sub_date
+                updates["current_status"] = f"Call Back #{active_cb} (Time Changed: {sub_date})"
+            elif cb_status == "Wrong Number":
                 wn_res = apply_wrong_numbers_from_followup(
                     conn,
                     cust_row,
@@ -481,7 +510,7 @@ def save_callback_status():
             log_followup_transition(
                 conn,
                 cust_row,
-                action_type="callback_update",
+                action_type="same_day_time_change" if is_cb_same_day_tc else "callback_update",
                 actor_name=actor_actual,
                 actor_role="cce",
                 updates_applied=updates,

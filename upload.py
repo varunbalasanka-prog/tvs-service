@@ -570,7 +570,9 @@ def backfill_latest_service_branch_and_reroute_unstarted(conn, target_keys=None)
 def _pick_cce_for_type(cce_list, service_type, index_counter, branch=""):
     if not cce_list:
         return "Unassigned", ""
-    matching = pick_matching_cces(cce_list, service_type, branch=branch)
+    matching = pick_matching_cces(cce_list, service_type, branch=branch) or list(cce_list)
+    if not matching:
+        return "Unassigned", ""
     chosen = matching[index_counter % len(matching)]
     return chosen["name"], chosen["mobile"]
 
@@ -605,7 +607,9 @@ def _pick_cce_excluding_recent(conn, cce_list, service_type, index_counter, reg_
                     if nm and nm not in {"unassigned", "deferred (within 90d)"}:
                         recent_cces.add(nm)
     filtered = [c for c in matching if c["name"].strip().lower() not in recent_cces]
-    pool = filtered if filtered else matching
+    pool = filtered if filtered else (matching or list(cce_list))
+    if not pool:
+        return "Unassigned", ""
     chosen = pool[index_counter % len(pool)]
     return chosen["name"], chosen["mobile"]
 
@@ -760,11 +764,14 @@ def promote_due_90d_customers(conn=None, skip_repair=False):
             fk_l = clean_vehicle_id(rd.get("frame_no")).lower()
             rec_set = (recent_cces_by_key.get(rk_l, set()) if rk_l else set()) | (recent_cces_by_key.get(fk_l, set()) if fk_l else set())
             if cce_list:
-                matching = pick_matching_cces(cce_list, rd.get("service_type") or "Paid Service", branch=str(rd.get("branch") or ""))
+                matching = pick_matching_cces(cce_list, rd.get("service_type") or "Paid Service", branch=str(rd.get("branch") or "")) or list(cce_list)
                 filtered = [cc for cc in matching if cc["name"].strip().lower() not in rec_set]
                 pool = filtered if filtered else matching
-                chosen = pool[promoted_idx % len(pool)]
-                cce_nm, cce_mob = chosen["name"], chosen["mobile"]
+                if pool:
+                    chosen = pool[promoted_idx % len(pool)]
+                    cce_nm, cce_mob = chosen["name"], chosen["mobile"]
+                else:
+                    cce_nm, cce_mob = "Unassigned", ""
             else:
                 cce_nm, cce_mob = "Unassigned", ""
 
@@ -2678,12 +2685,15 @@ def pull_serviced_vehicles_90d_to_followup(conn=None, skip_promote=False):
                 continue
 
             if cce_list:
-                matching = pick_matching_cces(cce_list, next_svc_type, branch=item.get("branch", ""))
+                matching = pick_matching_cces(cce_list, next_svc_type, branch=item.get("branch", "")) or list(cce_list)
                 rec_set = (recent_cces_by_key.get(rk, set()) if rk else set()) | (recent_cces_by_key.get(fk, set()) if fk else set())
                 filtered = [cc for cc in matching if cc["name"].strip().lower() not in rec_set]
                 pool = filtered if filtered else matching
-                chosen = pool[added_count % len(pool)]
-                assigned_cce, assigned_cce_mob = chosen["name"], chosen["mobile"]
+                if pool:
+                    chosen = pool[added_count % len(pool)]
+                    assigned_cce, assigned_cce_mob = chosen["name"], chosen["mobile"]
+                else:
+                    assigned_cce, assigned_cce_mob = "Unassigned", ""
             else:
                 assigned_cce, assigned_cce_mob = "Unassigned", ""
 

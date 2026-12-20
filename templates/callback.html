@@ -500,12 +500,14 @@
                     if (currentStage === "3rd") {
                         selectEl.innerHTML += `
                             <option value="Appointment Fixed">Appointment Fixed</option>
+                            <option value="Same-Day Time Change">Same-Day Time Change (இன்றைய நேர மாற்றம்)</option>
                             <option value="Dropped / Cancelled">Dropped / Cancelled</option>
                             <option value="Dissatisfied">Customer Complaint</option>
                         `;
                     } else {
                         selectEl.innerHTML += `
                             <option value="Appointment Fixed">Appointment Fixed</option>
+                            <option value="Same-Day Time Change">Same-Day Time Change (இன்றைய நேர மாற்றம்)</option>
                             <option value="Call Back">Call Back (Reschedule)</option>
                             <option value="Not Contactable">Not Contactable</option>
                             <option value="Dissatisfied">Dissatisfied / Complaint</option>
@@ -840,6 +842,22 @@
                 refreshStd12hSlots('cbApptSlotDate', 'cbApptSlotTime', 'subDateTime');
                 populateCbSlots('cbPickupDate', 'cbPickupTime');
                 populateCbDropSlots();
+            } else if (statusVal === "Same-Day Time Change") {
+                const nowCb = new Date();
+                nowCb.setMinutes(nowCb.getMinutes() - nowCb.getTimezoneOffset());
+                const todayIso = nowCb.toISOString().slice(0, 10);
+                dynamicDiv.innerHTML = `
+                    <div class="form-group">
+                        <label>⏰ இன்றைய புதிய Call Back நேரம் (Same-Day Time Change) <span class="req-star">*</span>:</label>
+                        <div style="font-size:11.5px; color:#0369a1; margin-bottom:6px; font-weight:700;">இன்றைய தேதிக்குள் மட்டுமே நேரம் மாற்றப்படும் (Callback Count குறையாது; அதிகபட்சம் 2 முறை/நாள்).</div>
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                            <input type="date" id="cbSlotDate" class="form-control" min="${todayIso}" max="${todayIso}" value="${todayIso}" readonly style="background:#f1f5f9;">
+                            <select id="cbSlotTime" class="form-control" onchange="syncStd12hHidden('cbSlotDate','cbSlotTime','subDateTime')"></select>
+                        </div>
+                        <input type="hidden" id="subDateTime" value="">
+                    </div>
+                `;
+                refreshStd12hSlots('cbSlotDate', 'cbSlotTime', 'subDateTime');
             } else if (statusVal === "Call Back") {
                 const nowCb = new Date();
                 nowCb.setMinutes(nowCb.getMinutes() - nowCb.getTimezoneOffset());

@@ -567,6 +567,10 @@
                 <span>+ Add New Enquiry</span>
             </button>
 
+            <button type="button" class="nav-item" id="nav-blacklist_audit" style="display:none; background:#fef2f2; border-color:#dc2626; color:#991b1b; font-weight:800;" onclick="selectPipelineSection('blacklist_audit')" title="Serviced After Blacklist Audit Queue">
+                <span>🚨 Blacklisted Serviced</span>
+            </button>
+
             <a href="/user_access" class="nav-item" id="nav-user_access" style="display:none; background:#eef2ff; border-color:#4f46e5; color:#312e81; font-weight:800; text-decoration:none;" title="Super Admin: User-Specific Feature & View Permissions">
                 <span>🔐 User Access &amp; Permissions</span>
             </a>
@@ -1234,6 +1238,27 @@
                 </div>
                 <div id="psfRefollowupSummaryBar" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; font-size:12px;"></div>
                 <div id="psfRefollowupGrid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(330px, 1fr)); gap:10px;"></div>
+            </div>
+
+            <!-- BLACKLISTED VEHICLE SERVICED AUDIT PANEL (ADMIN / SUPER ADMIN / UPLOADER) -->
+            <div id="blacklistAuditPanel" class="tool-panel" style="display:none; background:#fff; border:1px solid #dc2626; border-radius:10px; padding:14px; margin-bottom:14px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                    <div>
+                        <h2 style="margin:0; font-size:15px; color:#991b1b;">🚨 Blacklisted Vehicle Serviced — Verification &amp; Audit Queue</h2>
+                        <div style="font-size:12px; color:#475569;">Wrong Number / Blacklisted என CCE குறித்த வண்டி மீண்டும் சர்வீஸிற்கு வந்தால் Old vs New Mobile ஒப்பீடு &amp; CCE Accountability</div>
+                    </div>
+                    <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                        <select id="blAuditStatusFilter" class="form-control-select" style="width:auto;" onchange="loadBlacklistReentryAudit()">
+                            <option value="Pending Verification">⏳ Pending Verification</option>
+                            <option value="All">📋 All Records</option>
+                            <option value="Genuine Service">✅ Verified Genuine</option>
+                            <option value="Unblacklisted">🔓 Unblacklisted</option>
+                            <option value="Kept Blacklisted">🚫 Kept Blacklisted</option>
+                        </select>
+                        <button type="button" class="top-btn" style="background:#b91c1c;" onclick="loadBlacklistReentryAudit()">🔄 Refresh</button>
+                    </div>
+                </div>
+                <div id="blacklistAuditList" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(350px, 1fr)); gap:10px;"></div>
             </div>
 
             <!-- 6-CARD PAGINATION BAR -->
@@ -3510,6 +3535,8 @@
             if (psfPanel) psfPanel.style.display = (secKey === 'psf_cards') ? 'block' : 'none';
             const psfRePanel = document.getElementById('psfRefollowupPanel');
             if (psfRePanel) psfRePanel.style.display = (secKey === 'psf_refollowup') ? 'block' : 'none';
+            const blAuditPanel = document.getElementById('blacklistAuditPanel');
+            if (blAuditPanel) blAuditPanel.style.display = (secKey === 'blacklist_audit') ? 'block' : 'none';
             const inFuStrip = document.getElementById('inFollowupSourceStrip');
             if (inFuStrip) inFuStrip.style.display = (secKey === 'in_followup') ? 'flex' : 'none';
             syncContextFiltersVisibility(secKey);
@@ -3523,6 +3550,9 @@
             }
             if (secKey === 'psf_refollowup') {
                 loadAdvisorPsfRefollowup();
+            }
+            if (secKey === 'blacklist_audit') {
+                loadBlacklistReentryAudit();
             }
             if (secKey === 'business_report') {
                 initAndLoadBusinessReport();
@@ -6510,6 +6540,7 @@
                             <label style="display: block; font-weight: bold; font-size: 12px; margin-bottom: 4px;" id="notDoneReasonLabel">${reasonLabelText}</label>
                             <select id="notDoneReason" class="form-input" onchange="handleNotDoneReasonChange(this.value)">
                                 <option value="">-- Select Reason --</option>
+                                <option value="Same-Day Time Change">Same-Day Time Change (இன்றைய நேர மாற்றம்)</option>
                                 <option value="Reschedule">Reschedule</option>
                                 <option value="Not Contactable">Not Contactable</option>
                                 <option value="Dropped / Cancelled">Dropped / Cancelled</option>
@@ -6756,7 +6787,7 @@
 
                 const slotOptsHtml = reschedSlotList.map(s => `<option value="${s}">${s}</option>`).join('');
 
-                const pdSectionHtml = isSecondRescheduleMode ? '' : `
+                const pdSectionHtml = `
                     <div style="margin-bottom: 8px;">
                         <label style="display: block; font-weight: bold; font-size: 12px; margin-bottom: 4px;">பிக்கப் தேவைப்படுகிறதா? (Pickup Required?):</label>
                         <select id="reschedPickupRequired" class="form-input" onchange="toggleReschedulePdBox()">
@@ -6868,11 +6899,58 @@
                     </div>
                     <div id="rescheduleWaPreview"></div>
                 `;
-                if (!isSecondRescheduleMode && typeof toggleReschedulePdBox === 'function') {
+                if (typeof toggleReschedulePdBox === 'function') {
                     toggleReschedulePdBox();
                 }
                 if (typeof refreshStdReschedBookedSlots === 'function') {
                     refreshStdReschedBookedSlots();
+                }
+            } else if (reasonVal === "Same-Day Time Change") {
+                const todayIsoTc = getTodayIsoLocal();
+                const curBrTc = activeCustomerObj.branch || 'Rathinam Nagar';
+                const isPdCustTc = isPickupDropCustomer(activeCustomerObj) && String(activeCustomerObj.pd_booking_confirmation_status || '').toLowerCase() !== 'cancelled';
+                const curTimeMin = (() => {
+                    const d = new Date();
+                    return d.getHours() * 60 + d.getMinutes();
+                })();
+                const parseSlotMins = (sl) => {
+                    const m = String(sl || '').match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+                    if (!m) return -1;
+                    let h = parseInt(m[1], 10);
+                    const mn = parseInt(m[2], 10);
+                    const ap = m[3].toUpperCase();
+                    if (ap === 'PM' && h !== 12) h += 12;
+                    if (ap === 'AM' && h === 12) h = 0;
+                    return h * 60 + mn;
+                };
+                const futureSlotsTc = (typeof reschedSlotList !== 'undefined' ? reschedSlotList : ['09:00 AM','10:00 AM','11:00 AM','12:00 PM','01:00 PM','02:00 PM','03:00 PM','04:00 PM','05:00 PM'])
+                    .filter(s => parseSlotMins(s) > curTimeMin);
+                const futureOptsTc = futureSlotsTc.length
+                    ? futureSlotsTc.map(s => `<option value="${s}">${s}</option>`).join('')
+                    : '<option value="">-- இன்றைய நேரங்கள் முடிந்துவிட்டன --</option>';
+                subDiv.innerHTML = `
+                    <div style="background:#eff6ff; border:1px solid #93c5fd; border-radius:8px; padding:10px; margin-bottom:8px; font-size:12px; color:#1e3a8a;">
+                        <b>⏰ Same-Day Time Change (இன்றைய நேர மாற்றம்):</b><br>
+                        இன்றைய தேதிக்குள் (<b>${todayIsoTc}</b>) மட்டுமே நேரம் மாற்றப்படும். <b>Reschedule Count குறையாது</b> (அதிகபட்சம் 2 முறை/நாள்).
+                        ${isPdCustTc ? `<br><span style="color:#0f766e; font-weight:700;">🚗 இந்த வாகனத்திற்கு Pickup & Drop உள்ளது — புதிய Pickup நேரத்திற்கு ஏற்ப Pickup & Drop அட்டவணையும் தானாக புதுப்பிக்கப்படும் (Drop >= Pickup + 3 மணி).</span>` : ''}
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
+                        <div>
+                            <label style="display:block; font-weight:bold; font-size:12px; margin-bottom:4px;">Date (இன்று மட்டும்):</label>
+                            <input type="date" id="sameDayTcDate" class="form-input" value="${todayIsoTc}" min="${todayIsoTc}" max="${todayIsoTc}" readonly style="background:#f1f5f9;">
+                        </div>
+                        <div>
+                            <label style="display:block; font-weight:bold; font-size:12px; margin-bottom:4px;">New Future Time Slot (${curBrTc}):</label>
+                            <select id="sameDayTcSlot" class="form-control-select">${futureOptsTc}</select>
+                        </div>
+                    </div>
+                    <div>
+                        <label style="display:block; font-weight:bold; font-size:12px; margin-bottom:4px;">Remarks:</label>
+                        <input type="text" id="sameDayTcRemarks" class="form-input" placeholder="e.g., Customer coming at 3 PM today">
+                    </div>
+                `;
+                if (typeof PdScheduling !== 'undefined' && curBrTc) {
+                    PdScheduling.populateOpenSlots(document.getElementById('sameDayTcSlot'), curBrTc, todayIsoTc, activeCustomerObj.row_index, '');
                 }
             } else if (reasonVal === "Not Contactable") {
                 const nextDay = new Date();
@@ -7035,8 +7113,9 @@
                     const curStLowSub = String(activeCustomerObj.current_status || '').toLowerCase();
                     const has1stResched = !curStLowSub.includes('appointment fixed') && _cleanApptDtVal(activeCustomerObj['1st Reschedule Date']);
                     const has2ndResched = !curStLowSub.includes('appointment fixed') && _cleanApptDtVal(activeCustomerObj['2nd Reschedule Date']);
+                    const reasonEarly = document.getElementById('notDoneReason')?.value || '';
 
-                    if (has1stResched && has2ndResched) {
+                    if (has1stResched && has2ndResched && reasonEarly !== 'Same-Day Time Change') {
                         const res = await fetch('/api/followup/dropped', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
@@ -7053,10 +7132,40 @@
                         }
                     } else {
                         const reason = document.getElementById('notDoneReason').value;
-                        if (reason === "Reschedule") {
+                        if (reason === "Same-Day Time Change") {
+                            const tcDate = document.getElementById('sameDayTcDate')?.value || getTodayIsoLocal();
+                            const tcSlot = document.getElementById('sameDayTcSlot')?.value || '';
+                            const tcRem = document.getElementById('sameDayTcRemarks')?.value || '';
+                            if (!tcSlot) {
+                                msgDiv.style.color = "red";
+                                msgDiv.innerText = "Please select a future Time Slot for Today!";
+                                return;
+                            }
+                            const res = await fetch('/api/followup/reschedule', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                    row_index: activeRowIndex,
+                                    action_mode: 'same_day_time_change',
+                                    reschedule_date: `${tcDate} ${tcSlot}`,
+                                    reason: tcRem || 'Same-Day Time Change',
+                                    pd_branch: activeCustomerObj.branch || '',
+                                    open_event_id: window._activeModalOpenEventId || null
+                                })
+                            });
+                            if (res.ok) {
+                                msgDiv.style.color = "green";
+                                msgDiv.innerText = "Same-day time updated successfully!";
+                                setTimeout(() => { closeModal('appointmentModal'); refreshSingleCardWithoutFullReload(activeRowIndex); }, 600);
+                            } else {
+                                const errD = await res.json().catch(() => ({}));
+                                msgDiv.style.color = "red";
+                                msgDiv.innerText = errD.message || "Failed to update same-day time!";
+                            }
+                        } else if (reason === "Reschedule") {
                             let reschedDt = document.getElementById('rescheduleDateTime')?.value || '';
                             const remarks = document.getElementById('rescheduleRemarks')?.value || '';
-                            const pReq = (!isSecondRescheduleMode && document.getElementById('reschedPickupRequired')) ? document.getElementById('reschedPickupRequired').value : 'No';
+                            const pReq = document.getElementById('reschedPickupRequired') ? document.getElementById('reschedPickupRequired').value : 'No';
                             const pType = document.getElementById('reschedPdType') ? document.getElementById('reschedPdType').value : 'Pickup & Drop';
                             const isPOnly = (pType === 'Pickup Only');
                             const pBr = document.getElementById('reschedPdBranch') ? document.getElementById('reschedPdBranch').value : '';
@@ -8782,6 +8891,21 @@
                     }
                 }
             });
+            if (role === 'advisor' && Array.isArray(window._advisorPsfAlertItems)) {
+                window._advisorPsfAlertItems.forEach(p => {
+                    const pKey = `adv_psf_${p.id}`;
+                    if (!dismissedNotifsSet.has(pKey)) {
+                        items.push({
+                            key: pKey,
+                            type: '🚨 PSF Complaint Due',
+                            color: '#dc2626',
+                            title: `${p.customer_name || 'Customer'} (${p.reg_no || '-'}) — ${p.complaint_text || p.complaint_category || 'PSF Complaint'} [${p.status || p.followup_status || 'Not Started'}]`,
+                            row_index: p.id,
+                            action: () => { closeModal('notificationsModal'); selectPipelineSection('psf_cards'); }
+                        });
+                    }
+                });
+            }
             return items;
         }
 
@@ -10778,6 +10902,10 @@
             if (permNavBtn && role === 'super_admin') {
                 permNavBtn.style.display = 'flex';
             }
+            const blAuditNavBtn = document.getElementById('nav-blacklist_audit');
+            if (blAuditNavBtn && ['uploader', 'admin', 'super_admin'].includes(role)) {
+                blAuditNavBtn.style.display = 'flex';
+            }
             loadEffectiveUserPermissions();
             populateFuMasterStaffLists();
             selectCleanReportCategory('overview', document.querySelector('#businessReportPanel .pd-tab-btn'));
@@ -11873,7 +12001,9 @@
             if (!rows.length) { box.innerHTML = '<div style="color:#64748b; font-size:12px;">No matching active vehicles found.</div>'; return; }
             const todayInbIso = getTodayIsoLocal();
             const tmrwInbIso = getTomorrowDateISO();
-            box.innerHTML = rows.map(r => `
+            box.innerHTML = rows.map(r => {
+                const curBr = r.branch || 'Rathinam Nagar';
+                return `
                 <div style="border:1px solid #cbd5e1; border-radius:8px; padding:10px; font-size:12px; background:#f8fafc;">
                     <div style="display:flex; justify-content:space-between; gap:8px; margin-bottom:4px;">
                         <b>${r.reg_no || r.frame_no} — ${r.customer_name}</b>
@@ -11881,35 +12011,201 @@
                     </div>
                     <div style="color:#475569; margin-bottom:6px;">Model: ${r.model || '-'} · Mobile(s): ${(r.all_mobiles || []).join(', ') || '-'} · Status: <b>${r.current_status || 'Follow-up Not Started'}</b></div>
                     ${r.can_book ? `
-                        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-                            <input type="date" id="inbDate_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" min="${todayInbIso}" value="${tmrwInbIso}" onchange="refresh12hSlotsForPair('inbDate_${r.id}','inbTime_${r.id}','inbDt_${r.id}')">
-                            <select id="inbTime_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" onchange="sync12hSlotsForPair('inbDate_${r.id}','inbTime_${r.id}','inbDt_${r.id}')"></select>
-                            <input type="hidden" id="inbDt_${r.id}" value="">
-                            <input type="text" id="inbRem_${r.id}" class="form-input" placeholder="Remarks (optional)" style="padding:4px 6px; flex:1;">
-                            <button type="button" onclick="submitInboundApptBooking(${r.id})" style="background:#15803d; color:#fff; border:none; border-radius:4px; padding:5px 10px; font-weight:700; cursor:pointer;">✅ Book Appointment</button>
+                        <div style="display:flex; flex-direction:column; gap:6px;">
+                            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                                <select id="inbBranch_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" onchange="onInboundPdToggle(${r.id})">
+                                    <option value="Rathinam Nagar" ${curBr === 'Rathinam Nagar' ? 'selected' : ''}>Rathinam Nagar</option>
+                                    <option value="Palanichettipatti" ${curBr === 'Palanichettipatti' ? 'selected' : ''}>Palanichettipatti</option>
+                                </select>
+                                <select id="inbPickupReq_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" onchange="onInboundPdToggle(${r.id})">
+                                    <option value="No">Walk-in (No Pickup)</option>
+                                    <option value="Yes">🚗 Pickup &amp; Drop Required</option>
+                                </select>
+                                <input type="date" id="inbDate_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" min="${todayInbIso}" value="${tmrwInbIso}" onchange="onInboundApptDateChanged(${r.id})">
+                                <select id="inbTime_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" onchange="sync12hSlotsForPair('inbDate_${r.id}','inbTime_${r.id}','inbDt_${r.id}')"></select>
+                                <input type="hidden" id="inbDt_${r.id}" value="">
+                            </div>
+                            <div id="inbPdBox_${r.id}" style="display:none; background:#f0fdfa; border:1px solid #99f6e4; border-radius:6px; padding:8px; gap:6px; flex-direction:column;">
+                                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                    <select id="inbPdType_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" onchange="onInboundPdToggle(${r.id})">
+                                        <option value="Pickup & Drop">Pickup &amp; Drop</option>
+                                        <option value="Pickup Only">Pickup Only</option>
+                                    </select>
+                                    <input type="date" id="inbPdPickupDate_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" min="${todayInbIso}" value="${tmrwInbIso}" onchange="onInboundPdDateChanged(${r.id})">
+                                    <select id="inbPdPickupSlot_${r.id}" class="form-input" style="padding:4px 6px; width:auto;"></select>
+                                </div>
+                                <div id="inbPdDropRow_${r.id}" style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                                    <span style="font-size:11px; font-weight:700; color:#0f766e;">Drop:</span>
+                                    <input type="date" id="inbPdDropDate_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" min="${todayInbIso}" value="${tmrwInbIso}" onchange="onInboundPdDropDateChanged(${r.id})">
+                                    <select id="inbPdDropSlot_${r.id}" class="form-input" style="padding:4px 6px; width:auto;"></select>
+                                </div>
+                                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                    <input type="text" id="inbPdPickupLoc_${r.id}" class="form-input" placeholder="Pickup Location / Maps Link" style="padding:4px 6px; flex:1; min-width:160px;">
+                                    <input type="text" id="inbPdDropLoc_${r.id}" class="form-input" placeholder="Drop Location (if different)" style="padding:4px 6px; flex:1; min-width:160px;">
+                                </div>
+                            </div>
+                            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                                <input type="text" id="inbRem_${r.id}" class="form-input" placeholder="Remarks (optional)" style="padding:4px 6px; flex:1;">
+                                <button type="button" onclick="submitInboundApptBooking(${r.id})" style="background:#15803d; color:#fff; border:none; border-radius:4px; padding:5px 10px; font-weight:700; cursor:pointer;">✅ Book Appointment</button>
+                            </div>
                         </div>
                     ` : `<div style="color:#b91c1c; font-weight:700;">⛔ ${r.block_reason}</div>`}
                 </div>
-            `).join('');
+            `;
+            }).join('');
             rows.forEach(r => {
-                if (r.can_book) refresh12hSlotsForPair(`inbDate_${r.id}`, `inbTime_${r.id}`, `inbDt_${r.id}`);
+                if (r.can_book) onInboundApptDateChanged(r.id);
             });
         }
+        function onInboundApptDateChanged(cid) {
+            const dEl = document.getElementById(`inbDate_${cid}`);
+            if (dEl && typeof PdScheduling !== 'undefined' && !PdScheduling.guardDateNotSunday(dEl)) {
+                return;
+            }
+            const br = document.getElementById(`inbBranch_${cid}`)?.value || 'Rathinam Nagar';
+            const sel = document.getElementById(`inbTime_${cid}`);
+            if (typeof PdScheduling !== 'undefined' && sel && dEl?.value) {
+                PdScheduling.populateOpenSlots(sel, br, dEl.value, cid, '').then(() => sync12hSlotsForPair(`inbDate_${cid}`, `inbTime_${cid}`, `inbDt_${cid}`));
+            } else {
+                refresh12hSlotsForPair(`inbDate_${cid}`, `inbTime_${cid}`, `inbDt_${cid}`);
+            }
+        }
+        function onInboundPdDateChanged(cid) {
+            const dEl = document.getElementById(`inbPdPickupDate_${cid}`);
+            if (dEl && typeof PdScheduling !== 'undefined' && !PdScheduling.guardDateNotSunday(dEl)) return;
+            const br = document.getElementById(`inbBranch_${cid}`)?.value || 'Rathinam Nagar';
+            const sel = document.getElementById(`inbPdPickupSlot_${cid}`);
+            if (typeof PdScheduling !== 'undefined' && sel && dEl?.value) {
+                PdScheduling.populateOpenSlots(sel, br, dEl.value, cid, '');
+            }
+        }
+        function onInboundPdDropDateChanged(cid) {
+            const dEl = document.getElementById(`inbPdDropDate_${cid}`);
+            if (dEl && typeof PdScheduling !== 'undefined' && !PdScheduling.guardDateNotSunday(dEl)) return;
+            const br = document.getElementById(`inbBranch_${cid}`)?.value || 'Rathinam Nagar';
+            const sel = document.getElementById(`inbPdDropSlot_${cid}`);
+            if (typeof PdScheduling !== 'undefined' && sel && dEl?.value) {
+                PdScheduling.populateOpenSlots(sel, br, dEl.value, cid, '');
+            }
+        }
+        function onInboundPdToggle(cid) {
+            const req = document.getElementById(`inbPickupReq_${cid}`)?.value || 'No';
+            const box = document.getElementById(`inbPdBox_${cid}`);
+            const pType = document.getElementById(`inbPdType_${cid}`)?.value || 'Pickup & Drop';
+            const dropRow = document.getElementById(`inbPdDropRow_${cid}`);
+            const dropLoc = document.getElementById(`inbPdDropLoc_${cid}`);
+            if (box) box.style.display = (req === 'Yes') ? 'flex' : 'none';
+            if (dropRow) dropRow.style.display = (pType === 'Pickup Only') ? 'none' : 'flex';
+            if (dropLoc) dropLoc.style.display = (pType === 'Pickup Only') ? 'none' : 'block';
+            if (req === 'Yes') {
+                onInboundPdDateChanged(cid);
+                if (pType !== 'Pickup Only') onInboundPdDropDateChanged(cid);
+            } else {
+                onInboundApptDateChanged(cid);
+            }
+        }
         async function submitInboundApptBooking(cid) {
-            const dt = document.getElementById(`inbDt_${cid}`)?.value || '';
+            const br = document.getElementById(`inbBranch_${cid}`)?.value || 'Rathinam Nagar';
+            const pReq = document.getElementById(`inbPickupReq_${cid}`)?.value || 'No';
+            const pType = document.getElementById(`inbPdType_${cid}`)?.value || 'Pickup & Drop';
+            const pDate = document.getElementById(`inbPdPickupDate_${cid}`)?.value || '';
+            const pSlot = document.getElementById(`inbPdPickupSlot_${cid}`)?.value || '';
+            const dDate = document.getElementById(`inbPdDropDate_${cid}`)?.value || '';
+            const dSlot = document.getElementById(`inbPdDropSlot_${cid}`)?.value || '';
+            const pLoc = (document.getElementById(`inbPdPickupLoc_${cid}`)?.value || '').trim();
+            const dLoc = (document.getElementById(`inbPdDropLoc_${cid}`)?.value || '').trim();
+            let dt = document.getElementById(`inbDt_${cid}`)?.value || '';
+            if (pReq === 'Yes') {
+                if (!pDate || !pSlot) { alert('Please select Pickup Date & Slot!'); return; }
+                if (pType !== 'Pickup Only' && (!dDate || !dSlot)) { alert('Please select Drop Date & Slot!'); return; }
+                dt = `${pDate} ${pSlot}`;
+            } else if (!dt) {
+                alert('Please select Appointment Date & Time!');
+                return;
+            }
             const rem = document.getElementById(`inbRem_${cid}`)?.value || '';
-            if (!dt) { alert('Please select Appointment Date & Time!'); return; }
             const me = localStorage.getItem('userName') || 'CCE';
             const res = await fetch('/api/followup/inbound_book_appointment', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ customer_id: cid, appointment_date: dt, booking_cce_name: me, remarks: rem })
+                body: JSON.stringify({
+                    customer_id: cid,
+                    appointment_date: dt,
+                    booking_cce_name: me,
+                    remarks: rem,
+                    branch: br,
+                    pickup_required: pReq,
+                    type_of_request: pType,
+                    pickup_date: pDate,
+                    pickup_time: pSlot,
+                    drop_date: dDate,
+                    drop_time: dSlot,
+                    pickup_location: pLoc,
+                    dropping_location: dLoc || pLoc
+                })
             });
             const d = await res.json();
             alert(d.message || 'Done');
             if (res.ok) {
                 document.getElementById('inboundApptModal').style.display = 'none';
                 loadCustomersForSource('', document.getElementById('cceSelect')?.value || '', true);
+            }
+        }
+
+        async function loadBlacklistReentryAudit() {
+            const box = document.getElementById('blacklistAuditList');
+            if (!box) return;
+            const st = document.getElementById('blAuditStatusFilter')?.value || 'Pending Verification';
+            box.innerHTML = '<div style="font-size:12px; color:#475569;">Loading blacklisted vehicle re-entry audit...</div>';
+            try {
+                const res = await fetch(`/api/admin/blacklist_audit?status=${encodeURIComponent(st)}`);
+                const d = await res.json();
+                const rows = d.rows || [];
+                if (!rows.length) {
+                    box.innerHTML = '<div style="font-size:12px; color:#166534; font-weight:700;">✅ இந்த filter-ல் Blacklisted Serviced நிலுவை ஏதும் இல்லை.</div>';
+                    return;
+                }
+                box.innerHTML = rows.map(r => {
+                    const sameMob = (r.match_type || '').toLowerCase().includes('same');
+                    const isPending = (r.verification_status || '') === 'Pending Verification';
+                    return `
+                        <div style="border:1px solid ${sameMob ? '#dc2626' : '#cbd5e1'}; border-radius:8px; padding:10px; background:${sameMob ? '#fef2f2' : '#f8fafc'}; font-size:12px;">
+                            <div style="display:flex; justify-content:space-between; gap:6px; margin-bottom:4px;">
+                                <b>${r.reg_no || r.frame_no || '-'} — ${r.customer_name || 'Customer'}</b>
+                                <span style="padding:2px 6px; border-radius:4px; font-size:10.5px; font-weight:800; background:${sameMob ? '#fee2e2' : '#e0f2fe'}; color:${sameMob ? '#991b1b' : '#0369a1'};">${r.match_type || '-'}</span>
+                            </div>
+                            <div style="color:#334155; line-height:1.5;">
+                                Blacklisted By: <b>${r.blacklisted_by || '-'}</b> (${r.blacklist_reason || '-'})<br>
+                                Old Mobile(s): <b>${r.old_mobiles || '-'}</b> | New Mobile(s): <b>${r.new_mobiles || '-'}</b><br>
+                                Serviced On: <b>${r.service_date || '-'}</b> (${r.source_sheet || '-'}) · Advisor: <b>${r.new_advisor || '-'}</b> (${r.new_branch || '-'})<br>
+                                Status: <b>${r.verification_status || 'Pending Verification'}</b> ${r.explanation_note ? `— <i>${r.explanation_note}</i>` : ''}
+                            </div>
+                            ${isPending ? `
+                                <div style="display:flex; gap:6px; margin-top:8px; flex-wrap:wrap;">
+                                    <button type="button" onclick="resolveBlacklistAudit(${r.id}, 'verify_genuine')" style="background:#0284c7; color:#fff; border:none; border-radius:4px; padding:4px 8px; font-size:11px; font-weight:700; cursor:pointer;">✅ Verify Genuine</button>
+                                    <button type="button" onclick="resolveBlacklistAudit(${r.id}, 'approve_unblacklist')" style="background:#15803d; color:#fff; border:none; border-radius:4px; padding:4px 8px; font-size:11px; font-weight:700; cursor:pointer;">🔓 Approve Unblacklist</button>
+                                    <button type="button" onclick="resolveBlacklistAudit(${r.id}, 'keep_blacklisted')" style="background:#b91c1c; color:#fff; border:none; border-radius:4px; padding:4px 8px; font-size:11px; font-weight:700; cursor:pointer;">🚫 Keep Blacklisted</button>
+                                </div>
+                            ` : ''}
+                        </div>
+                    `;
+                }).join('');
+            } catch (e) {
+                box.innerHTML = '<div style="color:#dc2626; font-size:12px;">Failed to load blacklist audit list.</div>';
+            }
+        }
+        async function resolveBlacklistAudit(aid, action) {
+            const note = prompt(`Enter verification note for "${action}" (optional):`, '') || '';
+            const res = await fetch('/api/admin/blacklist_audit/resolve', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: aid, action, explanation_note: note })
+            });
+            const d = await res.json().catch(() => ({}));
+            if (res.ok) {
+                loadBlacklistReentryAudit();
+            } else {
+                alert(d.message || 'Failed to update audit record.');
             }
         }
     </script>
@@ -12679,6 +12975,10 @@
                 const topStkBadge = document.getElementById('topAdvStockCnt');
                 if (topStkBadge && role === 'advisor') {
                     topStkBadge.innerText = String(d.advisor_stock_count || 0);
+                }
+                if (role === 'advisor') {
+                    window._advisorPsfAlertItems = Array.isArray(d.advisor_psf_items) ? d.advisor_psf_items : [];
+                    if (typeof refreshNotificationBadgeCount === 'function') refreshNotificationBadgeCount();
                 }
                 const bar = document.getElementById('portalLiveAlertsBar');
                 if (!bar) return;

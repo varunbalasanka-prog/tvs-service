@@ -363,12 +363,21 @@ def pick_matching_cces(cce_list, service_type, branch=""):
     br_norm = normalize_branch_label(branch) if branch else ""
     if br_norm:
         br_low = br_norm.lower()
-        return [
+        br_cat = [
             c for c in cat_pool
             if normalize_branch_label(c.get("branch") or "").lower() == br_low
             or str(c.get("branch") or "").strip().lower() in {"all", "both"}
         ]
-    return cat_pool
+        if br_cat:
+            return br_cat
+        br_any = [
+            c for c in cce_list
+            if normalize_branch_label(c.get("branch") or "").lower() == br_low
+            or str(c.get("branch") or "").strip().lower() in {"all", "both"}
+        ]
+        if br_any:
+            return br_any
+    return cat_pool if cat_pool else list(cce_list)
 
 
 def compute_service_gap_info(last_service_date_str, ref_date=None):

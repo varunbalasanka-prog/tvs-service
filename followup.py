@@ -3392,6 +3392,7 @@ def reschedule_appointment():
     row_index = data.get("row_index")
     reschedule_date = str(data.get("reschedule_date", "")).strip()
     reason = str(data.get("reason", "")).strip()
+    action_mode = str(data.get("action_mode", "")).strip().lower()
     pickup_required = str(data.get("pickup_required", "No")).strip()
     pd_req_type = str(data.get("pd_type_of_request", "Pickup & Drop")).strip()
     is_p_only = pd_req_type.lower() == "pickup only"
@@ -3430,7 +3431,9 @@ def reschedule_appointment():
             if not ok_mut:
                 return reject_with_misuse_log(err_mut, "Terminal Card Overwrite Blocked", status_code=400, conn=conn, cust_row=cust_row)
 
-            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            now_dt = datetime.now()
+            now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+            today_iso_r = now_dt.strftime("%Y-%m-%d")
             existing_rem = str(cust_row["remarks"] or "").strip()
             final_rem = existing_rem
             if reason:
@@ -3440,42 +3443,76 @@ def reschedule_appointment():
             if pd_branch:
                 updates["branch"] = pd_branch
 
+            is_pd_flag = pickup_required in ["Yes", "ஆம்"]
+            eff_resched = (pd_pickup_dt or reschedule_date) if is_pd_flag else reschedule_date
+            target_iso = normalize_date_iso(eff_resched)
+            is_same_day_tc = (action_mode == "same_day_time_change") or (target_iso == today_iso_r)
+
             r1 = str(cust_row["resched_1_date"] or "").strip()
             r2 = str(cust_row["resched_2_date"] or "").strip()
             re_due = str(cust_row["reentry_due_date"] or "").strip()
             cur_st_low = str(cust_row["current_status"] or "").strip().lower()
-            if r2 or re_due or "re-entry" in cur_st_low or "re entry" in cur_st_low:
-                return reject_with_misuse_log(
-                    "After 2nd Reschedule or on Re-entry Appointment, further Reschedule is not allowed! Please mark Service Done or Not Done.",
-                    "Excess Reschedule Blocked",
-                    conn=conn,
-                    cust_row=cust_row,
-                )
-            if r1:
-                today_iso_r = datetime.now().strftime("%Y-%m-%d")
-                r1_call_raw = str(cust_row["resched_1_calling_date"] or "").strip()
-                r1_call_dt = parse_dt_flexible(r1_call_raw)
-                r1_call_iso = normalize_date_iso(r1_call_raw)
-                if r1_call_dt and abs((datetime.now() - r1_call_dt).total_seconds()) < 120:
+
+            if is_same_day_tc:
+                if target_iso != today_iso_r:
+                    return jsonify({"status": "error", "message": "Same-Day Time Change இன்றைய தேதிக்கு மட்டுமே அனுமதிக்கப்படும்."}), 400
+                t_dt_obj = parse_dt_flexible(eff_resched)
+                if t_dt_obj and t_dt_obj <= now_dt:
+                    return jsonify({"status": "error", "message": "Same-Day Time Change-க்கு தற்போதைய நேரத்திற்குப் பிந்தைய நேரத்தைத் தேர்ந்தெடுக்கவும்!"}), 400
+                tc_cnt = conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM followup_activity_logs WHERE customer_id = ? AND action_type = 'same_day_time_change' AND event_date = ?",
+                    (cust_row["id"], today_iso_r),
+                ).fetchone()["cnt"]
+                if int(tc_cnt or 0) >= 2:
                     return reject_with_misuse_log(
-                        "1st Reschedule was just saved moments ago! Duplicate 2nd Reschedule blocked.",
-                        "Rapid Duplicate Reschedule (<2m) Blocked",
+                        "ஒரே நாளில் அதிகபட்சம் 2 முறை மட்டுமே Same-Day Time Change செய்ய முடியும்! அடுத்த நாளுக்கு Reschedule செய்யவும்.",
+                        "Excess Same-Day Time Change Blocked",
                         conn=conn,
                         cust_row=cust_row,
                     )
-                if r1_call_iso and r1_call_iso == today_iso_r:
+            else:
+                if r2 or re_due or "re-entry" in cur_st_low or "re entry" in cur_st_low:
                     return reject_with_misuse_log(
-                        "ஒரே நாளில் 1st Reschedule மற்றும் 2nd Reschedule இரண்டையும் செய்ய முடியாது! Reschedule தேதிக்குப் பிறகு முயற்சிக்கவும்.",
-                        "Same-Day 2nd Reschedule Blocked",
+                        "After 2nd Reschedule or on Re-entry Appointment, further Reschedule is not allowed! Please mark Service Done or Not Done.",
+                        "Excess Reschedule Blocked",
                         conn=conn,
                         cust_row=cust_row,
                     )
-            is_pd_flag = pickup_required in ["Yes", "ஆம்"]
+                if r1:
+                    r1_call_raw = str(cust_row["resched_1_calling_date"] or "").strip()
+                    r1_call_dt = parse_dt_flexible(r1_call_raw)
+                    r1_call_iso = normalize_date_iso(r1_call_raw)
+                    if r1_call_dt and abs((now_dt - r1_call_dt).total_seconds()) < 120:
+                        return reject_with_misuse_log(
+                            "1st Reschedule was just saved moments ago! Duplicate 2nd Reschedule blocked.",
+                            "Rapid Duplicate Reschedule (<2m) Blocked",
+                            conn=conn,
+                            cust_row=cust_row,
+                        )
+                    if r1_call_iso and r1_call_iso == today_iso_r:
+                        return reject_with_misuse_log(
+                            "ஒரே நாளில் 1st Reschedule மற்றும் 2nd Reschedule இரண்டையும் செய்ய முடியாது! Reschedule தேதிக்குப் பிறகு முயற்சிக்கவும்.",
+                            "Same-Day 2nd Reschedule Blocked",
+                            conn=conn,
+                            cust_row=cust_row,
+                        )
             eff_br = pd_branch or str(cust_row["branch"] or "").strip()
+            existing_pd_row = get_existing_pickup_row(conn, cust_row) if is_same_day_tc else None
+            effective_pd_update = is_pd_flag or bool(existing_pd_row and str(existing_pd_row["booking_confirmation_status"] or "").lower() != "cancelled")
             with pd_slot_transaction(conn):
-                if is_pd_flag:
-                    p_d, p_s = extract_date_and_slot_12h(pd_pickup_dt) if pd_pickup_dt else ("", "")
-                    d_d, d_s = extract_date_and_slot_12h(pd_drop_dt) if (not is_p_only and pd_drop_dt) else ("", "")
+                if effective_pd_update:
+                    p_d, p_s = extract_date_and_slot_12h(eff_resched)
+                    if is_pd_flag:
+                        d_d, d_s = extract_date_and_slot_12h(pd_drop_dt) if (not is_p_only and pd_drop_dt) else ("", "")
+                        chk_req_type = pd_req_type
+                    else:
+                        ex_req_t = str(existing_pd_row["type_of_request"] or "Pickup & Drop").strip()
+                        chk_req_type = ex_req_t
+                        if ex_req_t.lower() == "pickup only":
+                            d_d, d_s = "", ""
+                        else:
+                            d_raw_ex = str(existing_pd_row["drop_req_time"] or "").strip()
+                            d_d, d_s = extract_date_and_slot_12h(d_raw_ex)
                     ok_sch, err_sch, code_sch = validate_pd_schedule_slots(
                         conn,
                         branch=eff_br,
@@ -3483,9 +3520,9 @@ def reschedule_appointment():
                         pickup_time=p_s,
                         drop_date=d_d,
                         drop_time=d_s,
-                        appt_date=normalize_date_iso(reschedule_date),
+                        appt_date=target_iso,
                         pickup_required=True,
-                        type_of_request=pd_req_type,
+                        type_of_request=chk_req_type,
                         exclude_customer_id=cust_row["id"],
                     )
                     if not ok_sch:
@@ -3499,44 +3536,55 @@ def reschedule_appointment():
                         )
                         if not ok_sch:
                             return jsonify({"status": "error", "message": err_sch}), code_sch
-            eff_resched = (pd_pickup_dt or reschedule_date) if is_pd_flag else reschedule_date
             if not str(cust_row["first_appointment_date"] or "").strip() and str(cust_row["appointment_date"] or "").strip():
                 updates["first_appointment_date"] = str(cust_row["appointment_date"]).strip()
-            if is_pd_flag:
+            if is_same_day_tc:
                 updates["appointment_date"] = eff_resched
-            if not r1:
-                updates["appointment_status"] = "Not Done"
-                updates["appointment_not_done_reason"] = reason
-                updates["resched_1_calling_date"] = now_str
-                updates["resched_1_date"] = eff_resched
-                updates["resched_1_status"] = "Pending"
-                updates["current_status"] = f"1st Reschedule ({'P&D: ' if is_pd_flag else ''}{eff_resched})"
+                if r1 and normalize_date_iso(r1) == today_iso_r:
+                    updates["resched_1_date"] = eff_resched
+                updates["current_status"] = f"Appointment Fixed ({'P&D: ' if effective_pd_update else ''}Time Changed: {eff_resched})"
             else:
-                updates["resched_1_status"] = "Not Done"
-                updates["resched_1_not_done_reason"] = reason
-                updates["resched_2_calling_date"] = now_str
-                updates["resched_2_date"] = eff_resched
-                updates["current_status"] = f"2nd Reschedule ({'P&D: ' if is_pd_flag else ''}{eff_resched})"
+                if is_pd_flag:
+                    updates["appointment_date"] = eff_resched
+                if not r1:
+                    updates["appointment_status"] = "Not Done"
+                    updates["appointment_not_done_reason"] = reason
+                    updates["resched_1_calling_date"] = now_str
+                    updates["resched_1_date"] = eff_resched
+                    updates["resched_1_status"] = "Pending"
+                    updates["current_status"] = f"1st Reschedule ({'P&D: ' if is_pd_flag else ''}{eff_resched})"
+                else:
+                    updates["resched_1_status"] = "Not Done"
+                    updates["resched_1_not_done_reason"] = reason
+                    updates["resched_2_calling_date"] = now_str
+                    updates["resched_2_date"] = eff_resched
+                    updates["current_status"] = f"2nd Reschedule ({'P&D: ' if is_pd_flag else ''}{eff_resched})"
 
             actor_resched = str(session.get("user_name") or cust_row["cce_name"] or "").strip()
             _, timing_meta = evaluate_call_timing_and_classify(
                 conn,
                 cust_row["id"],
                 actor_name=actor_resched,
-                status_label="Reschedule",
+                status_label="Same-Day Time Change" if is_same_day_tc else "Reschedule",
                 is_non_contactable=False,
                 open_event_id=data.get("open_event_id"),
-                now_dt=datetime.now(),
+                now_dt=now_dt,
             )
             set_sql = ", ".join(f"{k} = ?" for k in updates.keys())
             conn.execute(
                 f"UPDATE customers SET {set_sql} WHERE id = ?",
                 list(updates.values()) + [cust_row["id"]],
             )
+            if is_same_day_tc and existing_pd_row and not is_pd_flag:
+                sync_pickup_drop_row(conn, cust_row, {
+                    "branch": eff_br,
+                    "pickup_req_time": eff_resched,
+                    "pickup_commitment_time": format_commitment_window(eff_resched),
+                }, allow_external_geo=False)
             log_followup_transition(
                 conn,
                 cust_row,
-                action_type="reschedule",
+                action_type="same_day_time_change" if is_same_day_tc else "reschedule",
                 actor_name=actor_resched,
                 actor_role="cce",
                 updates_applied=updates,
@@ -10225,23 +10273,73 @@ def api_inbound_lookup():
 
 @followup_bp.route("/api/followup/inbound_book_appointment", methods=["POST"])
 def api_inbound_book_appointment():
-    """Allow a 2nd CCE to book an appointment on an inbound customer call and transfer ownership."""
+    """Allow a 2nd CCE to book an appointment (with optional Pickup & Drop) on an inbound customer call and transfer ownership."""
     data = request.get_json(silent=True) or {}
     cid = data.get("customer_id")
     appt_dt = str(data.get("appointment_date") or "").strip()
     booking_cce = str(data.get("booking_cce_name") or "").strip()
     remarks = str(data.get("remarks") or "").strip()
-    if not cid or not appt_dt or not booking_cce:
+    branch_in = str(data.get("branch") or "").strip()
+    pickup_required = str(data.get("pickup_required") or "No").strip()
+    is_pd = pickup_required.lower() in ("yes", "true", "1", "ஆம்")
+    type_of_request = str(data.get("type_of_request") or "Pickup & Drop").strip()
+    is_p_only = type_of_request.lower() == "pickup only"
+    vehicle_condition = str(data.get("vehicle_condition") or "Running Condition").strip()
+    pickup_date = str(data.get("pickup_date") or "").strip()
+    pickup_time = str(data.get("pickup_time") or "").strip()
+    drop_date = "" if is_p_only else str(data.get("drop_date") or "").strip()
+    drop_time = "" if is_p_only else str(data.get("drop_time") or "").strip()
+    pickup_location = str(data.get("pickup_location") or "").strip()
+    dropping_location = "" if is_p_only else (str(data.get("dropping_location") or "").strip() or pickup_location)
+    confirmed_pickup_phone = clean_mobile_str(data.get("confirmed_pickup_phone") or "")
+
+    p_req_time = f"{pickup_date} {pickup_time}".strip() if (is_pd and pickup_date and pickup_time) else ""
+    d_req_time = f"{drop_date} {drop_time}".strip() if (is_pd and not is_p_only and drop_date and drop_time) else ""
+    final_appt_dt = (p_req_time or appt_dt) if is_pd else appt_dt
+
+    if not cid or not final_appt_dt or not booking_cce:
         return jsonify({"status": "error", "message": "customer_id, appointment_date, and booking_cce_name are required."}), 400
-    ok_bd, err_bd = validate_not_backdated(appt_dt, "Appointment Date")
+    if is_pd and (not pickup_date or not pickup_time):
+        return jsonify({"status": "error", "message": "Pickup Date & Time Slot are required for Pickup!"}), 400
+    if is_pd and not is_p_only and (not drop_date or not drop_time):
+        return jsonify({"status": "error", "message": "Dropping Date & Time Slot are required for Pickup & Drop!"}), 400
+    if is_pd and not is_valid_location_link(pickup_location):
+        return jsonify({"status": "error", "message": "முதலில் Pickup Location (Map / Link) தேர்வு செய்யவும்!"}), 400
+
+    ok_bd, err_bd = validate_not_backdated(final_appt_dt, "Appointment Date")
     if not ok_bd:
         return jsonify({"status": "error", "message": err_bd}), 400
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    with db_session() as conn:
+    with db_session() as conn, pd_slot_transaction(conn):
         row = conn.execute("SELECT * FROM customers WHERE id = ?", (int(cid),)).fetchone()
         if not row:
             return jsonify({"status": "error", "message": "Customer not found"}), 404
         r = dict(row)
+        eff_br = normalize_branch_label(branch_in or r.get("branch") or "Rathinam Nagar") or "Rathinam Nagar"
+        if is_pd:
+            ok_sch, err_sch, code_sch = validate_pd_schedule_slots(
+                conn,
+                branch=eff_br,
+                pickup_date=pickup_date,
+                pickup_time=pickup_time,
+                drop_date=drop_date,
+                drop_time=drop_time,
+                pickup_required=True,
+                type_of_request=type_of_request,
+                exclude_customer_id=int(cid),
+            )
+            if not ok_sch:
+                return jsonify({"status": "error", "message": err_sch}), code_sch
+        else:
+            a_d_i, a_s_i = extract_date_and_slot_12h(final_appt_dt)
+            if a_d_i and a_s_i:
+                ok_sch, err_sch, code_sch = validate_pd_schedule_slots(
+                    conn, branch=eff_br, appt_date=a_d_i, appt_time=a_s_i,
+                    pickup_required=False, exclude_customer_id=int(cid),
+                )
+                if not ok_sch:
+                    return jsonify({"status": "error", "message": err_sch}), code_sch
+
         st_low = str(r.get("current_status") or "").lower()
         if "appointment" in st_low or "reschedule" in st_low or "re-entry" in st_low:
             return jsonify({"status": "error", "message": f"Appointment already exists under {r.get('cce_name')}!"}), 400
@@ -10272,12 +10370,12 @@ def api_inbound_book_appointment():
             note = "Booked on Inbound Call"
         old_rem = str(r.get("remarks") or "").strip()
         final_rem = f"{old_rem} | {note}" + (f" ({remarks})" if remarks else "") if old_rem else (note + (f" ({remarks})" if remarks else ""))
-        new_st = f"Appointment Fixed ({appt_dt}) - Inbound Call"
+        new_st = f"Appointment Fixed ({'P&D: ' if is_pd else ''}{final_appt_dt}) - Inbound Call"
         if auto_transferred:
             conn.execute(
                 """
                 UPDATE customers
-                SET cce_name = ?, cce_mobile = ?,
+                SET cce_name = ?, cce_mobile = ?, branch = ?,
                     cce_transfer_note = ?,
                     contacted_status = 'Appointment Fixed', appointment_date = ?,
                     first_appointment_date = COALESCE(NULLIF(TRIM(first_appointment_date), ''), ?),
@@ -10289,7 +10387,7 @@ def api_inbound_book_appointment():
                     remarks = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (canon_target, target_mob, note, appt_dt, appt_dt, now_str, now_str, new_st, now_str, final_rem, now_str, int(cid)),
+                (canon_target, target_mob, eff_br, note, final_appt_dt, final_appt_dt, now_str, now_str, new_st, now_str, final_rem, now_str, int(cid)),
             )
             veh_lbl = r.get("reg_no") or r.get("frame_no") or f"#{cid}"
             info_msg = f"Vehicle {veh_lbl} was moved from {old_cce} to {canon_target} via Inbound Call (previous follow-up not started)."
@@ -10298,13 +10396,13 @@ def api_inbound_book_appointment():
                     create_cce_overtake_alert(
                         conn, recip, "inbound_auto_transfer", cust_row=r,
                         title="ℹ️ Inbound Auto-Transfer", message=info_msg,
-                        payload={"from_cce": old_cce, "to_cce": canon_target, "appt_dt": appt_dt},
+                        payload={"from_cce": old_cce, "to_cce": canon_target, "appt_dt": final_appt_dt},
                     )
         else:
             conn.execute(
                 """
                 UPDATE customers
-                SET cce_transfer_note = ?,
+                SET branch = ?, cce_transfer_note = ?,
                     contacted_status = 'Appointment Fixed', appointment_date = ?,
                     first_appointment_date = COALESCE(NULLIF(TRIM(first_appointment_date), ''), ?),
                     first_appt_created_at = COALESCE(NULLIF(TRIM(first_appt_created_at), ''), ?),
@@ -10315,7 +10413,7 @@ def api_inbound_book_appointment():
                     remarks = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (note, appt_dt, appt_dt, now_str, now_str, new_st, now_str, final_rem, now_str, int(cid)),
+                (eff_br, note, final_appt_dt, final_appt_dt, now_str, now_str, new_st, now_str, final_rem, now_str, int(cid)),
             )
             if is_cross_cce:
                 conn.execute(
@@ -10323,27 +10421,54 @@ def api_inbound_book_appointment():
                     INSERT INTO transfer_requests (customer_id, from_cce, to_cce, reason, requested_by, status)
                     VALUES (?, ?, ?, ?, ?, 'pending')
                     """,
-                    (int(cid), old_cce, booking_cce, f"Inbound Appointment booked for {appt_dt}" + (f" ({remarks})" if remarks else ""), booking_cce),
+                    (int(cid), old_cce, booking_cce, f"Inbound Appointment booked for {final_appt_dt}" + (f" ({remarks})" if remarks else ""), booking_cce),
                 )
+        if is_pd:
+            updated_cust_inb = conn.execute("SELECT * FROM customers WHERE id = ?", (int(cid),)).fetchone()
+            p_otp_i = generate_4digit_otp()
+            d_otp_i = generate_4digit_otp() if not is_p_only else ""
+            sync_pickup_drop_row(conn, updated_cust_inb, {
+                "created_at": now_str,
+                "source": f"Inbound Call ({booking_cce})",
+                "branch": eff_br,
+                "vehicle_condition": vehicle_condition,
+                "type_of_request": type_of_request,
+                "pickup_req_time": p_req_time,
+                "drop_req_time": d_req_time,
+                "pickup_commitment_time": format_commitment_window(p_req_time),
+                "drop_commitment_time": format_commitment_window(d_req_time) if d_req_time else "",
+                "pickup_location": pickup_location,
+                "dropping_location": dropping_location,
+                "confirmed_pickup_phone": confirmed_pickup_phone,
+                "booking_confirmation_status": "Confirmed",
+                "pickup_otp": p_otp_i,
+                "drop_otp": d_otp_i,
+                "pickup_otp_status": "Generated" if p_otp_i else "",
+                "drop_otp_status": "Generated" if d_otp_i else "",
+                "allocated_technician": "",
+                "pickup_status": "Pending",
+                "drop_status": "Pending",
+                "allow_revised": "Yes",
+            }, allow_external_geo=True)
         log_followup_transition(
             conn, r,
             action_type="inbound_appointment_book",
             actor_name=booking_cce,
             actor_role="cce",
-            updates_applied={"appointment_date": appt_dt, "current_status": new_st, "cce_name": canon_target if auto_transferred else old_cce},
+            updates_applied={"appointment_date": final_appt_dt, "current_status": new_st, "cce_name": canon_target if auto_transferred else old_cce},
             to_stage_override="Appointment Fixed",
             notes=note,
         )
     msg_out = (
-        f"Appointment booked for {appt_dt} & Auto-Transferred from {old_cce} to {canon_target} (silent info sent)."
+        f"{'P&D ' if is_pd else ''}Appointment booked for {final_appt_dt} & Auto-Transferred from {old_cce} to {canon_target} (silent info sent)."
         if auto_transferred
         else (
-            f"Appointment booked for {appt_dt}! Transfer request from {old_cce} to {booking_cce} sent to Super Admin for approval."
+            f"{'P&D ' if is_pd else ''}Appointment booked for {final_appt_dt}! Transfer request from {old_cce} to {booking_cce} sent to Super Admin for approval."
             if is_cross_cce
-            else f"Appointment booked for {appt_dt} under {booking_cce}!"
+            else f"{'P&D ' if is_pd else ''}Appointment booked for {final_appt_dt} under {booking_cce}!"
         )
     )
-    return jsonify({"status": "success", "message": msg_out, "auto_transferred": auto_transferred, "transfer_requested": bool(is_cross_cce and not auto_transferred)})
+    return jsonify({"status": "success", "message": msg_out, "auto_transferred": auto_transferred, "transfer_requested": bool(is_cross_cce and not auto_transferred), "pickup_created": is_pd})
 
 
 @followup_bp.route("/api/followup/cherry_pick_audit", methods=["GET", "POST"])
@@ -10911,6 +11036,8 @@ def api_portal_alerts_and_warnings():
         "status": "success",
         "cce_followup_warning": "",
         "advisor_psf_warning": "",
+        "advisor_psf_count": 0,
+        "advisor_psf_items": [],
         "advisor_stock_warning": "",
         "advisor_stock_count": 0,
         "advisor_job_completed_count": 0,
@@ -10955,17 +11082,34 @@ def api_portal_alerts_and_warnings():
 
         # 3. Advisor PSF / Dissatisfied & Morning Open Stock / Job Completed Undelivered warning
         if role == "advisor" and user_name:
-            psf_cnt = conn.execute(
+            adv_cmap_w, _ = _build_staff_canon_map(conn, "advisors")
+            adv_user_canon = _canon_staff_name(user_name, adv_cmap_w, fallback=user_name).lower()
+            psf_open_rows = conn.execute(
                 """
-                SELECT COUNT(*) AS cnt FROM psf_cards
-                WHERE LOWER(TRIM(COALESCE(advisor_name, ''))) = LOWER(?)
-                  AND LOWER(COALESCE(status, 'pending')) NOT LIKE 'closed%'
+                SELECT id, reg_no, frame_no, customer_name, complaint_text, psf_date, status, advisor_name
+                FROM psf_cards
+                WHERE LOWER(COALESCE(status, 'pending')) NOT LIKE 'closed%'
                   AND LOWER(COALESCE(status, 'pending')) NOT LIKE '%resolved%'
-                """,
-                (user_name,),
-            ).fetchone()["cnt"]
-            if psf_cnt > 0:
-                res["advisor_psf_warning"] = "வாடிக்கையாளரிடம் விரைவாகப் பேசி வாகனத்தை ஒர்க்ஷாப்பிற்கு வரவழைத்து புகாரைச் சரிசெய்து கொடுக்கவும். தவறும் பட்சத்தில் உங்கள் இன்சென்டிவ் குறையும்."
+                  AND LOWER(COALESCE(status, 'pending')) NOT LIKE '%complet%'
+                ORDER BY id DESC
+                """
+            ).fetchall()
+            adv_psf_items = []
+            for pr_w in psf_open_rows:
+                pr_adv_c = _canon_staff_name(pr_w["advisor_name"], adv_cmap_w, fallback=str(pr_w["advisor_name"] or "").strip()).lower()
+                if pr_adv_c == adv_user_canon:
+                    adv_psf_items.append({
+                        "id": pr_w["id"],
+                        "reg_no": str(pr_w["reg_no"] or pr_w["frame_no"] or "-").strip(),
+                        "customer_name": str(pr_w["customer_name"] or "Customer").strip(),
+                        "complaint_text": str(pr_w["complaint_text"] or "PSF Complaint").strip(),
+                        "psf_date": str(pr_w["psf_date"] or "").strip(),
+                        "status": str(pr_w["status"] or "Open").strip(),
+                    })
+            res["advisor_psf_count"] = len(adv_psf_items)
+            res["advisor_psf_items"] = adv_psf_items[:25]
+            if adv_psf_items:
+                res["advisor_psf_warning"] = f"உங்கள் பெயரில் {len(adv_psf_items)} PSF Complaint கார்டு(கள்) நிலுவையில் உள்ளன! வாடிக்கையாளரிடம் விரைவாகப் பேசி வாகனத்தை ஒர்க்ஷாப்பிற்கு வரவழைத்து புகாரைச் சரிசெய்து கொடுக்கவும். தவறும் பட்சத்தில் உங்கள் இன்சென்டிவ் குறையும்."
 
             stk_data = _get_advisor_pending_delivery_data(conn, today_iso, advisor_filter=user_name)
             res["advisor_stock_count"] = stk_data["open_stock_count"]
