@@ -628,7 +628,7 @@
                     <tr><td><b>6</b></td><td><b>Out of Station</b></td><td><b>Temporary:</b> தற்காலிகமாக வெளியூர் எனில் திரும்பி வரும் தேதியை (அதிகபட்சம் <b>45 நாட்களுக்குள்</b>) பதியவும். <b>Permanent:</b> நிரந்தரமாக வெளியூர் எனில் கட்டாய Remarks எழுதி Blacklist செய்யவும்.</td></tr>
                     <tr><td><b>7</b></td><td><b>Vehicle Sold</b></td><td>வாகனத்தை விற்றுவிட்டார் எனில் புதிய உரிமையாளர் விவரம் அல்லது <b>கட்டாய Remarks (3+ எழுத்து)</b> எழுதி Blacklist செய்யவும் (இது 1st Free Audit-ல் சரிபார்க்கப்படும்).</td></tr>
                     <tr><td><b>8</b></td><td><b>Shifting to</b></td><td>வேறு ஊருக்குக் குடிபெயர்ந்தால் எந்த ஊர் என்ற <b>கட்டாய Remarks (3+ எழுத்து)</b> எழுதி Blacklist பிரிவில் சேர்க்கவும்.</td></tr>
-                    <tr><td><b>9</b></td><td><b>Wrong Number</b></td><td><b>ஒரே ஒரு Follow-up Status வழியாகவே:</b><br>• <b>ஒற்றை எண்:</b> Wrong Number எனச் சேமித்தவுடன் நேரடியாக <b>Wrong Number List</b>-க்குச் செல்லும் (Correct Number கட்டாயமில்லை; Remarks மட்டும் போதும்).<br>• <b>பல எண்கள் (2+):</b> எந்த எண்(கள்) தவறு என <b>Checkbox</b> காட்டப்படும் — சில எண்கள் மட்டும் Tick செய்தால் அந்த எண் மட்டும் மறைக்கப்பட்டு மற்ற சரியான எண்களில் Follow-up தொடரும்; <b>அனைத்து எண்களும்</b> Tick செய்தால் மட்டுமே Wrong Number List-க்குச் செல்லும்.<br>• சரியான எண் கிடைத்ததும் தனியாக உள்ள <b>📱 Change / Add Mobile</b> மூலம் சேர்க்கலாம்.<br>• <b>🛡️ DMS Re-Import Auto-Heal:</b> மீண்டும் DMS Upload ஆகும்போது பழைய Wrong Number வந்தால் தானாக block/hide செய்யப்பட்டு, உண்மையான புதிய எண் மட்டும் <b>🆕 New Number</b> badge உடன் காட்டப்படும்.</td></tr>
+                    <tr><td><b>9</b></td><td><b>Wrong Number</b></td><td><b>ஒரே ஒரு Follow-up Status வழியாகவே:</b><br>• <b>ஒற்றை எண்:</b> Wrong Number எனச் சேமித்தவுடன் நேரடியாக <b>Wrong Number List</b>-க்குச் செல்லும் (Correct Number கட்டாயமில்லை; Remarks மட்டும் போதும்).<br>• <b>பல எண்கள் (2+):</b> எந்த எண்(கள்) தவறு என <b>Checkbox</b> காட்டப்படும் — சில எண்கள் மட்டும் Tick செய்தால் அந்த எண் மட்டும் மறைக்கப்பட்டு மற்ற சரியான எண்களில் Follow-up தொடரும்; <b>அனைத்து எண்களும்</b> Tick செய்தால் மட்டுமே Wrong Number List-க்குச் செல்லும்.<br>• <b>📱 கார்டிலேயே + Add Mobile / Change Mobile:</b> Follow-up கார்டிலேயே <b>+ Add Mobile 1 / + Add Mob 2</b> பட்டன் மூலமாகவோ, Top Search-ல் <b>➕ Add as New Alternate Number</b> மூலமாகவோ புதிய எண் சேர்த்தால் <i>Customers, Pickup &amp; Drop (Mob 1–4), Open PSF Cards</i> மற்றும் <i>Service History</i> அனைத்திலும் தானாகச் சேமிக்கப்படும்.<br>• <b>🛡️ DMS Re-Import Auto-Heal:</b> மீண்டும் DMS Upload ஆகும்போது பழைய Wrong Number வந்தால் தானாக block/hide செய்யப்பட்டு, உண்மையான புதிய எண் மட்டும் <b>🆕 New Number</b> badge உடன் காட்டப்படும்.</td></tr>
                     <tr><td><b>10</b></td><td><b>Customer Not Available</b></td><td>வாடிக்கையாளர் கிடைக்கவில்லை எனில் <b>கட்டாயக் காரணம் (Remarks)</b> எழுதிப் பதிவு செய்யவும் (காரணம் இன்றி Blacklist செய்ய இயலாது).</td></tr>
                 </table>
             </section>
@@ -1063,10 +1063,16 @@
     </script>
     <script type="application/json" id="guideUpdateManifest">
     {
-        "version": "2026-12-20.1",
+        "version": "2026-12-20.2",
         "updated_at": "20-12-2026",
-        "title": "போர்ட்டல் வழிகாட்டி (Portal Guide) — Inbound P&D, Same-Day Time Change, Blacklist Audit & PSF Bell!",
+        "title": "போர்ட்டல் வழிகாட்டி (Portal Guide) — கார்டு மொபைல் சேமிப்பு, Add Alternate Number & Auto DB Hygiene!",
         "highlights": [
+            {
+                "section_id": "s5",
+                "roles": ["cce", "admin", "super_admin", "all"],
+                "badge": "📱 Inline + Add Mobile & Cross-Table Sync",
+                "summary": "Follow-up கார்டிலேயே + Add Mobile 1 / + Add Mob 2 பட்டன், Top Search-ல் Add as New Alternate Number, மற்றும் Customers + Pickup & Drop (Mob 1-4) + PSF Cards + Service Vehicles முழு sync."
+            },
             {
                 "section_id": "s6",
                 "roles": ["cce", "admin", "super_admin", "all"],

@@ -3768,7 +3768,8 @@
             if (!box || !d) return;
             const mobList = [d.mobile_1, d.mobile_2, d.mobile_3, d.mobile_4].filter(m => m && m.trim());
             const oldMobOpts = mobList.length
-                ? mobList.map((m, idx) => `<option value="${m}">Replace Mob ${idx + 1}: ${m}</option>`).join('')
+                ? (mobList.map((m, idx) => `<option value="${m}">Replace Mob ${idx + 1}: ${m}</option>`).join('') +
+                   (mobList.length < 4 ? `<option value="__ADD_NEW__">➕ Add as New Alternate Number (Keep Existing)</option>` : ''))
                 : '<option value="">Set as Mobile 1</option>';
             const statusChip = d.is_wrong_number
                 ? `<span style="background:#fee2e2; color:#991b1b; padding:2px 7px; border-radius:4px; font-weight:700; font-size:11px;">🚫 Wrong Number (Exits list automatically on update)</span>`
@@ -3849,11 +3850,17 @@
                 msgEl.innerText = 'Please enter a valid 10-digit mobile number!';
                 return;
             }
+            const isAddNew = (oldMob === '__ADD_NEW__');
             try {
                 const res = await fetch('/api/calling/update_wrong_number_mobile', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ row_index: targetRowIdx, new_mobile: newMob, old_mobile: oldMob })
+                    body: JSON.stringify({
+                        row_index: targetRowIdx,
+                        new_mobile: newMob,
+                        old_mobile: isAddNew ? '' : oldMob,
+                        update_mode: isAddNew ? 'add_new' : ''
+                    })
                 });
                 const data = await res.json();
                 msgEl.style.color = res.ok ? 'green' : 'red';
@@ -5627,8 +5634,7 @@
 
         function renderCardMobilesHtml(cust) {
             const items = getNormalizedPhoneDetails(cust);
-            if (!items.length) return 'N/A';
-            return items.map(it => {
+            const chipsHtml = items.map(it => {
                 const ph = escHtml(it.phone);
                 const digits = String(it.phone).replace(/\D/g, '');
                 const isConf = Boolean(it.is_confirmed_pickup || (cust.confirmed_pickup_phone && String(cust.confirmed_pickup_phone) === String(it.phone)));
@@ -5642,6 +5648,40 @@
                     <button type="button" onclick="event.stopPropagation(); copyPhoneText('${ph}', this)" title="Copy ${ph}" style="border:none; background:transparent; cursor:pointer; font-size:11px; padding:0 2px;">📋</button>
                 </span>`;
             }).join('');
+            const addBtn = items.length < 4
+                ? `<button type="button" onclick="event.stopPropagation(); quickAddOrEditCardMobile(${cust.row_index}, ${items.length === 0 ? "''" : "'add_new'"})" title="Add / Entry Mobile Number" style="border:1px dashed #2563eb; background:#eff6ff; color:#1d4ed8; border-radius:4px; padding:1px 7px; font-size:10.5px; font-weight:700; cursor:pointer; margin:2px 0;">${items.length === 0 ? '+ Add Mobile 1' : (items.length === 1 ? '+ Add Mob 2' : '+ Add Mob')}</button>`
+                : '';
+            return (chipsHtml || '<span style="color:#94a3b8;">No Mobile</span> ') + addBtn;
+        }
+        async function quickAddOrEditCardMobile(rowIdx, updateMode) {
+            const label = updateMode === 'add_new' ? 'New Alternate Mobile Number (10 digits)' : 'Mobile 1 Number (10 digits)';
+            const val = prompt(`Enter ${label}:`, '');
+            if (val === null) return;
+            const digits = val.replace(/\D/g, '');
+            if (digits.length < 10) {
+                alert('Please enter a valid 10-digit mobile number!');
+                return;
+            }
+            const res = await fetch('/api/calling/update_wrong_number_mobile', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    row_index: rowIdx,
+                    new_mobile: digits.slice(-10),
+                    old_mobile: '',
+                    update_mode: updateMode || ''
+                })
+            });
+            const d = await res.json().catch(() => ({}));
+            if (res.ok) {
+                if (typeof refreshSingleCardWithoutFullReload === 'function') {
+                    await refreshSingleCardWithoutFullReload(rowIdx);
+                } else {
+                    loadCustomersForSource('', document.getElementById('cceSelect')?.value || '', true);
+                }
+            } else {
+                alert(d.message || 'Failed to save mobile number!');
+            }
         }
 
         function buildDutyCardWaMessage(cust, overrides = {}) {

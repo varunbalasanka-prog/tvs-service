@@ -40,6 +40,7 @@ if os.environ.get("TRUST_PROXY", "").strip() == "1":
 UPLOAD_FOLDER = writable_dir('uploads')
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 app.config['MAX_CONTENT_LENGTH'] = int(os.environ.get('MAX_UPLOAD_MB', '64')) * 1024 * 1024
+app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 3600
 
 
 def _load_or_create_secret_key():

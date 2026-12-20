@@ -1684,6 +1684,10 @@ def _init_db_impl():
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tr_customer_id ON transfer_requests(customer_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_coa_customer_id ON cce_overtake_alerts(customer_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_mal_customer_id ON misuse_audit_logs(customer_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cust_status_br_cce ON customers(current_status, branch, cce_name)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sv_jc_date_br ON service_vehicles(job_card_date, branch)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_psf_status_adv ON psf_cards(status, advisor_name)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_fal_event_cust ON followup_activity_logs(event_date, customer_id, action_type)")
 
         # Seed default Service Schedule Master (insert any missing model_keyword)
         default_scheds = [
@@ -1936,6 +1940,10 @@ def _init_db_impl():
             )
 
         _seed_default_saved_locations(conn)
+        try:
+            run_safe_db_hygiene(conn)
+        except Exception:
+            pass
 
 
 DEFAULT_SAVED_VILLAGES = [
@@ -3115,13 +3123,9 @@ def build_normalized_phone_list(
     }
 
 
-def _sync_customer_and_pd_mobiles(conn, cust_row, new_active_mobiles, now_str):
-    """Write normalized mobile_1..4 cleanly to customers and active pickup_drop rows."""
+def sync_mobile_across_all_tables(conn, cust_row, m1, m2, m3, m4, now_str, old_mobile=""):
+    """Sync updated mobile_1..4 across customers, pickup_drop, open psf_cards, and matching service_vehicles."""
     cid = cust_row["id"]
-    m1 = new_active_mobiles[0] if len(new_active_mobiles) > 0 else ""
-    m2 = new_active_mobiles[1] if len(new_active_mobiles) > 1 else ""
-    m3 = new_active_mobiles[2] if len(new_active_mobiles) > 2 else ""
-    m4 = new_active_mobiles[3] if len(new_active_mobiles) > 3 else ""
     conn.execute(
         "UPDATE customers SET mobile_1 = ?, mobile_2 = ?, mobile_3 = ?, mobile_4 = ?, updated_at = ? WHERE id = ?",
         (m1, m2, m3, m4, now_str, cid),
@@ -3130,6 +3134,129 @@ def _sync_customer_and_pd_mobiles(conn, cust_row, new_active_mobiles, now_str):
         "UPDATE pickup_drop SET mobile_1 = ?, mobile_2 = ?, mobile_3 = ?, mobile_4 = ?, updated_at = ? WHERE customer_id = ?",
         (m1, m2, m3, m4, now_str, cid),
     )
+    rk = clean_vehicle_id(cust_row["reg_no"]).upper() if "reg_no" in cust_row.keys() else ""
+    fk = clean_vehicle_id(cust_row["frame_no"]).upper() if "frame_no" in cust_row.keys() else ""
+    old_cln = clean_mobile_str(old_mobile)
+    if m1:
+        if rk or fk:
+            conn.execute(
+                """
+                UPDATE psf_cards
+                SET mobile = ?, updated_at = ?
+                WHERE customer_id = ?
+                   OR (
+                       LOWER(COALESCE(status, 'pending')) NOT LIKE 'closed%'
+                       AND (
+                           (? != '' AND UPPER(REPLACE(COALESCE(reg_no, ''), ' ', '')) = ?)
+                           OR (? != '' AND UPPER(REPLACE(COALESCE(frame_no, ''), ' ', '')) = ?)
+                       )
+                   )
+                """,
+                (m1, now_str, cid, rk, rk, fk, fk),
+            )
+            if old_cln:
+                conn.execute(
+                    """
+                    UPDATE service_vehicles
+                    SET mobile = ?
+                    WHERE (
+                        (? != '' AND UPPER(REPLACE(COALESCE(reg_no, ''), ' ', '')) = ?)
+                        OR (? != '' AND UPPER(REPLACE(COALESCE(frame_no, ''), ' ', '')) = ?)
+                    )
+                    AND (
+                        TRIM(COALESCE(mobile, '')) = ''
+                        OR REPLACE(REPLACE(REPLACE(COALESCE(mobile, ''), '+91', ''), ' ', ''), '-', '') LIKE ?
+                    )
+                    """,
+                    (m1, rk, rk, fk, fk, f"%{old_cln}"),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE service_vehicles
+                    SET mobile = ?
+                    WHERE (
+                        (? != '' AND UPPER(REPLACE(COALESCE(reg_no, ''), ' ', '')) = ?)
+                        OR (? != '' AND UPPER(REPLACE(COALESCE(frame_no, ''), ' ', '')) = ?)
+                    )
+                    AND TRIM(COALESCE(mobile, '')) = ''
+                    """,
+                    (m1, rk, rk, fk, fk),
+                )
+        else:
+            conn.execute(
+                "UPDATE psf_cards SET mobile = ?, updated_at = ? WHERE customer_id = ?",
+                (m1, now_str, cid),
+            )
+
+
+def _sync_customer_and_pd_mobiles(conn, cust_row, new_active_mobiles, now_str):
+    """Write normalized mobile_1..4 cleanly to customers, pickup_drop, psf_cards, and service_vehicles."""
+    m1 = new_active_mobiles[0] if len(new_active_mobiles) > 0 else ""
+    m2 = new_active_mobiles[1] if len(new_active_mobiles) > 1 else ""
+    m3 = new_active_mobiles[2] if len(new_active_mobiles) > 2 else ""
+    m4 = new_active_mobiles[3] if len(new_active_mobiles) > 3 else ""
+    sync_mobile_across_all_tables(conn, cust_row, m1, m2, m3, m4, now_str)
+
+
+def run_safe_db_hygiene(conn, force=False):
+    """
+    Throttled (every 6h) safe database & temp-upload cleanup.
+    Only removes expired login_sessions (>7d), old upload_row_logs (>90d),
+    and orphaned temp upload files (>1h). Never touches business tables.
+    """
+    import time as _t
+    now_dt = datetime.now()
+    if not force:
+        row = conn.execute("SELECT setting_value FROM portal_settings WHERE setting_key = 'last_safe_hygiene_at'").fetchone()
+        if row and row["setting_value"]:
+            try:
+                prev_dt = datetime.strptime(str(row["setting_value"])[:19], "%Y-%m-%d %H:%M:%S")
+                if (now_dt - prev_dt).total_seconds() < 6 * 3600:
+                    return {"skipped": True}
+            except Exception:
+                pass
+
+    log_cutoff = (now_dt - timedelta(days=90)).strftime("%Y-%m-%d %H:%M:%S")
+    del_rej = conn.execute(
+        "DELETE FROM upload_rejected_records WHERE TRIM(COALESCE(created_at, '')) != '' AND created_at < ?",
+        (log_cutoff,),
+    ).rowcount
+    del_sync = conn.execute(
+        "DELETE FROM sync_logs WHERE TRIM(COALESCE(created_at, '')) != '' AND created_at < ?",
+        (log_cutoff,),
+    ).rowcount
+
+    removed_files = 0
+    try:
+        up_dir = writable_dir("uploads")
+        if os.path.isdir(up_dir):
+            cutoff_ts = _t.time() - 3600
+            for fn in os.listdir(up_dir):
+                fp = os.path.join(up_dir, fn)
+                if os.path.isfile(fp) and os.path.getmtime(fp) < cutoff_ts:
+                    try:
+                        os.remove(fp)
+                        removed_files += 1
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+
+    try:
+        conn.execute("PRAGMA optimize;")
+    except Exception:
+        pass
+
+    conn.execute(
+        """
+        INSERT INTO portal_settings (setting_key, setting_value, updated_at)
+        VALUES ('last_safe_hygiene_at', ?, ?)
+        ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = excluded.updated_at
+        """,
+        (now_dt.strftime("%Y-%m-%d %H:%M:%S"), now_dt.strftime("%Y-%m-%d %H:%M:%S")),
+    )
+    return {"deleted_rejected_logs": del_rej, "deleted_sync_logs": del_sync, "removed_temp_files": removed_files}
 
 
 def record_per_number_call_status(

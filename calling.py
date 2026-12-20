@@ -49,6 +49,7 @@ from db import (
     round_km_half_up,
     sanitize_4digit_otp,
     skip_sunday_date,
+    sync_mobile_across_all_tables,
     sync_pickup_drop_row,
     unblock_wrong_number_entry,
     validate_future_horizon,
@@ -757,26 +758,54 @@ def update_wrong_number_mobile():
             comb_blk = f"{cust_row['current_status'] or ''} {cust_row['blacklist_status'] or ''} {cust_row['dropped_reason'] or ''}".lower()
             was_wrong_no = "wrong number" in comb_blk or "wrong no" in comb_blk
 
+            raw_old_m = str(data.get("old_mobile", "")).strip()
+            is_add_new_mode = (update_mode == "add_new") or (raw_old_m == "__ADD_NEW__")
+            old_val_disp = ""
+
             if new_mobile:
                 clean_new_m = clean_mobile_str(new_mobile) or new_mobile
-                target_col = "mobile_1"
-                old_val_disp = str(cust_row["mobile_1"] or "").strip()
-                if old_mobile:
-                    for m_col in ("mobile_1", "mobile_2", "mobile_3", "mobile_4"):
-                        if clean_mobile_str(cust_row[m_col]) == old_mobile:
-                            target_col = m_col
-                            old_val_disp = str(cust_row[m_col] or "").strip()
+                cur_mobs = [
+                    str(cust_row["mobile_1"] or "").strip(),
+                    str(cust_row["mobile_2"] or "").strip(),
+                    str(cust_row["mobile_3"] or "").strip(),
+                    str(cust_row["mobile_4"] or "").strip(),
+                ]
+                cur_cln = [clean_mobile_str(x) for x in cur_mobs]
+                if is_add_new_mode:
+                    if clean_new_m in cur_cln:
+                        return jsonify({"status": "error", "message": f"Mobile number {clean_new_m} is already saved on this vehicle!"}), 400
+                    placed = False
+                    for idx_m, m_col in enumerate(("mobile_1", "mobile_2", "mobile_3", "mobile_4")):
+                        if not cur_cln[idx_m]:
+                            updates[m_col] = clean_new_m
+                            cur_mobs[idx_m] = clean_new_m
+                            placed = True
                             break
-                updates[target_col] = clean_new_m
-                if was_wrong_no or update_mode == "wrong_number":
-                    updates["blacklist_status"] = ""
-                    updates["dropped_reason"] = ""
-                    updates["f1_status"] = ""
-                    updates["contacted_status"] = ""
-                    updates["current_status"] = ""
-                    notes_parts.append(f"[Wrong No. Fixed on {now_str}: {old_val_disp or 'N/A'} -> {clean_new_m}]")
+                    if not placed:
+                        return jsonify({"status": "error", "message": "All 4 mobile slots (Mob 1–4) are already filled! Choose Replace on an existing slot."}), 400
+                    notes_parts.append(f"[New Alternate Mobile Added on {now_str}: {clean_new_m}]")
                 else:
-                    notes_parts.append(f"[Mobile Updated on {now_str}: {old_val_disp or 'N/A'} -> {clean_new_m}]")
+                    target_col = "mobile_1"
+                    old_val_disp = str(cust_row["mobile_1"] or "").strip()
+                    if old_mobile:
+                        for m_col in ("mobile_1", "mobile_2", "mobile_3", "mobile_4"):
+                            if clean_mobile_str(cust_row[m_col]) == old_mobile:
+                                target_col = m_col
+                                old_val_disp = str(cust_row[m_col] or "").strip()
+                                break
+                    updates[target_col] = clean_new_m
+                    idx_t = ("mobile_1", "mobile_2", "mobile_3", "mobile_4").index(target_col)
+                    cur_mobs[idx_t] = clean_new_m
+                    if was_wrong_no or update_mode == "wrong_number":
+                        updates["blacklist_status"] = ""
+                        updates["dropped_reason"] = ""
+                        updates["f1_status"] = ""
+                        updates["contacted_status"] = ""
+                        updates["current_status"] = ""
+                        notes_parts.append(f"[Wrong No. Fixed on {now_str}: {old_val_disp or 'N/A'} -> {clean_new_m}]")
+                    else:
+                        notes_parts.append(f"[Mobile Updated on {now_str}: {old_val_disp or 'N/A'} -> {clean_new_m}]")
+                updates["_synced_mobs"] = cur_mobs
 
             if new_address:
                 old_addr = str(cust_row["address"] or "").strip()
@@ -788,27 +817,37 @@ def update_wrong_number_mobile():
             final_rem = " | ".join([p for p in [existing_rem] + notes_parts if p]).strip(" |")
             updates["remarks"] = final_rem
 
+            synced_mobs = updates.pop("_synced_mobs", None)
             set_sql = ", ".join(f"{k} = ?" for k in updates.keys())
             conn.execute(
                 f"UPDATE customers SET {set_sql} WHERE id = ?",
                 list(updates.values()) + [cust_row["id"]],
             )
-            if new_address or new_mobile:
+            if new_address or new_landmark:
                 pd_upd = {}
                 if new_address:
                     pd_upd["address"] = new_address
                 if new_landmark:
                     pd_upd["landmark"] = new_landmark
-                if new_mobile and updates.get("mobile_1"):
-                    pd_upd["mobile_1"] = updates["mobile_1"]
-                if pd_upd:
-                    pd_set = ", ".join(f"{k} = ?" for k in pd_upd.keys())
-                    conn.execute(
-                        f"UPDATE pickup_drop SET {pd_set}, updated_at = ? WHERE customer_id = ?",
-                        list(pd_upd.values()) + [now_str, cust_row["id"]],
-                    )
+                pd_set = ", ".join(f"{k} = ?" for k in pd_upd.keys())
+                conn.execute(
+                    f"UPDATE pickup_drop SET {pd_set}, updated_at = ? WHERE customer_id = ?",
+                    list(pd_upd.values()) + [now_str, cust_row["id"]],
+                )
 
-            if new_mobile and (was_wrong_no or update_mode == "wrong_number" or old_mobile):
+            if new_mobile and is_add_new_mode:
+                record_per_number_call_status(
+                    conn,
+                    cust_row,
+                    new_mobile,
+                    "Verified Right",
+                    actor_name=str(session.get("user_name") or "CCE / Staff").strip(),
+                    actor_role=str(session.get("user_role") or "cce").strip(),
+                    notes="Added as New Alternate Mobile",
+                    verified_right_phone=new_mobile,
+                    source="Add Alternate Mobile",
+                )
+            elif new_mobile and (was_wrong_no or update_mode == "wrong_number" or old_mobile):
                 old_target_ph = old_mobile or str(cust_row["mobile_1"] or "").strip()
                 if old_target_ph and clean_mobile_str(old_target_ph) != clean_mobile_str(new_mobile):
                     record_per_number_call_status(
@@ -822,6 +861,19 @@ def update_wrong_number_mobile():
                         verified_right_phone=new_mobile,
                         source="Contact Update",
                     )
+            if synced_mobs:
+                final_c_row = conn.execute("SELECT * FROM customers WHERE id = ?", (cust_row["id"],)).fetchone()
+                if final_c_row:
+                    sync_mobile_across_all_tables(
+                        conn,
+                        final_c_row,
+                        str(final_c_row["mobile_1"] or "").strip(),
+                        str(final_c_row["mobile_2"] or "").strip(),
+                        str(final_c_row["mobile_3"] or "").strip(),
+                        str(final_c_row["mobile_4"] or "").strip(),
+                        now_str,
+                        old_mobile=old_val_disp,
+                    )
 
             log_followup_transition(
                 conn,
@@ -834,10 +886,14 @@ def update_wrong_number_mobile():
             )
 
         msg_done = (
-            "Wrong Number fixed! Old number overwritten and customer returned to Active Follow-up."
-            if (new_mobile and was_wrong_no)
-            else ("Mobile Number & Address updated successfully!" if (new_mobile and new_address)
-                  else ("Mobile Number updated (old overwritten)!" if new_mobile else "Customer Address updated (old overwritten)!"))
+            "New Alternate Mobile Number added & synced across portal!"
+            if (new_mobile and is_add_new_mode)
+            else (
+                "Wrong Number fixed! Old number overwritten and customer returned to Active Follow-up."
+                if (new_mobile and was_wrong_no)
+                else ("Mobile Number & Address updated successfully!" if (new_mobile and new_address)
+                      else ("Mobile Number updated (old overwritten)!" if new_mobile else "Customer Address updated (old overwritten)!"))
+            )
         )
         return jsonify({
             "status": "success",
