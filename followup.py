@@ -4782,9 +4782,6 @@ def api_enquiry_quick_walkin():
                     "original_cce_mobile": orig_mob,
                     "message": f"Strict Block: இந்த வாகனத்திற்கு ஏற்கனவே '{orig_cce}' Follow-up தொடங்கிவிட்டார்! வேறொரு CCE Ownership மாற்றவோ Appointment எடுக்கவோ அனுமதி இல்லை.",
                 }), 403
-            if appt_time and appt_time in get_booked_slots_for_date(conn, appt_date, branch_val, exclude_customer_id=cust_row["id"]):
-                return jsonify({"status": "error", "message": f"{branch_val} ({appt_date} - {appt_time}) slot is already booked! Choose another open slot."}), 400
-
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             old_rem = str(cust_row["remarks"] or "").strip()
             note = f"[{now_str}] {enquiry_source} Appointment booked by {actor_name or 'Portal'} -> {appt_full}"

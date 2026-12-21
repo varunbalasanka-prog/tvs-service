@@ -3951,7 +3951,7 @@ def validate_pd_schedule_slots(
                 400,
             )
 
-    # 4) Unified Slot Lock availability check
+    # 4) Unified Slot Lock availability check — strictly for Pickup & Drop ONLY (walk-in/regular appointments allow multiple vehicles per slot)
     eff_br = normalize_branch_label(branch) or str(branch or "").strip()
     if is_pd:
         if not is_d_only and pickup_date and pickup_time:
@@ -3962,10 +3962,6 @@ def validate_pd_schedule_slots(
             booked_d = get_booked_slots_for_date(conn, drop_date, eff_br, exclude_customer_id=exclude_customer_id)
             if drop_time in booked_d:
                 return False, f"{eff_br} ({drop_date} - {drop_time}) Dropping slot is already booked!", 409
-    elif eff_br and appt_date and appt_time:
-        booked_a = get_booked_slots_for_date(conn, appt_date, eff_br, exclude_customer_id=exclude_customer_id)
-        if appt_time in booked_a:
-            return False, f"{eff_br} ({appt_date} - {appt_time}) slot is already booked!", 409
 
     return True, "", 200
 
@@ -4003,27 +3999,6 @@ def get_booked_slots_for_date(conn, target_date, branch_filter="", exclude_custo
             if d_str == iso and slot_str and slot_str not in booked:
                 booked.append(slot_str)
 
-    # Also include active non-P&D Walk-in / Online / Calling / Reschedule appointments on that branch & date
-    c_sql = """
-        SELECT id, branch, appointment_date, resched_1_date, resched_2_date, reentry_due_date, current_status
-        FROM customers
-        WHERE LOWER(COALESCE(current_status, '')) NOT LIKE '%service done%'
-          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%blacklisted%'
-          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%dropped%'
-          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%cancel%'
-    """
-    for cr in conn.execute(c_sql).fetchall():
-        if exclude_customer_id is not None and cr["id"] == exclude_customer_id:
-            continue
-        if br_norm and _norm_pd_branch(cr["branch"]) != br_norm:
-            continue
-        for col in ("appointment_date", "resched_1_date", "resched_2_date", "reentry_due_date"):
-            val = str(cr[col] or "").strip()
-            if not val:
-                continue
-            d_str, slot_str = extract_date_and_slot_12h(val)
-            if d_str == iso and slot_str and slot_str not in booked:
-                booked.append(slot_str)
     return booked
 
 

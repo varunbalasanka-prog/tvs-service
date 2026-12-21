@@ -709,7 +709,7 @@
                         <li><span class="badge-num">1</span> <b>Map Location, Global Sunday Block &amp; Unified Time-Slot Lock:</b> Pickup &amp; Drop பக்கத்தில் <b>Choose on Map</b> மூலம் Pickup &amp; Drop இடத்தைத் தேர்ந்தெடுத்தால் KM &amp; Slab கட்டணம் தானாகக் கணக்கிடப்படும்.
                             <ul>
                                 <li><b>⛔ ஞாயிறு விடுமுறை (Global Sunday Block):</b> CCE Calling / Callback / Reschedule / New Enquiry, Online Booking, Revised P&amp;D, Advisor PSF Complaint Pickup, மற்றும் Admin P&amp;D அனைத்திலும் ஞாயிற்றுக்கிழமை Pickup &amp; Drop முற்றிலும் தடுக்கப்பட்டுள்ளது.</li>
-                                <li><b>🔒 ஒரே Slot பூட்டு (Zero Double-Booking):</b> ஒரே கிளை + ஒரே தேதியில் எந்தத் திரை வழியாக (Online / CCE / PSF / Admin) ஒரு 30-நிமிட நேரம் (எ.கா: <i>09:00 AM</i>) புக் செய்யப்பட்டாலும், மற்ற எல்லாத் திரைகளிலும் அந்த நேரம் உடனே மறைக்கப்பட்டு/பூட்டப்பட்டுவிடும்.</li>
+                                <li><b>🔒 ஒரே Slot பூட்டு (Pickup &amp; Drop மட்டும் — Zero Double-Booking):</b> ஒரே கிளை + ஒரே தேதியில் <b>Pickup &amp; Drop-க்கு மட்டும்</b> ஒரு 30-நிமிட நேரம் (எ.கா: <i>09:00 AM</i>) புக் செய்யப்பட்டால் மற்ற P&amp;D திரைகளில் அந்த நேரம் பூட்டப்படும். <b>சாதாரண Walk-in Appointment-களுக்கு (Pickup இல்லாமல்)</b> ஒரே நேரத்தில் எத்தனை வண்டிகள் வேண்டுமானாலும் (5–6 வண்டிகள் கூட) முன்பதிவு செய்யலாம்!</li>
                             </ul>
                         </li>
                         <li><span class="badge-num">2</span> <b>Strict Branch Isolation &amp; Running Condition:</b> <b>Rathinam Nagar</b> வாகனங்களுக்கு Rathinam Nagar Advisor &amp; Technician/Pair மட்டுமே; <b>Palanichettipatti</b> வாகனங்களுக்கு Palanichettipatti Staff மட்டுமே (Cross-branch கலப்பு கிடையாது). <i>Not in Running Condition</i> கட்டணம் Pickup-ல் மட்டுமே உண்டு.</li>
@@ -1073,10 +1073,16 @@
     </script>
     <script type="application/json" id="guideUpdateManifest">
     {
-        "version": "2026-12-20.3",
-        "updated_at": "20-12-2026",
-        "title": "போர்ட்டல் வழிகாட்டி (Portal Guide) — Inbound Auto Round-Robin & Dropped Appointment Recovery!",
+        "version": "2026-12-21.1",
+        "updated_at": "21-12-2026",
+        "title": "போர்ட்டல் வழிகாட்டி (Portal Guide) — Walk-in Appointment பல வண்டிகள் அனுமதி (P&D மட்டும் Slot Lock)!",
         "highlights": [
+            {
+                "section_id": "s8",
+                "roles": ["cce", "admin", "super_admin", "all"],
+                "badge": "🔓 Regular Walk-in Appointment பல வண்டிகள் அனுமதி",
+                "summary": "Slot Lock (1 வண்டி/நேரம்) Pickup & Drop-க்கு மட்டுமே; Pickup இல்லாத Regular Appointment-களில் ஒரே நேரத்தில் 5–6+ வண்டிகள் வரை சேமிக்கலாம்."
+            },
             {
                 "section_id": "s6",
                 "roles": ["cce", "admin", "uploader", "super_admin", "all"],

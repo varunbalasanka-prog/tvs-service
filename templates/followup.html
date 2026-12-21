@@ -7019,7 +7019,7 @@
                         <input type="text" id="sameDayTcRemarks" class="form-input" placeholder="e.g., Customer coming at 3 PM today">
                     </div>
                 `;
-                if (typeof PdScheduling !== 'undefined' && curBrTc) {
+                if (isPdCustTc && typeof PdScheduling !== 'undefined' && curBrTc) {
                     PdScheduling.populateOpenSlots(document.getElementById('sameDayTcSlot'), curBrTc, todayIsoTc, activeCustomerObj.row_index, '');
                 }
             } else if (reasonVal === "Not Contactable") {
@@ -7667,10 +7667,31 @@
             recalculateEnqCharges();
         }
 
+        function _populateStandardApptSlots(dt, selectEl, placeholder = '-- Select Time Slot --') {
+            if (!selectEl) return;
+            const prevVal = selectEl.value;
+            let minMins = null;
+            if (dt && dt === getTodayIsoLocal()) {
+                const now = new Date();
+                minMins = now.getHours() * 60 + now.getMinutes();
+            }
+            const slots = (typeof reschedSlotList !== 'undefined' ? reschedSlotList : ['09:00 AM','09:30 AM','10:00 AM','10:30 AM','11:00 AM','11:30 AM','12:00 PM','12:30 PM','01:00 PM','01:30 PM','02:00 PM','02:30 PM','03:00 PM','03:30 PM','04:00 PM','04:30 PM','05:00 PM']).filter(lbl => {
+                if (minMins === null) return true;
+                const m = String(lbl).match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+                if (!m) return true;
+                let hr = parseInt(m[1], 10);
+                const mn = parseInt(m[2], 10);
+                const ap = m[3].toUpperCase();
+                if (ap === 'PM' && hr < 12) hr += 12;
+                if (ap === 'AM' && hr === 12) hr = 0;
+                return (hr * 60 + mn) >= minMins;
+            });
+            selectEl.innerHTML = `<option value="">${placeholder}</option>` +
+                slots.map(s => `<option value="${s}" ${s === prevVal ? 'selected' : ''}>${s}</option>`).join('');
+        }
         async function refreshEnqApptSlots() {
-            const br = document.getElementById('enqBranch')?.value || '';
             const dt = document.getElementById('enqApptDate')?.value || '';
-            await refreshBookedSlotSelect(dt, br, document.getElementById('enqApptTime'), '-- Select Open Slot --');
+            _populateStandardApptSlots(dt, document.getElementById('enqApptTime'), '-- Select Time Slot --');
         }
 
         async function onEnqBranchOrDateChanged() {
@@ -7956,10 +7977,8 @@
         }
 
         async function refreshQuickWalkinSlots() {
-            const br = document.getElementById('qwBranch')?.value || '';
             const dt = document.getElementById('qwApptDate')?.value || '';
-            const cid = Number(document.getElementById('qwCustomerId')?.value || 0) || null;
-            await refreshBookedSlotSelect(dt, br, document.getElementById('qwApptTime'), '-- Open Slot --', cid);
+            _populateStandardApptSlots(dt, document.getElementById('qwApptTime'), '-- Select Time Slot --');
         }
 
         function enforceWalkinMinDate(srcSelId, dateInputId) {
@@ -12204,16 +12223,11 @@
         }
         function onInboundApptDateChanged(cid) {
             const dEl = document.getElementById(`inbDate_${cid}`);
-            if (dEl && typeof PdScheduling !== 'undefined' && !PdScheduling.guardDateNotSunday(dEl)) {
+            const req = document.getElementById(`inbPickupReq_${cid}`)?.value || 'No';
+            if (req === 'Yes' && dEl && typeof PdScheduling !== 'undefined' && !PdScheduling.guardDateNotSunday(dEl)) {
                 return;
             }
-            const br = document.getElementById(`inbBranch_${cid}`)?.value || 'Rathinam Nagar';
-            const sel = document.getElementById(`inbTime_${cid}`);
-            if (typeof PdScheduling !== 'undefined' && sel && dEl?.value) {
-                PdScheduling.populateOpenSlots(sel, br, dEl.value, cid, '').then(() => sync12hSlotsForPair(`inbDate_${cid}`, `inbTime_${cid}`, `inbDt_${cid}`));
-            } else {
-                refresh12hSlotsForPair(`inbDate_${cid}`, `inbTime_${cid}`, `inbDt_${cid}`);
-            }
+            refresh12hSlotsForPair(`inbDate_${cid}`, `inbTime_${cid}`, `inbDt_${cid}`);
         }
         function onInboundPdDateChanged(cid) {
             const dEl = document.getElementById(`inbPdPickupDate_${cid}`);
