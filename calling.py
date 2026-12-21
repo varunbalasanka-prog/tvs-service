@@ -19,6 +19,7 @@ from db import (
     detect_request_device_type,
     evaluate_call_timing_and_classify,
     extract_customer_mobiles,
+    extract_date_and_slot_12h,
     find_sibling_customer_with_active_appointment,
     format_commitment_window,
     format_date_iso,
