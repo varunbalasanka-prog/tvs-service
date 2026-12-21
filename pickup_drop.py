@@ -519,6 +519,9 @@ def update_pickup_drop_record():
                     post_updates["pickup_otp"] = out_p_otp
                     post_updates["pickup_otp_status"] = "Generated"
                 elif otp_action == "verify_pickup":
+                    eff_tech_chk = str(final_alloc_str or pd_saved.get("allocated_technician") or "").strip()
+                    if not eff_tech_chk:
+                        return jsonify({"status": "error", "message": "முதலில் Pickup Technician-ஐ Allocate செய்த பிறகே Pickup OTP சரிபார்க்க முடியும்!"}), 400
                     rl_key_p = f"pd_pickup_otp:{row_index}"
                     if otp_limiter.is_blocked(rl_key_p):
                         return reject_with_misuse_log("Too many wrong Pickup OTP attempts! Wait 15 minutes.", "P&D OTP Brute-Force Rate Limit", status_code=429, conn=conn, cust_row=cust_row)

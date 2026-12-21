@@ -247,6 +247,8 @@ def verify_technician_otp():
 
             if str(pd_row["pickup_otp_status"] or "").strip().lower() == "verified":
                 return jsonify({"status": "error", "message": "Pickup OTP already verified (locked)."}), 400
+            if not str(pd_row["allocated_technician"] or "").strip():
+                return jsonify({"status": "error", "message": "முதலில் Pickup Technician-ஐ Allocate செய்த பிறகே Pickup OTP சரிபார்க்க முடியும்!"}), 400
             saved_otp = str(pd_row["pickup_otp"] or "").strip()
             if not saved_otp or entered_otp != saved_otp:
                 otp_limiter.hit(rl_key)
