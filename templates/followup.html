@@ -7595,13 +7595,14 @@
             document.getElementById('qwMsg').innerText = '';
             const modSel = document.getElementById('enqModel');
             if (modSel) modSel.innerHTML = buildMasterModelOptionsHtml('');
-            const isNonCceEnq = (typeof getCurrentRole === 'function' ? getCurrentRole() : 'cce') !== 'cce';
+            const curRoleEnq = (typeof getCurrentRole === 'function' ? getCurrentRole() : 'cce');
+            const isSuperAdminEnq = curRoleEnq === 'super_admin';
             const qwCceEl = document.getElementById('qwTargetCce');
             const reqCceEl = document.getElementById('enqRequestedCce');
             const reqCceWrap = document.getElementById('enqRequestedCceWrap');
-            if (qwCceEl) qwCceEl.style.display = isNonCceEnq ? 'inline-block' : 'none';
-            if (reqCceWrap) reqCceWrap.style.display = isNonCceEnq ? 'block' : 'none';
-            if (isNonCceEnq) {
+            if (qwCceEl) qwCceEl.style.display = isSuperAdminEnq ? 'inline-block' : 'none';
+            if (reqCceWrap) reqCceWrap.style.display = isSuperAdminEnq ? 'block' : 'none';
+            if (isSuperAdminEnq) {
                 const srcCce = document.getElementById('cceSelect');
                 const cNames = srcCce ? Array.from(srcCce.options).map(o => (o.value || '').trim()).filter(Boolean) : [];
                 if (qwCceEl) qwCceEl.innerHTML = '<option value="">-- Keep Current CCE --</option>' + cNames.map(n => `<option value="${escHtml(n)}">${escHtml(n)}</option>`).join('');
@@ -12080,7 +12081,9 @@
             if (!rows.length) { box.innerHTML = '<div style="color:#64748b; font-size:12px;">No matching active vehicles found.</div>'; return; }
             const todayInbIso = getTodayIsoLocal();
             const tmrwInbIso = getTomorrowDateISO();
-            const isNonCceInb = (typeof getCurrentRole === 'function' ? getCurrentRole() : 'cce') !== 'cce';
+            const curRoleInb = (typeof getCurrentRole === 'function' ? getCurrentRole() : 'cce');
+            const isSuperAdminInb = curRoleInb === 'super_admin';
+            const isAutoRrInb = (curRoleInb === 'admin' || curRoleInb === 'uploader');
             const cceSelectOptsHtml = (selName) => {
                 const srcEl = document.getElementById('cceSelect');
                 const names = [];
@@ -12101,17 +12104,26 @@
                         <b>${r.reg_no || r.frame_no} — ${r.customer_name}</b>
                         <span style="background:#e2e8f0; padding:1px 6px; border-radius:4px; font-size:11px;">Allotted CCE: <b>${r.cce_name || 'Unassigned'}</b></span>
                     </div>
-                    <div style="color:#475569; margin-bottom:6px;">Model: ${r.model || '-'} · Mobile(s): ${(r.all_mobiles || []).join(', ') || '-'} · Status: <b>${r.current_status || 'Follow-up Not Started'}</b></div>
+                    <div style="color:#475569; margin-bottom:6px;">Model: ${r.model || '-'} · Service: <b>${r.service_type || 'Paid Service'}</b> · Mobile(s): ${(r.all_mobiles || []).join(', ') || '-'} · Status: <b>${r.current_status || 'Follow-up Not Started'}</b></div>
+                    ${r.is_dropped_recovery ? `
+                        <div style="background:#fef3c7; border:1px solid #f59e0b; color:#92400e; border-radius:6px; padding:5px 8px; margin-bottom:6px; font-size:11.5px; font-weight:700;">
+                            🔒 Follow-up Dropped / Locked (${escHtml(r.dropped_reason || r.current_status)}) — <b>Appointment Only Re-open</b> (F1/F2/F3 Calling திறக்கப்படாது)
+                        </div>
+                    ` : ''}
                     ${r.can_book ? `
                         <div style="display:flex; flex-direction:column; gap:6px;">
-                            ${isNonCceInb ? `
+                            ${isSuperAdminInb ? `
                                 <div style="background:#eff6ff; border:1px solid #93c5fd; border-radius:6px; padding:6px 8px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                                     <label style="font-size:11.5px; font-weight:800; color:#1e3a8a;">👤 Book Under CCE *:</label>
                                     <select id="inbBookCce_${r.id}" class="form-input" style="padding:4px 6px; flex:1; min-width:190px;">
                                         ${cceSelectOptsHtml(r.cce_name || '')}
                                     </select>
                                 </div>
-                            ` : ''}
+                            ` : (isAutoRrInb ? `
+                                <div style="background:#f0fdf4; border:1px solid #86efac; border-radius:6px; padding:5px 8px; font-size:11.5px; font-weight:700; color:#166534;">
+                                    🔄 Auto Round-Robin: Branch &amp; Service அடிப்படையில் CCE தானாக ஒதுக்கப்படும் (Book செய்த பிறகு தெரியும்)
+                                </div>
+                            ` : '')}
                             <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
                                 <select id="inbBranch_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" onchange="onInboundPdToggle(${r.id})">
                                     <option value="Rathinam Nagar" ${curBr === 'Rathinam Nagar' ? 'selected' : ''}>Rathinam Nagar</option>
@@ -12146,7 +12158,7 @@
                             </div>
                             <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
                                 <input type="text" id="inbRem_${r.id}" class="form-input" placeholder="Remarks (optional)" style="padding:4px 6px; flex:1;">
-                                <button type="button" onclick="submitInboundApptBooking(${r.id})" style="background:#15803d; color:#fff; border:none; border-radius:4px; padding:5px 10px; font-weight:700; cursor:pointer;">✅ Book Appointment</button>
+                                <button type="button" onclick="submitInboundApptBooking(${r.id})" style="background:#15803d; color:#fff; border:none; border-radius:4px; padding:5px 10px; font-weight:700; cursor:pointer;">${r.is_dropped_recovery ? '🔄✅ Book Appointment (Re-open)' : '✅ Book Appointment'}</button>
                             </div>
                         </div>
                     ` : `<div style="color:#b91c1c; font-weight:700;">⛔ ${r.block_reason}</div>`}
@@ -12227,12 +12239,14 @@
             const curRoleInb = (typeof getCurrentRole === 'function' ? getCurrentRole() : 'cce');
             const chosenCceEl = document.getElementById(`inbBookCce_${cid}`);
             let bookingCceVal = localStorage.getItem('userName') || 'CCE';
-            if (curRoleInb !== 'cce') {
+            if (curRoleInb === 'super_admin') {
                 bookingCceVal = (chosenCceEl?.value || '').trim();
                 if (!bookingCceVal) {
-                    alert('Super Admin / Admin உள்நுழைந்திருக்கும்போது எந்த CCE பெயரில் Appointment பதிய வேண்டும் என்பதை Dropdown-ல் தேர்ந்தெடுக்கவும்!');
+                    alert('Super Admin உள்நுழைந்திருக்கும்போது எந்த CCE பெயரில் Appointment பதிய வேண்டும் என்பதை Dropdown-ல் தேர்ந்தெடுக்கவும்!');
                     return;
                 }
+            } else if (curRoleInb === 'admin' || curRoleInb === 'uploader') {
+                bookingCceVal = '';
             }
             const res = await fetch('/api/followup/inbound_book_appointment', {
                 method: 'POST',

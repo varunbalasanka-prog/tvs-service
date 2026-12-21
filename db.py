@@ -380,6 +380,66 @@ def pick_matching_cces(cce_list, service_type, branch=""):
     return cat_pool if cat_pool else list(cce_list)
 
 
+def pick_next_cce_round_robin(conn, branch="", service_type="", exclude_names=None):
+    """
+    Pick the next active CCE in strict persistent Round-Robin order for (branch, service_category).
+    Stores the rotation pointer in portal_settings so distribution stays even across requests & restarts.
+    """
+    cce_rows = conn.execute(
+        """
+        SELECT name, branch, followup_type,
+               COALESCE(NULLIF(TRIM(official_mobile), ''), mobile) AS eff_mob
+        FROM cces
+        WHERE COALESCE(is_left, 0) = 0
+        ORDER BY id ASC
+        """
+    ).fetchall()
+    excl = {str(x or "").strip().lower() for x in (exclude_names or []) if str(x or "").strip()}
+    cce_list = [
+        {
+            "name": str(r["name"] or "").strip(),
+            "branch": normalize_branch_label(r["branch"] or ""),
+            "type": str(r["followup_type"] or "").strip(),
+            "mobile": clean_mobile_str(r["eff_mob"] or ""),
+        }
+        for r in cce_rows
+        if str(r["name"] or "").strip() and str(r["name"] or "").strip().lower() not in excl
+    ]
+    if not cce_list:
+        return None
+    pool = pick_matching_cces(cce_list, service_type, branch=branch)
+    if not pool:
+        pool = cce_list
+    br_key = (normalize_branch_label(branch) or "all").lower().replace(" ", "_")
+    cat_key = get_service_category(service_type).lower().replace(" ", "_")
+    setting_key = f"inbound_rr_last_cce::{br_key}::{cat_key}"
+    row = conn.execute(
+        "SELECT setting_value FROM portal_settings WHERE setting_key = ?",
+        (setting_key,),
+    ).fetchone()
+    last_name = str(row["setting_value"] or "").strip().lower() if row else ""
+    next_idx = 0
+    if last_name:
+        for idx, c in enumerate(pool):
+            if c["name"].lower() == last_name:
+                next_idx = (idx + 1) % len(pool)
+                break
+    chosen = pool[next_idx]
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn.execute(
+        """
+        INSERT INTO portal_settings (setting_key, setting_value, updated_by, updated_at)
+        VALUES (?, ?, 'round_robin', ?)
+        ON CONFLICT(setting_key) DO UPDATE SET
+            setting_value = excluded.setting_value,
+            updated_by = excluded.updated_by,
+            updated_at = excluded.updated_at
+        """,
+        (setting_key, chosen["name"], now_str),
+    )
+    return chosen
+
+
 def compute_service_gap_info(last_service_date_str, ref_date=None):
     """
     Compute days and Month-wise Service Gap bucket ('0m', '1m', '2m', '3m', '4m', '5m+', or 'none')

@@ -91,6 +91,7 @@ from db import (
     parse_previous_history,
     pick_matching_cces,
     pick_next_advisor_round_robin,
+    pick_next_cce_round_robin,
     record_call_button_click,
     record_card_open_event,
     run_auto_portal_cleanup,
@@ -4780,7 +4781,25 @@ def api_enquiry_quick_walkin():
                 "updated_at": now_str,
             }
             final_cce_qw = orig_cce
-            if actor_role.lower() != "cce" and target_cce_in:
+            is_dropped_qw = ("dropped" in cur_st_qw) or ("pending audit" in cur_st_qw)
+            if is_dropped_qw:
+                updates["dropped_reason"] = ""
+            if actor_role.lower() in ("admin", "uploader"):
+                orig_active = False
+                if orig_cce:
+                    orig_active = bool(conn.execute(
+                        "SELECT 1 FROM cces WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND COALESCE(is_left, 0) = 0 LIMIT 1",
+                        (orig_cce,),
+                    ).fetchone())
+                if (not fu_started) or (not orig_cce) or (not orig_active) or is_dropped_qw:
+                    rr_qw = pick_next_cce_round_robin(conn, branch=branch_val, service_type=str(cust_row["service_type"] or ""))
+                    if rr_qw:
+                        final_cce_qw = rr_qw["name"]
+                        if final_cce_qw.lower() != orig_cce.lower():
+                            updates["cce_name"] = final_cce_qw
+                            updates["cce_mobile"] = rr_qw["mobile"]
+                            updates["cce_transfer_note"] = f"Auto Round-Robin ({actor_role}): {orig_cce or 'Unassigned'} -> {final_cce_qw}"
+            elif actor_role.lower() != "cce" and target_cce_in:
                 cce_r_qw = conn.execute(
                     "SELECT name, COALESCE(NULLIF(TRIM(official_mobile), ''), mobile) AS mob FROM cces WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND COALESCE(is_left, 0) = 0 LIMIT 1",
                     (target_cce_in,),
@@ -4793,7 +4812,7 @@ def api_enquiry_quick_walkin():
                     updates["cce_mobile"] = clean_mobile_str(cce_r_qw["mob"])
                     if orig_cce:
                         updates["cce_transfer_note"] = f"Assigned by {actor_role} ({actor_name}): {orig_cce} -> {final_cce_qw}"
-            elif (not fu_started) and actor_role.lower() == "cce" and actor_name and actor_name.lower() != orig_cce.lower():
+            elif ((not fu_started) or is_dropped_qw) and actor_role.lower() == "cce" and actor_name and actor_name.lower() != orig_cce.lower():
                 updates["cce_name"] = actor_name
                 final_cce_qw = actor_name
                 new_mob = cce_map.get(actor_name.lower(), "")
@@ -4828,7 +4847,8 @@ def api_enquiry_quick_walkin():
             "status": "success",
             "row_index": cust_row["id"],
             "link_sig": customer_link_sig(cust_row["id"]),
-            "message": f"Appointment updated on existing record (#{cust_row['id']}, CCE: {cust_row['cce_name'] or 'Unassigned'})!",
+            "cce_name": final_cce_qw or "Unassigned",
+            "message": f"Appointment updated on existing record (#{cust_row['id']}, Allotted CCE: {final_cce_qw or 'Unassigned'})!",
         })
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
@@ -4929,27 +4949,20 @@ def api_enquiry_create():
             cce_mob_map = get_cce_mobile_mapping(conn)
             br_norm_enq = normalize_branch_label(branch)
 
-            if requested_cce:
+            if requested_cce and actor_role not in ("admin", "uploader"):
                 assigned_cce = requested_cce
                 assigned_cce_mob = cce_mob_map.get(requested_cce.lower(), "")
             elif actor_role == "cce" and actor_name:
                 assigned_cce = actor_name
                 assigned_cce_mob = cce_mob_map.get(actor_name.lower(), "")
-            elif cce_list:
-                matched_cces = pick_matching_cces(cce_list, service_type, branch=br_norm_enq)
-                if not matched_cces:
-                    matched_cces = [c for c in cce_list if not br_norm_enq or not c["branch"] or c["branch"].lower() == br_norm_enq.lower()]
-                if matched_cces:
-                    cnt_row = conn.execute("SELECT COUNT(*) AS cnt FROM customers").fetchone()
-                    chosen = matched_cces[int(cnt_row["cnt"] or 0) % len(matched_cces)]
-                    assigned_cce = chosen["name"]
-                    assigned_cce_mob = chosen["mobile"]
-                else:
-                    assigned_cce = "Unassigned"
-                    assigned_cce_mob = ""
             else:
-                assigned_cce = actor_name or "Unassigned"
-                assigned_cce_mob = ""
+                rr_enq = pick_next_cce_round_robin(conn, branch=br_norm_enq, service_type=service_type)
+                if rr_enq:
+                    assigned_cce = rr_enq["name"]
+                    assigned_cce_mob = rr_enq["mobile"]
+                else:
+                    assigned_cce = actor_name or "Unassigned"
+                    assigned_cce_mob = ""
 
             appt_full = f"{appt_date} {appt_time}".strip() if appt_date else ""
             p_req_time = f"{pickup_date} {pickup_time}".strip() if (pickup_required in ["Yes", "ஆம்"] and pickup_date and pickup_time) else ""
@@ -10284,12 +10297,11 @@ def api_inbound_lookup():
         rows = conn.execute(
             """
             SELECT id, reg_no, frame_no, customer_name, model, branch, cce_name,
-                   mobile_1, mobile_2, mobile_3, mobile_4, service_type, service_due_date, current_status
+                   mobile_1, mobile_2, mobile_3, mobile_4, service_type, service_due_date, current_status, dropped_reason
             FROM customers
             WHERE LOWER(COALESCE(current_status, '')) NOT LIKE '%service done%'
               AND LOWER(COALESCE(current_status, '')) NOT LIKE '%blacklisted%'
               AND LOWER(COALESCE(current_status, '')) NOT LIKE '%vehicle sold%'
-              AND LOWER(COALESCE(current_status, '')) NOT LIKE '%dropped%'
               AND LOWER(COALESCE(current_status, '')) NOT LIKE '%skipped%'
               AND (
                   REPLACE(UPPER(COALESCE(reg_no, '')), ' ', '') LIKE ?
@@ -10328,6 +10340,8 @@ def api_inbound_lookup():
             d["all_mobiles"] = extract_customer_mobiles(d)
             d["can_book"] = not has_appt
             d["block_reason"] = block_msg
+            d["is_dropped_recovery"] = bool(("dropped" in st_low or "pending audit" in st_low) and not has_appt)
+            d["dropped_reason"] = str(d.get("dropped_reason") or "").strip()
             out.append(d)
     return jsonify({"status": "success", "data": out})
 
@@ -10358,8 +10372,8 @@ def api_inbound_book_appointment():
     d_req_time = f"{drop_date} {drop_time}".strip() if (is_pd and not is_p_only and drop_date and drop_time) else ""
     final_appt_dt = (p_req_time or appt_dt) if is_pd else appt_dt
 
-    if not cid or not final_appt_dt or not booking_cce:
-        return jsonify({"status": "error", "message": "customer_id, appointment_date, and booking_cce_name are required."}), 400
+    if not cid or not final_appt_dt:
+        return jsonify({"status": "error", "message": "customer_id and appointment_date are required."}), 400
     if is_pd and (not pickup_date or not pickup_time):
         return jsonify({"status": "error", "message": "Pickup Date & Time Slot are required for Pickup!"}), 400
     if is_pd and not is_p_only and (not drop_date or not drop_time):
@@ -10410,26 +10424,56 @@ def api_inbound_book_appointment():
         actor_role_inb = str(session.get("user_role") or data.get("actor_role") or "cce").strip().lower().replace(" ", "_")
         actor_name_inb = str(session.get("user_name") or booking_cce or "").strip()
         old_cce = str(r.get("cce_name") or "").strip()
+        is_dropped_recovery = ("dropped" in st_low) or ("pending audit" in st_low)
+        fu_already_started = has_followup_started(r)
 
         canon_target = booking_cce
         target_mob = str(r.get("cce_mobile") or "").strip()
-        if actor_role_inb != "cce":
-            cce_r = conn.execute(
-                "SELECT name, COALESCE(NULLIF(TRIM(official_mobile), ''), mobile) AS mob FROM cces WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND COALESCE(is_left, 0) = 0 LIMIT 1",
-                (booking_cce,),
-            ).fetchone()
-            if not cce_r:
-                return jsonify({
-                    "status": "error",
-                    "message": "Super Admin / Admin / Uploader உள்நுழைந்திருக்கும்போது எந்த CCE பெயரில் Appointment பதிய வேண்டும் என்பதை Dropdown-ல் தேர்ந்தெடுக்கவும்!",
-                }), 400
-            canon_target = str(cce_r["name"]).strip()
-            target_mob = clean_mobile_str(cce_r["mob"])
+        if actor_role_inb in ("admin", "uploader"):
+            old_active = False
+            if old_cce:
+                old_row_c = conn.execute(
+                    "SELECT name, COALESCE(NULLIF(TRIM(official_mobile), ''), mobile) AS mob FROM cces WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND COALESCE(is_left, 0) = 0 LIMIT 1",
+                    (old_cce,),
+                ).fetchone()
+                if old_row_c:
+                    old_active = True
+                    old_active_mob = clean_mobile_str(old_row_c["mob"])
+                    old_active_name = str(old_row_c["name"]).strip()
+            if old_active and fu_already_started and not is_dropped_recovery:
+                canon_target = old_active_name
+                target_mob = old_active_mob
+            else:
+                rr_inb = pick_next_cce_round_robin(conn, branch=eff_br, service_type=str(r.get("service_type") or ""))
+                if not rr_inb:
+                    return jsonify({"status": "error", "message": "No active CCE available for Round-Robin assignment!"}), 400
+                canon_target = rr_inb["name"]
+                target_mob = rr_inb["mobile"]
+        elif actor_role_inb != "cce":
+            if not booking_cce:
+                rr_inb = pick_next_cce_round_robin(conn, branch=eff_br, service_type=str(r.get("service_type") or ""))
+                if not rr_inb:
+                    return jsonify({"status": "error", "message": "No active CCE available for assignment!"}), 400
+                canon_target = rr_inb["name"]
+                target_mob = rr_inb["mobile"]
+            else:
+                cce_r = conn.execute(
+                    "SELECT name, COALESCE(NULLIF(TRIM(official_mobile), ''), mobile) AS mob FROM cces WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND COALESCE(is_left, 0) = 0 LIMIT 1",
+                    (booking_cce,),
+                ).fetchone()
+                if not cce_r:
+                    return jsonify({
+                        "status": "error",
+                        "message": "Super Admin உள்நுழைந்திருக்கும்போது எந்த CCE பெயரில் Appointment பதிய வேண்டும் என்பதை Dropdown-ல் தேர்ந்தெடுக்கவும்!",
+                    }), 400
+                canon_target = str(cce_r["name"]).strip()
+                target_mob = clean_mobile_str(cce_r["mob"])
+        elif not booking_cce:
+            return jsonify({"status": "error", "message": "booking_cce_name is required."}), 400
 
         is_cross_cce = bool(old_cce and old_cce.lower() != canon_target.lower())
-        fu_already_started = has_followup_started(r)
-        direct_admin_assign = (actor_role_inb in ("super_admin", "admin")) and is_cross_cce
-        auto_transferred = bool((is_cross_cce and not fu_already_started) or direct_admin_assign or (not old_cce and canon_target))
+        direct_admin_assign = (actor_role_inb in ("super_admin", "admin", "uploader")) and is_cross_cce
+        auto_transferred = bool((is_cross_cce and (not fu_already_started or is_dropped_recovery)) or direct_admin_assign or (not old_cce and canon_target))
 
         if auto_transferred and actor_role_inb == "cce":
             cce_r = conn.execute(
@@ -10441,11 +10485,13 @@ def api_inbound_book_appointment():
                 target_mob = clean_mobile_str(cce_r["mob"])
 
         if auto_transferred:
-            note = f"Auto-Transferred via Inbound Call: {old_cce or 'Unassigned'} -> {canon_target}" + (f" (by {actor_name_inb})" if actor_role_inb != "cce" else " (Follow-up not started)")
+            note = f"Auto-Transferred via Inbound Call: {old_cce or 'Unassigned'} -> {canon_target}" + (f" (by {actor_name_inb})" if actor_role_inb != "cce" else (" (Recovered from Dropped)" if is_dropped_recovery else " (Follow-up not started)"))
         elif is_cross_cce:
             note = f"Inbound Appt by {canon_target} (Pending Super Admin Transfer Approval from {old_cce})"
         else:
             note = f"Booked on Inbound Call" + (f" (by {actor_name_inb})" if actor_role_inb != "cce" else "")
+        if is_dropped_recovery:
+            note = f"{note} [Recovered from Dropped/Audit]"
         old_rem = str(r.get("remarks") or "").strip()
         final_rem = f"{old_rem} | {note}" + (f" ({remarks})" if remarks else "") if old_rem else (note + (f" ({remarks})" if remarks else ""))
         new_st = f"Appointment Fixed ({'P&D: ' if is_pd else ''}{final_appt_dt}) - Inbound Call"
@@ -10455,6 +10501,7 @@ def api_inbound_book_appointment():
                 UPDATE customers
                 SET cce_name = ?, cce_mobile = ?, branch = ?,
                     cce_transfer_note = ?,
+                    dropped_reason = CASE WHEN ? = 1 THEN '' ELSE dropped_reason END,
                     contacted_status = 'Appointment Fixed', appointment_date = ?,
                     first_appointment_date = COALESCE(NULLIF(TRIM(first_appointment_date), ''), ?),
                     first_appt_created_at = COALESCE(NULLIF(TRIM(first_appt_created_at), ''), ?),
@@ -10465,7 +10512,7 @@ def api_inbound_book_appointment():
                     remarks = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (canon_target, target_mob, eff_br, note, final_appt_dt, final_appt_dt, now_str, now_str, new_st, now_str, final_rem, now_str, int(cid)),
+                (canon_target, target_mob, eff_br, note, 1 if is_dropped_recovery else 0, final_appt_dt, final_appt_dt, now_str, now_str, new_st, now_str, final_rem, now_str, int(cid)),
             )
             veh_lbl = r.get("reg_no") or r.get("frame_no") or f"#{cid}"
             info_msg = f"Vehicle {veh_lbl} was moved from {old_cce} to {canon_target} via Inbound Call (previous follow-up not started)."
@@ -10481,6 +10528,7 @@ def api_inbound_book_appointment():
                 """
                 UPDATE customers
                 SET branch = ?, cce_transfer_note = ?,
+                    dropped_reason = CASE WHEN ? = 1 THEN '' ELSE dropped_reason END,
                     contacted_status = 'Appointment Fixed', appointment_date = ?,
                     first_appointment_date = COALESCE(NULLIF(TRIM(first_appointment_date), ''), ?),
                     first_appt_created_at = COALESCE(NULLIF(TRIM(first_appt_created_at), ''), ?),
@@ -10491,7 +10539,7 @@ def api_inbound_book_appointment():
                     remarks = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (eff_br, note, final_appt_dt, final_appt_dt, now_str, now_str, new_st, now_str, final_rem, now_str, int(cid)),
+                (eff_br, note, 1 if is_dropped_recovery else 0, final_appt_dt, final_appt_dt, now_str, now_str, new_st, now_str, final_rem, now_str, int(cid)),
             )
             if is_cross_cce:
                 conn.execute(
@@ -10541,16 +10589,27 @@ def api_inbound_book_appointment():
             to_stage_override="Appointment Fixed",
             notes=note,
         )
+    final_assigned_inb = canon_target if auto_transferred else (old_cce or canon_target)
+    rec_tag = " [Recovered from Dropped/Audit]" if is_dropped_recovery else ""
     msg_out = (
-        f"{'P&D ' if is_pd else ''}Appointment booked for {final_appt_dt} & Auto-Transferred from {old_cce} to {canon_target} (silent info sent)."
+        f"{'P&D ' if is_pd else ''}Appointment booked for {final_appt_dt}{rec_tag} | Allotted CCE: {final_assigned_inb}"
+        + (f" (Auto-Transferred from {old_cce})" if (auto_transferred and old_cce and old_cce.lower() != canon_target.lower()) else "")
         if auto_transferred
         else (
-            f"{'P&D ' if is_pd else ''}Appointment booked for {final_appt_dt}! Transfer request from {old_cce} to {booking_cce} sent to Super Admin for approval."
+            f"{'P&D ' if is_pd else ''}Appointment booked for {final_appt_dt}{rec_tag}! Transfer request from {old_cce} to {canon_target} sent to Super Admin for approval."
             if is_cross_cce
-            else f"{'P&D ' if is_pd else ''}Appointment booked for {final_appt_dt} under {booking_cce}!"
+            else f"{'P&D ' if is_pd else ''}Appointment booked for {final_appt_dt}{rec_tag} | Allotted CCE: {final_assigned_inb}"
         )
     )
-    return jsonify({"status": "success", "message": msg_out, "auto_transferred": auto_transferred, "transfer_requested": bool(is_cross_cce and not auto_transferred), "pickup_created": is_pd})
+    return jsonify({
+        "status": "success",
+        "message": msg_out,
+        "assigned_cce": final_assigned_inb,
+        "is_dropped_recovery": is_dropped_recovery,
+        "auto_transferred": auto_transferred,
+        "transfer_requested": bool(is_cross_cce and not auto_transferred),
+        "pickup_created": is_pd,
+    })
 
 
 @followup_bp.route("/api/followup/cherry_pick_audit", methods=["GET", "POST"])
