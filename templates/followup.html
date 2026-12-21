@@ -5225,6 +5225,9 @@
 
         function _getActiveApptDateStrForCard(c) {
             const st = String(c.current_status || '').toLowerCase();
+            if (st.includes('time changed')) {
+                return _cleanApptDtVal(c['Appointment Date']) || _cleanApptDtVal(c['2nd Reschedule Date']) || _cleanApptDtVal(c['1st Reschedule Date']);
+            }
             if (st.includes('re-entry') || st.includes('re entry')) {
                 return _cleanApptDtVal(c['Re Entry Appointment Due Date']) || _cleanApptDtVal(c['Appointment Date']);
             }
@@ -7221,9 +7224,21 @@
                                 })
                             });
                             if (res.ok) {
+                                const todayTcIso = getTodayIsoLocal();
+                                const newTcVal = `${tcDate} ${tcSlot}`;
+                                if (activeCustomerObj) {
+                                    activeCustomerObj['Appointment Date'] = newTcVal;
+                                    if (_extractIsoDatePrefix(activeCustomerObj['1st Reschedule Date']) === todayTcIso) {
+                                        activeCustomerObj['1st Reschedule Date'] = newTcVal;
+                                    }
+                                    if (_extractIsoDatePrefix(activeCustomerObj['2nd Reschedule Date']) === todayTcIso) {
+                                        activeCustomerObj['2nd Reschedule Date'] = newTcVal;
+                                    }
+                                    activeCustomerObj['current_status'] = `Appointment Fixed (Time Changed: ${newTcVal})`;
+                                }
                                 msgDiv.style.color = "green";
                                 msgDiv.innerText = "Same-day time updated successfully!";
-                                setTimeout(() => { closeModal('appointmentModal'); refreshSingleCardWithoutFullReload(activeRowIndex); }, 600);
+                                setTimeout(() => { closeModal('appointmentModal'); renderActiveView(); refreshSingleCardWithoutFullReload(activeRowIndex); }, 500);
                             } else {
                                 const errD = await res.json().catch(() => ({}));
                                 msgDiv.style.color = "red";
@@ -7299,9 +7314,25 @@
                                 })
                             });
                             if (res.ok) {
+                                const todayResIso = getTodayIsoLocal();
+                                if (activeCustomerObj) {
+                                    const hadR1 = _cleanApptDtVal(activeCustomerObj['1st Reschedule Date']);
+                                    if (!hadR1) {
+                                        activeCustomerObj['Appointment Status'] = 'Not Done';
+                                        activeCustomerObj['1st Reschedule Date'] = fullPickupStr || reschedDt;
+                                        activeCustomerObj['1st Reschedule Status'] = 'Pending';
+                                        activeCustomerObj['1st Reschedule Calling Date'] = todayResIso;
+                                        activeCustomerObj['current_status'] = `1st Reschedule (${fullPickupStr || reschedDt})`;
+                                    } else {
+                                        activeCustomerObj['1st Reschedule Status'] = 'Not Done';
+                                        activeCustomerObj['2nd Reschedule Date'] = fullPickupStr || reschedDt;
+                                        activeCustomerObj['2nd Reschedule Calling Date'] = todayResIso;
+                                        activeCustomerObj['current_status'] = `2nd Reschedule (${fullPickupStr || reschedDt})`;
+                                    }
+                                }
                                 msgDiv.style.color = "green";
                                 msgDiv.innerText = "Appointment rescheduled successfully!";
-                                setTimeout(() => { closeModal('appointmentModal'); refreshSingleCardWithoutFullReload(activeRowIndex); }, 600);
+                                setTimeout(() => { closeModal('appointmentModal'); renderActiveView(); refreshSingleCardWithoutFullReload(activeRowIndex); }, 500);
                             } else {
                                 const errD = await res.json().catch(() => ({}));
                                 msgDiv.style.color = "red";

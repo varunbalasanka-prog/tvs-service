@@ -3610,6 +3610,8 @@ def reschedule_appointment():
                 updates["appointment_date"] = eff_resched
                 if r1 and normalize_date_iso(r1) == today_iso_r:
                     updates["resched_1_date"] = eff_resched
+                if r2 and normalize_date_iso(r2) == today_iso_r:
+                    updates["resched_2_date"] = eff_resched
                 updates["current_status"] = f"Appointment Fixed ({'P&D: ' if effective_pd_update else ''}Time Changed: {eff_resched})"
             else:
                 if is_pd_flag:
