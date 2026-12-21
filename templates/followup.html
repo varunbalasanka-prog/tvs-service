@@ -3661,9 +3661,10 @@
 
         function isDroppingDoneOrClosed(cust) {
             if (isPickupOnlyCustomer(cust)) return false;
-            const dSt = (cust.pd_drop_status || '').toLowerCase();
-            const dOtp = (cust.pd_drop_otp_status || '').toLowerCase();
-            const curSt = (cust.current_status || '').toLowerCase();
+            const dSt = (cust.pd_drop_status || '').trim().toLowerCase();
+            const dOtp = (cust.pd_drop_otp_status || '').trim().toLowerCase();
+            const isLegacySvcDrop = dSt === 'completed (serviced)' && dOtp !== 'verified' && !cust.pd_drop_closed_without_otp;
+            if (isLegacySvcDrop) return false;
             return Boolean(
                 cust.pd_drop_closed_without_otp
                 || dOtp === 'verified'
@@ -3671,9 +3672,6 @@
                 || dSt.includes('deliver')
                 || dSt.includes('complet')
                 || dSt.includes('closed')
-                || cust.pd_is_invoiced
-                || cust.is_invoiced_or_delivered
-                || curSt.includes('service done')
             );
         }
 

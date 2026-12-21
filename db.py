@@ -9,13 +9,29 @@ import sqlite3
 import threading
 import weakref
 from contextlib import contextmanager
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import parse_qs, quote, urlparse
 from urllib.request import Request, urlopen
 
 from security import customer_link_sig
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+IST_TZ = timezone(timedelta(hours=5, minutes=30))
+
+
+def now_ist():
+    """Return current naive datetime in IST (UTC+05:30), safe on UTC serverless hosts."""
+    return datetime.now(IST_TZ).replace(tzinfo=None)
+
+
+def now_ist_str():
+    """Return current IST timestamp formatted as YYYY-MM-DD HH:MM:SS."""
+    return now_ist().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def today_ist_date():
+    """Return today's date in IST."""
+    return now_ist().date()
 
 
 def _load_dotenv(path):
@@ -3942,7 +3958,7 @@ def validate_pd_schedule_slots(
 
     # 2b) Same-day Pickup & Drop block (Pickup & Drop requires tomorrow or later unless explicit same_day_time_change)
     if is_pd and not allow_same_day_pd:
-        today_pd_obj = datetime.now().date()
+        today_pd_obj = today_ist_date()
         if not is_d_only and pickup_date:
             p_chk = parse_date_obj(pickup_date)
             if p_chk and p_chk <= today_pd_obj:

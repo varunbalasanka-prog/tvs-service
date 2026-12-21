@@ -73,6 +73,7 @@ from db import (
     is_sunday_date,
     is_valid_location_link,
     log_followup_transition,
+    now_ist_str,
     log_misuse_event,
     log_security_tamper,
     log_sync_event,
@@ -863,7 +864,7 @@ def save_pickup_drop_allocation_status():
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer record not found!"}), 404
 
-            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            now_str = now_ist_str()
             cust_updates = {"updated_at": now_str}
             if remarks:
                 existing_rem = str(cust_row["remarks"] or "").strip()

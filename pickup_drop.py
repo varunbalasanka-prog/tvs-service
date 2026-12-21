@@ -25,6 +25,7 @@ from db import (
     is_valid_location_link,
     log_followup_transition,
     normalize_branch_label,
+    now_ist_str,
     parse_dt_flexible,
     pd_slot_transaction,
     pick_next_advisor_round_robin,
@@ -369,7 +370,7 @@ def update_pickup_drop_record():
             if not cust_row:
                 return jsonify({"status": "error", "message": "Customer record not found!"}), 404
 
-            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            now_str = now_ist_str()
             final_alloc_str = allocated_person
             if travel_mode == "Bus" and allocated_person and "Bus" not in allocated_person:
                 final_alloc_str = f"{allocated_person} (Bus)"

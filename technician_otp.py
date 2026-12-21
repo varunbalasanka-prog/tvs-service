@@ -18,6 +18,7 @@ from db import (
     init_db,
     log_followup_transition,
     normalize_branch_label,
+    now_ist_str,
     pick_next_advisor_round_robin,
     round_charge_clean,
     verify_pd_duty_link,
@@ -199,7 +200,7 @@ def verify_technician_otp():
 
             cust_row = ctx["cust_row"]
             pd_row = ctx["pd_row"]
-            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            now_str = now_ist_str()
 
             if stage == "drop":
                 if str(pd_row["drop_otp_status"] or "").strip().lower() == "verified":

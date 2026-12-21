@@ -1348,15 +1348,6 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
                                 THEN 'Completed (Serviced)'
                                 ELSE pickup_status
                             END,
-                            drop_status = CASE
-                                WHEN LOWER(COALESCE(type_of_request, '')) = 'pickup only' THEN drop_status
-                                WHEN LOWER(COALESCE(drop_status, '')) NOT LIKE '%done%'
-                                 AND LOWER(COALESCE(drop_status, '')) NOT LIKE '%deliver%'
-                                 AND LOWER(COALESCE(drop_status, '')) NOT LIKE '%complet%'
-                                 AND LOWER(COALESCE(drop_status, '')) NOT LIKE '%closed%'
-                                THEN 'Completed (Serviced)'
-                                ELSE drop_status
-                            END,
                             advisor_assigned_status = 'Invoiced / Delivered',
                             updated_at = ?
                         WHERE customer_id = ?
@@ -1546,9 +1537,6 @@ def sync_pickup_drop_from_service_vehicles(conn, target_keys=None):
         if is_invoiced:
             if not p_done_already:
                 new_p_st = "Completed (Serviced)"
-                changed = True
-            if not d_done_already:
-                new_d_st = "Completed (Serviced)"
                 changed = True
             if adv_st_low in ("", "pending", "pending job card", "job card opened"):
                 new_adv_st = "Invoiced / Delivered"
