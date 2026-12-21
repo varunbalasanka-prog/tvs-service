@@ -3592,6 +3592,7 @@ def reschedule_appointment():
                         pickup_required=True,
                         type_of_request=chk_req_type,
                         exclude_customer_id=cust_row["id"],
+                        allow_same_day_pd=bool(is_same_day_tc),
                     )
                     if not ok_sch:
                         return jsonify({"status": "error", "message": err_sch}), code_sch

@@ -3898,6 +3898,7 @@ def validate_pd_schedule_slots(
     type_of_request="Pickup & Drop",
     exclude_customer_id=None,
     max_days=30,
+    allow_same_day_pd=False,
 ):
     """
     Single Shared Scheduling Validator used by ALL Pickup & Drop and Appointment entry points:
@@ -3938,6 +3939,18 @@ def validate_pd_schedule_slots(
         ok_fh, err_fh = validate_future_horizon(d_val, d_lbl, max_days=md)
         if not ok_fh:
             return False, err_fh, 400
+
+    # 2b) Same-day Pickup & Drop block (Pickup & Drop requires tomorrow or later unless explicit same_day_time_change)
+    if is_pd and not allow_same_day_pd:
+        today_pd_obj = datetime.now().date()
+        if not is_d_only and pickup_date:
+            p_chk = parse_date_obj(pickup_date)
+            if p_chk and p_chk <= today_pd_obj:
+                return False, "Pickup & Drop-க்கு அதே நாள் (Same-Day) கமிட்மென்ட் கிடையாது. நாளை அல்லது அதற்குப் பிந்தைய தேதியைத் தேர்ந்தெடுக்கவும்!", 400
+        if not is_p_only and drop_date:
+            d_chk = parse_date_obj(drop_date)
+            if d_chk and d_chk <= today_pd_obj:
+                return False, "Pickup & Drop-க்கு அதே நாள் (Same-Day) டிராப்பிங் கமிட்மென்ட் கிடையாது. நாளை அல்லது அதற்குப் பிந்தைய தேதியைத் தேர்ந்தெடுக்கவும்!", 400
 
     # 3) Drop >= earliest drop check
     if is_pd and not is_p_only and not is_d_only and pickup_date and pickup_time and drop_date and drop_time:

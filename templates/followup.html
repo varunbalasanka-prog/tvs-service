@@ -12261,12 +12261,12 @@
                                 </div>
                                 <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
                                     <span style="font-size:11px; font-weight:700; color:#0f766e; min-width:48px;">Pickup:</span>
-                                    <input type="date" id="inbPdPickupDate_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" min="${todayInbIso}" value="${tmrwInbIso}" onchange="onInboundPdDateChanged(${r.id})">
-                                    <select id="inbPdPickupSlot_${r.id}" class="form-input" style="padding:4px 6px; width:auto;"></select>
+                                    <input type="date" id="inbPdPickupDate_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" min="${tmrwInbIso}" value="${tmrwInbIso}" onchange="onInboundPdDateChanged(${r.id})">
+                                    <select id="inbPdPickupSlot_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" onchange="onInboundPdPickupSlotChanged(${r.id})"></select>
                                 </div>
                                 <div id="inbPdDropRow_${r.id}" style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
                                     <span style="font-size:11px; font-weight:700; color:#0f766e; min-width:48px;">Drop:</span>
-                                    <input type="date" id="inbPdDropDate_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" min="${todayInbIso}" value="${tmrwInbIso}" onchange="onInboundPdDropDateChanged(${r.id})">
+                                    <input type="date" id="inbPdDropDate_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" min="${tmrwInbIso}" value="${tmrwInbIso}" onchange="onInboundPdDropDateChanged(${r.id})">
                                     <select id="inbPdDropSlot_${r.id}" class="form-input" style="padding:4px 6px; width:auto;"></select>
                                 </div>
                                 <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
@@ -12296,27 +12296,67 @@
         function onInboundApptDateChanged(cid) {
             const dEl = document.getElementById(`inbDate_${cid}`);
             const req = document.getElementById(`inbPickupReq_${cid}`)?.value || 'No';
-            if (req === 'Yes' && dEl && typeof PdScheduling !== 'undefined' && !PdScheduling.guardDateNotSunday(dEl)) {
+            if (req === 'Yes' && dEl && typeof PdScheduling !== 'undefined' && PdScheduling.guardDateNotSunday(dEl)) {
                 return;
             }
             refresh12hSlotsForPair(`inbDate_${cid}`, `inbTime_${cid}`, `inbDt_${cid}`);
         }
         function onInboundPdDateChanged(cid) {
             const dEl = document.getElementById(`inbPdPickupDate_${cid}`);
-            if (dEl && typeof PdScheduling !== 'undefined' && !PdScheduling.guardDateNotSunday(dEl)) return;
+            if (dEl && typeof PdScheduling !== 'undefined' && PdScheduling.guardDateNotSunday(dEl)) return;
+            const tmrwIso = getTomorrowDateISO();
+            if (dEl && dEl.value && dEl.value < tmrwIso) {
+                alert('Pickup & Drop-க்கு அதே நாள் (Same-Day) கமிட்மென்ட் கிடையாது. நாளை அல்லது அதற்குப் பிந்தைய தேதியைத் தேர்ந்தெடுக்கவும்!');
+                dEl.value = tmrwIso;
+                if (typeof PdScheduling !== 'undefined' && PdScheduling.guardDateNotSunday(dEl)) return;
+            }
             const br = document.getElementById(`inbBranch_${cid}`)?.value || 'Rathinam Nagar';
             const sel = document.getElementById(`inbPdPickupSlot_${cid}`);
             if (sel && dEl?.value && typeof refreshBookedSlotSelect === 'function') {
                 refreshBookedSlotSelect(dEl.value, br, sel, '-- Open Pickup Slot --', cid);
             }
+            const dropEl = document.getElementById(`inbPdDropDate_${cid}`);
+            if (dropEl && dEl?.value) {
+                dropEl.min = dEl.value;
+                if (!dropEl.value || dropEl.value < dEl.value) {
+                    dropEl.value = dEl.value;
+                    onInboundPdDropDateChanged(cid);
+                }
+            }
+        }
+        function onInboundPdPickupSlotChanged(cid) {
+            const pDateStr = document.getElementById(`inbPdPickupDate_${cid}`)?.value || '';
+            const pSlotLabel = document.getElementById(`inbPdPickupSlot_${cid}`)?.value || '';
+            const dropEl = document.getElementById(`inbPdDropDate_${cid}`);
+            if (!pDateStr || !pSlotLabel || !dropEl || typeof PdScheduling === 'undefined') return;
+            const earliest = PdScheduling.computeEarliestDrop(pDateStr, pSlotLabel);
+            if (earliest && earliest.dateStr) {
+                dropEl.min = earliest.dateStr;
+                if (!dropEl.value || dropEl.value < earliest.dateStr) {
+                    dropEl.value = earliest.dateStr;
+                }
+                onInboundPdDropDateChanged(cid);
+            }
         }
         function onInboundPdDropDateChanged(cid) {
             const dEl = document.getElementById(`inbPdDropDate_${cid}`);
-            if (dEl && typeof PdScheduling !== 'undefined' && !PdScheduling.guardDateNotSunday(dEl)) return;
+            if (dEl && typeof PdScheduling !== 'undefined' && PdScheduling.guardDateNotSunday(dEl)) return;
+            const pEl = document.getElementById(`inbPdPickupDate_${cid}`);
+            const minDropIso = (pEl?.value && pEl.value >= getTomorrowDateISO()) ? pEl.value : getTomorrowDateISO();
+            if (dEl && dEl.value && dEl.value < minDropIso) {
+                dEl.value = minDropIso;
+                if (typeof PdScheduling !== 'undefined' && PdScheduling.guardDateNotSunday(dEl)) return;
+            }
             const br = document.getElementById(`inbBranch_${cid}`)?.value || 'Rathinam Nagar';
             const sel = document.getElementById(`inbPdDropSlot_${cid}`);
             if (sel && dEl?.value && typeof refreshBookedSlotSelect === 'function') {
-                refreshBookedSlotSelect(dEl.value, br, sel, '-- Open Drop Slot --', cid);
+                let minMins = null;
+                const pSlotLabel = document.getElementById(`inbPdPickupSlot_${cid}`)?.value || '';
+                if (pEl?.value && pSlotLabel && typeof PdScheduling !== 'undefined') {
+                    const earliest = PdScheduling.computeEarliestDrop(pEl.value, pSlotLabel);
+                    if (earliest && earliest.dateStr === dEl.value) minMins = earliest.minutes;
+                }
+                refreshBookedSlotSelect(dEl.value, br, sel, '-- Open Drop Slot --', cid, minMins);
             }
         }
         function onInboundPdToggle(cid) {
@@ -12349,8 +12389,11 @@
             const dLoc = (document.getElementById(`inbPdDropLoc_${cid}`)?.value || '').trim();
             let dt = document.getElementById(`inbDt_${cid}`)?.value || '';
             if (pReq === 'Yes') {
+                const todayInbCheck = getTodayIsoLocal();
                 if (!pDate || !pSlot) { alert('Please select Pickup Date & Slot!'); return; }
+                if (pDate <= todayInbCheck) { alert('Pickup & Drop-க்கு அதே நாள் (Same-Day) கமிட்மென்ட் கிடையாது. நாளை அல்லது அதற்குப் பிந்தைய தேதியைத் தேர்ந்தெடுக்கவும்!'); return; }
                 if (pType !== 'Pickup Only' && (!dDate || !dSlot)) { alert('Please select Drop Date & Slot!'); return; }
+                if (pType !== 'Pickup Only' && dDate <= todayInbCheck) { alert('Pickup & Drop-க்கு அதே நாள் (Same-Day) டிராப்பிங் கமிட்மென்ட் கிடையாது. நாளை அல்லது அதற்குப் பிந்தைய தேதியைத் தேர்ந்தெடுக்கவும்!'); return; }
                 dt = `${pDate} ${pSlot}`;
             } else if (!dt) {
                 alert('Please select Appointment Date & Time!');
@@ -12601,11 +12644,11 @@
                     </select>
                     <div id="psfPdBox" style="display:none; background:#fdf2f8; border:1px solid #f472b6; padding:8px; border-radius:6px; margin-bottom:6px;">
                         <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:6px;">
-                            <input type="date" id="psfPdPDate" class="form-input" min="${todayPsfIso}" value="${tmrw}" onchange="refreshPsfPdSlots()">
+                            <input type="date" id="psfPdPDate" class="form-input" min="${tmrw}" value="${tmrw}" onchange="refreshPsfPdSlots()">
                             <select id="psfPdPSlot" class="form-input"><option value="">-- Pickup Slot --</option>${slotOpts}</select>
                         </div>
                         <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:6px;">
-                            <input type="date" id="psfPdDDate" class="form-input" min="${todayPsfIso}" value="${tmrw}" onchange="refreshPsfPdSlots()">
+                            <input type="date" id="psfPdDDate" class="form-input" min="${tmrw}" value="${tmrw}" onchange="refreshPsfPdSlots()">
                             <select id="psfPdDSlot" class="form-input"><option value="">-- Drop Slot --</option>${slotOpts}</select>
                         </div>
                         <div style="display:flex; gap:6px; align-items:center;">
