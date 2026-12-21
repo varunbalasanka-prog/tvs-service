@@ -2053,6 +2053,23 @@ def _init_db_impl():
             run_safe_db_hygiene(conn)
         except Exception:
             pass
+        try:
+            reb_row = conn.execute(
+                "SELECT setting_value FROM portal_settings WHERE setting_key = 'pcp_rn_unstarted_rebalanced_v1'"
+            ).fetchone()
+            if not reb_row:
+                from upload import backfill_latest_service_branch_and_reroute_unstarted
+                backfill_latest_service_branch_and_reroute_unstarted(conn)
+                conn.execute(
+                    """
+                    INSERT INTO portal_settings (setting_key, setting_value, updated_at)
+                    VALUES ('pcp_rn_unstarted_rebalanced_v1', '1', ?)
+                    ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = excluded.updated_at
+                    """,
+                    (now_ist_str(),),
+                )
+        except Exception:
+            pass
 
 
 DEFAULT_SAVED_VILLAGES = [

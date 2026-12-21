@@ -511,7 +511,7 @@ def backfill_latest_service_branch_and_reroute_unstarted(conn, target_keys=None)
     cce_branch_lookup = {c["name"].strip().lower(): normalize_branch_label(c["branch"]) for c in cce_list}
 
     c_cols = """
-        id, reg_no, frame_no, branch, cce_name, cce_mobile, service_type,
+        id, reg_no, frame_no, branch, address, source, cce_name, cce_mobile, service_type,
         current_status, contacted_status, f1_date, f1_status, f2_actual, f2_status, f3_actual, f3_status,
         cb1_actual, cb1_status, cb2_actual, cb2_status, cb3_actual, cb3_status,
         appointment_date, appointment_through, resched_1_date, resched_2_date, reentry_due_date
@@ -549,15 +549,25 @@ def backfill_latest_service_branch_and_reroute_unstarted(conn, target_keys=None)
             continue
         rk = clean_vehicle_id(cr["reg_no"]).lower()
         fk = clean_vehicle_id(cr["frame_no"]).lower()
-        inferred_br = latest_br_map.get(rk) or latest_br_map.get(fk)
-        if not inferred_br:
-            continue
+        sv_br = latest_br_map.get(rk) or latest_br_map.get(fk)
+        raw_br_norm = normalize_branch_label(cr["branch"])
+        if raw_br_norm not in ("Rathinam Nagar", "Palanichettipatti"):
+            raw_br_norm = ""
+        src_low = str(cr["source"] or "").strip().lower()
+        if sv_br:
+            inferred_br = sv_br
+        elif "v301" in src_low:
+            inferred_br = classify_branch_by_address(cr["address"] or "")
+        elif raw_br_norm:
+            inferred_br = raw_br_norm
+        else:
+            inferred_br = classify_branch_by_address(cr["address"] or "") if str(cr["address"] or "").strip() else "Rathinam Nagar"
         cur_cce = str(cr["cce_name"] or "").strip()
         cur_cce_br = cce_branch_lookup.get(cur_cce.lower(), "")
         if cur_cce_br == inferred_br and normalize_branch_label(cr["branch"]) == inferred_br:
             continue
         new_cce, new_mob = cur_cce, str(cr["cce_mobile"] or "")
-        if cce_list and (not cur_cce or cur_cce.lower() == "unassigned" or (cur_cce_br and cur_cce_br.lower() != inferred_br.lower())):
+        if cce_list and (not cur_cce or cur_cce.lower() == "unassigned" or (cur_cce_br and cur_cce_br.lower() != inferred_br.lower()) or not cur_cce_br):
             new_cce, new_mob = _pick_cce_for_type(cce_list, cr["service_type"] or "Paid Service", rr_idx, branch=inferred_br)
             rr_idx += 1
         cust_upd_params.append((inferred_br, new_cce, new_mob, cr["id"]))

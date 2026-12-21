@@ -23,7 +23,9 @@ def invalidate_schedule_caches():
     _FRAME_OVERRIDE_CACHE["ts"] = 0.0
     _FRAME_OVERRIDE_CACHE["map"] = None
 
-# Palanichettipatti (625531) and ~8 km surrounding villages/pincodes
+# Palanichettipatti (625534 / Palanichettipatti-side <= 6 km South-West villages)
+# Note: Rathinam Nagar / Theni-side localities (Annanji, Bommayagoundanpatti, Aranmanaipudur,
+# Bangalamedu, Unjampatti, Allinagaram) are excluded so they route strictly to Rathinam Nagar.
 PALANICHETTIPATTI_PINCODES = ("625534", "625532")
 PALANICHETTIPATTI_LOCALITIES = (
     "PALANICHETTIPATTI",
@@ -38,14 +40,7 @@ PALANICHETTIPATTI_LOCALITIES = (
     "BUTHIPURAM",
     "KUNNUR",
     "GOVINDANAGARAM",
-    "UNJAMPATTI",
-    "ARANMANAIPUDUR",
-    "ARANMANAIPUTHUR",
     "KODANGIPATTI",
-    "AMMATCHIAPURAM",
-    "BOMMAYAGOUNDANPATTI",
-    "ANNANJI",
-    "BANGALAMEDU",
     "THAPPUGUNDU",
     "POOSANAMPATTI",
     "VAZHAIYATHUPATTI",
