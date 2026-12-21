@@ -635,7 +635,7 @@
                     <span>📜 History</span>
                 </button>
                 <button type="button" class="top-btn" id="topAdvStockListBtn" style="background:#b45309; display:none;" onclick="openAdvisorStockModal()" title="Advisor Completed &amp; Open Delivery Stock List">
-                    <span>🚗 Delivery Stock</span>
+                    <span>🛵 Delivery Stock</span>
                     <span class="top-cnt-badge" id="topAdvStockCnt">0</span>
                 </button>
                 <button type="button" class="top-btn" id="topApptListBtn" style="background:#4338ca;" onclick="openAppointmentListModal()" title="Generate Date-wise & CCE-wise Appointment / Reschedule Excel">
@@ -7002,7 +7002,7 @@
                     <div style="background:#eff6ff; border:1px solid #93c5fd; border-radius:8px; padding:10px; margin-bottom:8px; font-size:12px; color:#1e3a8a;">
                         <b>⏰ Same-Day Time Change (இன்றைய நேர மாற்றம்):</b><br>
                         இன்றைய தேதிக்குள் (<b>${todayIsoTc}</b>) மட்டுமே நேரம் மாற்றப்படும். <b>Reschedule Count குறையாது</b> (அதிகபட்சம் 2 முறை/நாள்).
-                        ${isPdCustTc ? `<br><span style="color:#0f766e; font-weight:700;">🚗 இந்த வாகனத்திற்கு Pickup & Drop உள்ளது — புதிய Pickup நேரத்திற்கு ஏற்ப Pickup & Drop அட்டவணையும் தானாக புதுப்பிக்கப்படும் (Drop >= Pickup + 3 மணி).</span>` : ''}
+                        ${isPdCustTc ? `<br><span style="color:#0f766e; font-weight:700;">🛵 இந்த வாகனத்திற்கு Pickup & Drop உள்ளது — புதிய Pickup நேரத்திற்கு ஏற்ப Pickup & Drop அட்டவணையும் தானாக புதுப்பிக்கப்படும் (Drop >= Pickup + 3 மணி).</span>` : ''}
                     </div>
                     <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
                         <div>
@@ -12113,12 +12113,72 @@
                 <button type="button" onclick="searchInboundVehicle()" style="padding:6px 14px; background:#0284c7; color:#fff; border:none; border-radius:6px; font-weight:700; cursor:pointer;">🔍 Search</button>
             </div>
             <div id="inboundResultsBox" style="overflow:auto; flex:1; display:grid; gap:8px;"></div>
+            <div id="inbMapPanel" style="display:none; margin-top:10px; border:1px solid #0284c7; border-radius:8px; padding:10px; background:#f0f9ff;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                    <b id="inbMapTitle" style="font-size:12px; color:#0369a1;">🗺️ Select Location on Map</b>
+                    <button type="button" onclick="document.getElementById('inbMapPanel').style.display='none'" style="border:none; background:#e2e8f0; border-radius:4px; padding:2px 8px; font-size:11px; font-weight:700; cursor:pointer;">✕ Close Map</button>
+                </div>
+                <div style="display:flex; gap:6px; margin-bottom:6px;">
+                    <input type="text" id="inbMapSearch" class="form-input" placeholder="Search village / street / landmark (e.g. Kodangipatti)..." style="flex:1; padding:4px 8px;">
+                </div>
+                <div id="inbMapCanvas" style="height:210px; border-radius:6px; border:1px solid #94a3b8; margin-bottom:6px;"></div>
+                <button type="button" onclick="chooseInboundMapLocation()" style="background:#0284c7; color:#fff; border:none; border-radius:5px; padding:5px 12px; font-size:12px; font-weight:700; cursor:pointer; width:100%;">✅ Use Selected Location</button>
+            </div>
         </div>
     </div>
     <script>
+        let inbMap = null, inbMarker = null, inbMapTargetCid = null, inbMapTargetType = 'pickup';
+        function openInboundMap(cid, targetType) {
+            inbMapTargetCid = cid;
+            inbMapTargetType = targetType || 'pickup';
+            const br = document.getElementById(`inbBranch_${cid}`)?.value || 'Rathinam Nagar';
+            const center = (typeof branchCoords !== 'undefined' && branchCoords[br]) ? branchCoords[br] : { lat: 10.0104, lng: 77.4768 };
+            const panel = document.getElementById('inbMapPanel');
+            const ttl = document.getElementById('inbMapTitle');
+            if (ttl) ttl.innerText = inbMapTargetType === 'drop' ? '🗺️ Select Dropping Location on Map' : '🗺️ Select Pickup Location on Map';
+            if (panel) panel.style.display = 'block';
+            setTimeout(() => {
+                if (!inbMap) {
+                    inbMap = L.map('inbMapCanvas').setView([center.lat, center.lng], 13);
+                    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap' }).addTo(inbMap);
+                    inbMarker = L.marker([center.lat, center.lng], { draggable: true }).addTo(inbMap);
+                    inbMap.on('click', (e) => inbMarker.setLatLng(e.latlng));
+                } else {
+                    inbMap.setView([center.lat, center.lng], 13);
+                    inbMarker.setLatLng([center.lat, center.lng]);
+                    inbMap.invalidateSize();
+                }
+                if (window.attachFreeMapAutocomplete) {
+                    window.attachFreeMapAutocomplete({
+                        inputId: 'inbMapSearch',
+                        mapCanvasId: 'inbMapCanvas',
+                        getMap: () => inbMap,
+                        getMarker: () => inbMarker,
+                        onSelect: (it) => {
+                            const linkVal = `https://maps.google.com/?q=${it.lat.toFixed(6)},${it.lng.toFixed(6)}`;
+                            const tgtId = inbMapTargetType === 'drop' ? `inbPdDropLoc_${inbMapTargetCid}` : `inbPdPickupLoc_${inbMapTargetCid}`;
+                            const el = document.getElementById(tgtId);
+                            if (el) el.value = linkVal;
+                        }
+                    });
+                }
+            }, 120);
+        }
+        function chooseInboundMapLocation() {
+            if (!inbMarker || !inbMapTargetCid) return;
+            const pos = inbMarker.getLatLng();
+            const linkVal = `https://maps.google.com/?q=${pos.lat.toFixed(6)},${pos.lng.toFixed(6)}`;
+            const tgtId = inbMapTargetType === 'drop' ? `inbPdDropLoc_${inbMapTargetCid}` : `inbPdPickupLoc_${inbMapTargetCid}`;
+            const el = document.getElementById(tgtId);
+            if (el) el.value = linkVal;
+            const panel = document.getElementById('inbMapPanel');
+            if (panel) panel.style.display = 'none';
+        }
         function openInboundApptModal() {
             document.getElementById('inboundSearchInput').value = '';
             document.getElementById('inboundResultsBox').innerHTML = '';
+            const mp = document.getElementById('inbMapPanel');
+            if (mp) mp.style.display = 'none';
             document.getElementById('inboundApptModal').style.display = 'flex';
             setTimeout(() => document.getElementById('inboundSearchInput')?.focus(), 80);
         }
@@ -12183,7 +12243,7 @@
                                 </select>
                                 <select id="inbPickupReq_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" onchange="onInboundPdToggle(${r.id})">
                                     <option value="No">Walk-in (No Pickup)</option>
-                                    <option value="Yes">🚗 Pickup &amp; Drop Required</option>
+                                    <option value="Yes">🛵 Pickup &amp; Drop Required</option>
                                 </select>
                                 <span id="inbStdApptWrap_${r.id}" style="display:inline-flex; gap:6px; align-items:center; flex-wrap:wrap;">
                                     <input type="date" id="inbDate_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" min="${todayInbIso}" value="${tmrwInbIso}" onchange="onInboundApptDateChanged(${r.id})">
@@ -12209,9 +12269,15 @@
                                     <input type="date" id="inbPdDropDate_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" min="${todayInbIso}" value="${tmrwInbIso}" onchange="onInboundPdDropDateChanged(${r.id})">
                                     <select id="inbPdDropSlot_${r.id}" class="form-input" style="padding:4px 6px; width:auto;"></select>
                                 </div>
-                                <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                                    <input type="text" id="inbPdPickupLoc_${r.id}" class="form-input" placeholder="Pickup Location / Maps Link" style="padding:4px 6px; flex:1; min-width:160px;">
-                                    <input type="text" id="inbPdDropLoc_${r.id}" class="form-input" placeholder="Drop Location (if different)" style="padding:4px 6px; flex:1; min-width:160px;">
+                                <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                                    <div style="display:flex; gap:4px; flex:1; min-width:190px;">
+                                        <input type="text" id="inbPdPickupLoc_${r.id}" class="form-input" placeholder="Pickup Location (Click Map)" style="padding:4px 6px; flex:1;">
+                                        <button type="button" onclick="openInboundMap(${r.id}, 'pickup')" style="background:#0284c7; color:#fff; border:none; border-radius:4px; padding:4px 8px; font-size:11px; font-weight:700; cursor:pointer;">🗺️ Map</button>
+                                    </div>
+                                    <div id="inbPdDropLocWrap_${r.id}" style="display:flex; gap:4px; flex:1; min-width:190px;">
+                                        <input type="text" id="inbPdDropLoc_${r.id}" class="form-input" placeholder="Drop Location (same if empty)" style="padding:4px 6px; flex:1;">
+                                        <button type="button" onclick="openInboundMap(${r.id}, 'drop')" style="background:#0284c7; color:#fff; border:none; border-radius:4px; padding:4px 8px; font-size:11px; font-weight:700; cursor:pointer;">🗺️ Map</button>
+                                    </div>
                                 </div>
                             </div>
                             <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
@@ -12259,7 +12325,7 @@
             const box = document.getElementById(`inbPdBox_${cid}`);
             const pType = document.getElementById(`inbPdType_${cid}`)?.value || 'Pickup & Drop';
             const dropRow = document.getElementById(`inbPdDropRow_${cid}`);
-            const dropLoc = document.getElementById(`inbPdDropLoc_${cid}`);
+            const dropLoc = document.getElementById(`inbPdDropLocWrap_${cid}`) || document.getElementById(`inbPdDropLoc_${cid}`);
             if (stdWrap) stdWrap.style.display = (req === 'Yes') ? 'none' : 'inline-flex';
             if (box) box.style.display = (req === 'Yes') ? 'flex' : 'none';
             if (dropRow) dropRow.style.display = (pType === 'Pickup Only') ? 'none' : 'flex';
@@ -12410,6 +12476,17 @@
                 </select>
             </div>
             <div id="psfActDynamicBox" style="font-size:12px;"></div>
+            <div id="psfMapPanel" style="display:none; margin-top:8px; border:1px solid #be185d; border-radius:8px; padding:10px; background:#fdf2f8;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                    <b style="font-size:12px; color:#9f1239;">🗺️ Select Pickup / Drop Location on Map</b>
+                    <button type="button" onclick="document.getElementById('psfMapPanel').style.display='none'" style="border:none; background:#e2e8f0; border-radius:4px; padding:2px 8px; font-size:11px; font-weight:700; cursor:pointer;">✕ Close Map</button>
+                </div>
+                <div style="display:flex; gap:6px; margin-bottom:6px;">
+                    <input type="text" id="psfMapSearch" class="form-input" placeholder="Search village / street / landmark..." style="flex:1; padding:4px 8px;">
+                </div>
+                <div id="psfMapCanvas" style="height:200px; border-radius:6px; border:1px solid #94a3b8; margin-bottom:6px;"></div>
+                <button type="button" onclick="choosePsfMapLocation()" style="background:#be185d; color:#fff; border:none; border-radius:5px; padding:5px 12px; font-size:12px; font-weight:700; cursor:pointer; width:100%;">✅ Use Selected Location</button>
+            </div>
             <div id="psfActMsg" style="margin-top:8px; font-size:12px; font-weight:700;"></div>
             <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:12px;">
                 <button type="button" onclick="document.getElementById('psfActionModal').style.display='none'" style="padding:6px 12px; border:1px solid #cbd5e1; background:#fff; border-radius:6px; cursor:pointer;">Close</button>
@@ -12418,6 +12495,47 @@
         </div>
     </div>
     <script>
+        let psfMap = null, psfMarker = null;
+        function openPsfMap() {
+            const br = document.getElementById('psfApptBr')?.value || 'Rathinam Nagar';
+            const center = (typeof branchCoords !== 'undefined' && branchCoords[br]) ? branchCoords[br] : { lat: 10.0104, lng: 77.4768 };
+            const panel = document.getElementById('psfMapPanel');
+            if (panel) panel.style.display = 'block';
+            setTimeout(() => {
+                if (!psfMap) {
+                    psfMap = L.map('psfMapCanvas').setView([center.lat, center.lng], 13);
+                    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap' }).addTo(psfMap);
+                    psfMarker = L.marker([center.lat, center.lng], { draggable: true }).addTo(psfMap);
+                    psfMap.on('click', (e) => psfMarker.setLatLng(e.latlng));
+                } else {
+                    psfMap.setView([center.lat, center.lng], 13);
+                    psfMarker.setLatLng([center.lat, center.lng]);
+                    psfMap.invalidateSize();
+                }
+                if (window.attachFreeMapAutocomplete) {
+                    window.attachFreeMapAutocomplete({
+                        inputId: 'psfMapSearch',
+                        mapCanvasId: 'psfMapCanvas',
+                        getMap: () => psfMap,
+                        getMarker: () => psfMarker,
+                        onSelect: (it) => {
+                            const linkVal = `https://maps.google.com/?q=${it.lat.toFixed(6)},${it.lng.toFixed(6)}`;
+                            const el = document.getElementById('psfPdLoc');
+                            if (el) el.value = linkVal;
+                        }
+                    });
+                }
+            }, 120);
+        }
+        function choosePsfMapLocation() {
+            if (!psfMarker) return;
+            const pos = psfMarker.getLatLng();
+            const linkVal = `https://maps.google.com/?q=${pos.lat.toFixed(6)},${pos.lng.toFixed(6)}`;
+            const el = document.getElementById('psfPdLoc');
+            if (el) el.value = linkVal;
+            const panel = document.getElementById('psfMapPanel');
+            if (panel) panel.style.display = 'none';
+        }
         let _activePsfCard = null;
         function openPsfActionModal(cardId) {
             const card = (_psfCardsCache || []).find(x => x.id === cardId);
@@ -12490,7 +12608,10 @@
                             <input type="date" id="psfPdDDate" class="form-input" min="${todayPsfIso}" value="${tmrw}" onchange="refreshPsfPdSlots()">
                             <select id="psfPdDSlot" class="form-input"><option value="">-- Drop Slot --</option>${slotOpts}</select>
                         </div>
-                        <input type="text" id="psfPdLoc" class="form-input" placeholder="Pickup / Drop Address or Location Link" style="width:100%;">
+                        <div style="display:flex; gap:6px; align-items:center;">
+                            <input type="text" id="psfPdLoc" class="form-input" placeholder="Pickup / Drop Address or Map Link" style="flex:1;">
+                            <button type="button" onclick="openPsfMap()" style="background:#be185d; color:#fff; border:none; border-radius:4px; padding:6px 10px; font-size:11.5px; font-weight:700; cursor:pointer;">🗺️ Map</button>
+                        </div>
                     </div>
                     <input type="text" id="psfApptRem" class="form-input" placeholder="Remarks" style="width:100%; margin-bottom:6px;">
                     <div class="whatsapp-preview-box"><b>Customer PSF Appointment Preview:</b><br>${(c.cust_appt_msg || '').replace(/\n/g, '<br>')}${mkWaSms(c.cust_appt_msg || '')}</div>
@@ -13044,7 +13165,7 @@
         <div style="background:#fff; border-radius:10px; max-width:940px; width:96%; max-height:88vh; overflow:auto; padding:18px 20px; box-shadow:0 12px 32px rgba(0,0,0,0.25);">
             <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0; padding-bottom:10px; margin-bottom:12px;">
                 <div>
-                    <h3 style="margin:0; font-size:16px; color:#9a3412;">🚗 Advisor Open Stock &amp; Job Completed (Ready for Delivery)</h3>
+                    <h3 style="margin:0; font-size:16px; color:#9a3412;">🛵 Advisor Open Stock &amp; Job Completed (Ready for Delivery)</h3>
                     <div style="font-size:11.5px; color:#475569;">Validity: <b>Free: Same-Day</b> | <b>Paid: 48h + EOD</b> | <b>Accident: 15 Days</b> • Overdue Penalty: <b style="color:#b91c1c;">JC Done -3 pts</b> | <b>Open -1 pt</b></div>
                 </div>
                 <button type="button" onclick="document.getElementById('advisorStockModal').style.display='none'" style="background:#ef4444; color:#fff; border:none; border-radius:6px; padding:5px 12px; cursor:pointer; font-weight:700;">✕ Close</button>
@@ -13175,7 +13296,7 @@
                     html += `<div style="background:${isGood ? '#f0fdf4' : '#fffbeb'}; border:2px solid ${isGood ? '#16a34a' : '#d97706'}; color:${fgUp}; padding:10px 12px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 12px rgba(0,0,0,0.18);"><div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;"><span>${isGood ? '🎉' : '⏰'} ${d.uploader_upload_feedback}</span>${closeBtnHtml('uploader_fb', 60, fgUp)}</div></div>`;
                 }
                 if (role === 'advisor' && d.advisor_stock_warning && !advisorStockWarningAccepted) {
-                    html += `<div style="background:#fff7ed; border:2px solid #c2410c; color:#7c2d12; padding:12px 14px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 16px rgba(0,0,0,0.2);">🚗 ${d.advisor_stock_warning}<div style="margin-top:8px; display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap;"><button type="button" onclick="openAdvisorStockModal()" style="background:#1e3a8a; color:#fff; border:none; padding:5px 10px; border-radius:5px; font-weight:700; cursor:pointer;">📋 முடிந்த வண்டிகள் லிஸ்ட் (${d.advisor_job_completed_count || 0}/${d.advisor_stock_count || 0})</button><button type="button" onclick="advisorStockWarningAccepted=true; pollPortalWarningsAndAlerts();" style="background:#c2410c; color:#fff; border:none; padding:5px 10px; border-radius:5px; font-weight:700; cursor:pointer;">✕ Accept / Close</button></div></div>`;
+                    html += `<div style="background:#fff7ed; border:2px solid #c2410c; color:#7c2d12; padding:12px 14px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 16px rgba(0,0,0,0.2);">🛵 ${d.advisor_stock_warning}<div style="margin-top:8px; display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap;"><button type="button" onclick="openAdvisorStockModal()" style="background:#1e3a8a; color:#fff; border:none; padding:5px 10px; border-radius:5px; font-weight:700; cursor:pointer;">📋 முடிந்த வண்டிகள் லிஸ்ட் (${d.advisor_job_completed_count || 0}/${d.advisor_stock_count || 0})</button><button type="button" onclick="advisorStockWarningAccepted=true; pollPortalWarningsAndAlerts();" style="background:#c2410c; color:#fff; border:none; padding:5px 10px; border-radius:5px; font-weight:700; cursor:pointer;">✕ Accept / Close</button></div></div>`;
                 }
                 if (role === 'advisor' && d.advisor_psf_warning && !advisorWarningAccepted) {
                     html += `<div style="background:#fef2f2; border:2px solid #dc2626; color:#991b1b; padding:12px 14px; border-radius:8px; font-size:12.5px; font-weight:700; box-shadow:0 4px 16px rgba(0,0,0,0.2);">🚨 ${d.advisor_psf_warning}<div style="margin-top:8px; text-align:right;"><button type="button" onclick="advisorWarningAccepted=true; pollPortalWarningsAndAlerts();" style="background:#dc2626; color:#fff; border:none; padding:5px 12px; border-radius:5px; font-weight:700; cursor:pointer;">✕ Accept / Close</button></div></div>`;
