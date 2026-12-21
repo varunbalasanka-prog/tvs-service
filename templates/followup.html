@@ -4992,7 +4992,28 @@
                 ` : '';
 
                 let cardNotifButtonsHtml = '';
-                if (isPd && isPickupDoneOrOtpVerified(cust)) {
+                if (isPd && isWaitingForDroppingCustomer(cust)) {
+                    const cNmPd = cust.customer_name || 'Customer';
+                    const vNoPd = cust.reg_no || cust.frame_no || '';
+                    const mNmPd = cust.model || 'Vehicle';
+                    const brPd = cust.branch || 'Rathinam Nagar';
+                    const dOtpPd = String(cust.pd_drop_otp || '').trim();
+                    const cMobPd = String(cust.confirmed_pickup_phone || cust.mobile || '').replace(/\D/g, '').slice(-10);
+                    const dropTechNm = cust.pd_allocated_drop_person || cust.pd_allocated_person || 'Drop Tech';
+                    const dropMobPd = String(cust.pd_drop_person_mobile || cust.pd_first_tech_mobile || '').replace(/\D/g, '').slice(-10);
+                    const dropCustMsg = `வணக்கம் ${cNmPd}, தங்களது ${mNmPd} (${vNoPd}) வாகனத்தின் சர்வீஸ் முடிந்து டெலிவரிக்கு தயாராக உள்ளது (${brPd}). Dropping Technician (${dropTechNm}) வண்டியை டெலிவரி செய்ய வரும்போது இந்த Dropping OTP: ${dOtpPd || 'N/A'}-ஐ பகிரவும்.\n\nநன்றி,\nஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி.`;
+                    const dropDutyMsg = buildDutyCardWaMessage(cust, { stage: 'drop', dropTech: dropTechNm });
+                    const dcWaUrl = cMobPd ? `https://wa.me/91${cMobPd}?text=${encodeURIComponent(dropCustMsg)}` : `https://wa.me/?text=${encodeURIComponent(dropCustMsg)}`;
+                    const dcSmsUrl = cMobPd ? `sms:${cMobPd}?body=${encodeURIComponent(dropCustMsg)}` : `sms:?body=${encodeURIComponent(dropCustMsg)}`;
+                    const dtWaUrl = dropMobPd ? `https://wa.me/91${dropMobPd}?text=${encodeURIComponent(dropDutyMsg)}` : `https://wa.me/?text=${encodeURIComponent(dropDutyMsg)}`;
+                    cardNotifButtonsHtml = `
+                        <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:6px;" onclick="event.stopPropagation()">
+                            <a href="${dcSmsUrl}" style="background:#0f766e; color:#fff; padding:3px 8px; border-radius:4px; font-size:10.5px; font-weight:700; text-decoration:none;">💬 Drop Cust SMS</a>
+                            <a href="${dcWaUrl}" target="_blank" style="background:#15803d; color:#fff; padding:3px 8px; border-radius:4px; font-size:10.5px; font-weight:700; text-decoration:none;">📲 Drop Cust WA</a>
+                            <a href="${dtWaUrl}" target="_blank" style="background:#7c3aed; color:#fff; padding:3px 8px; border-radius:4px; font-size:10.5px; font-weight:700; text-decoration:none;">🚚 Drop Tech WA (${escHtml(dropTechNm)})</a>
+                        </div>
+                    `;
+                } else if (isPd && isPickupDoneOrOtpVerified(cust)) {
                     const cNmPd = cust.customer_name || 'Customer';
                     const vNoPd = cust.reg_no || cust.frame_no || '';
                     const mNmPd = cust.model || 'Vehicle';
@@ -5364,19 +5385,19 @@
                 return;
             }
 
-            if (isClosedSectionKey(sec) || currentSt.includes('service done')) {
-                const histKey = (cust.reg_no || cust.frame_no || cust.mobile || '').replace(/'/g, '');
-                openVehicleHistoryModal(histKey, cust.row_index, { readOnlyClosed: true, custIndex: index, cust });
-                return;
-            }
-
             if (sec === 'dissatisfied') {
                 openInlinePageModal(`/complaint/${cust.row_index}`, `Customer Complaint - ${cust.customer_name}`);
                 return;
             }
 
-            if (isPickupDropCustomer(cust)) {
+            if (isPickupDropCustomer(cust) && (isWaitingForDroppingCustomer(cust) || !isClosedSectionKey(sec))) {
                 openPickupDropModal(cust);
+                return;
+            }
+
+            if (isClosedSectionKey(sec) || currentSt.includes('service done')) {
+                const histKey = (cust.reg_no || cust.frame_no || cust.mobile || '').replace(/'/g, '');
+                openVehicleHistoryModal(histKey, cust.row_index, { readOnlyClosed: true, custIndex: index, cust });
                 return;
             }
 
@@ -6313,6 +6334,7 @@
                         }
                         if (data.allocated_advisor) activeCustomerObj.pd_allocated_advisor = data.allocated_advisor;
                         if (data.advisor_mobile) activeCustomerObj.pd_advisor_mobile = data.advisor_mobile;
+                        refreshTechShareLink(activeCustomerObj);
                         renderActiveView();
                     }
                     if (data.advisor_message || data.customer_message || data.dropping_person_message || data.customer_delivery_message) {
