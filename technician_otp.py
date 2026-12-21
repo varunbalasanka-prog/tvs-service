@@ -330,8 +330,11 @@ def verify_technician_otp():
 
             from pickup_drop import _compose_pd_messages
             cust_dict_v = customer_row_to_sheet_dict(cust_row)
+            pd_dict_v = dict(pd_row)
+            pd_dict_v["pickup_verified_time"] = now_str
+            pd_dict_v["actual_pickup_time"] = actual_pickup
             out_adv_msg, out_cust_msg = _compose_pd_messages(
-                dict(pd_row),
+                pd_dict_v,
                 cust_dict_v,
                 adv_name=adv_name,
                 adv_mob=adv_mob,

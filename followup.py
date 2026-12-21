@@ -1013,16 +1013,15 @@ def save_pickup_drop_allocation_status():
                 out_drop_otp = str(saved_pd.get("drop_otp") or "").strip()
 
                 if "done" in pickup_status.lower():
-                    msgs = compose_pickup_otp_messages(
+                    from pickup_drop import _compose_pd_messages
+                    advisor_msg, customer_msg = _compose_pd_messages(
                         saved_pd,
-                        cust_row=cust_row,
-                        tech_names=allocated_person or saved_pd.get("allocated_technician", ""),
+                        cust_dict_pd,
+                        adv_name=assigned_adv_name,
+                        adv_mob=assigned_adv_mob,
+                        tech_name=allocated_person or saved_pd.get("allocated_technician", ""),
+                        branch_name=card_branch_norm or str(saved_pd.get("branch") or "Rathinam Nagar"),
                     )
-                    advisor_msg = (
-                        f"Advisor Assignment - {cust_row['customer_name']} ({cust_row['reg_no'] or cust_row['frame_no']}) | "
-                        f"Advisor: {assigned_adv_name} ({assigned_adv_mob}) - Pickup Done."
-                    )
-                    customer_msg = msgs["customer_message"]
 
             set_c_sql = ", ".join(f"{k} = ?" for k in cust_updates.keys())
             conn.execute(

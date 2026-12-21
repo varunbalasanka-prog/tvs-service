@@ -4992,6 +4992,18 @@
                 ` : '';
 
                 let cardNotifButtonsHtml = '';
+                const fmtPdMsgDt = (raw) => {
+                    const s = String(raw || '').trim();
+                    if (!s) return '';
+                    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})/);
+                    if (!m) return s;
+                    let hh = parseInt(m[4], 10);
+                    const ampm = hh >= 12 ? 'PM' : 'AM';
+                    hh = hh % 12 || 12;
+                    return `${m[3]}-${m[2]}-${m[1]} ${String(hh).padStart(2, '0')}:${m[5]} ${ampm}`;
+                };
+                const pDtMsg = fmtPdMsgDt(cust.pd_actual_pickup_time || cust.pd_pickup_commitment || cust.pd_pickup_req);
+                const dDtMsg = isPickupOnlyCustomer(cust) ? '' : fmtPdMsgDt(cust.pd_drop_commitment || cust.pd_drop_req);
                 if (isPd && isWaitingForDroppingCustomer(cust)) {
                     const cNmPd = cust.customer_name || 'Customer';
                     const vNoPd = cust.reg_no || cust.frame_no || '';
@@ -5001,7 +5013,8 @@
                     const cMobPd = String(cust.confirmed_pickup_phone || cust.mobile || '').replace(/\D/g, '').slice(-10);
                     const dropTechNm = cust.pd_allocated_drop_person || cust.pd_allocated_person || 'Drop Tech';
                     const dropMobPd = String(cust.pd_drop_person_mobile || cust.pd_first_tech_mobile || '').replace(/\D/g, '').slice(-10);
-                    const dropCustMsg = `வணக்கம் ${cNmPd}, தங்களது ${mNmPd} (${vNoPd}) வாகனத்தின் சர்வீஸ் முடிந்து டெலிவரிக்கு தயாராக உள்ளது (${brPd}). Dropping Technician (${dropTechNm}) வண்டியை டெலிவரி செய்ய வரும்போது இந்த Dropping OTP: ${dOtpPd || 'N/A'}-ஐ பகிரவும்.\n\nநன்றி,\nஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி.`;
+                    const dtLinesDrop = `${pDtMsg ? `\n• Pickup நேரம்: ${pDtMsg}` : ''}${dDtMsg ? `\n• டெலிவரி (Delivery) நேரம்: ${dDtMsg}` : ''}`;
+                    const dropCustMsg = `வணக்கம் ${cNmPd}, தங்களது ${mNmPd} (${vNoPd}) வாகனத்தின் சர்வீஸ் முடிந்து டெலிவரிக்கு தயாராக உள்ளது (${brPd}).${dtLinesDrop}\nDropping Technician (${dropTechNm}) வண்டியை டெலிவரி செய்ய வரும்போது இந்த Dropping OTP: ${dOtpPd || 'N/A'}-ஐ பகிரவும்.\n\nநன்றி,\nஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி.`;
                     const dropDutyMsg = buildDutyCardWaMessage(cust, { stage: 'drop', dropTech: dropTechNm });
                     const dcWaUrl = cMobPd ? `https://wa.me/91${cMobPd}?text=${encodeURIComponent(dropCustMsg)}` : `https://wa.me/?text=${encodeURIComponent(dropCustMsg)}`;
                     const dcSmsUrl = cMobPd ? `sms:${cMobPd}?body=${encodeURIComponent(dropCustMsg)}` : `sms:?body=${encodeURIComponent(dropCustMsg)}`;
@@ -5022,8 +5035,9 @@
                     const advMobPd = String(cust.pd_advisor_mobile || '').replace(/\D/g, '').slice(-10);
                     const cMobPd = String(cust.confirmed_pickup_phone || cust.mobile || '').replace(/\D/g, '').slice(-10);
                     const techNmPd = cust.pd_allocated_person || 'Assigned';
-                    const custConfirmedMsg = `வணக்கம் ${cNmPd}, தங்களது ${mNmPd} (${vNoPd}) வாகனம் சர்வீஸுக்காக Pickup செய்யப்பட்டு OTP உறுதி செய்யப்பட்டுவிட்டது. வாகனம் ${brPd} ஷோரூமுக்கு வந்தவுடன் எங்களது சர்வீஸ் அட்வைசர் ${advNmPd}${advMobPd ? ' (' + advMobPd + ')' : ''} உங்களை விரைவில் தொடர்பு கொள்வார்.\n\nநன்றி,\nஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி.`;
-                    const advAlertMsg = `ADVISOR PICKUP ALERT\n• வாடிக்கையாளர்: ${cNmPd}\n• வண்டி எண்: ${vNoPd}\n• மாடல்: ${mNmPd}\n• மொபைல்: ${cMobPd}\n• கிளை: ${brPd} | Technician: ${techNmPd}\n\nஇந்த வண்டி Pickup செய்யப்பட்டு OTP உறுதி செய்யப்பட்டுவிட்டது. ஷோரூமுக்கு வந்தவுடன் வாடிக்கையாளரைத் தொடர்பு கொண்டு Job Card உருவாக்கவும்.`;
+                    const dtLinesPick = `${pDtMsg ? `\n• Pickup நேரம்: ${pDtMsg}` : ''}${dDtMsg ? `\n• டெலிவரி (Delivery) நேரம்: ${dDtMsg}` : ''}`;
+                    const custConfirmedMsg = `வணக்கம் ${cNmPd}, தங்களது ${mNmPd} (${vNoPd}) வாகனம் சர்வீஸுக்காக Pickup செய்யப்பட்டு OTP உறுதி செய்யப்பட்டுவிட்டது.${dtLinesPick}\nவாகனம் ${brPd} ஷோரூமுக்கு வந்தவுடன் எங்களது சர்வீஸ் அட்வைசர் ${advNmPd}${advMobPd ? ' (' + advMobPd + ')' : ''} உங்களை விரைவில் தொடர்பு கொள்வார்.\n\nநன்றி,\nஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி.`;
+                    const advAlertMsg = `ADVISOR PICKUP ALERT\n• வாடிக்கையாளர்: ${cNmPd}\n• வண்டி எண்: ${vNoPd}\n• மாடல்: ${mNmPd}\n• மொபைல்: ${cMobPd}\n• கிளை: ${brPd} | Technician: ${techNmPd}${dtLinesPick}\n\nஇந்த வண்டி Pickup செய்யப்பட்டு OTP உறுதி செய்யப்பட்டுவிட்டது. ஷோரூமுக்கு வந்தவுடன் வாடிக்கையாளரைத் தொடர்பு கொண்டு Job Card உருவாக்கவும்.`;
                     const cWaUrl = cMobPd ? `https://wa.me/91${cMobPd}?text=${encodeURIComponent(custConfirmedMsg)}` : `https://wa.me/?text=${encodeURIComponent(custConfirmedMsg)}`;
                     const aWaUrl = advMobPd ? `https://wa.me/91${advMobPd}?text=${encodeURIComponent(advAlertMsg)}` : `https://wa.me/?text=${encodeURIComponent(advAlertMsg)}`;
                     cardNotifButtonsHtml = `

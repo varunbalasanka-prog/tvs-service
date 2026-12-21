@@ -25,6 +25,7 @@ from db import (
     is_valid_location_link,
     log_followup_transition,
     normalize_branch_label,
+    parse_dt_flexible,
     pd_slot_transaction,
     pick_next_advisor_round_robin,
     reject_with_misuse_log,
@@ -40,6 +41,16 @@ from security import customer_link_sig
 pickup_drop_bp = Blueprint("pickup_drop_bp", __name__)
 
 
+def _fmt_pd_msg_dt(raw_val):
+    s = str(raw_val or "").strip()
+    if not s:
+        return ""
+    dt = parse_dt_flexible(s)
+    if dt:
+        return dt.strftime("%d-%m-%Y %I:%M %p")
+    return s
+
+
 def _compose_pd_messages(pd_row, cust_dict, adv_name="", adv_mob="", tech_name="", branch_name=""):
     """Build both advisor and customer WhatsApp/SMS ready messages."""
     c_nm = cust_dict.get("Customer Name") or "Customer"
@@ -47,22 +58,46 @@ def _compose_pd_messages(pd_row, cust_dict, adv_name="", adv_mob="", tech_name="
     m_nm = cust_dict.get("Model") or "Vehicle"
     mobs = extract_customer_mobiles(cust_dict)
     c_mob = mobs[0] if mobs else ""
+    pr = pd_row or {}
+    req_t = str(pr.get("type_of_request") or pr.get("revised_request_type") or "Pickup & Drop").strip().lower()
+    is_p_only = req_t == "pickup only"
+    p_dt_disp = _fmt_pd_msg_dt(
+        pr.get("pickup_verified_time")
+        or pr.get("actual_pickup_time")
+        or pr.get("pickup_commitment_time")
+        or pr.get("pickup_req_time")
+    )
+    d_dt_disp = "" if is_p_only else _fmt_pd_msg_dt(
+        pr.get("drop_commitment_time") or pr.get("drop_req_time")
+    )
     msgs = compose_pickup_otp_messages(
         pd_row,
-        otp_code=(pd_row or {}).get("pickup_otp", ""),
-        tech_names=tech_name or (pd_row or {}).get("allocated_technician", ""),
+        otp_code=pr.get("pickup_otp", ""),
+        tech_names=tech_name or pr.get("allocated_technician", ""),
     )
+    adv_dt_lines = ""
+    if p_dt_disp:
+        adv_dt_lines += f"\n• Pickup நேரம்: {p_dt_disp}"
+    if d_dt_disp:
+        adv_dt_lines += f"\n• டெலிவரி (Delivery) நேரம்: {d_dt_disp}"
     adv_msg = (
         f"ADVISOR PICKUP ALERT\n"
         f"• வாடிக்கையாளர்: {c_nm}\n"
         f"• வண்டி எண்: {v_no}\n"
         f"• மாடல்: {m_nm}\n"
         f"• மொபைல்: {c_mob}\n"
-        f"• கிளை: {branch_name} | Technician: {tech_name or 'Assigned'}\n\n"
+        f"• கிளை: {branch_name} | Technician: {tech_name or 'Assigned'}"
+        f"{adv_dt_lines}\n\n"
         f"இந்த வண்டி Pickup செய்யப்பட்டு OTP உறுதி செய்யப்பட்டுவிட்டது. ஷோரூமுக்கு வந்தவுடன் வாடிக்கையாளரைத் தொடர்பு கொண்டு Job Card உருவாக்கவும்."
     ).strip()
+    cust_dt_lines = ""
+    if p_dt_disp:
+        cust_dt_lines += f"\n• Pickup நேரம்: {p_dt_disp}"
+    if d_dt_disp:
+        cust_dt_lines += f"\n• டெலிவரி (Delivery) நேரம்: {d_dt_disp}"
     cust_msg = (
-        f"வணக்கம் {c_nm}, தங்களது {m_nm} ({v_no}) வாகனம் சர்வீஸுக்காக Pickup செய்யப்பட்டு OTP உறுதி செய்யப்பட்டுவிட்டது. "
+        f"வணக்கம் {c_nm}, தங்களது {m_nm} ({v_no}) வாகனம் சர்வீஸுக்காக Pickup செய்யப்பட்டு OTP உறுதி செய்யப்பட்டுவிட்டது."
+        f"{cust_dt_lines}\n"
         f"வாகனம் {branch_name} ஷோரூமுக்கு வந்தவுடன் எங்களது சர்வீஸ் அட்வைசர் {adv_name or 'Service Advisor'}"
         f"{' (' + adv_mob + ')' if adv_mob else ''} உங்களை விரைவில் தொடர்பு கொள்வார்.\n\n"
         f"நன்றி,\nஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி."
