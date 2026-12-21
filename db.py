@@ -1,3 +1,4 @@
+from functools import lru_cache
 import json
 import math
 import os
@@ -132,16 +133,23 @@ def normalize_header_key(h):
     return re.sub(r"[^a-z0-9]+", "", str(h or "").strip().lower())
 
 
-def clean_vehicle_id(raw_val):
-    """Normalize registration or frame numbers by stripping spaces and uppercasing."""
-    if raw_val is None:
-        return ""
-    s = str(raw_val).strip()
+@lru_cache(maxsize=16384)
+def _clean_vehicle_id_str(s):
+    s = s.strip()
     if not s or s.lower() in {"nan", "nat", "none", "null", "0", "n/a"}:
         return ""
     if re.match(r"^\d+\.0$", s):
         s = s[:-2]
     return re.sub(r"\s+", "", s).upper()
+
+
+def clean_vehicle_id(raw_val):
+    """Normalize registration or frame numbers by stripping spaces and uppercasing."""
+    if raw_val is None:
+        return ""
+    if isinstance(raw_val, str):
+        return _clean_vehicle_id_str(raw_val)
+    return _clean_vehicle_id_str(str(raw_val))
 
 
 def clean_mobile_str(raw_val):
@@ -189,24 +197,9 @@ _MONTH_NAME_MAP = {
 }
 
 
-def parse_date_obj(raw_val):
-    """Parse dates across ISO, DD/MM/YYYY, DD-MMM-YYYY, MM/DD/YYYY, timestamps, text, and Excel serials."""
-    if raw_val is None:
-        return None
-    if isinstance(raw_val, datetime):
-        return raw_val.date()
-    if isinstance(raw_val, date):
-        return raw_val
-
-    if isinstance(raw_val, (int, float)):
-        try:
-            num = float(raw_val)
-            if 20000 <= num <= 70000:
-                return (datetime(1899, 12, 30) + timedelta(days=int(num))).date()
-        except Exception:
-            pass
-
-    s = str(raw_val).strip()
+@lru_cache(maxsize=16384)
+def _parse_date_obj_str(s):
+    s = s.strip()
     if not s or s.lower() in {"nan", "nat", "none", "n/a", "null", "0"}:
         return None
 
@@ -283,6 +276,27 @@ def parse_date_obj(raw_val):
                     pass
 
     return None
+
+
+def parse_date_obj(raw_val):
+    """Parse dates across ISO, DD/MM/YYYY, DD-MMM-YYYY, MM/DD/YYYY, timestamps, text, and Excel serials."""
+    if raw_val is None:
+        return None
+    if isinstance(raw_val, datetime):
+        return raw_val.date()
+    if isinstance(raw_val, date):
+        return raw_val
+    if isinstance(raw_val, (int, float)):
+        try:
+            num = float(raw_val)
+            if 20000 <= num <= 70000:
+                return (datetime(1899, 12, 30) + timedelta(days=int(num))).date()
+        except Exception:
+            pass
+        return None
+    if isinstance(raw_val, str):
+        return _parse_date_obj_str(raw_val)
+    return _parse_date_obj_str(str(raw_val))
 
 
 def format_date_iso(d_obj):
@@ -2622,8 +2636,21 @@ PSF_COMPLAINT_CUTOFF_DATE = "2026-12-01"
 STOCK_CUTOFF_DATE = "2026-04-01"
 
 
+@lru_cache(maxsize=16384)
+def _normalize_date_iso_str(s):
+    d = _parse_date_obj_str(s)
+    if d:
+        return d.strftime("%Y-%m-%d")
+    dt = parse_dt_flexible(s)
+    return dt.strftime("%Y-%m-%d") if dt else ""
+
+
 def normalize_date_iso(dt_str):
     """Return YYYY-MM-DD from any supported date or datetime string."""
+    if dt_str is None:
+        return ""
+    if isinstance(dt_str, str):
+        return _normalize_date_iso_str(dt_str)
     d = parse_date_obj(dt_str)
     if d:
         return d.strftime("%Y-%m-%d")

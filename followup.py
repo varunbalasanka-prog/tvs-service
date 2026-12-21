@@ -2356,14 +2356,22 @@ def get_followup_customers():
                 serv_cat = get_service_category(service_type)
 
                 km_hist_row = sv_km_hist.get(clean_vehicle_id(r["reg_no"]).lower()) or sv_km_hist.get(clean_vehicle_id(r["frame_no"]).lower()) or []
-                km_vel_rate, km_latest_val, _ = estimate_km_velocity(km_hist_row, parse_date_obj(r["sale_date"]))
-                km_vel_num = round(float(km_vel_rate), 1) if (km_vel_rate or 0) > 0 else 0
+                if km_hist_row:
+                    km_vel_rate, km_latest_val, _ = estimate_km_velocity(km_hist_row, parse_date_obj(r["sale_date"]))
+                    km_vel_num = round(float(km_vel_rate), 1) if (km_vel_rate or 0) > 0 else 0
+                else:
+                    km_vel_rate, km_latest_val, km_vel_num = 0, 0, 0
                 if pd_match.get("pd_id"):
                     seen_pd_ids.add(pd_match["pd_id"])
-                filtered_data.append({
+                row_sig = customer_link_sig(r["id"])
+                has_special_phone = any(
+                    p.get("call_status") or p.get("is_wrong_number") or p.get("is_verified_right") or p.get("is_confirmed_pickup") or p.get("is_new_number")
+                    for p in phone_details
+                )
+                row_out = {
                     "id": r["id"],
                     "row_index": r["id"],
-                    "link_sig": customer_link_sig(r["id"]),
+                    "link_sig": row_sig,
                     "parent_customer_id": r["parent_customer_id"],
                     "customer_name": cust_name or "N/A",
                     "service_type": service_type,
@@ -2386,7 +2394,6 @@ def get_followup_customers():
                     "raw_model": model,
                     "mobile": mobiles[0] if mobiles else "N/A",
                     "all_mobiles": mobiles,
-                    "phone_details": phone_details,
                     "blocked_wrong_phones": blocked_wrong_list,
                     "verified_right_phone": row_vr,
                     "branch": branch_val,
@@ -2397,65 +2404,8 @@ def get_followup_customers():
                     "has_appointment": has_appt_flag,
                     "service_done_without_followup": is_sd_without_fu,
                     "service_done_without_appointment": is_sd_without_appt,
-                    "pd_type_of_request": req_type_final,
-                    "pd_vehicle_condition": pd_match.get("pd_vehicle_condition", ""),
-                    "pd_pickup_location": pd_match.get("pd_pickup_location", ""),
-                    "pd_dropping_location": "" if is_p_only_final else pd_match.get("pd_dropping_location", ""),
-                    "pd_pickup_place_label": pd_match.get("pd_pickup_place_label", ""),
-                    "pd_drop_place_label": "" if is_p_only_final else pd_match.get("pd_drop_place_label", ""),
-                    "pd_pickup_req": pd_match.get("pd_pickup_req", ""),
-                    "pd_drop_req": "" if is_p_only_final else pd_match.get("pd_drop_req", ""),
-                    "pd_pickup_commitment": p_commit_final,
-                    "pd_drop_commitment": d_commit_final,
-                    "pd_pickup_status": pd_match.get("pd_pickup_status", "Pending"),
-                    "pd_drop_status": "" if is_p_only_final else (pd_match.get("pd_drop_status", "Pending")),
-                    "pd_allocated_person": pd_match.get("pd_allocated_person", ""),
-                    "pd_first_tech_mobile": pd_match.get("pd_first_tech_mobile", ""),
-                    "pd_tech_contacts": pd_match.get("pd_tech_contacts") or [],
-                    "pd_allocated_drop_person": pd_match.get("pd_allocated_drop_person", ""),
-                    "pd_drop_person_mobile": pd_match.get("pd_drop_person_mobile", ""),
-                    "pd_drop_tech_contacts": pd_match.get("pd_drop_tech_contacts") or [],
-                    "pd_mode": pd_match.get("pd_mode", "pair"),
                     "confirmed_pickup_phone": row_conf_pk,
-                    "duty_sig": pd_match.get("pd_duty_sig") or customer_link_sig(r["id"]),
-                    "duty_card_url": f"/tech_duty/{r['id']}?stage=pickup&s={pd_match.get('pd_duty_sig') or customer_link_sig(r['id'])}",
-                    "pickup_duty_url": f"/tech_duty/{r['id']}?stage=pickup&s={pd_match.get('pd_duty_sig') or customer_link_sig(r['id'])}",
-                    "drop_duty_url": f"/tech_duty/{r['id']}?stage=drop&s={pd_match.get('pd_duty_sig') or customer_link_sig(r['id'])}",
-                    "duty_card_shared_at": pd_match.get("duty_card_shared_at", ""),
-                    "duty_card_shared_by": pd_match.get("duty_card_shared_by", ""),
-                    "duty_card_share_targets": pd_match.get("duty_card_share_targets") or [],
-                    "pd_drop_otp": "" if is_p_only_final else pd_match.get("pd_drop_otp", ""),
-                    "pd_allow_revised": pd_match.get("pd_allow_revised", "Yes"),
-                    "pd_created_by": pd_src_val,
-                    "pd_booking_confirmation_status": pd_conf_st,
-                    "pd_pickup_otp_status": pd_match.get("pd_pickup_otp_status", ""),
-                    "pd_drop_otp_status": "" if is_p_only_final else pd_match.get("pd_drop_otp_status", ""),
-                    "pd_allocated_advisor": pd_match.get("pd_allocated_advisor", ""),
-                    "pd_advisor_mobile": pd_match.get("pd_advisor_mobile", ""),
-                    "pd_advisor_status": pd_match.get("pd_advisor_status", ""),
-                    "pd_pickup_km": pd_match.get("pd_pickup_km", "0"),
-                    "pd_drop_km": "0" if is_p_only_final else pd_match.get("pd_drop_km", "0"),
-                    "pd_pickup_charge": pd_match.get("pd_pickup_charge", "0"),
-                    "pd_drop_charge": "0" if is_p_only_final else pd_match.get("pd_drop_charge", "0"),
-                    "pd_total_charge": pd_match.get("pd_total_charge", "0"),
-                    "pd_delay_reason": pd_match.get("pd_delay_reason", ""),
-                    "pd_actual_pickup_time": pd_match.get("pd_actual_pickup_time", ""),
-                    "pd_actual_drop_time": pd_match.get("pd_actual_drop_time", ""),
-                    "pd_drop_closed_without_otp": bool(pd_match.get("pd_drop_closed_without_otp")),
-                    "pd_drop_close_reason": pd_match.get("pd_drop_close_reason", ""),
-                    "pd_drop_closed_by": pd_match.get("pd_drop_closed_by", ""),
-                    "pd_drop_closed_at": pd_match.get("pd_drop_closed_at", ""),
-                    "pd_has_open_jc": bool(pd_match.get("pd_has_open_jc")),
-                    "pd_is_invoiced": bool(pd_match.get("pd_is_invoiced")),
-                    "pd_jc_no": pd_match.get("pd_jc_no", ""),
-                    "pd_jc_date": pd_match.get("pd_jc_date", ""),
-                    "pd_pickup_date": pd_match.get("pd_pickup_date") or normalize_date_iso(pd_match.get("pd_pickup_req") or ""),
-                    "pd_drop_date": "" if is_p_only_final else (pd_match.get("pd_drop_date") or normalize_date_iso(pd_match.get("pd_drop_req") or "")),
-                    "pd_pickup_completed_date": pd_match.get("pd_pickup_completed_date") or "",
-                    "pd_drop_completed_date": "" if is_p_only_final else (pd_match.get("pd_drop_completed_date") or ""),
                     "is_invoiced_or_delivered": bool("service done" in st_low or str(r["actual_service_date"] or "").strip() or pd_match.get("pd_is_invoiced")),
-                    "pd_pickup_trip_mins": pd_match.get("pd_pickup_trip_mins", 20),
-                    "pd_drop_trip_mins": pd_match.get("pd_drop_trip_mins", 20),
                     "uploaded_at": str(r["uploaded_at"] or "").strip(),
                     "actual_service_date": str(r["actual_service_date"] or "").strip(),
                     "2nd Follow-up Due": str(r["f2_due"] or "").strip(),
@@ -2535,7 +2485,71 @@ def get_followup_customers():
                     "remarks": str(r["remarks"] or "").strip(),
                     "previous_history_json": prev_hist_raw,
                     "previous_history": prev_hist_parsed,
-                })
+                }
+                if has_special_phone:
+                    row_out["phone_details"] = phone_details
+                if has_pickup_drop:
+                    d_sig = pd_match.get("pd_duty_sig") or row_sig
+                    row_out.update({
+                        "pd_type_of_request": req_type_final,
+                        "pd_vehicle_condition": pd_match.get("pd_vehicle_condition", ""),
+                        "pd_pickup_location": pd_match.get("pd_pickup_location", ""),
+                        "pd_dropping_location": "" if is_p_only_final else pd_match.get("pd_dropping_location", ""),
+                        "pd_pickup_place_label": pd_match.get("pd_pickup_place_label", ""),
+                        "pd_drop_place_label": "" if is_p_only_final else pd_match.get("pd_drop_place_label", ""),
+                        "pd_pickup_req": pd_match.get("pd_pickup_req", ""),
+                        "pd_drop_req": "" if is_p_only_final else pd_match.get("pd_drop_req", ""),
+                        "pd_pickup_commitment": p_commit_final,
+                        "pd_drop_commitment": d_commit_final,
+                        "pd_pickup_status": pd_match.get("pd_pickup_status", "Pending"),
+                        "pd_drop_status": "" if is_p_only_final else (pd_match.get("pd_drop_status", "Pending")),
+                        "pd_allocated_person": pd_match.get("pd_allocated_person", ""),
+                        "pd_first_tech_mobile": pd_match.get("pd_first_tech_mobile", ""),
+                        "pd_tech_contacts": pd_match.get("pd_tech_contacts") or [],
+                        "pd_allocated_drop_person": pd_match.get("pd_allocated_drop_person", ""),
+                        "pd_drop_person_mobile": pd_match.get("pd_drop_person_mobile", ""),
+                        "pd_drop_tech_contacts": pd_match.get("pd_drop_tech_contacts") or [],
+                        "pd_mode": pd_match.get("pd_mode", "pair"),
+                        "duty_sig": d_sig,
+                        "duty_card_url": f"/tech_duty/{r['id']}?stage=pickup&s={d_sig}",
+                        "pickup_duty_url": f"/tech_duty/{r['id']}?stage=pickup&s={d_sig}",
+                        "drop_duty_url": f"/tech_duty/{r['id']}?stage=drop&s={d_sig}",
+                        "duty_card_shared_at": pd_match.get("duty_card_shared_at", ""),
+                        "duty_card_shared_by": pd_match.get("duty_card_shared_by", ""),
+                        "duty_card_share_targets": pd_match.get("duty_card_share_targets") or [],
+                        "pd_drop_otp": "" if is_p_only_final else pd_match.get("pd_drop_otp", ""),
+                        "pd_allow_revised": pd_match.get("pd_allow_revised", "Yes"),
+                        "pd_created_by": pd_src_val,
+                        "pd_booking_confirmation_status": pd_conf_st,
+                        "pd_pickup_otp_status": pd_match.get("pd_pickup_otp_status", ""),
+                        "pd_drop_otp_status": "" if is_p_only_final else pd_match.get("pd_drop_otp_status", ""),
+                        "pd_allocated_advisor": pd_match.get("pd_allocated_advisor", ""),
+                        "pd_advisor_mobile": pd_match.get("pd_advisor_mobile", ""),
+                        "pd_advisor_status": pd_match.get("pd_advisor_status", ""),
+                        "pd_pickup_km": pd_match.get("pd_pickup_km", "0"),
+                        "pd_drop_km": "0" if is_p_only_final else pd_match.get("pd_drop_km", "0"),
+                        "pd_pickup_charge": pd_match.get("pd_pickup_charge", "0"),
+                        "pd_drop_charge": "0" if is_p_only_final else pd_match.get("pd_drop_charge", "0"),
+                        "pd_total_charge": pd_match.get("pd_total_charge", "0"),
+                        "pd_delay_reason": pd_match.get("pd_delay_reason", ""),
+                        "pd_actual_pickup_time": pd_match.get("pd_actual_pickup_time", ""),
+                        "pd_actual_drop_time": pd_match.get("pd_actual_drop_time", ""),
+                        "pd_drop_closed_without_otp": bool(pd_match.get("pd_drop_closed_without_otp")),
+                        "pd_drop_close_reason": pd_match.get("pd_drop_close_reason", ""),
+                        "pd_drop_closed_by": pd_match.get("pd_drop_closed_by", ""),
+                        "pd_drop_closed_at": pd_match.get("pd_drop_closed_at", ""),
+                        "pd_has_open_jc": bool(pd_match.get("pd_has_open_jc")),
+                        "pd_is_invoiced": bool(pd_match.get("pd_is_invoiced")),
+                        "pd_jc_no": pd_match.get("pd_jc_no", ""),
+                        "pd_jc_date": pd_match.get("pd_jc_date", ""),
+                        "pd_pickup_date": pd_match.get("pd_pickup_date") or normalize_date_iso(pd_match.get("pd_pickup_req") or ""),
+                        "pd_drop_date": "" if is_p_only_final else (pd_match.get("pd_drop_date") or normalize_date_iso(pd_match.get("pd_drop_req") or "")),
+                        "pd_pickup_completed_date": pd_match.get("pd_pickup_completed_date") or "",
+                        "pd_drop_completed_date": "" if is_p_only_final else (pd_match.get("pd_drop_completed_date") or ""),
+                        "pd_pickup_trip_mins": pd_match.get("pd_pickup_trip_mins", 20),
+                        "pd_drop_trip_mins": pd_match.get("pd_drop_trip_mins", 20),
+                    })
+                filtered_data.append(row_out)
 
             # Ensure standalone PSF Free P&D items (not attached to an active customer card) still appear in CCE P&D queue
             for p_item in ([] if role_filter == "advisor" else psf_pd_list):
@@ -9319,6 +9333,7 @@ def _build_sv_pd_jc_maps(conn):
           AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
           AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%pending%'
           AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%online%'
+          AND (job_card_date >= date('now', '-90 days') OR inflow_date >= date('now', '-90 days'))
         ORDER BY COALESCE(has_s605, 0) DESC, job_card_date DESC, id DESC
         """
     ).fetchall():
