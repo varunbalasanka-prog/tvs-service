@@ -2549,6 +2549,15 @@ def get_followup_customers():
                         "pd_pickup_trip_mins": pd_match.get("pd_pickup_trip_mins", 20),
                         "pd_drop_trip_mins": pd_match.get("pd_drop_trip_mins", 20),
                     })
+                _CORE_KEEP = {
+                    "id", "row_index", "link_sig", "customer_name", "reg_no", "frame_no",
+                    "vehicle_id", "model", "mobile", "all_mobiles", "branch", "cce_name",
+                    "service_type", "current_status", "has_pickup_drop", "has_appointment",
+                }
+                row_out = {
+                    k: v for k, v in row_out.items()
+                    if (k in _CORE_KEEP) or (v not in ("", [], None, False, 0))
+                }
                 filtered_data.append(row_out)
 
             # Ensure standalone PSF Free P&D items (not attached to an active customer card) still appear in CCE P&D queue

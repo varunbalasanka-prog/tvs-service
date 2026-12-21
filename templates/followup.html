@@ -4757,7 +4757,7 @@
             const grid = document.getElementById('cardGridContainer');
             const pageBar = document.getElementById('paginationBar');
 
-            if (['wrong_number', 'admin_otp_list', 'business_report', 'followup_history', 'psf_cards', 'psf_refollowup'].includes(currentSection)) {
+            if (['wrong_number', 'admin_otp_list', 'business_report', 'followup_history', 'psf_cards', 'psf_refollowup', 'blacklist_audit'].includes(currentSection)) {
                 grid.innerHTML = '';
                 if (pageBar) pageBar.style.display = 'none';
                 renderTodayWorksSummaryBanner(getTodayIsoLocal());
@@ -5185,6 +5185,8 @@
                         subEl.style.display = holdCnt > 0 ? 'inline-block' : 'none';
                     }
                     renderActiveView();
+                } else {
+                    grid.innerHTML = `<p style="grid-column: 1/-1; text-align: center; color: #b91c1c; font-weight: bold; margin-top: 30px;">${(data && data.message) ? data.message : 'Unable to load customer data. Please refresh or re-login.'}</p>`;
                 }
                 } catch (e) {
                 loading.style.display = "none";
