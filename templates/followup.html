@@ -7019,8 +7019,8 @@
                         <input type="text" id="sameDayTcRemarks" class="form-input" placeholder="e.g., Customer coming at 3 PM today">
                     </div>
                 `;
-                if (isPdCustTc && typeof PdScheduling !== 'undefined' && curBrTc) {
-                    PdScheduling.populateOpenSlots(document.getElementById('sameDayTcSlot'), curBrTc, todayIsoTc, activeCustomerObj.row_index, '');
+                if (isPdCustTc && typeof refreshBookedSlotSelect === 'function' && curBrTc) {
+                    refreshBookedSlotSelect(todayIsoTc, curBrTc, document.getElementById('sameDayTcSlot'), '-- Open Pickup Slot --', activeCustomerObj.row_index, curTimeMin + 1);
                 }
             } else if (reasonVal === "Not Contactable") {
                 const nextDay = new Date();
@@ -12185,21 +12185,27 @@
                                     <option value="No">Walk-in (No Pickup)</option>
                                     <option value="Yes">🚗 Pickup &amp; Drop Required</option>
                                 </select>
-                                <input type="date" id="inbDate_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" min="${todayInbIso}" value="${tmrwInbIso}" onchange="onInboundApptDateChanged(${r.id})">
-                                <select id="inbTime_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" onchange="sync12hSlotsForPair('inbDate_${r.id}','inbTime_${r.id}','inbDt_${r.id}')"></select>
-                                <input type="hidden" id="inbDt_${r.id}" value="">
+                                <span id="inbStdApptWrap_${r.id}" style="display:inline-flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                                    <input type="date" id="inbDate_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" min="${todayInbIso}" value="${tmrwInbIso}" onchange="onInboundApptDateChanged(${r.id})">
+                                    <select id="inbTime_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" onchange="sync12hSlotsForPair('inbDate_${r.id}','inbTime_${r.id}','inbDt_${r.id}')"></select>
+                                    <input type="hidden" id="inbDt_${r.id}" value="">
+                                </span>
                             </div>
                             <div id="inbPdBox_${r.id}" style="display:none; background:#f0fdfa; border:1px solid #99f6e4; border-radius:6px; padding:8px; gap:6px; flex-direction:column;">
-                                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                                    <span style="font-size:11px; font-weight:700; color:#0f766e;">Type:</span>
                                     <select id="inbPdType_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" onchange="onInboundPdToggle(${r.id})">
                                         <option value="Pickup & Drop">Pickup &amp; Drop</option>
                                         <option value="Pickup Only">Pickup Only</option>
                                     </select>
+                                </div>
+                                <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                                    <span style="font-size:11px; font-weight:700; color:#0f766e; min-width:48px;">Pickup:</span>
                                     <input type="date" id="inbPdPickupDate_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" min="${todayInbIso}" value="${tmrwInbIso}" onchange="onInboundPdDateChanged(${r.id})">
                                     <select id="inbPdPickupSlot_${r.id}" class="form-input" style="padding:4px 6px; width:auto;"></select>
                                 </div>
                                 <div id="inbPdDropRow_${r.id}" style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-                                    <span style="font-size:11px; font-weight:700; color:#0f766e;">Drop:</span>
+                                    <span style="font-size:11px; font-weight:700; color:#0f766e; min-width:48px;">Drop:</span>
                                     <input type="date" id="inbPdDropDate_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" min="${todayInbIso}" value="${tmrwInbIso}" onchange="onInboundPdDropDateChanged(${r.id})">
                                     <select id="inbPdDropSlot_${r.id}" class="form-input" style="padding:4px 6px; width:auto;"></select>
                                 </div>
@@ -12234,8 +12240,8 @@
             if (dEl && typeof PdScheduling !== 'undefined' && !PdScheduling.guardDateNotSunday(dEl)) return;
             const br = document.getElementById(`inbBranch_${cid}`)?.value || 'Rathinam Nagar';
             const sel = document.getElementById(`inbPdPickupSlot_${cid}`);
-            if (typeof PdScheduling !== 'undefined' && sel && dEl?.value) {
-                PdScheduling.populateOpenSlots(sel, br, dEl.value, cid, '');
+            if (sel && dEl?.value && typeof refreshBookedSlotSelect === 'function') {
+                refreshBookedSlotSelect(dEl.value, br, sel, '-- Open Pickup Slot --', cid);
             }
         }
         function onInboundPdDropDateChanged(cid) {
@@ -12243,16 +12249,18 @@
             if (dEl && typeof PdScheduling !== 'undefined' && !PdScheduling.guardDateNotSunday(dEl)) return;
             const br = document.getElementById(`inbBranch_${cid}`)?.value || 'Rathinam Nagar';
             const sel = document.getElementById(`inbPdDropSlot_${cid}`);
-            if (typeof PdScheduling !== 'undefined' && sel && dEl?.value) {
-                PdScheduling.populateOpenSlots(sel, br, dEl.value, cid, '');
+            if (sel && dEl?.value && typeof refreshBookedSlotSelect === 'function') {
+                refreshBookedSlotSelect(dEl.value, br, sel, '-- Open Drop Slot --', cid);
             }
         }
         function onInboundPdToggle(cid) {
             const req = document.getElementById(`inbPickupReq_${cid}`)?.value || 'No';
+            const stdWrap = document.getElementById(`inbStdApptWrap_${cid}`);
             const box = document.getElementById(`inbPdBox_${cid}`);
             const pType = document.getElementById(`inbPdType_${cid}`)?.value || 'Pickup & Drop';
             const dropRow = document.getElementById(`inbPdDropRow_${cid}`);
             const dropLoc = document.getElementById(`inbPdDropLoc_${cid}`);
+            if (stdWrap) stdWrap.style.display = (req === 'Yes') ? 'none' : 'inline-flex';
             if (box) box.style.display = (req === 'Yes') ? 'flex' : 'none';
             if (dropRow) dropRow.style.display = (pType === 'Pickup Only') ? 'none' : 'flex';
             if (dropLoc) dropLoc.style.display = (pType === 'Pickup Only') ? 'none' : 'block';
