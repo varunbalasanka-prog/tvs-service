@@ -9329,6 +9329,7 @@ def _build_sv_pd_jc_maps(conn):
     """Build lightweight reg/frame lookup of active S604/S904/S605 Job Cards for P&D status resolution."""
     by_reg = {}
     by_frame = {}
+    cutoff_90d = (datetime.now() - timedelta(days=90)).strftime("%Y-%m-%d")
     for sr in conn.execute(
         """
         SELECT reg_no, frame_no, jc_no, job_card_date, inflow_date, delivery_date,
@@ -9342,9 +9343,10 @@ def _build_sv_pd_jc_maps(conn):
           AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
           AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%pending%'
           AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%online%'
-          AND (job_card_date >= date('now', '-90 days') OR inflow_date >= date('now', '-90 days'))
+          AND (job_card_date >= ? OR inflow_date >= ?)
         ORDER BY COALESCE(has_s605, 0) DESC, job_card_date DESC, id DESC
-        """
+        """,
+        (cutoff_90d, cutoff_90d),
     ).fetchall():
         rk = clean_vehicle_id(sr["reg_no"]).lower()
         fk = clean_vehicle_id(sr["frame_no"]).lower()
