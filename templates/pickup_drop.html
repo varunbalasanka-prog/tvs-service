@@ -860,6 +860,12 @@
                 confirmBtn.style.display = alreadyConfirmed ? 'none' : 'block';
             }
             document.getElementById('pdConfirmationMsgBox').innerHTML = '';
+            const dualBox = document.getElementById('pdDualMessagesContainer');
+            if (pdData.advisor_message || pdData.customer_message) {
+                renderDualMessages(pdData.allocated_advisor, pdData.advisor_mobile, pdData.advisor_message, pdData.customer_message);
+            } else if (dualBox) {
+                dualBox.innerHTML = '';
+            }
         }
 
         async function populatePdTechSelect(currentVal = '') {

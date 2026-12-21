@@ -224,6 +224,7 @@
         {% endif %}
 
         <div id="otpResultMsg"></div>
+        <div id="postPickupMsgBox" style="display:none; margin-top:14px; background:#f0fdf4; border:1px solid #86efac; border-radius:10px; padding:12px; font-size:13px;"></div>
     </div>
 
     <script>
@@ -240,6 +241,48 @@
         const rowIndex = Number("{{ row_index }}");
         const dutyStage = "{{ stage or 'pickup' }}";
         const alreadyVerified = ("{{ 'true' if already_verified else 'false' }}" === "true");
+        const initAdvName = {{ allocated_advisor|default('')|tojson }};
+        const initAdvMob = {{ advisor_mobile|default('')|tojson }};
+        const initAdvMsg = {{ advisor_message|default('')|tojson }};
+        const initCustMsg = {{ customer_message|default('')|tojson }};
+        const initCustMob = {{ customer_mobile|default('')|tojson }};
+
+        function escDutyHtml(s) {
+            return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
+
+        function renderPostPickupMessages(advName, advMob, advMsg, custMsg, custMob) {
+            const box = document.getElementById('postPickupMsgBox');
+            if (!box || (!advMsg && !custMsg)) return;
+            const cMob = String(custMob || '').replace(/\D/g, '').slice(-10);
+            const aMob = String(advMob || '').replace(/\D/g, '').slice(-10);
+            const cWaHref = cMob ? `https://wa.me/91${cMob}?text=${encodeURIComponent(custMsg || '')}` : `https://wa.me/?text=${encodeURIComponent(custMsg || '')}`;
+            const cSmsHref = cMob ? `sms:${cMob}?body=${encodeURIComponent(custMsg || '')}` : `sms:?body=${encodeURIComponent(custMsg || '')}`;
+            const aWaHref = aMob ? `https://wa.me/91${aMob}?text=${encodeURIComponent(advMsg || '')}` : `https://wa.me/?text=${encodeURIComponent(advMsg || '')}`;
+            box.style.display = 'block';
+            box.innerHTML = `
+                <div style="font-weight:800; color:#166534; margin-bottom:8px;">✅ Pickup Confirmed — செய்தி அனுப்பவும் (Send Messages)</div>
+                ${custMsg ? `
+                    <div style="background:#ffffff; border:1px solid #bbf7d0; border-radius:8px; padding:10px; margin-bottom:10px;">
+                        <div style="font-weight:700; color:#1e293b; margin-bottom:4px;">1. Customer Message (${escDutyHtml(cMob || 'N/A')}):</div>
+                        <div style="font-size:12px; color:#334155; line-height:1.45; margin-bottom:8px;">${escDutyHtml(custMsg).replace(/\n/g, '<br>')}</div>
+                        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                            <a href="${cWaHref}" target="_blank" style="background:#15803d; color:#fff; padding:7px 12px; border-radius:6px; text-decoration:none; font-weight:700; font-size:12px;">📲 Send Customer WhatsApp</a>
+                            <a href="${cSmsHref}" style="background:#0f766e; color:#fff; padding:7px 12px; border-radius:6px; text-decoration:none; font-weight:700; font-size:12px;">💬 Send Customer SMS</a>
+                        </div>
+                    </div>
+                ` : ''}
+                ${advMsg ? `
+                    <div style="background:#ffffff; border:1px solid #bbf7d0; border-radius:8px; padding:10px;">
+                        <div style="font-weight:700; color:#1e293b; margin-bottom:4px;">2. Advisor Message (${escDutyHtml(advName || 'Pending')}${aMob ? ' • ' + escDutyHtml(aMob) : ''}):</div>
+                        <div style="font-size:12px; color:#334155; line-height:1.45; margin-bottom:8px;">${escDutyHtml(advMsg).replace(/\n/g, '<br>')}</div>
+                        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                            <a href="${aWaHref}" target="_blank" style="background:#1d4ed8; color:#fff; padding:7px 12px; border-radius:6px; text-decoration:none; font-weight:700; font-size:12px;">📲 Send Advisor WhatsApp</a>
+                        </div>
+                    </div>
+                ` : ''}
+            `;
+        }
 
         window.addEventListener('DOMContentLoaded', function () {
             if (alreadyVerified) {
@@ -249,6 +292,9 @@
                 if (otpInput) { otpInput.value = 'VERIFIED'; otpInput.disabled = true; }
                 if (btnEl) { btnEl.disabled = true; btnEl.innerText = 'Verified'; }
                 if (msgEl) { msgEl.style.color = '#047857'; msgEl.innerText = dutyStage === 'drop' ? 'Dropping OTP Verified (Completed)' : 'Pickup OTP Verified (Completed)'; }
+                if (dutyStage === 'pickup' && (initCustMsg || initAdvMsg)) {
+                    renderPostPickupMessages(initAdvName, initAdvMob, initAdvMsg, initCustMsg, initCustMob);
+                }
             }
         });
 
@@ -279,6 +325,9 @@
                     btnEl.innerText = 'Verified';
                     msgEl.style.color = '#047857';
                     msgEl.innerText = 'OTP Successful';
+                    if (dutyStage === 'pickup' && (data.customer_message || data.advisor_message)) {
+                        renderPostPickupMessages(data.allocated_advisor, data.advisor_mobile, data.advisor_message, data.customer_message, data.customer_mobile);
+                    }
                 } else {
                     btnEl.disabled = false;
                     msgEl.style.color = '#b91c1c';

@@ -4991,7 +4991,27 @@
                     </div>
                 ` : '';
 
-                const cardNotifButtonsHtml = '';
+                let cardNotifButtonsHtml = '';
+                if (isPd && isPickupDoneOrOtpVerified(cust)) {
+                    const cNmPd = cust.customer_name || 'Customer';
+                    const vNoPd = cust.reg_no || cust.frame_no || '';
+                    const mNmPd = cust.model || 'Vehicle';
+                    const brPd = cust.branch || 'Rathinam Nagar';
+                    const advNmPd = cust.pd_allocated_advisor || 'Service Advisor';
+                    const advMobPd = String(cust.pd_advisor_mobile || '').replace(/\D/g, '').slice(-10);
+                    const cMobPd = String(cust.confirmed_pickup_phone || cust.mobile || '').replace(/\D/g, '').slice(-10);
+                    const techNmPd = cust.pd_allocated_person || 'Assigned';
+                    const custConfirmedMsg = `வணக்கம் ${cNmPd}, தங்களது ${mNmPd} (${vNoPd}) வாகனம் சர்வீஸுக்காக Pickup செய்யப்பட்டு OTP உறுதி செய்யப்பட்டுவிட்டது. வாகனம் ${brPd} ஷோரூமுக்கு வந்தவுடன் எங்களது சர்வீஸ் அட்வைசர் ${advNmPd}${advMobPd ? ' (' + advMobPd + ')' : ''} உங்களை விரைவில் தொடர்பு கொள்வார்.\n\nநன்றி,\nஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி.`;
+                    const advAlertMsg = `ADVISOR PICKUP ALERT\n• வாடிக்கையாளர்: ${cNmPd}\n• வண்டி எண்: ${vNoPd}\n• மாடல்: ${mNmPd}\n• மொபைல்: ${cMobPd}\n• கிளை: ${brPd} | Technician: ${techNmPd}\n\nஇந்த வண்டி Pickup செய்யப்பட்டு OTP உறுதி செய்யப்பட்டுவிட்டது. ஷோரூமுக்கு வந்தவுடன் வாடிக்கையாளரைத் தொடர்பு கொண்டு Job Card உருவாக்கவும்.`;
+                    const cWaUrl = cMobPd ? `https://wa.me/91${cMobPd}?text=${encodeURIComponent(custConfirmedMsg)}` : `https://wa.me/?text=${encodeURIComponent(custConfirmedMsg)}`;
+                    const aWaUrl = advMobPd ? `https://wa.me/91${advMobPd}?text=${encodeURIComponent(advAlertMsg)}` : `https://wa.me/?text=${encodeURIComponent(advAlertMsg)}`;
+                    cardNotifButtonsHtml = `
+                        <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:6px;" onclick="event.stopPropagation()">
+                            <a href="${cWaUrl}" target="_blank" style="background:#15803d; color:#fff; padding:3px 8px; border-radius:4px; font-size:10.5px; font-weight:700; text-decoration:none;">📲 Customer Msg</a>
+                            <a href="${aWaUrl}" target="_blank" style="background:#1d4ed8; color:#fff; padding:3px 8px; border-radius:4px; font-size:10.5px; font-weight:700; text-decoration:none;">📲 Advisor Msg</a>
+                        </div>
+                    `;
+                }
                 if (isPd && !isClosedCard && (cust.pd_allocated_drop_person || (cust.pd_mode || '').toLowerCase() === 'single')) {
                     pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:700; color:#5b21b6;">${cust.pd_allocated_drop_person ? `🚚 Drop: ${cust.pd_allocated_drop_person}` : ''}${(cust.pd_mode || '').toLowerCase() === 'single' ? ' | 👤 Single Rider' : ''}</div>`;
                 }

@@ -202,7 +202,23 @@ def get_pickup_drop_details():
                     "delay_reason": str(pr.get("delay_reason") or ""),
                     "address": str(pr.get("address") or addr_val),
                     "landmark": str(pr.get("landmark") or land_val),
+                    "advisor_message": "",
+                    "customer_message": "",
                 }
+                p_otp_ok = str(pr.get("pickup_otp_status") or "").strip().lower() == "verified"
+                p_st_ok = str(pr.get("pickup_status") or "").strip().lower() in ("done", "picked up")
+                if p_otp_ok or p_st_ok:
+                    br_msg = normalize_branch_label(pd_info["branch"] or "Rathinam Nagar") or "Rathinam Nagar"
+                    a_msg_g, c_msg_g = _compose_pd_messages(
+                        pr,
+                        cust_dict,
+                        adv_name=alloc_adv_str,
+                        adv_mob=adv_mob,
+                        tech_name=alloc_tech_str,
+                        branch_name=br_msg,
+                    )
+                    pd_info["advisor_message"] = a_msg_g
+                    pd_info["customer_message"] = c_msg_g
             else:
                 raw_src = appt_through_val or ("Online" if "online" in cur_status_val.lower() else "CCE")
                 conf_st = "Confirmed" if "cce" in raw_src.lower() else "Pending"

@@ -11,6 +11,7 @@ from db import (
     db_session,
     extract_customer_mobiles,
     format_commitment_window,
+    get_advisor_mobile_mapping,
     get_customer_by_ref,
     get_existing_pickup_row,
     get_place_display_for_location,
@@ -108,6 +109,24 @@ def tech_otp_page(row_index):
             pickup_already_verified = (p_otp_st == "verified") or ("done" in p_st_l or "complete" in p_st_l or "picked" in p_st_l)
             drop_already_verified = (d_otp_st == "verified")
             already_verified = drop_already_verified if stage == "drop" else (p_otp_st == "verified")
+            adv_name_pg = str(pd_row["allocated_advisor"] or "").strip() if pd_row else ""
+            adv_mob_pg = ""
+            adv_msg_pg = ""
+            cust_msg_pg = ""
+            if pd_row and stage == "pickup" and pickup_already_verified:
+                from pickup_drop import _compose_pd_messages
+                adv_mob_map = get_advisor_mobile_mapping(conn)
+                adv_mob_pg = adv_mob_map.get(adv_name_pg.lower(), "") if adv_name_pg else ""
+                cust_dict_pg = customer_row_to_sheet_dict(ctx["cust_row"])
+                br_pg = normalize_branch_label(pd_row["branch"] or ctx["branch"] or "Rathinam Nagar") or "Rathinam Nagar"
+                adv_msg_pg, cust_msg_pg = _compose_pd_messages(
+                    dict(pd_row),
+                    cust_dict_pg,
+                    adv_name=adv_name_pg,
+                    adv_mob=adv_mob_pg,
+                    tech_name=str(pd_row["allocated_technician"] or ""),
+                    branch_name=br_pg,
+                )
             return render_template(
                 "technician_otp.html",
                 row_index=ctx["cust_row"]["id"],
@@ -142,6 +161,11 @@ def tech_otp_page(row_index):
                 drop_already_verified=drop_already_verified,
                 drop_closed_without_otp=ctx["drop_closed_without_otp"],
                 drop_close_reason=ctx["drop_close_reason"],
+                allocated_advisor=adv_name_pg,
+                advisor_mobile=adv_mob_pg,
+                advisor_message=adv_msg_pg,
+                customer_message=cust_msg_pg,
+                customer_mobile=(ctx["confirmed_pickup_phone"] or ctx["phone_no"] or ""),
             )
     except Exception as e:
         return f"Unable to load Technician Duty Card / OTP page: {e}", 500
@@ -231,8 +255,10 @@ def verify_technician_otp():
             existing_adv = str(pd_row["allocated_advisor"] or "").strip()
             adv_name = existing_adv
             adv_mob = ""
-            if not adv_name:
-                branch_name = normalize_branch_label(pd_row["branch"] or cust_row["branch"] or "Rathinam Nagar") or "Rathinam Nagar"
+            branch_name = normalize_branch_label(pd_row["branch"] or cust_row["branch"] or "Rathinam Nagar") or "Rathinam Nagar"
+            if adv_name:
+                adv_mob = get_advisor_mobile_mapping(conn).get(adv_name.lower(), "")
+            else:
                 model_pd = str(pd_row["model"] or cust_row["model"] or "").strip()
                 adv_name, adv_mob = pick_next_advisor_round_robin(conn, branch_name, model_str=model_pd)
 
@@ -300,11 +326,25 @@ def verify_technician_otp():
                 payload={"advisor": adv_name, "advisor_mobile": adv_mob, "technician": str(pd_row["allocated_technician"] or "")},
             )
 
+            from pickup_drop import _compose_pd_messages
+            cust_dict_v = customer_row_to_sheet_dict(cust_row)
+            out_adv_msg, out_cust_msg = _compose_pd_messages(
+                dict(pd_row),
+                cust_dict_v,
+                adv_name=adv_name,
+                adv_mob=adv_mob,
+                tech_name=str(pd_row["allocated_technician"] or ""),
+                branch_name=branch_name,
+            )
+
         return jsonify({
             "status": "success",
             "message": "OTP Successful",
             "allocated_advisor": adv_name,
             "advisor_mobile": adv_mob,
+            "advisor_message": out_adv_msg,
+            "customer_message": out_cust_msg,
+            "customer_mobile": (ctx["confirmed_pickup_phone"] or ctx["phone_no"] or ""),
         })
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
