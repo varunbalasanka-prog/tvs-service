@@ -447,6 +447,14 @@
                         <span>Tomorrow Appointment</span>
                         <span class="count-pill" id="cnt-appt-tomorrow">0</span>
                     </button>
+                    <button type="button" class="sub-nav-item" id="subnav-appt_overdue" onclick="selectAppointmentSubFilter('overdue')">
+                        <span>Overdue / Missed</span>
+                        <span class="count-pill" id="cnt-appt-overdue">0</span>
+                    </button>
+                    <button type="button" class="sub-nav-item" id="subnav-appt_upcoming" onclick="selectAppointmentSubFilter('upcoming')">
+                        <span>Upcoming (&gt; Tomorrow)</span>
+                        <span class="count-pill" id="cnt-appt-upcoming">0</span>
+                    </button>
                 </div>
 
                 <!-- PICKUP & DROP SECTION WITH SUB-ARROW -->
@@ -2989,11 +2997,22 @@
             document.querySelectorAll('.nav-item').forEach(btn => btn.classList.remove('active'));
             document.querySelectorAll('.sub-nav-item').forEach(btn => btn.classList.remove('active'));
             document.getElementById('nav-appointment').classList.add('active');
-            const subBtnId = subType === 'today' ? 'subnav-appt_today' : 'subnav-appt_tomorrow';
-            const subBtn = document.getElementById(subBtnId);
+            const subBtnMap = {
+                today: 'subnav-appt_today',
+                tomorrow: 'subnav-appt_tomorrow',
+                overdue: 'subnav-appt_overdue',
+                upcoming: 'subnav-appt_upcoming'
+            };
+            const subTitleMap = {
+                today: 'Appointment Fixed - Today Appointment',
+                tomorrow: 'Appointment Fixed - Tomorrow Appointment',
+                overdue: 'Appointment Fixed - Overdue / Missed',
+                upcoming: 'Appointment Fixed - Upcoming (> Tomorrow)'
+            };
+            const subBtn = document.getElementById(subBtnMap[subType] || '');
             if (subBtn) subBtn.classList.add('active');
             syncApptBranchButtonsUI();
-            document.getElementById('activeSectionTitle').innerText = subType === 'today' ? 'Appointment Fixed - Today Appointment' : 'Appointment Fixed - Tomorrow Appointment';
+            document.getElementById('activeSectionTitle').innerText = subTitleMap[subType] || 'Appointment Fixed';
             document.getElementById('apptBranchBar').style.display = 'flex';
             document.getElementById('pdSubToolbar').style.display = 'none';
             document.getElementById('droppedBreakdownBanner').style.display = 'none';
@@ -4279,6 +4298,8 @@
 
             let apptTodayCount = 0;
             let apptTomorrowCount = 0;
+            let apptOverdueCount = 0;
+            let apptUpcomingCount = 0;
             let apptRnCount = 0;
             let apptPsCount = 0;
 
@@ -4340,6 +4361,8 @@
                     const apptIso = _extractIsoDatePrefix(c['2nd Reschedule Date'] || c['1st Reschedule Date'] || c['Appointment Date'] || '');
                     if (apptIso === todayIso) apptTodayCount += 1;
                     else if (apptIso === tomIso) apptTomorrowCount += 1;
+                    else if (!apptIso || apptIso < todayIso) apptOverdueCount += 1;
+                    else apptUpcomingCount += 1;
                     const br = (c.branch || '').toLowerCase();
                     if (br === 'rathinam nagar') apptRnCount += 1;
                     if (br === 'palanichettipatti') apptPsCount += 1;
@@ -4435,10 +4458,14 @@
 
             const apTdEl = document.getElementById('cnt-appt-today');
             const apTmEl = document.getElementById('cnt-appt-tomorrow');
+            const apOvEl = document.getElementById('cnt-appt-overdue');
+            const apUpEl = document.getElementById('cnt-appt-upcoming');
             const barRnEl = document.getElementById('bar-cnt-rn');
             const barPsEl = document.getElementById('bar-cnt-ps');
             if (apTdEl) apTdEl.innerText = apptTodayCount;
             if (apTmEl) apTmEl.innerText = apptTomorrowCount;
+            if (apOvEl) apOvEl.innerText = apptOverdueCount;
+            if (apUpEl) apUpEl.innerText = apptUpcomingCount;
             if (barRnEl) barRnEl.innerText = apptRnCount;
             if (barPsEl) barPsEl.innerText = apptPsCount;
 
@@ -4828,6 +4855,8 @@
                     const apptIso = _extractIsoDatePrefix(c['2nd Reschedule Date'] || c['1st Reschedule Date'] || c['Appointment Date'] || '');
                     if (apptSubFilter === 'today' && apptIso !== todayIso) return false;
                     if (apptSubFilter === 'tomorrow' && apptIso !== tomIso) return false;
+                    if (apptSubFilter === 'overdue' && !( !apptIso || apptIso < todayIso )) return false;
+                    if (apptSubFilter === 'upcoming' && !( apptIso && apptIso > tomIso )) return false;
                     if (apptBranchFilter && (c.branch || '').toLowerCase() !== apptBranchFilter.toLowerCase()) return false;
                 }
                 if (currentSection === 'blacklisted') {
