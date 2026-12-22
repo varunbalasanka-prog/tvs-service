@@ -661,6 +661,9 @@
                 <button type="button" class="top-btn" id="topUserPermMatrixBtn" style="background:#312e81; display:none;" onclick="openUserPermMatrixModal()" title="Super Admin Only: Per-User Feature Permission Matrix">
                     <span>🔐 User Access</span>
                 </button>
+                <button type="button" class="top-btn" id="topAmcMasterBtn" style="background:#0f766e; display:none;" onclick="openAmcMasterModal()" title="Admin / Super Admin: Model-wise AMC Service Count Master">
+                    <span>🛡️ AMC Master</span>
+                </button>
                 <a href="/guide" target="_blank" class="top-btn" id="portalGuideBtn" style="background:#0f766e;" title="Open Visual Sample Guide &amp; SOP">📖 Portal Guide / SOP</a>
                 <button type="button" class="top-btn" id="topSelfCheckBtn" style="background:#475569; display:none;" onclick="openSelfCheckModal()" title="Self Error Check (Card View &amp; Stock Difference)">🛠️ Self Check</button>
                 <button type="button" class="top-btn" id="topMisuseLogBtn" style="background:#7f1d1d; display:none;" onclick="openSuperAdminMisuseLogModal()" title="Super Admin Only: Misuse Attempts &amp; Security Audit Log">🕵️ Misuse Log</button>
@@ -11158,6 +11161,10 @@
             if (permMatrixBtn && role === 'super_admin') {
                 permMatrixBtn.style.display = 'inline-flex';
             }
+            const amcMasterBtn = document.getElementById('topAmcMasterBtn');
+            if (amcMasterBtn && ['admin', 'super_admin'].includes(role)) {
+                amcMasterBtn.style.display = 'inline-flex';
+            }
             const permNavBtn = document.getElementById('nav-user_access');
             if (permNavBtn && role === 'super_admin') {
                 permNavBtn.style.display = 'flex';
@@ -14023,7 +14030,7 @@
                 return true;
             }
             const order = [
-                'saStatusOverrideModal', 'coreZeroShortModal', 'requestTransferModal',
+                'amcMasterModal', 'saStatusOverrideModal', 'coreZeroShortModal', 'requestTransferModal',
                 'transferFollowupModal', 'firstFreeMsgModal', 'psfRefollowupModal',
                 'psfActionModal', 'inboundApptModal', 'appointmentModal',
                 'pickupDropModal', 'customerModal', 'vehicleHistoryModal',
@@ -14054,7 +14061,165 @@
                 });
             } catch (e) {}
         })();
+
+        let _amcMasterCache = [];
+        function openAmcMasterModal() {
+            const modal = document.getElementById('amcMasterModal');
+            if (!modal) return;
+            modal.style.display = 'flex';
+            loadAmcMasterRows();
+        }
+        function onAmcMasterModelSelectChange() {
+            const sel = document.getElementById('amcMasterModelSel')?.value || '';
+            const customInp = document.getElementById('amcMasterCustomModelInp');
+            if (customInp) customInp.style.display = sel === '__CUSTOM__' ? 'block' : 'none';
+            const found = _amcMasterCache.find(r => r.model_name === sel);
+            if (found) {
+                document.getElementById('amcMasterCutoffMonths').value = found.cutoff_months;
+                document.getElementById('amcMasterWithinSrv').value = found.within_cutoff_services;
+                document.getElementById('amcMasterAboveSrv').value = found.above_cutoff_services;
+            }
+        }
+        function editAmcMasterRow(modelName) {
+            const sel = document.getElementById('amcMasterModelSel');
+            const customInp = document.getElementById('amcMasterCustomModelInp');
+            if (!sel) return;
+            const hasOpt = Array.from(sel.options).some(o => o.value === modelName);
+            if (hasOpt) {
+                sel.value = modelName;
+                if (customInp) customInp.style.display = 'none';
+            } else {
+                sel.value = '__CUSTOM__';
+                if (customInp) { customInp.style.display = 'block'; customInp.value = modelName; }
+            }
+            onAmcMasterModelSelectChange();
+        }
+        async function loadAmcMasterRows() {
+            const tbody = document.getElementById('amcMasterTableBody');
+            const msgEl = document.getElementById('amcMasterMsg');
+            if (tbody) tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:12px;">Loading...</td></tr>';
+            try {
+                const res = await fetch('/api/amc/master');
+                const d = await res.json();
+                _amcMasterCache = d.data || [];
+                const sel = document.getElementById('amcMasterModelSel');
+                if (sel) {
+                    const prev = sel.value;
+                    const modelNames = Array.from(new Set([
+                        ...(typeof MASTER_TVS_MODELS !== 'undefined' ? MASTER_TVS_MODELS : []),
+                        ..._amcMasterCache.map(r => r.model_name)
+                    ]));
+                    sel.innerHTML = '<option value="">-- Model தேர்வு செய்க --</option>' +
+                        modelNames.map(m => `<option value="${escHtml(m)}">${escHtml(m)}</option>`).join('') +
+                        '<option value="__CUSTOM__">+ Add Custom Model</option>';
+                    if (prev) sel.value = prev;
+                }
+                if (tbody) {
+                    tbody.innerHTML = _amcMasterCache.length
+                        ? _amcMasterCache.map(r => `
+                            <tr>
+                                <td style="font-weight:700; color:#1e3a8a;">${escHtml(r.model_name)}</td>
+                                <td style="text-align:center;"><b>${r.cutoff_months}</b> Months</td>
+                                <td style="text-align:center;"><span style="background:#dbeafe; color:#1e40af; padding:2px 8px; border-radius:4px; font-weight:700;">${r.within_cutoff_services} Services</span></td>
+                                <td style="text-align:center;"><span style="background:#dcfce7; color:#166534; padding:2px 8px; border-radius:4px; font-weight:700;">${r.above_cutoff_services} Services</span></td>
+                                <td style="font-size:11px; color:#475569;">${escHtml(r.updated_by || 'System')}</td>
+                                <td style="text-align:center;"><button type="button" onclick="editAmcMasterRow('${escHtml(r.model_name).replace(/'/g, "\\'")}')" style="background:#2563eb; color:#fff; border:none; border-radius:4px; padding:3px 9px; font-size:11px; font-weight:700; cursor:pointer;">Edit</button></td>
+                            </tr>
+                        `).join('')
+                        : '<tr><td colspan="6" style="text-align:center; padding:12px;">No AMC master rules found.</td></tr>';
+                }
+            } catch (e) {
+                if (msgEl) { msgEl.style.color = '#b91c1c'; msgEl.innerText = 'Error loading AMC Master!'; }
+            }
+        }
+        async function saveAmcMasterRule() {
+            const selVal = document.getElementById('amcMasterModelSel')?.value || '';
+            const customVal = document.getElementById('amcMasterCustomModelInp')?.value.trim() || '';
+            const modelName = selVal === '__CUSTOM__' ? customVal : selVal;
+            const cutoffMonths = parseInt(document.getElementById('amcMasterCutoffMonths')?.value || '7', 10);
+            const withinSrv = parseInt(document.getElementById('amcMasterWithinSrv')?.value || '2', 10);
+            const aboveSrv = parseInt(document.getElementById('amcMasterAboveSrv')?.value || '3', 10);
+            const msgEl = document.getElementById('amcMasterMsg');
+            if (!modelName) {
+                if (msgEl) { msgEl.style.color = '#b91c1c'; msgEl.innerText = 'Model பெயரைத் தேர்ந்தெடுக்கவும்!'; }
+                return;
+            }
+            if (msgEl) { msgEl.style.color = '#b45309'; msgEl.innerText = 'Saving...'; }
+            try {
+                const res = await fetch('/api/amc/master/save', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        model_name: modelName,
+                        cutoff_months: cutoffMonths,
+                        within_cutoff_services: withinSrv,
+                        above_cutoff_services: aboveSrv
+                    })
+                });
+                const d = await res.json();
+                if (res.ok) {
+                    if (msgEl) { msgEl.style.color = '#15803d'; msgEl.innerText = d.message || 'Saved!'; }
+                    await loadAmcMasterRows();
+                } else {
+                    if (msgEl) { msgEl.style.color = '#b91c1c'; msgEl.innerText = d.message || 'Failed to save!'; }
+                }
+            } catch (e) {
+                if (msgEl) { msgEl.style.color = '#b91c1c'; msgEl.innerText = 'Network error saving AMC Master!'; }
+            }
+        }
     </script>
+
+    <!-- 🛡️ AMC SERVICE COUNT MASTER MODAL -->
+    <div id="amcMasterModal" class="modal-overlay" style="display:none; z-index:9999;" onclick="if(event.target===this)this.style.display='none'">
+        <div class="modal-card" style="max-width:780px; width:95%; max-height:90vh; overflow-y:auto;">
+            <div class="modal-header" style="background:linear-gradient(135deg,#0f766e,#115e59); color:#fff;">
+                <h3 style="margin:0; font-size:15.5px;">🛡️ AMC Service Count Master (Model &amp; Sale-Date Cutoff)</h3>
+                <button type="button" class="close-btn" style="color:#fff;" onclick="document.getElementById('amcMasterModal').style.display='none'">&times;</button>
+            </div>
+            <div class="modal-body" style="padding:14px;">
+                <div style="background:#f0fdfa; border:1px solid #99f6e4; border-radius:8px; padding:12px; margin-bottom:12px;">
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; align-items:end;">
+                        <div>
+                            <label style="display:block; font-size:11.5px; font-weight:700; color:#134e4a; margin-bottom:3px;">Vehicle Model:</label>
+                            <select id="amcMasterModelSel" class="form-input" onchange="onAmcMasterModelSelectChange()"></select>
+                            <input type="text" id="amcMasterCustomModelInp" class="form-input" placeholder="New Model Name..." style="display:none; margin-top:4px;">
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11.5px; font-weight:700; color:#134e4a; margin-bottom:3px;">Cutoff Months (From Sale):</label>
+                            <input type="number" id="amcMasterCutoffMonths" class="form-input" min="1" max="60" value="7">
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11.5px; font-weight:700; color:#1e40af; margin-bottom:3px;">&le; Cutoff Months Services:</label>
+                            <input type="number" id="amcMasterWithinSrv" class="form-input" min="1" max="12" value="2">
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11.5px; font-weight:700; color:#166534; margin-bottom:3px;">&gt; Cutoff Months Services:</label>
+                            <input type="number" id="amcMasterAboveSrv" class="form-input" min="1" max="12" value="3">
+                        </div>
+                        <div>
+                            <button type="button" onclick="saveAmcMasterRule()" style="width:100%; background:#0f766e; color:#fff; border:none; border-radius:6px; padding:8px 12px; font-weight:700; cursor:pointer;">💾 Save Rule</button>
+                        </div>
+                    </div>
+                    <div id="amcMasterMsg" style="margin-top:6px; font-size:12px; font-weight:700;"></div>
+                </div>
+                <div style="overflow-x:auto;">
+                    <table style="width:100%; border-collapse:collapse; font-size:12px;">
+                        <thead>
+                            <tr style="background:#f1f5f9; color:#1e293b;">
+                                <th style="padding:7px 8px; text-align:left; border-bottom:2px solid #cbd5e1;">Model</th>
+                                <th style="padding:7px 8px; text-align:center; border-bottom:2px solid #cbd5e1;">Cutoff Months</th>
+                                <th style="padding:7px 8px; text-align:center; border-bottom:2px solid #cbd5e1;">Within Cutoff (&le; Months)</th>
+                                <th style="padding:7px 8px; text-align:center; border-bottom:2px solid #cbd5e1;">Above Cutoff (&gt; Months)</th>
+                                <th style="padding:7px 8px; text-align:left; border-bottom:2px solid #cbd5e1;">Updated By</th>
+                                <th style="padding:7px 8px; text-align:center; border-bottom:2px solid #cbd5e1;">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="amcMasterTableBody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
 <script src="/static/broadcast_popup.js?v={{ bp_ver }}"></script>
 </body>
 </html>

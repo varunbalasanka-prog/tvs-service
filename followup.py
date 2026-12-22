@@ -53,6 +53,7 @@ from db import (
     format_time_12h,
     generate_4digit_otp,
     get_advisor_mobile_mapping,
+    get_amc_service_master_list,
     get_booked_slots_for_date,
     get_cce_mobile_mapping,
     get_customer_by_ref,
@@ -106,6 +107,7 @@ from db import (
     validate_not_backdated,
     check_card_mutable,
     check_cce_card_ownership,
+    upsert_amc_service_master,
 )
 
 followup_bp = Blueprint("followup_bp", __name__)
@@ -14119,6 +14121,38 @@ def api_admin_branch_isolation_audit():
             if pbr and cbr and cbr.lower() != pbr.lower():
                 mismatches.append({"type": "psf_cce", "psf_id": pf["id"], "reg_no": pf["reg_no"], "vehicle_branch": pbr, "staff_name": cce, "staff_branch": cbr, "is_today": today_iso in str(pf["created_at"] or "")})
     return jsonify({"status": "success", "count": len(mismatches), "today_count": sum(1 for m in mismatches if m["is_today"]), "mismatches": mismatches})
+
+
+@followup_bp.route("/api/amc/master", methods=["GET"])
+def api_get_amc_master():
+    """Return Model-wise AMC Service Master rules (cutoff months, within/above services)."""
+    init_db()
+    with db_session() as conn:
+        rows = get_amc_service_master_list(conn)
+    return jsonify({"status": "success", "data": rows})
+
+
+@followup_bp.route("/api/amc/master/save", methods=["POST"])
+def api_save_amc_master():
+    """Create or update a Model-wise AMC Service Master rule (Admin / Super Admin only)."""
+    role = str(session.get("user_role") or "").strip().lower().replace(" ", "_")
+    if role not in ("admin", "super_admin", "superadmin"):
+        return jsonify({"status": "error", "message": "Only Admin / Super Admin can update AMC Master!"}), 403
+    data = request.get_json() or {}
+    model_name = str(data.get("model_name") or "").strip()
+    if not model_name:
+        return jsonify({"status": "error", "message": "Model பெயரைத் தேர்ந்தெடுக்கவும்!"}), 400
+    try:
+        cutoff_months = int(data.get("cutoff_months") or 7)
+        within_srv = int(data.get("within_cutoff_services") or 2)
+        above_srv = int(data.get("above_cutoff_services") or 3)
+    except Exception:
+        return jsonify({"status": "error", "message": "மாதம் மற்றும் சர்வீஸ் எண்ணிக்கை சரியான எண்ணாக இருக்க வேண்டும்!"}), 400
+    actor_name = str(session.get("user_name") or data.get("actor_name") or "Admin").strip()
+    init_db()
+    with db_session() as conn:
+        saved = upsert_amc_service_master(conn, model_name, cutoff_months, within_srv, above_srv, actor_name=actor_name)
+    return jsonify({"status": "success", "message": f"{model_name} AMC Master சேமிக்கப்பட்டது!", "data": saved})
 
 
 

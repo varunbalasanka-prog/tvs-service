@@ -134,6 +134,7 @@ _ROUTE_MIN_ROLE = [
     ('/api/pd_charge/save', 'admin'),
     ('/api/service_schedule_master/save', 'admin'),
     ('/api/service_schedule_master/delete', 'admin'),
+    ('/api/amc/master/save', 'admin'),
     ('/api/staff_branch_history/save', 'admin'),
     ('/api/staff_branch_history/delete', 'admin'),
     ('/api/templates/save', 'admin'),

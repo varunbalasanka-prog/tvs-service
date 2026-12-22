@@ -2050,6 +2050,23 @@ def _init_db_impl():
         except Exception:
             pass
         try:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS amc_service_master (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    model_name TEXT UNIQUE NOT NULL,
+                    cutoff_months INTEGER NOT NULL DEFAULT 7,
+                    within_cutoff_services INTEGER NOT NULL DEFAULT 3,
+                    above_cutoff_services INTEGER NOT NULL DEFAULT 3,
+                    updated_by TEXT DEFAULT '',
+                    updated_at TEXT DEFAULT ''
+                )
+                """
+            )
+            _seed_default_amc_master(conn)
+        except Exception:
+            pass
+        try:
             run_safe_db_hygiene(conn)
         except Exception:
             pass
@@ -2345,6 +2362,122 @@ MASTER_TVS_MODELS = [
     "Heavy Duty / Super XL",
     "Other TVS Model",
 ]
+
+DEFAULT_AMC_WITHIN_7M_BY_MODEL = {
+    "XL 100": 3,
+    "Scooty Pep+": 3,
+    "Scooty Zest": 3,
+    "Jupiter 110": 2,
+    "Jupiter 125": 2,
+    "Ntorq 125": 3,
+    "Raider": 2,
+    "Ronin": 2,
+    "Apache RTR 160": 3,
+    "Apache RTR 180": 3,
+    "Apache RTR 200": 3,
+    "Apache RR 310": 3,
+    "Radeon": 3,
+    "Sport": 3,
+    "Star City+": 3,
+    "iQube": 2,
+    "Orbiter": 2,
+    "Victor": 3,
+    "Wego": 3,
+    "Heavy Duty / Super XL": 3,
+}
+
+
+def _seed_default_amc_master(conn):
+    """Seed default Model-wise AMC Service Master (7-month cutoff; within-7m from Excel; >7m = 3 services)."""
+    ts = now_ist_str()
+    for m_name in MASTER_TVS_MODELS:
+        w_cnt = int(DEFAULT_AMC_WITHIN_7M_BY_MODEL.get(m_name, 3))
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO amc_service_master (
+                model_name, cutoff_months, within_cutoff_services, above_cutoff_services, updated_by, updated_at
+            ) VALUES (?, 7, ?, 3, 'System Default', ?)
+            """,
+            (m_name, w_cnt, ts),
+        )
+
+
+def get_amc_service_master_list(conn):
+    """Return all configured Model-wise AMC Service Master rules."""
+    _seed_default_amc_master(conn)
+    rows = conn.execute(
+        """
+        SELECT id, model_name, cutoff_months, within_cutoff_services, above_cutoff_services, updated_by, updated_at
+        FROM amc_service_master
+        ORDER BY model_name ASC
+        """
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def upsert_amc_service_master(conn, model_name, cutoff_months, within_services, above_services, actor_name=""):
+    """Create or update a Model-wise AMC Service Master rule."""
+    m_clean = str(model_name or "").strip()
+    if not m_clean:
+        return None
+    cm = max(1, min(60, int(cutoff_months)))
+    ws = max(1, min(12, int(within_services)))
+    abs_v = max(1, min(12, int(above_services)))
+    ts = now_ist_str()
+    conn.execute(
+        """
+        INSERT INTO amc_service_master (
+            model_name, cutoff_months, within_cutoff_services, above_cutoff_services, updated_by, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(model_name) DO UPDATE SET
+            cutoff_months = excluded.cutoff_months,
+            within_cutoff_services = excluded.within_cutoff_services,
+            above_cutoff_services = excluded.above_cutoff_services,
+            updated_by = excluded.updated_by,
+            updated_at = excluded.updated_at
+        """,
+        (m_clean, cm, ws, abs_v, str(actor_name or "Admin").strip(), ts),
+    )
+    row = conn.execute(
+        "SELECT id, model_name, cutoff_months, within_cutoff_services, above_cutoff_services, updated_by, updated_at FROM amc_service_master WHERE model_name = ?",
+        (m_clean,),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def resolve_amc_entitled_services(conn, model_str, sale_date_str, amc_date_str):
+    """Determine entitled AMC service count from amc_service_master based on vehicle age at AMC joining."""
+    rows = get_amc_service_master_list(conn)
+    m_low = str(model_str or "").strip().lower()
+    matched = None
+    for r in rows:
+        if r["model_name"].lower() == m_low:
+            matched = r
+            break
+    if not matched and m_low:
+        for r in rows:
+            if r["model_name"].lower() in m_low:
+                matched = r
+                break
+    if not matched:
+        matched = {"model_name": model_str or "Default", "cutoff_months": 7, "within_cutoff_services": 3, "above_cutoff_services": 3}
+
+    s_dt = parse_date_obj(sale_date_str)
+    a_dt = parse_date_obj(amc_date_str)
+    if s_dt and a_dt and a_dt >= s_dt:
+        age_months = (a_dt.year - s_dt.year) * 12 + (a_dt.month - s_dt.month) - (1 if a_dt.day < s_dt.day else 0)
+        is_within = age_months <= int(matched["cutoff_months"] or 7)
+    else:
+        age_months = None
+        is_within = True
+    entitled = int(matched["within_cutoff_services"] if is_within else matched["above_cutoff_services"])
+    return {
+        "model_rule": matched["model_name"],
+        "cutoff_months": int(matched["cutoff_months"] or 7),
+        "age_months": age_months,
+        "tier": "within_cutoff" if is_within else "above_cutoff",
+        "entitled_services": entitled,
+    }
 
 
 def normalize_master_vehicle_model(raw_model):
