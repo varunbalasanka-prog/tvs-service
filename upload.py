@@ -3804,7 +3804,7 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
     c_km = _col_by_norms(df, "KM")
     c_smode = _col_by_norms(df, "Service Mode")
     c_cmode = _col_by_norms(df, "Convenience Mode")
-    c_vin = _col_by_norms(df, "Veh In Time")
+    c_vin = _col_by_norms(df, "Veh In Time", "Job Card Time")
     c_vout = _col_by_norms(df, "Veh Out Time")
     c_closed_605 = _col_by_norms(df, "Closed Time", "Jc Closed Time", "Closing Date", "Jc Close Date")
     c_deldt = _col_by_norms(df, "Delivery Date", "Del Date", "Invoice Date", "Bill Date", "Inv Date", "Inv Dt", "Invoice Dt", "Bill Dt", "Closed Time", "Jc Closed Time", "Closing Date", "Jc Close Date")
@@ -4940,14 +4940,16 @@ def _process_s409_amc_df(conn, df, fname_raw, batch_id, now_dt_str):
         inv_dt = _parse_s409_date_iso(row.get(c_inv_dt), preferred_month=pref_month) if c_inv_dt else ""
         v_from = _parse_s409_date_iso(row.get(c_vfrom), preferred_month=pref_month) if c_vfrom else inv_dt
         v_till = _parse_s409_date_iso(row.get(c_vtill), preferred_month=pref_month) if c_vtill else ""
-        adv_nm = str(row.get(c_emp) or "").strip() if c_emp else ""
+        adv_nm = " ".join(str(row.get(c_emp) or "").strip().split()) if c_emp else ""
         if adv_nm.lower() == "nan":
             adv_nm = ""
         br = ""
-        if inv_no.isdigit():
-            br = "Palanichettipatti" if int(inv_no) < 10000 else "Rathinam Nagar"
-        if not br and adv_nm:
-            br = resolve_staff_branch(conn, "advisor", adv_nm, inv_dt, fallback_branch="Rathinam Nagar")
+        if adv_nm:
+            br = resolve_staff_branch(conn, "advisor", adv_nm, inv_dt, fallback_branch="")
+        if not br and inv_no.isdigit():
+            inv_num = int(inv_no)
+            if inv_num < 1000:
+                br = "Palanichettipatti"
         br = normalize_branch_label(br) or "Rathinam Nagar"
 
         model_desc = str(row.get(c_model) or "").strip() if c_model else ""

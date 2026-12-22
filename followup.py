@@ -14244,12 +14244,13 @@ def api_reports_cce_same_day_appt_jc_audit():
             appt_ts_raw = str(info.get("event_timestamp") or ev_d).strip()
             appt_dt = parse_dt_flexible(appt_ts_raw)
             jc_raw_dt = str((sv_pick or {}).get("veh_in_time") or (sv_pick or {}).get("job_card_date") or act_sd_iso or ev_d).strip()
-            jc_dt = parse_dt_flexible(jc_raw_dt)
+            has_exact_jc_time = ":" in jc_raw_dt
+            jc_dt = parse_dt_flexible(jc_raw_dt) if has_exact_jc_time else None
 
             diff_mins = None
             diff_label = "Same Date (No JC Time)"
             risk_level = "same_day"
-            if appt_dt and jc_dt and (jc_dt.hour != 0 or jc_dt.minute != 0):
+            if appt_dt and jc_dt:
                 diff_mins = int(round((jc_dt - appt_dt).total_seconds() / 60.0))
                 if diff_mins < 0:
                     diff_label = f"⚠️ {abs(diff_mins)}m BEFORE Appt (JC First)"
