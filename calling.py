@@ -614,6 +614,59 @@ def api_tag_per_phone_status():
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
+@calling_bp.route("/api/calling/mark_wrong_number", methods=["POST"])
+def api_mark_wrong_number():
+    """Mark a single customer phone as Wrong Number inline so CCE can continue on remaining valid number(s)."""
+    data = request.get_json() or {}
+    row_index = data.get("row_index")
+    phone_raw = str(data.get("phone") or "").strip()
+    source_lbl = str(data.get("source") or "Calling Pipeline").strip()
+    if not row_index or not phone_raw:
+        return jsonify({"status": "error", "message": "row_index and phone are required!"}), 400
+
+    actor_name = str(session.get("user_name") or data.get("actor_name") or "Staff").strip()
+    actor_role = str(session.get("user_role") or data.get("actor_role") or "cce").strip()
+
+    init_db()
+    try:
+        with db_session() as conn, pd_slot_transaction(conn):
+            cust_row = get_customer_by_ref(conn, row_index)
+            if not cust_row:
+                return jsonify({"status": "error", "message": "Customer record not found!"}), 404
+            wn_res = apply_wrong_numbers_from_followup(
+                conn,
+                cust_row,
+                wrong_phones_input=[phone_raw],
+                actor_name=actor_name,
+                actor_role=actor_role,
+                notes="Marked Wrong inline while continuing follow-up on alternate number",
+                source=source_lbl,
+            )
+            if not wn_res.get("ok"):
+                return jsonify({"status": "error", "message": wn_res.get("message") or "Unable to mark wrong number"}), 400
+            moved_to_wrong_list = bool(wn_res.get("all_numbers_wrong"))
+            if moved_to_wrong_list:
+                lbl = "Blacklisted - Wrong Number"
+                conn.execute(
+                    "UPDATE customers SET blacklist_status = ?, dropped_reason = ?, current_status = ? WHERE id = ?",
+                    (lbl, lbl, lbl, cust_row["id"]),
+                )
+            fresh_row = conn.execute("SELECT * FROM customers WHERE id = ?", (cust_row["id"],)).fetchone()
+            bundle = build_normalized_phone_list(conn, cust_row=fresh_row)
+            return jsonify({
+                "status": "success",
+                "moved_to_wrong_list": moved_to_wrong_list,
+                "data": bundle,
+                "message": (
+                    f"{phone_raw} Wrong Number-ஆகப் பதிவானது. அனைத்து எண்களும் Wrong என்பதால் Wrong Number List-க்கு மாற்றப்பட்டது."
+                    if moved_to_wrong_list
+                    else f"{phone_raw} Wrong Number-ஆக மறைக்கப்பட்டது. மற்ற சரியான எண்ணில் Follow-up தொடரலாம்."
+                ),
+            })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
 @calling_bp.route("/api/calling/unblock_wrong_number", methods=["POST"])
 def api_unblock_wrong_number():
     """Undo/unblock an accidentally flagged Wrong Number with audit trail."""

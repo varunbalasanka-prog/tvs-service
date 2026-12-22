@@ -679,6 +679,9 @@
                 const mob = pd.phone;
                 const lbl = pd.is_new_number ? '🆕 New Number' : (pd.label || 'Mob');
                 const badgeBg = pd.is_verified_right ? '#dcfce7;color:#166534' : (pd.is_new_number ? '#dbeafe;color:#1d4ed8' : '#e2e8f0;color:#334155');
+                const wrongBtnHtml = activeItems.length > 1
+                    ? `<button type="button" onclick="markCallingPhoneWrongInline('${mob}')" title="இந்த எண்ணை மட்டும் Wrong Number எனக் குறிக்கவும்" style="background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5; border-radius:4px; padding:2px 6px; cursor:pointer; font-size:10.5px; font-weight:700;">❌ Wrong</button>`
+                    : '';
                 return `
                     <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap; background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:4px 8px;">
                         <span style="background:${badgeBg}; padding:1px 6px; border-radius:4px; font-size:10px; font-weight:700;">${lbl}</span>
@@ -686,6 +689,7 @@
                         <a href="tel:${mob}" class="call-btn" data-cid="${rowIndex}">📞 Call</a>
                         <a href="https://wa.me/91${mob}?text=Hello%20from%20Shri%20Murugesan%20Motor%20LLP" target="_blank" class="wa-btn">💬 WA</a>
                         <button type="button" onclick="copyCallingPhone('${mob}', this)" style="border:1px solid #cbd5e1; background:#fff; border-radius:4px; padding:2px 6px; cursor:pointer; font-size:11px;">📋</button>
+                        ${wrongBtnHtml}
                     </div>
                 `;
             }).join('');
@@ -702,6 +706,47 @@
                 : '';
 
             callBox.innerHTML = activeHtml + wrongHtml + auditHtml + `<div id="${timerId}" style="width:100%; font-size:11.5px; color:#0f766e; font-weight:700; margin-top:4px;">⏱️ Card Time: 00:00</div>`;
+        }
+
+        async function markCallingPhoneWrongInline(phoneNum) {
+            if (!phoneNum) return;
+            if (!confirm(`${phoneNum} எண்ணை மட்டும் Wrong Number எனக் குறிக்கவா? மற்ற சரியான எண்ணில் Follow-up தொடர்ந்து பதியலாம்.`)) return;
+            try {
+                const res = await fetch('/api/calling/mark_wrong_number', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        row_index: rowIndex,
+                        phone: phoneNum,
+                        source: 'Calling Pipeline',
+                        actor_name: localStorage.getItem('userName') || '',
+                        actor_role: localStorage.getItem('userRole') || ''
+                    })
+                });
+                const d = await res.json();
+                if (res.ok && d.data) {
+                    customerData.extracted_mobiles = d.data.active_mobiles || [];
+                    customerData.phone_details = d.data.phone_details || [];
+                    customerData.blocked_wrong_phones = d.data.blocked_wrong_phones || [];
+                    customerData.verified_right_phone = d.data.verified_right_phone || '';
+                    customerData.phone_audit_history = d.data.audit_history || [];
+                    renderCallingPhonesPanel(document.getElementById('callActionsBox'), customerData, 'callTimerBadge');
+                    const pkSel = document.getElementById('callConfirmedPickupPhone');
+                    if (pkSel) {
+                        const act = customerData.extracted_mobiles || [];
+                        pkSel.innerHTML = act.length === 1
+                            ? `<option value="${act[0]}" selected>${act[0]} (Primary)</option>`
+                            : `<option value="">-- எந்த எண்ணில் பேசி உறுதிப்படுத்தினீர்கள்? --</option>` + act.map((m, idx) => `<option value="${m}">${idx === 0 ? 'Primary' : 'Alt ' + idx}: ${m}</option>`).join('');
+                    }
+                    if (d.moved_to_wrong_list) {
+                        alert(d.message || 'Moved to Wrong Number List.');
+                    }
+                } else {
+                    alert(d.message || 'Unable to mark wrong number.');
+                }
+            } catch (e) {
+                alert('Connection error marking wrong number.');
+            }
         }
 
         async function undoWrongPhoneOutcome(phoneNum) {
