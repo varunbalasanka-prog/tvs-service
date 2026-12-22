@@ -4336,7 +4336,7 @@
                 else if (counts[sec] !== undefined) counts[sec] += 1;
 
                 if (sec === 'appointment') {
-                    const apptIso = normalizeDateIso(c['2nd Reschedule Date'] || c['1st Reschedule Date'] || c['Appointment Date'] || '');
+                    const apptIso = _extractIsoDatePrefix(c['2nd Reschedule Date'] || c['1st Reschedule Date'] || c['Appointment Date'] || '');
                     if (apptIso === todayIso) apptTodayCount += 1;
                     else if (apptIso === tomIso) apptTomorrowCount += 1;
                     const br = (c.branch || '').toLowerCase();
@@ -4823,7 +4823,7 @@
                 }
 
                 if (currentSection === 'appointment') {
-                    const apptIso = normalizeDateIso(c['2nd Reschedule Date'] || c['1st Reschedule Date'] || c['Appointment Date'] || '');
+                    const apptIso = _extractIsoDatePrefix(c['2nd Reschedule Date'] || c['1st Reschedule Date'] || c['Appointment Date'] || '');
                     if (apptSubFilter === 'today' && apptIso !== todayIso) return false;
                     if (apptSubFilter === 'tomorrow' && apptIso !== tomIso) return false;
                     if (apptBranchFilter && (c.branch || '').toLowerCase() !== apptBranchFilter.toLowerCase()) return false;
