@@ -14195,11 +14195,39 @@ def api_reports_cce_same_day_appt_jc_audit():
         for r in logs:
             cid = r["customer_id"]
             ev_d = str(r["event_date"] or "").strip()
-            if not cid or not ev_d:
+            act_l = str(r["action_type"] or "").strip().lower()
+            if not cid or not ev_d or "resched" in act_l:
                 continue
             key = (cid, ev_d)
             if key not in first_appt_by_cust_day:
                 first_appt_by_cust_day[key] = dict(r)
+
+        # Verify true FIRST-EVER appointment creation date per customer (exclude earlier-day appts rescheduled today)
+        true_first_date_by_cid = {}
+        cand_cids = sorted({cid for cid, _ in first_appt_by_cust_day.keys()})
+        for i in range(0, len(cand_cids), 250):
+            chunk = cand_cids[i:i + 250]
+            ph = ",".join("?" for _ in chunk)
+            for fr in conn.execute(
+                f"""
+                SELECT customer_id, MIN(event_date) AS first_ev_date
+                FROM followup_activity_logs
+                WHERE customer_id IN ({ph})
+                  AND (LOWER(COALESCE(to_stage, '')) LIKE '%appointment%' OR TRIM(COALESCE(appointment_date, '')) != '')
+                  AND LOWER(COALESCE(actor_role, '')) NOT IN ('system', 'super_admin')
+                  AND LOWER(COALESCE(action_type, '')) NOT IN ('service_done_sync', 'super_admin_status_override', 'hold_90d_auto_sync')
+                  AND LOWER(COALESCE(action_type, '')) NOT LIKE '%resched%'
+                GROUP BY customer_id
+                """,
+                chunk,
+            ).fetchall():
+                true_first_date_by_cid[fr["customer_id"]] = str(fr["first_ev_date"] or "").strip()
+
+        first_appt_by_cust_day = {
+            (cid, ev_d): info
+            for (cid, ev_d), info in first_appt_by_cust_day.items()
+            if true_first_date_by_cid.get(cid, ev_d) == ev_d
+        }
 
         sv_by_key = {}
         if first_appt_by_cust_day:
