@@ -478,8 +478,12 @@
                         <span>📆 Tomorrow Pickup</span>
                         <span class="count-pill" id="cnt-pd-tomorrow_pickup">0</span>
                     </button>
+                    <button type="button" class="sub-nav-item" id="subnav-upcoming_pickup" onclick="selectPdStageSubFilter('upcoming_pickup')">
+                        <span>🗓️ Upcoming Pickup</span>
+                        <span class="count-pill" id="cnt-pd-upcoming_pickup">0</span>
+                    </button>
                     <button type="button" class="sub-nav-item" id="subnav-overdue_pickup" onclick="selectPdStageSubFilter('overdue_pickup')">
-                        <span>⏳ Other / Overdue Pickup</span>
+                        <span>⏳ Overdue / Pending Pickup</span>
                         <span class="count-pill" id="cnt-pd-overdue_pickup">0</span>
                     </button>
                     <button type="button" class="sub-nav-item" id="subnav-pickup_completed" onclick="selectPdStageSubFilter('pickup_completed')">
@@ -498,8 +502,12 @@
                         <span>📦 Tomorrow Dropping</span>
                         <span class="count-pill" id="cnt-pd-tomorrow_dropping">0</span>
                     </button>
+                    <button type="button" class="sub-nav-item" id="subnav-upcoming_dropping" onclick="selectPdStageSubFilter('upcoming_dropping')">
+                        <span>🗓️ Upcoming Dropping</span>
+                        <span class="count-pill" id="cnt-pd-upcoming_dropping">0</span>
+                    </button>
                     <button type="button" class="sub-nav-item" id="subnav-overdue_dropping" onclick="selectPdStageSubFilter('overdue_dropping')">
-                        <span>⏳ Other / Overdue Dropping</span>
+                        <span>⏳ Overdue / Pending Dropping</span>
                         <span class="count-pill" id="cnt-pd-overdue_dropping">0</span>
                     </button>
                     <button type="button" class="sub-nav-item" id="subnav-dropping_completed" onclick="selectPdStageSubFilter('dropping_completed')">
@@ -760,12 +768,14 @@
                 <div id="pdQuickDateTabs" style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                     <button type="button" class="pill-btn" data-pd-tab="today_pickup" onclick="selectPdStageSubFilter('today_pickup')" style="background:#0f766e; color:#fff;">📅 Today Pickup (<span id="bar-cnt-today_pickup">0</span>)</button>
                     <button type="button" class="pill-btn" data-pd-tab="tomorrow_pickup" onclick="selectPdStageSubFilter('tomorrow_pickup')" style="background:#1d4ed8; color:#fff;">📆 Tomorrow Pickup (<span id="bar-cnt-tomorrow_pickup">0</span>)</button>
-                    <button type="button" class="pill-btn" data-pd-tab="overdue_pickup" onclick="selectPdStageSubFilter('overdue_pickup')" style="background:#b45309; color:#fff;">⏳ Other Pickup (<span id="bar-cnt-overdue_pickup">0</span>)</button>
+                    <button type="button" class="pill-btn" data-pd-tab="upcoming_pickup" onclick="selectPdStageSubFilter('upcoming_pickup')" style="background:#0284c7; color:#fff;">🗓️ Upcoming Pickup (<span id="bar-cnt-upcoming_pickup">0</span>)</button>
+                    <button type="button" class="pill-btn" data-pd-tab="overdue_pickup" onclick="selectPdStageSubFilter('overdue_pickup')" style="background:#b45309; color:#fff;">⏳ Overdue Pickup (<span id="bar-cnt-overdue_pickup">0</span>)</button>
                     <button type="button" class="pill-btn" data-pd-tab="pickup_completed" onclick="selectPdStageSubFilter('pickup_completed')" style="background:#15803d; color:#fff;">✅ Pickup Completed Today (<span id="bar-cnt-pickup_completed">0</span>)</button>
                     <span style="color:#94a3b8;">|</span>
                     <button type="button" class="pill-btn" data-pd-tab="today_dropping" onclick="selectPdStageSubFilter('today_dropping')" style="background:#0369a1; color:#fff;">🚚 Today Dropping (<span id="bar-cnt-today_dropping">0</span>)</button>
                     <button type="button" class="pill-btn" data-pd-tab="tomorrow_dropping" onclick="selectPdStageSubFilter('tomorrow_dropping')" style="background:#6d28d9; color:#fff;">📦 Tomorrow Dropping (<span id="bar-cnt-tomorrow_dropping">0</span>)</button>
-                    <button type="button" class="pill-btn" data-pd-tab="overdue_dropping" onclick="selectPdStageSubFilter('overdue_dropping')" style="background:#c2410c; color:#fff;">⏳ Other Dropping (<span id="bar-cnt-overdue_dropping">0</span>)</button>
+                    <button type="button" class="pill-btn" data-pd-tab="upcoming_dropping" onclick="selectPdStageSubFilter('upcoming_dropping')" style="background:#7c3aed; color:#fff;">🗓️ Upcoming Dropping (<span id="bar-cnt-upcoming_dropping">0</span>)</button>
+                    <button type="button" class="pill-btn" data-pd-tab="overdue_dropping" onclick="selectPdStageSubFilter('overdue_dropping')" style="background:#c2410c; color:#fff;">⏳ Overdue Dropping (<span id="bar-cnt-overdue_dropping">0</span>)</button>
                     <button type="button" class="pill-btn" data-pd-tab="dropping_completed" onclick="selectPdStageSubFilter('dropping_completed')" style="background:#047857; color:#fff;">🏁 Dropping Completed Today (<span id="bar-cnt-dropping_completed">0</span>)</button>
                     <button type="button" class="pill-btn" data-pd-tab="waiting_cce" onclick="selectPdStageSubFilter('waiting_cce')" style="background:#475569; color:#fff;">📞 CCE Confirm (<span id="bar-cnt-waiting_cce">0</span>)</button>
                 </div>
@@ -2944,12 +2954,14 @@
                 waiting_cce: 'subnav-waiting_cce',
                 today_pickup: 'subnav-today_pickup',
                 tomorrow_pickup: 'subnav-tomorrow_pickup',
+                upcoming_pickup: 'subnav-upcoming_pickup',
                 overdue_pickup: 'subnav-overdue_pickup',
                 waiting_pickup: 'subnav-today_pickup',
                 pickup_completed: 'subnav-pickup_completed',
                 advisor_pending_jc: 'subnav-advisor_pending_jc',
                 today_dropping: 'subnav-today_dropping',
                 tomorrow_dropping: 'subnav-tomorrow_dropping',
+                upcoming_dropping: 'subnav-upcoming_dropping',
                 overdue_dropping: 'subnav-overdue_dropping',
                 waiting_dropping: 'subnav-today_dropping',
                 dropping_completed: 'subnav-dropping_completed',
@@ -2959,13 +2971,15 @@
                 waiting_cce: 'Pickup & Drop - Waiting for CCE Confirmation',
                 today_pickup: `Today Pickup (${getTodayIsoLocal()})`,
                 tomorrow_pickup: `Tomorrow Pickup (${getTomorrowIsoLocal()})`,
-                overdue_pickup: 'Other / Overdue Pending Pickups',
+                upcoming_pickup: 'Upcoming Pickup (> Tomorrow)',
+                overdue_pickup: 'Overdue / Pending Pickups',
                 waiting_pickup: 'Pickup & Drop - Waiting for Pickup',
                 pickup_completed: `Pickup Completed (${getTodayIsoLocal()} Only)`,
                 advisor_pending_jc: 'Waiting for Job Card',
                 today_dropping: `Today Dropping (${getTodayIsoLocal()})`,
                 tomorrow_dropping: `Tomorrow Dropping (${getTomorrowIsoLocal()})`,
-                overdue_dropping: 'Other / Overdue Pending Dropping',
+                upcoming_dropping: 'Upcoming Dropping (> Tomorrow)',
+                overdue_dropping: 'Overdue / Pending Dropping',
                 waiting_dropping: 'Pickup & Drop - Waiting for Dropping',
                 dropping_completed: `Dropping Completed (${getTodayIsoLocal()} Only)`,
                 completed: `Pickup & Drop Completed (${getTodayIsoLocal()} Only)`
@@ -4014,6 +4028,7 @@
 
         function isWaitingForDroppingCustomer(cust) {
             if (isPickupOnlyCustomer(cust)) return false;
+            if (isWaitingForCceConfirmation(cust)) return false;
             const pSt = (cust.pd_pickup_status || '').toLowerCase();
             const dSt = (cust.pd_drop_status || '').toLowerCase();
             if (isDroppingDoneOrClosed(cust)) return false;
@@ -4040,13 +4055,15 @@
             if (catKey === 'waiting_cce') return isWaitingForCceConfirmation(cust);
             if (catKey === 'today_pickup') return isWaitingForPickupCustomer(cust) && pDt === todayIso;
             if (catKey === 'tomorrow_pickup') return isWaitingForPickupCustomer(cust) && pDt === tomIso;
-            if (catKey === 'overdue_pickup') return isWaitingForPickupCustomer(cust) && pDt !== todayIso && pDt !== tomIso;
+            if (catKey === 'upcoming_pickup') return isWaitingForPickupCustomer(cust) && Boolean(pDt && pDt > tomIso);
+            if (catKey === 'overdue_pickup') return isWaitingForPickupCustomer(cust) && (!pDt || pDt < todayIso);
             if (catKey === 'waiting_pickup') return isWaitingForPickupCustomer(cust);
             if (catKey === 'pickup_completed') return isPickupDoneOrOtpVerified(cust) && pDoneDt === todayIso;
             if (catKey === 'advisor_pending_jc') return isAdvisorAssignedPendingJc(cust);
             if (catKey === 'today_dropping') return isWaitingForDroppingCustomer(cust) && dDt === todayIso;
             if (catKey === 'tomorrow_dropping') return isWaitingForDroppingCustomer(cust) && dDt === tomIso;
-            if (catKey === 'overdue_dropping') return isWaitingForDroppingCustomer(cust) && dDt !== todayIso && dDt !== tomIso;
+            if (catKey === 'upcoming_dropping') return isWaitingForDroppingCustomer(cust) && Boolean(dDt && dDt > tomIso);
+            if (catKey === 'overdue_dropping') return isWaitingForDroppingCustomer(cust) && (!dDt || dDt < todayIso);
             if (catKey === 'waiting_dropping') return isWaitingForDroppingCustomer(cust);
             if (catKey === 'dropping_completed') return !isPickupOnlyCustomer(cust) && isDroppingDoneOrClosed(cust) && dDoneDt === todayIso;
             if (catKey === 'completed') {
@@ -4472,37 +4489,45 @@
             const cceWaitCnt = pdAllItems.filter(x => matchesPdCategory(x, 'waiting_cce')).length;
             const todayPkCnt = pdAllItems.filter(x => matchesPdCategory(x, 'today_pickup')).length;
             const tomPkCnt = pdAllItems.filter(x => matchesPdCategory(x, 'tomorrow_pickup')).length;
+            const upPkCnt = pdAllItems.filter(x => matchesPdCategory(x, 'upcoming_pickup')).length;
             const ovdPkCnt = pdAllItems.filter(x => matchesPdCategory(x, 'overdue_pickup')).length;
             const pkCompCnt = pdAllItems.filter(x => matchesPdCategory(x, 'pickup_completed')).length;
             const advJcCnt = pdAllItems.filter(x => matchesPdCategory(x, 'advisor_pending_jc')).length;
             const todayDrpCnt = pdAllItems.filter(x => matchesPdCategory(x, 'today_dropping')).length;
             const tomDrpCnt = pdAllItems.filter(x => matchesPdCategory(x, 'tomorrow_dropping')).length;
+            const upDrpCnt = pdAllItems.filter(x => matchesPdCategory(x, 'upcoming_dropping')).length;
             const ovdDrpCnt = pdAllItems.filter(x => matchesPdCategory(x, 'overdue_dropping')).length;
             const drpCompCnt = pdAllItems.filter(x => matchesPdCategory(x, 'dropping_completed')).length;
-            const activePdTotal = cceWaitCnt + todayPkCnt + tomPkCnt + ovdPkCnt + pkCompCnt + todayDrpCnt + tomDrpCnt + ovdDrpCnt + drpCompCnt;
+            const activePdTotal = cceWaitCnt + todayPkCnt + tomPkCnt + upPkCnt + ovdPkCnt + pkCompCnt + todayDrpCnt + tomDrpCnt + upDrpCnt + ovdDrpCnt + drpCompCnt;
 
             const pdAllEl = document.getElementById('cnt-pd-all');
             if (pdAllEl) pdAllEl.innerText = activePdTotal;
             const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = v; };
-            setTxt('cnt-pickup_drop', todayPkCnt + tomPkCnt + ovdPkCnt + todayDrpCnt + tomDrpCnt + ovdDrpCnt + cceWaitCnt);
+            setTxt('cnt-pickup_drop', todayPkCnt + tomPkCnt + upPkCnt + ovdPkCnt + todayDrpCnt + tomDrpCnt + upDrpCnt + ovdDrpCnt + cceWaitCnt);
             setTxt('cnt-pd-waiting_cce', cceWaitCnt);
             setTxt('cnt-pd-today_pickup', todayPkCnt);
             setTxt('cnt-pd-tomorrow_pickup', tomPkCnt);
+            setTxt('cnt-pd-upcoming_pickup', upPkCnt);
             setTxt('cnt-pd-overdue_pickup', ovdPkCnt);
             setTxt('cnt-pd-pickup_completed', pkCompCnt);
             setTxt('cnt-pd-adv-jc', advJcCnt);
             setTxt('cnt-pd-today_dropping', todayDrpCnt);
             setTxt('cnt-pd-tomorrow_dropping', tomDrpCnt);
+            setTxt('cnt-pd-upcoming_dropping', upDrpCnt);
             setTxt('cnt-pd-overdue_dropping', ovdDrpCnt);
             setTxt('cnt-pd-dropping_completed', drpCompCnt);
 
             setTxt('bar-cnt-waiting_cce', cceWaitCnt);
             setTxt('bar-cnt-today_pickup', todayPkCnt);
             setTxt('bar-cnt-tomorrow_pickup', tomPkCnt);
+            setTxt('bar-cnt-upcoming_pickup', upPkCnt);
             setTxt('bar-cnt-overdue_pickup', ovdPkCnt);
             setTxt('bar-cnt-pickup_completed', pkCompCnt);
             setTxt('bar-cnt-today_dropping', todayDrpCnt);
             setTxt('bar-cnt-tomorrow_dropping', tomDrpCnt);
+            setTxt('bar-cnt-upcoming_dropping', upDrpCnt);
+            setTxt('bar-cnt-overdue_dropping', ovdDrpCnt);
+            setTxt('bar-cnt-dropping_completed', drpCompCnt);
             setTxt('bar-cnt-overdue_dropping', ovdDrpCnt);
             setTxt('bar-cnt-dropping_completed', drpCompCnt);
 
