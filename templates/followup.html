@@ -4269,6 +4269,7 @@
         function updateSectionCounts(searchQuery) {
             const selectedSource = (document.getElementById('sourceSelect') ? document.getElementById('sourceSelect').value : '').trim().toLowerCase();
             const todayIso = getTodayIsoLocal();
+            const tomIso = getTomorrowIsoLocal();
 
             const counts = {
                 morning_queue: 0, next_date_works: 0, not_started: 0, in_followup: 0, callback: 0, appointment: 0,
@@ -4757,6 +4758,7 @@
             const selectedAdvisor = (document.getElementById('advisorSelect')?.value || '').trim().toLowerCase();
             const selectedDissatStage = (document.getElementById('dissatStageSelect')?.value || '').trim().toLowerCase();
             const todayIso = getTodayIsoLocal();
+            const tomIso = getTomorrowIsoLocal();
             renderTodayWorksSummaryBanner(todayIso);
 
             if (currentSection === 'in_followup') {
