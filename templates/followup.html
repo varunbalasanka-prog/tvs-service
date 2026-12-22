@@ -9695,6 +9695,7 @@
                 { id: 'cce_call_discipline', label: '📞 CCE Call Discipline, App Dial (Mobile/System) & Original vs Duplicate', desc: 'Shows Mobile App Call Clicks vs System Call Clicks vs Manual Dialing, Open/Call-to-Save timing seconds, Original vs Suspicious Rapid (<10s / <15s gap) vs Same-Day Duplicate entries & Hourly breakdown.' },
                 { id: 'cce_prod', label: 'CCE Productivity (Tried, Connected, Appt, P&D, Conversion & Rev)', desc: 'Compares calls attempted, connected, appointments created, P&D bookings & conversion rate per CCE.' },
                 { id: 'cce_appt_effectiveness', label: 'CCE Exact-Date & Reschedule Appointment Effectiveness', desc: 'Checks genuine Appointment adherence: Exact Committed Appt Date vs Rescheduled Exact Date vs Shifted Early/Late vs Missed.' },
+                { id: 'cce_same_day_appt_jc_audit', label: '🚨 Same-Day Appt Creation vs Job Card Audit (Admin)', desc: 'Detects vehicles where Appt Creation Date == Job Card / Service Done Date (including future-date bookings arrived same day) with exact Appt-to-JC time difference.' },
                 { id: 'cce_datewise', label: 'CCE Date-wise Follow-ups (01 to 30/31 + Totals)', desc: 'Day-by-day (01 to 31) follow-up call activity per CCE with Side Total & Bottom Total.' },
                 { id: 'cce_before_fu', label: 'Serviced Before Follow-up (Workshop Info Only)', desc: 'Vehicles that arrived for service before CCE follow-up started (excluded from CCE conversion).' },
                 { id: 'cce_dropped', label: 'Dropped Reason-wise Report', desc: 'Summary of why customers dropped or declined service follow-up.' }
@@ -10409,6 +10410,79 @@
                     if (!resCd.ok || dCd.status !== 'success') { box.innerHTML = `<span style="color:red;">${dCd.message || 'Error loading report'}</span>`; return; }
                     window._cceCallDiscCache = dCd;
                     renderCceCallDisciplineBody(dCd);
+                    return;
+                }
+                if (rType === 'cce_same_day_appt_jc_audit') {
+                    const resAud = await fetch(`/api/reports/cce_same_day_appt_jc_audit?from_date=${encodeURIComponent(f)}&to_date=${encodeURIComponent(t)}&staff_name=${encodeURIComponent(staff)}&branch=${encodeURIComponent(br)}`);
+                    const dAud = await resAud.json();
+                    if (!resAud.ok || dAud.status !== 'success') { box.innerHTML = `<span style="color:red;">${dAud.message || 'Error loading audit report'}</span>`; return; }
+                    const sumRows = dAud.summary || [];
+                    const detRows = dAud.details || [];
+                    box.innerHTML = `
+                        <div style="margin-bottom:8px; padding:8px 10px; background:#fef2f2; border:1px solid #fecaca; border-radius:6px; font-size:12px; color:#991b1b;">
+                            <b>🚨 Same-Day Appt Creation vs Job Card Audit (${dAud.from_date} to ${dAud.to_date}) — Total: ${dAud.total || 0} vehicles</b><br>
+                            ஒரே நாளில் Appointment create செய்து அதே நாளில் Job Card / Service Done ஆன வண்டிகள் (நாளைக்கு எனப் போட்டு இன்றே வந்தவை &amp; Appt-JC நேர வித்தியாசம்).
+                        </div>
+                        <div style="overflow-x:auto; margin-bottom:12px;">
+                            <table class="boxed-report-table">
+                                <thead>
+                                    <tr>
+                                        <th>CCE Name</th>
+                                        <th>Total Same-Day Appt &rarr; JC</th>
+                                        <th>Booked for Future / Arrived Same Day</th>
+                                        <th>JC Before Appt</th>
+                                        <th>Within &le; 60 Mins</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${sumRows.length ? sumRows.map(s => `
+                                        <tr>
+                                            <td style="font-weight:700;">${escHtml(s.cce_name)}</td>
+                                            <td style="text-align:center; font-weight:800;">${s.total_same_day}</td>
+                                            <td style="text-align:center; color:#b45309; font-weight:700;">${s.future_booked_arrived_today}</td>
+                                            <td style="text-align:center; color:#b91c1c; font-weight:800;">${s.jc_before_appt}</td>
+                                            <td style="text-align:center; color:#dc2626; font-weight:700;">${s.within_60m}</td>
+                                        </tr>
+                                    `).join('') : '<tr><td colspan="5" style="text-align:center;">No same-day Appt-to-JC matches found in this date range.</td></tr>'}
+                                </tbody>
+                            </table>
+                        </div>
+                        <div style="overflow-x:auto;">
+                            <table class="boxed-report-table">
+                                <thead>
+                                    <tr>
+                                        <th>CCE</th>
+                                        <th>Branch</th>
+                                        <th>Reg No</th>
+                                        <th>Customer</th>
+                                        <th>Model</th>
+                                        <th>Appt Created Time</th>
+                                        <th>Booked Appt Date</th>
+                                        <th>JC No &amp; Time</th>
+                                        <th>Time Diff (JC - Appt)</th>
+                                        <th>Advisor</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${detRows.length ? detRows.map(r => {
+                                        const diffBg = r.risk_level === 'jc_before_appt' ? 'background:#fee2e2; color:#991b1b; font-weight:800;' : (r.risk_level === 'within_60m' ? 'background:#ffedd5; color:#9a3412; font-weight:800;' : 'color:#334155; font-weight:700;');
+                                        return `<tr>
+                                            <td><b>${escHtml(r.cce_name)}</b></td>
+                                            <td>${escHtml(r.branch)}</td>
+                                            <td><b>${escHtml(r.reg_no)}</b></td>
+                                            <td>${escHtml(r.customer_name)}</td>
+                                            <td>${escHtml(r.model)}</td>
+                                            <td>${escHtml(r.appt_created_time)}</td>
+                                            <td>${escHtml(r.booked_appt_date)}${r.is_future_booked ? ' <span style="background:#fef3c7; color:#92400e; padding:1px 5px; border-radius:3px; font-size:10px; font-weight:700;">Future-Booked!</span>' : ''}</td>
+                                            <td>#${escHtml(r.jc_no)}<br><small>${escHtml(r.jc_time)}</small></td>
+                                            <td style="${diffBg}">${escHtml(r.diff_label)}</td>
+                                            <td>${escHtml(r.advisor_name)}</td>
+                                        </tr>`;
+                                    }).join('') : '<tr><td colspan="10" style="text-align:center;">No matching vehicles found.</td></tr>'}
+                                </tbody>
+                            </table>
+                        </div>
+                    `;
                     return;
                 }
                 if (rType === 'cce_appt_effectiveness') {

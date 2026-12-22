@@ -14156,6 +14156,161 @@ def api_save_amc_master():
     return jsonify({"status": "success", "message": f"{model_name} AMC Master சேமிக்கப்பட்டது!", "data": saved})
 
 
+@followup_bp.route("/api/reports/cce_same_day_appt_jc_audit", methods=["GET"])
+def api_reports_cce_same_day_appt_jc_audit():
+    """
+    Special Audit Report:
+    Detects vehicles where a CCE created an Appointment on Day D (even booked for tomorrow/future)
+    and the vehicle's Job Card / Service Done happened on the SAME Day D, along with exact time gap.
+    """
+    role = str(session.get("user_role") or "").strip().lower().replace(" ", "_")
+    if role not in ("admin", "super_admin", "superadmin"):
+        return jsonify({"status": "error", "message": "Only Admin / Super Admin can view this audit report!"}), 403
+    today_s = today_ist_date().strftime("%Y-%m-%d")
+    from_date = normalize_date_iso(str(request.args.get("from_date") or "").strip()) or today_s
+    to_date = normalize_date_iso(str(request.args.get("to_date") or "").strip()) or today_s
+    staff_filt = str(request.args.get("staff_name") or "").strip().lower()
+    branch_filt = normalize_branch_label(str(request.args.get("branch") or "").strip())
+
+    init_db()
+    with db_session() as conn:
+        logs = conn.execute(
+            """
+            SELECT fal.customer_id, fal.cce_name, fal.to_stage, fal.appointment_date,
+                   fal.event_timestamp, fal.event_date, fal.action_type,
+                   c.customer_name, c.reg_no, c.frame_no, c.model, c.service_type,
+                   c.branch, c.current_status, c.actual_service_date, c.appointment_date AS cust_appt_date
+            FROM followup_activity_logs fal
+            JOIN customers c ON c.id = fal.customer_id
+            WHERE fal.event_date >= ? AND fal.event_date <= ?
+              AND (LOWER(COALESCE(fal.to_stage, '')) LIKE '%appointment%' OR TRIM(COALESCE(fal.appointment_date, '')) != '')
+              AND LOWER(COALESCE(fal.actor_role, '')) NOT IN ('system', 'super_admin')
+              AND LOWER(COALESCE(fal.action_type, '')) NOT IN ('service_done_sync', 'super_admin_status_override', 'hold_90d_auto_sync')
+            ORDER BY fal.event_timestamp ASC, fal.id ASC
+            """,
+            (from_date, to_date),
+        ).fetchall()
+
+        first_appt_by_cust_day = {}
+        for r in logs:
+            cid = r["customer_id"]
+            ev_d = str(r["event_date"] or "").strip()
+            if not cid or not ev_d:
+                continue
+            key = (cid, ev_d)
+            if key not in first_appt_by_cust_day:
+                first_appt_by_cust_day[key] = dict(r)
+
+        sv_by_key = {}
+        if first_appt_by_cust_day:
+            for svr in conn.execute(
+                """
+                SELECT reg_no, frame_no, jc_no, job_card_date, veh_in_time, advisor_name, resolved_branch, branch, jc_status
+                FROM service_vehicles
+                WHERE job_card_date >= ? AND job_card_date <= ?
+                  AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+                ORDER BY job_card_date DESC, id DESC
+                """,
+                (from_date, to_date),
+            ).fetchall():
+                jc_iso = normalize_date_iso(svr["job_card_date"])
+                if not jc_iso:
+                    continue
+                for vk in (clean_vehicle_id(svr["reg_no"]).lower(), clean_vehicle_id(svr["frame_no"]).lower()):
+                    if vk:
+                        sv_by_key.setdefault((vk, jc_iso), []).append(dict(svr))
+
+        details = []
+        cce_summary = {}
+        for (cid, ev_d), info in first_appt_by_cust_day.items():
+            cce_nm = str(info.get("cce_name") or "").strip() or "Unassigned"
+            br_nm = normalize_branch_label(info.get("branch") or "") or str(info.get("branch") or "").strip()
+            if staff_filt and cce_nm.lower() != staff_filt:
+                continue
+            rk = clean_vehicle_id(info.get("reg_no")).lower()
+            fk = clean_vehicle_id(info.get("frame_no")).lower()
+            sv_matches = (sv_by_key.get((rk, ev_d), []) if rk else []) or (sv_by_key.get((fk, ev_d), []) if fk else [])
+            sv_pick = sv_matches[0] if sv_matches else None
+
+            act_sd_iso = normalize_date_iso(info.get("actual_service_date"))
+            is_same_day_jc = bool(sv_pick) or (act_sd_iso == ev_d and "service done" in str(info.get("current_status") or "").lower())
+            if not is_same_day_jc:
+                continue
+
+            eff_br = normalize_branch_label((sv_pick or {}).get("resolved_branch") or (sv_pick or {}).get("branch") or br_nm) or br_nm
+            if branch_filt and eff_br.lower() != branch_filt.lower():
+                continue
+
+            appt_ts_raw = str(info.get("event_timestamp") or ev_d).strip()
+            appt_dt = parse_dt_flexible(appt_ts_raw)
+            jc_raw_dt = str((sv_pick or {}).get("veh_in_time") or (sv_pick or {}).get("job_card_date") or act_sd_iso or ev_d).strip()
+            jc_dt = parse_dt_flexible(jc_raw_dt)
+
+            diff_mins = None
+            diff_label = "Same Date (No JC Time)"
+            risk_level = "same_day"
+            if appt_dt and jc_dt and (jc_dt.hour != 0 or jc_dt.minute != 0):
+                diff_mins = int(round((jc_dt - appt_dt).total_seconds() / 60.0))
+                if diff_mins < 0:
+                    diff_label = f"⚠️ {abs(diff_mins)}m BEFORE Appt (JC First)"
+                    risk_level = "jc_before_appt"
+                elif diff_mins <= 60:
+                    diff_label = f"🚨 +{diff_mins} mins after Appt"
+                    risk_level = "within_60m"
+                else:
+                    diff_label = f"+{diff_mins // 60}h {diff_mins % 60}m"
+
+            booked_raw = str(info.get("appointment_date") or info.get("cust_appt_date") or "").strip()
+            booked_iso = normalize_date_iso(booked_raw)
+            is_future_booked = bool(booked_iso and booked_iso > ev_d)
+
+            details.append({
+                "customer_id": cid,
+                "cce_name": cce_nm,
+                "branch": eff_br,
+                "reg_no": info.get("reg_no") or info.get("frame_no") or "-",
+                "customer_name": info.get("customer_name") or "-",
+                "model": info.get("model") or "-",
+                "service_type": info.get("service_type") or "-",
+                "appt_created_date": ev_d,
+                "appt_created_time": appt_dt.strftime("%d-%m-%Y %I:%M %p") if appt_dt else appt_ts_raw,
+                "booked_appt_date": booked_raw or "-",
+                "is_future_booked": is_future_booked,
+                "jc_no": (sv_pick or {}).get("jc_no") or "-",
+                "jc_time": jc_dt.strftime("%d-%m-%Y %I:%M %p") if (jc_dt and (jc_dt.hour or jc_dt.minute)) else jc_raw_dt,
+                "advisor_name": (sv_pick or {}).get("advisor_name") or "-",
+                "diff_mins": diff_mins,
+                "diff_label": diff_label,
+                "risk_level": risk_level,
+            })
+
+            s_ent = cce_summary.setdefault(cce_nm, {
+                "cce_name": cce_nm,
+                "total_same_day": 0,
+                "future_booked_arrived_today": 0,
+                "jc_before_appt": 0,
+                "within_60m": 0,
+            })
+            s_ent["total_same_day"] += 1
+            if is_future_booked:
+                s_ent["future_booked_arrived_today"] += 1
+            if risk_level == "jc_before_appt":
+                s_ent["jc_before_appt"] += 1
+            elif risk_level == "within_60m":
+                s_ent["within_60m"] += 1
+
+    details.sort(key=lambda x: (x["diff_mins"] if x["diff_mins"] is not None else 999999, x["cce_name"]))
+    summary_rows = sorted(cce_summary.values(), key=lambda x: (-x["total_same_day"], x["cce_name"]))
+    return jsonify({
+        "status": "success",
+        "from_date": from_date,
+        "to_date": to_date,
+        "total": len(details),
+        "summary": summary_rows,
+        "details": details,
+    })
+
+
 
 
 
