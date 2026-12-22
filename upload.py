@@ -5022,7 +5022,52 @@ def _process_s409_amc_df(conn, df, fname_raw, batch_id, now_dt_str):
         upserted += 1
 
     sync_res = refresh_amc_usage_and_sync_customers(conn, target_frames=touched_frames)
-    return {"total": len(df), "upserted": upserted, "skipped": skipped, "customers_synced": sync_res.get("updated_customers", 0)}
+    rebal_cnt = _rebalance_not_started_amc_cces(conn)
+    return {"total": len(df), "upserted": upserted, "skipped": skipped, "customers_synced": sync_res.get("updated_customers", 0), "amc_rebalanced": rebal_cnt}
+
+
+def _rebalance_not_started_amc_cces(conn):
+    """
+    Silently rebalance Not-Started AMC-available (amc_pending > 0) customers evenly across
+    their branch's eligible CCEs without writing any transfer notes or activity logs.
+    Already-started follow-up cards are untouched.
+    """
+    cce_list = _load_cce_list(conn)
+    if not cce_list:
+        return 0
+    rows = conn.execute(
+        """
+        SELECT id, branch, service_type, amc_pending, cce_name,
+               current_status, contacted_status, f1_date, f1_status, f2_actual, f2_status, f3_actual, f3_status,
+               cb1_actual, cb1_status, cb2_actual, cb2_status, cb3_actual, cb3_status,
+               appointment_date, appointment_through, resched_1_date, resched_2_date, reentry_due_date
+        FROM customers
+        WHERE LOWER(TRIM(COALESCE(current_status, ''))) IN ('', 'pending', 'not started', 'follow-up not started')
+          AND TRIM(COALESCE(amc_pending, '')) NOT IN ('', '0')
+        ORDER BY id ASC
+        """
+    ).fetchall()
+    rr_counters = {}
+    upd_params = []
+    for cr in rows:
+        try:
+            if int(float(cr["amc_pending"] or 0)) <= 0:
+                continue
+        except Exception:
+            continue
+        if has_followup_started(cr):
+            continue
+        br = normalize_branch_label(cr["branch"] or "") or "Rathinam Nagar"
+        serv_cat = get_service_category(cr["service_type"] or "Paid Service")
+        key = (br, serv_cat)
+        idx = rr_counters.get(key, 0)
+        new_cce, new_mob = _pick_cce_for_type(cce_list, serv_cat, idx, branch=br)
+        rr_counters[key] = idx + 1
+        if new_cce and new_cce.strip().lower() != str(cr["cce_name"] or "").strip().lower():
+            upd_params.append((new_cce, new_mob, cr["id"]))
+    if upd_params:
+        conn.executemany("UPDATE customers SET cce_name = ?, cce_mobile = ? WHERE id = ?", upd_params)
+    return len(upd_params)
 
 
 @upload_bp.route("/api/upload_smart", methods=["POST"])
