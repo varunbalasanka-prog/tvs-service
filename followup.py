@@ -83,6 +83,7 @@ from db import (
     normalize_master_vehicle_model,
     parse_date_obj,
     pd_slot_transaction,
+    today_ist_date,
     reject_with_misuse_log,
     validate_pd_schedule_slots,
     resolve_branch_by_jc_or_staff,
@@ -5834,7 +5835,7 @@ def api_pd_admin_override_mode():
 @followup_bp.route("/api/pickup_drop/unsaved_warning", methods=["GET"])
 def api_pd_unsaved_warning():
     """Check if `target_date` P&D selection has been explicitly saved by Admin; return warning + Admin WA links."""
-    target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
+    target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or today_ist_date().strftime("%Y-%m-%d")
     branch_filter = str(request.args.get("branch") or "").strip()
     br_part = (branch_filter or "all").strip().lower()
     init_db()
@@ -6331,7 +6332,7 @@ def api_vehicle_history():
 @followup_bp.route("/api/reports/midday_pending", methods=["GET"])
 def api_midday_pending_report():
     """Return 1:00 PM & 7:00 PM Today's Due / Done / Pending Follow-up Summary by CCE & Work Type."""
-    target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
+    target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or today_ist_date().strftime("%Y-%m-%d")
     report_slot = str(request.args.get("slot") or "1pm").strip().lower()
     if report_slot not in ("1pm", "7pm"):
         report_slot = "1pm"
@@ -7950,7 +7951,7 @@ def api_cce_live_ticker():
     followed by Shifted Appt Conversions and Follow-up-only arrivals, plus Timely Adherence bonus/penalty.
     STRICTLY NO Revenue Value shown in CCE Ticker!
     """
-    target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
+    target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or today_ist_date().strftime("%Y-%m-%d")
     month_start = f"{target_date[:7]}-01"
     init_db()
     try:
@@ -8046,7 +8047,7 @@ def api_cce_live_ticker():
                     st_low = str(lg["to_stage"] or "").strip().lower()
                     if cs_low and not any(tok in cs_low for tok in non_contact_tokens):
                         ent["contacted"] += 1
-                    elif "appointment" in st_low or "call back" in st_low or "other dealer" in cs_low or "local service" in cs_low:
+                    elif "appointment" in st_low or "call back" in st_low or "other dealer" in cs_low or "local service" in cs_low or str(lg["appointment_date"] or "").strip():
                         ent["contacted"] += 1
                     if "appointment" in st_low or str(lg["appointment_date"] or "").strip():
                         ent["appointments"] += 1
@@ -8087,8 +8088,8 @@ def api_cce_live_ticker():
                 max_rv = max([x["revenue"] for x in ranked] or [1.0]) or 1.0
 
                 for item in ranked:
-                    denom = item["contacted"] or item["followups"]
-                    item["conversion_pct"] = round((item["appointments"] * 100.0 / denom), 1) if denom else 0.0
+                    denom = max(item["contacted"], item["appointments"]) or item["followups"]
+                    item["conversion_pct"] = min(100.0, round((item["appointments"] * 100.0 / denom), 1)) if denom else 0.0
                     appt_arrivals = item["exact_appt_conv"] + item["shifted_appt_conv"]
                     item["exact_appt_pct"] = round((item["exact_appt_conv"] * 100.0 / appt_arrivals), 1) if appt_arrivals else 0.0
                     item["followups_today"] = item["followups"]
@@ -10714,7 +10715,7 @@ def api_advisor_psf_ranking():
     - Returns daily ranking + as_on_date_top2 (1st of month to target_date)
     """
     import math
-    target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
+    target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or today_ist_date().strftime("%Y-%m-%d")
     month_start = f"{target_date[:7]}-01"
     scope = str(request.args.get("scope") or "daily").strip().lower()
     init_db()
@@ -10963,7 +10964,7 @@ def api_technician_ranking():
     - Accident (+4), Paid (+3), Free (+2), Other (+1), Labour 70% / Spares 30%, PSF Satisfied.
     - Deductions: PSF Dissatisfied (-5), CCE Tech-tagged Dissatisfied (-5; Advisor complaints excluded).
     """
-    target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
+    target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or today_ist_date().strftime("%Y-%m-%d")
     month_start = f"{target_date[:7]}-01"
     scope = str(request.args.get("scope") or "daily").strip().lower()
     init_db()
@@ -11328,7 +11329,7 @@ def api_advisor_pending_delivery_stock():
     """Return Advisor's Job Completed (ready for delivery) and all Open Stock vehicles."""
     sess_role = str(session.get("user_role") or "").strip().lower()
     sess_user = str(session.get("user_name") or "").strip()
-    target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
+    target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or today_ist_date().strftime("%Y-%m-%d")
     advisor_filter = sess_user if (sess_role == "advisor" and sess_user) else str(request.args.get("advisor") or "").strip()
     init_db()
     with db_session() as conn:
@@ -13463,7 +13464,7 @@ def api_cce_unallocated_pickup_alert():
 @followup_bp.route("/api/pickup_drop/day_cards", methods=["GET"])
 def api_pd_day_cards():
     """Return P&D cards for a given date (Today/Tomorrow) with split Slot 1 / Slot 2 staff and lock status."""
-    target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
+    target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or today_ist_date().strftime("%Y-%m-%d")
     branch_f = normalize_branch_label(str(request.args.get("branch") or "").strip())
     init_db()
     with db_session() as conn:
