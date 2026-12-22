@@ -1040,7 +1040,7 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
             if c_frm and c_frm in sv_by_frame:
                 candidates.extend(sv_by_frame[c_frm])
             c_sale_dt = parse_date_obj(crow["sale_date"])
-            if not candidates and c_mobs and not is_wrong_no_row:
+            if not candidates and (not c_reg and not c_frm) and c_mobs and not is_wrong_no_row:
                 for cm in c_mobs:
                     if cm in sv_by_mob:
                         for sv in sv_by_mob[cm]:

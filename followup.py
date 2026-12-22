@@ -5996,11 +5996,9 @@ def api_vehicle_history():
                         clean_mobile_str(sv["mobile_2"]),
                     ) if m
                 }
-                if (
-                    (reg_q and sr and sr == reg_q)
-                    or (frm_q and sf and sf == frm_q)
-                    or (mobs_q and (sm & mobs_q))
-                ):
+                is_veh_match = (reg_q and sr and sr == reg_q) or (frm_q and sf and sf == frm_q)
+                is_mob_only_search = (not cid) and (not reg_q or reg_q == clean_vehicle_id(q)) and bool(mobs_q and (sm & mobs_q) and clean_mobile_str(q))
+                if is_veh_match or is_mob_only_search:
                     sv_jc_dt = normalize_date_iso(sv["job_card_date"]) or str(sv["job_card_date"] or "")
                     sv_inflow_iso = normalize_date_iso(sv["inflow_date"]) or sv_jc_dt
                     sv_jc_st = str(sv["jc_status"] or "").strip()
