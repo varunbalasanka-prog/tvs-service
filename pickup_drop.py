@@ -46,6 +46,9 @@ def _fmt_pd_msg_dt(raw_val):
     s = str(raw_val or "").strip()
     if not s:
         return ""
+    import re as _re
+    if _re.search(r"\b(AM|PM)\b", s, _re.IGNORECASE):
+        return _re.sub(r"^(\d{4})-(\d{2})-(\d{2})", r"\3-\2-\1", s)
     dt = parse_dt_flexible(s)
     if dt:
         return dt.strftime("%d-%m-%Y %I:%M %p")

@@ -439,21 +439,13 @@
                     <button type="button" class="arrow-toggle-btn" id="apptSubArrowBtn" onclick="toggleApptSubNav(event)" title="Show Walk-in, Pickup/Drop & Branch split">▾</button>
                 </div>
                 <div class="sub-nav-group" id="apptSubNavGroup">
-                    <button type="button" class="sub-nav-item" id="subnav-walkin" onclick="selectAppointmentSubFilter('walkin')">
-                        <span>Walk-in / Direct</span>
-                        <span class="count-pill" id="cnt-appt-walkin">0</span>
+                    <button type="button" class="sub-nav-item" id="subnav-appt_today" onclick="selectAppointmentSubFilter('today')">
+                        <span>Today Appointment</span>
+                        <span class="count-pill" id="cnt-appt-today">0</span>
                     </button>
-                    <button type="button" class="sub-nav-item" id="subnav-pd_in_appt" onclick="selectAppointmentSubFilter('pd')">
-                        <span>Pickup & Drop</span>
-                        <span class="count-pill" id="cnt-appt-pd">0</span>
-                    </button>
-                    <button type="button" class="sub-nav-item" id="subnav-branch_rn" onclick="selectAppointmentBranchFilter('Rathinam Nagar')">
-                        <span>Rathinam Nagar</span>
-                        <span class="count-pill" id="cnt-appt-rn">0</span>
-                    </button>
-                    <button type="button" class="sub-nav-item" id="subnav-branch_ps" onclick="selectAppointmentBranchFilter('Palanichettipatti')">
-                        <span>Palanichettipatti</span>
-                        <span class="count-pill" id="cnt-appt-ps">0</span>
+                    <button type="button" class="sub-nav-item" id="subnav-appt_tomorrow" onclick="selectAppointmentSubFilter('tomorrow')">
+                        <span>Tomorrow Appointment</span>
+                        <span class="count-pill" id="cnt-appt-tomorrow">0</span>
                     </button>
                 </div>
 
@@ -2997,11 +2989,11 @@
             document.querySelectorAll('.nav-item').forEach(btn => btn.classList.remove('active'));
             document.querySelectorAll('.sub-nav-item').forEach(btn => btn.classList.remove('active'));
             document.getElementById('nav-appointment').classList.add('active');
-            const subBtnId = subType === 'walkin' ? 'subnav-walkin' : 'subnav-pd_in_appt';
+            const subBtnId = subType === 'today' ? 'subnav-appt_today' : 'subnav-appt_tomorrow';
             const subBtn = document.getElementById(subBtnId);
             if (subBtn) subBtn.classList.add('active');
             syncApptBranchButtonsUI();
-            document.getElementById('activeSectionTitle').innerText = subType === 'walkin' ? 'Appointment Fixed - Walk-in / Direct' : 'Appointment Fixed - Pickup & Drop';
+            document.getElementById('activeSectionTitle').innerText = subType === 'today' ? 'Appointment Fixed - Today Appointment' : 'Appointment Fixed - Tomorrow Appointment';
             document.getElementById('apptBranchBar').style.display = 'flex';
             document.getElementById('pdSubToolbar').style.display = 'none';
             document.getElementById('droppedBreakdownBanner').style.display = 'none';
@@ -4284,8 +4276,8 @@
                 sd_with_appt: 0, sd_without_appt: 0, sd_without_fu: 0
             };
 
-            let apptWalkinCount = 0;
-            let apptPdCount = 0;
+            let apptTodayCount = 0;
+            let apptTomorrowCount = 0;
             let apptRnCount = 0;
             let apptPsCount = 0;
 
@@ -4344,8 +4336,9 @@
                 else if (counts[sec] !== undefined) counts[sec] += 1;
 
                 if (sec === 'appointment') {
-                    if (isPickupDropCustomer(c)) apptPdCount += 1;
-                    else apptWalkinCount += 1;
+                    const apptIso = normalizeDateIso(c['2nd Reschedule Date'] || c['1st Reschedule Date'] || c['Appointment Date'] || '');
+                    if (apptIso === todayIso) apptTodayCount += 1;
+                    else if (apptIso === tomIso) apptTomorrowCount += 1;
                     const br = (c.branch || '').toLowerCase();
                     if (br === 'rathinam nagar') apptRnCount += 1;
                     if (br === 'palanichettipatti') apptPsCount += 1;
@@ -4439,16 +4432,12 @@
             const topDisEl = document.getElementById('top-cnt-dissatisfied');
             if (topDisEl) topDisEl.innerText = counts.dissatisfied;
 
-            const wEl = document.getElementById('cnt-appt-walkin');
-            const pEl = document.getElementById('cnt-appt-pd');
-            const rnEl = document.getElementById('cnt-appt-rn');
-            const psEl = document.getElementById('cnt-appt-ps');
+            const apTdEl = document.getElementById('cnt-appt-today');
+            const apTmEl = document.getElementById('cnt-appt-tomorrow');
             const barRnEl = document.getElementById('bar-cnt-rn');
             const barPsEl = document.getElementById('bar-cnt-ps');
-            if (wEl) wEl.innerText = apptWalkinCount;
-            if (pEl) pEl.innerText = apptPdCount;
-            if (rnEl) rnEl.innerText = apptRnCount;
-            if (psEl) psEl.innerText = apptPsCount;
+            if (apTdEl) apTdEl.innerText = apptTodayCount;
+            if (apTmEl) apTmEl.innerText = apptTomorrowCount;
             if (barRnEl) barRnEl.innerText = apptRnCount;
             if (barPsEl) barPsEl.innerText = apptPsCount;
 
@@ -4834,8 +4823,9 @@
                 }
 
                 if (currentSection === 'appointment') {
-                    if (apptSubFilter === 'walkin' && isPickupDropCustomer(c)) return false;
-                    if (apptSubFilter === 'pd' && !isPickupDropCustomer(c)) return false;
+                    const apptIso = normalizeDateIso(c['2nd Reschedule Date'] || c['1st Reschedule Date'] || c['Appointment Date'] || '');
+                    if (apptSubFilter === 'today' && apptIso !== todayIso) return false;
+                    if (apptSubFilter === 'tomorrow' && apptIso !== tomIso) return false;
                     if (apptBranchFilter && (c.branch || '').toLowerCase() !== apptBranchFilter.toLowerCase()) return false;
                 }
                 if (currentSection === 'blacklisted') {
@@ -4993,7 +4983,10 @@
                 const fmtPdMsgDt = (raw) => {
                     const s = String(raw || '').trim();
                     if (!s) return '';
-                    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})/);
+                    if (/\b(AM|PM)\b/i.test(s)) {
+                        return s.replace(/^(\d{4})-(\d{2})-(\d{2})/, '$3-$2-$1');
+                    }
+                    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})[T\s]+(\d{2}):(\d{2})/);
                     if (!m) return s;
                     let hh = parseInt(m[4], 10);
                     const ampm = hh >= 12 ? 'PM' : 'AM';
@@ -5785,10 +5778,34 @@
             const dutyUrl = `${window.location.origin}${stagePath}`;
             const rTot = roundChargeClean(cust.pd_pickup_charge) + (isPickupOnly ? 0 : roundChargeClean(cust.pd_drop_charge));
 
+            const contactsList = stage === 'drop'
+                ? ((Array.isArray(cust.pd_drop_tech_contacts) && cust.pd_drop_tech_contacts.length) ? cust.pd_drop_tech_contacts : (cust.pd_tech_contacts || []))
+                : (Array.isArray(cust.pd_tech_contacts) ? cust.pd_tech_contacts : []);
+            const targetTechNm = String(overrides.targetTechName || '').trim();
+            const targetMobClean = String(overrides.targetTechMob || '').replace(/\D/g, '').slice(-10);
+            const partnerLines = [];
+            if (targetTechNm) {
+                const partners = contactsList.filter(tc => {
+                    const nm = String(tc?.name || '').trim();
+                    const mb = String(tc?.mobile || '').replace(/\D/g, '').slice(-10);
+                    if (targetMobClean && mb) return mb !== targetMobClean;
+                    return nm && nm.toLowerCase() !== targetTechNm.toLowerCase();
+                });
+                partnerLines.push(`• உங்களுக்கு (Assigned): ${targetTechNm}`);
+                if (partners.length) {
+                    const pStr = partners.map(p => `${p.name}${p.mobile ? ' (' + p.mobile + ')' : ''}`).join(', ');
+                    partnerLines.push(`• உங்களுடன் வருபவர் (Co-Tech / Partner): ${pStr}`);
+                }
+            } else if (contactsList.length > 1) {
+                const allPairStr = contactsList.map(p => `${p.name}${p.mobile ? ' (' + p.mobile + ')' : ''}`).join(' & ');
+                partnerLines.push(`• Pair Staff (இருவரும்): ${allPairStr}`);
+            }
+
             if (stage === 'drop') {
                 return [
                     `DROPPING DUTY CARD (${cust.branch || '-'})`,
                     `• Dropping Staff: ${dropTech}`,
+                    ...partnerLines,
                     `• Customer: ${cust.customer_name || '-'}`,
                     `• Mobile(s): ${allMobs}`,
                     `• Vehicle: ${cust.model || '-'} (${cust.vehicle_id || 'N/A'})`,
@@ -5803,6 +5820,7 @@
             const lines = [
                 `PICKUP DUTY CARD (${cust.branch || '-'})`,
                 `• Pickup Tech(s) [${(cust.pd_mode || 'pair').toUpperCase()}]: ${techName}`,
+                ...partnerLines,
                 `• Customer: ${cust.customer_name || '-'}`,
                 `• Mobile(s): ${allMobs}`,
                 `• Vehicle: ${cust.model || '-'} (${cust.vehicle_id || 'N/A'})`,
@@ -5817,7 +5835,7 @@
 
         async function triggerDutyCardWhatsAppShare(cust, techMob, techName, slotLabel, stage = 'pickup') {
             if (!cust) return false;
-            const msg = buildDutyCardWaMessage(cust, { stage });
+            const msg = buildDutyCardWaMessage(cust, { stage, targetTechName: techName, targetTechMob: techMob });
             const digits = String(techMob || '').replace(/\D/g, '');
             const waUrl = digits
                 ? `https://wa.me/91${digits}?text=${encodeURIComponent(msg)}`

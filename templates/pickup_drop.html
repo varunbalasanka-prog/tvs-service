@@ -542,7 +542,7 @@
             }).join('');
         }
 
-        function buildPdDutyShareMsg(stage = 'pickup') {
+        function buildPdDutyShareMsg(stage = 'pickup', targetTechName = '', targetTechMob = '') {
             const isPickupOnly = isPickupOnlyRequest();
             const useDrop = (stage === 'drop' && !isPickupOnly);
             const stagePath = useDrop
@@ -556,10 +556,31 @@
             const techName = document.getElementById('pdAllocatedPerson')?.value.trim() || pdData.allocated_person || 'Assigned';
             const dropTech = pdData.allocated_drop_person || techName;
             const allMobsText = getPdPhoneItems().map(x => `${x.label}: ${x.phone}`).join(' | ') || pdData.mobile || '';
+            const cList = useDrop
+                ? ((Array.isArray(pdData.drop_tech_contacts) && pdData.drop_tech_contacts.length) ? pdData.drop_tech_contacts : (pdData.tech_contacts || []))
+                : (Array.isArray(pdData.tech_contacts) ? pdData.tech_contacts : []);
+            const tNm = String(targetTechName || '').trim();
+            const tMb = String(targetTechMob || '').replace(/\D/g, '').slice(-10);
+            const partnerLines = [];
+            if (tNm) {
+                const partners = cList.filter(tc => {
+                    const nm = String(tc?.name || '').trim();
+                    const mb = String(tc?.mobile || '').replace(/\D/g, '').slice(-10);
+                    if (tMb && mb) return mb !== tMb;
+                    return nm && nm.toLowerCase() !== tNm.toLowerCase();
+                });
+                partnerLines.push(`• உங்களுக்கு (Assigned): ${tNm}`);
+                if (partners.length) {
+                    partnerLines.push(`• உங்களுடன் வருபவர் (Co-Tech / Partner): ${partners.map(p => `${p.name}${p.mobile ? ' (' + p.mobile + ')' : ''}`).join(', ')}`);
+                }
+            } else if (cList.length > 1) {
+                partnerLines.push(`• Pair Staff (இருவரும்): ${cList.map(p => `${p.name}${p.mobile ? ' (' + p.mobile + ')' : ''}`).join(' & ')}`);
+            }
             if (useDrop) {
                 return [
                     `DROPPING DUTY CARD (${pdData.branch || '-'})`,
                     `• Dropping Staff: ${dropTech}`,
+                    ...partnerLines,
                     `• Customer: ${pdData.customer_name || ''}`,
                     `• Mobile(s): ${allMobsText}`,
                     `• Vehicle: ${pdData.model || ''} (${pdData.vehicle_id || ''})`,
@@ -571,6 +592,7 @@
             return [
                 `PICKUP DUTY CARD (${pdData.branch || '-'})`,
                 `• Pickup Tech(s): ${techName}`,
+                ...partnerLines,
                 `• Customer: ${pdData.customer_name || ''}`,
                 `• Mobile(s): ${allMobsText}`,
                 `• Vehicle: ${pdData.model || ''} (${pdData.vehicle_id || ''})`,
@@ -581,7 +603,7 @@
         }
 
         async function triggerPdPageWaShare(techMob, techName, slotLabel, stage = 'pickup') {
-            const msg = buildPdDutyShareMsg(stage);
+            const msg = buildPdDutyShareMsg(stage, techName, techMob);
             const digits = String(techMob || '').replace(/\D/g, '');
             const url = digits ? `https://wa.me/91${digits}?text=${encodeURIComponent(msg)}` : `https://wa.me/?text=${encodeURIComponent(msg)}`;
             window.open(url, '_blank');
