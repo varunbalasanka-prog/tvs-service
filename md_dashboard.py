@@ -1380,7 +1380,129 @@ def api_md_dashboard_data():
             }
             merged_drilldowns.update(cce_res["drilldowns"])
 
+        amc_res = _compute_amc_summary(
+            conn,
+            from_date=from_date,
+            to_date=to_date,
+            today_iso=today_iso,
+            branch_filter=branch_filter,
+            advisor_scope=adv_scope,
+        )
+        payload["amc_summary"] = amc_res["amc_summary"]
+        merged_drilldowns.update(amc_res["drilldowns"])
+
         payload["drilldowns"] = merged_drilldowns
         if _MD_DASHBOARD_TTL > 0:
             _MD_DASHBOARD_CACHE[cache_k] = (now_mono, payload)
         return jsonify(payload)
+
+
+def _amc_model_bucket(model_desc, amc_desc):
+    s = f"{model_desc or ''} {amc_desc or ''}".lower()
+    if "orbiter" in s:
+        return "Orbiter"
+    if "iqube" in s:
+        return "iQube"
+    if "xl 100" in s or "xl100" in s or "moped" in s:
+        return "XL 100"
+    if "jupiter" in s:
+        return "Jupiter"
+    if "scoot" in s or "ntorq" in s or "zest" in s or "pep" in s or "wego" in s:
+        return "Scooter"
+    if any(k in s for k in ("raider", "apache", "ronin", "radeon", "sport", "star", "motorcycle")):
+        return "Raider/MC"
+    return "Other"
+
+
+def _compute_amc_summary(conn, from_date, to_date, today_iso, branch_filter="", advisor_scope=""):
+    """Compute Advisor-wise x Model-wise AMC Sales (MTD + Today) with clickable drilldowns."""
+    model_cols = ["iQube", "Orbiter", "XL 100", "Jupiter", "Scooter", "Raider/MC", "Other"]
+    rows = conn.execute(
+        """
+        SELECT frame_no, amc_invoice_no, amc_invoice_date, customer_name, contact_no,
+               model_desc, amc_description, amc_tot_amt, valid_till, branch, advisor_name,
+               entitled_services, paid_availed_since_amc, remaining_services
+        FROM amc_contracts
+        WHERE amc_invoice_date >= ? AND amc_invoice_date <= ?
+        ORDER BY amc_invoice_date DESC, id DESC
+        """,
+        (from_date, to_date),
+    ).fetchall()
+
+    br_f = normalize_branch_label(branch_filter) if branch_filter else ""
+    adv_f = str(advisor_scope or "").strip().lower()
+    by_adv = {}
+    drilldowns = {"amc_all_total": [], "amc_today_total": [], "amc_rn_total": [], "amc_pcp_total": []}
+    today_cnt = 0
+    today_amt = 0.0
+    mtd_cnt = 0
+    mtd_amt = 0.0
+    rn_cnt = 0
+    pcp_cnt = 0
+
+    for r in rows:
+        br = normalize_branch_label(r["branch"] or "") or str(r["branch"] or "").strip()
+        if br_f and br.lower() != br_f.lower():
+            continue
+        adv = str(r["advisor_name"] or "").strip() or "Unassigned"
+        if adv_f and adv.lower() != adv_f:
+            continue
+        mb = _amc_model_bucket(r["model_desc"], r["amc_description"])
+        amt = float(r["amc_tot_amt"] or 0.0)
+        inv_d = str(r["amc_invoice_date"] or "")
+        item = {
+            "reg_no": r["frame_no"],
+            "jc_no": r["amc_invoice_no"],
+            "customer_name": r["customer_name"],
+            "mobile": r["contact_no"],
+            "model": r["model_desc"],
+            "service_type": r["amc_description"],
+            "branch": br,
+            "advisor": adv,
+            "tech": f"Ent:{r['entitled_services']} Avl:{r['paid_availed_since_amc']} Rem:{r['remaining_services']}",
+            "jc_date": inv_d,
+            "del_date": r["valid_till"] or "",
+            "age_days": 0,
+            "status": f"Rs.{amt:.0f}",
+        }
+        mtd_cnt += 1
+        mtd_amt += amt
+        drilldowns["amc_all_total"].append(item)
+        if inv_d == today_iso:
+            today_cnt += 1
+            today_amt += amt
+            drilldowns["amc_today_total"].append(item)
+        if br.lower() == "rathinam nagar":
+            rn_cnt += 1
+            drilldowns["amc_rn_total"].append(item)
+        elif br.lower() == "palanichettipatti":
+            pcp_cnt += 1
+            drilldowns["amc_pcp_total"].append(item)
+
+        ent = by_adv.setdefault(adv, {
+            "advisor": adv,
+            "branch": br,
+            "total": 0,
+            "amount": 0.0,
+            "models": {m: 0 for m in model_cols},
+        })
+        ent["total"] += 1
+        ent["amount"] = round(ent["amount"] + amt, 2)
+        ent["models"][mb] = ent["models"].get(mb, 0) + 1
+        drilldowns.setdefault(f"amc_adv_{adv}_total", []).append(item)
+        drilldowns.setdefault(f"amc_adv_{adv}_{mb}", []).append(item)
+
+    adv_list = sorted(by_adv.values(), key=lambda x: (-x["total"], x["advisor"]))
+    return {
+        "amc_summary": {
+            "today_count": today_cnt,
+            "today_amt": round(today_amt, 2),
+            "month_count": mtd_cnt,
+            "month_amt": round(mtd_amt, 2),
+            "rn_count": rn_cnt,
+            "pcp_count": pcp_cnt,
+            "model_cols": model_cols,
+            "by_advisor": adv_list,
+        },
+        "drilldowns": drilldowns,
+    }

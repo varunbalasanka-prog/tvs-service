@@ -1304,6 +1304,49 @@
                 </section>`;
             }
 
+            if (data.amc_summary) {
+                const amc = data.amc_summary;
+                const mCols = amc.model_cols || [];
+                const advRows = amc.by_advisor || [];
+                html += `
+                <section class="exec-card">
+                    <div class="card-hdr" style="background:linear-gradient(135deg,#0f766e,#115e59);">
+                        <h2>🛡️ Live AMC Sales — Advisor × Model-wise (S409)</h2>
+                        <span class="hdr-note">Today: ${amc.today_count || 0} (₹${Number(amc.today_amt || 0).toLocaleString('en-IN')}) · MTD: ${amc.month_count || 0} (₹${Number(amc.month_amt || 0).toLocaleString('en-IN')})</span>
+                    </div>
+                    <div class="card-body">
+                        <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:10px; font-size:12px;">
+                            <div style="background:#f0fdfa; border:1px solid #99f6e4; border-radius:6px; padding:6px 10px;">Today AMC: ${numBtn(amc.today_count || 0, 'amc_today_total', 'Today AMC Sales')}</div>
+                            <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px; padding:6px 10px;">MTD Total: ${numBtn(amc.month_count || 0, 'amc_all_total', 'MTD Total AMC Sales')}</div>
+                            <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:6px 10px;">Rathinam Nagar: ${numBtn(amc.rn_count || 0, 'amc_rn_total', 'Rathinam Nagar AMC Sales')}</div>
+                            <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:6px 10px;">Palanichettipatti: ${numBtn(amc.pcp_count || 0, 'amc_pcp_total', 'Palanichettipatti AMC Sales')}</div>
+                        </div>
+                        <div class="table-wrap">
+                            <table class="corp-table">
+                                <thead>
+                                    <tr>
+                                        <th>Advisor Name</th>
+                                        <th>Branch</th>
+                                        ${mCols.map(m => `<th>${esc(m)}</th>`).join('')}
+                                        <th>Total AMC</th>
+                                        <th>Amount (₹)</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${advRows.length ? advRows.map(a => `<tr>
+                                        <td><b>${esc(a.advisor)}</b></td>
+                                        <td>${esc(a.branch)}</td>
+                                        ${mCols.map(m => `<td>${numBtn((a.models && a.models[m]) || 0, `amc_adv_${a.advisor}_${m}`, `${a.advisor} — ${m} AMC`)}</td>`).join('')}
+                                        <td>${numBtn(a.total, `amc_adv_${a.advisor}_total`, `${a.advisor} Total AMC`, 'ok')}</td>
+                                        <td style="font-weight:700;">₹${Number(a.amount || 0).toLocaleString('en-IN')}</td>
+                                    </tr>`).join('') : `<tr><td colspan="${mCols.length + 4}" style="color:#64748b; text-align:center;">No S409 AMC contracts uploaded for this period yet.</td></tr>`}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>`;
+            }
+
             // 4. CCE Follow-up & Appointment Report (Simplified Executive View + Legend)
             if (cce) {
                 const ct = cce.totals;

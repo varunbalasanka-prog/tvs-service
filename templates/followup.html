@@ -739,6 +739,10 @@
                     <option value="above_5y">Above 5 Years (0)</option>
                     <option value="unknown">No Sale Date (0)</option>
                 </select>
+                <label style="display:inline-flex; align-items:center; gap:5px; font-size:12px; font-weight:800; color:#0f766e; background:#f0fdfa; border:1px solid #99f6e4; padding:4px 9px; border-radius:6px; cursor:pointer; margin-left:4px;">
+                    <input type="checkbox" id="amcAvailableOnlyChk" onchange="currentCardPage=1; renderActiveView()">
+                    <span>🛡️ AMC Available Only</span>
+                </label>
                 <span id="hold90dInfoBadge" style="display:none; background:#fef3c7; color:#92400e; border:1px solid #fcd34d; padding:4px 9px; border-radius:12px; font-size:11.5px; font-weight:700;" title="Moped serviced within 90 days & other models serviced within 120 days are automatically held until their next due cycle"></span>
             </div>
             <div id="inFollowupSourceStrip" class="in-fu-source-strip" style="display:none;"></div>
@@ -4831,6 +4835,10 @@
                     const ab = c.vehicle_age_bucket || 'unknown';
                     if (ab !== selectedVehicleAge) return false;
                 }
+                if (document.getElementById('amcAvailableOnlyChk')?.checked) {
+                    const amcRem = parseInt(c.amc_pending || '0', 10) || 0;
+                    if (amcRem <= 0) return false;
+                }
 
                 if (currentSection === 'morning_queue') {
                     const twCat = getTodayWorkCategory(c, todayIso);
@@ -5112,6 +5120,10 @@
                 const ageBadgeHtml = (cust.vehicle_age_label && cust.vehicle_age_bucket !== 'unknown')
                     ? `<span style="background:#ede9fe; color:#5b21b6; padding:1px 6px; border-radius:4px; font-size:10px; font-weight:700; margin-left:4px;">🛵 ${cust.vehicle_age_label}</span>`
                     : '';
+                const amcRemCnt = parseInt(cust.amc_pending || '0', 10) || 0;
+                const amcBadgeHtml = amcRemCnt > 0
+                    ? `<span style="background:#ccfbf1; color:#0f766e; border:1px solid #5eead4; padding:1px 6px; border-radius:4px; font-size:10px; font-weight:800; margin-left:4px;">🛡️ AMC Available (${amcRemCnt} Left${cust.amc_valid ? ' • Till ' + escHtml(cust.amc_valid) : ''})</span>`
+                    : '';
                 const isTempCover = !!cust.is_temp_leave_cover;
                 const tempCoverStyle = (!isClosedCard && isTempCover) ? ' style="border:2px solid #7c3aed; background:#f5f3ff;"' : '';
                 const latestTransferNote = cust.cce_transfer_note
@@ -5170,7 +5182,7 @@
                         ${renderCardMetaGrid([
                             { label: 'Customer', val: cust.customer_name || 'N/A' },
                             { label: 'Regn / Frame', val: cust.vehicle_id || 'N/A' },
-                            { label: 'Model', val: (cust.model || 'N/A') + ageBadgeHtml },
+                            { label: 'Model', val: (cust.model || 'N/A') + ageBadgeHtml + amcBadgeHtml },
                             { label: 'Mobile', val: mobsList.join(', ') || 'N/A' },
                             { label: sec.startsWith('sd_') ? 'Service Date' : 'Updated Date', val: finalDateVal ? formatReadableDate(finalDateVal) : 'N/A' },
                             { label: 'Advisor / Tech', val: [cust.prev_advisor, cust.prev_technician].filter(Boolean).join(' / ') || 'N/A' },
@@ -5214,7 +5226,7 @@
                         ${renderCardMetaGrid([
                             { label: 'Customer', val: cust.customer_name || 'N/A' },
                             { label: 'Regn / Frame', val: cust.vehicle_id || 'N/A' },
-                            { label: 'Model', val: (cust.model || 'N/A') + ageBadgeHtml },
+                            { label: 'Model', val: (cust.model || 'N/A') + ageBadgeHtml + amcBadgeHtml },
                             { label: 'Service Due', val: dueDtDisplay, valStyle: 'color:#b91c1c;' },
                             { label: 'Last Service', val: lastSvcDisplay + gapBadgeStr },
                             { label: 'Date of Sale', val: cust.sale_date ? formatReadableDate(cust.sale_date) : 'N/A' },

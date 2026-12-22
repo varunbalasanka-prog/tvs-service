@@ -38,7 +38,9 @@ from db import (
     normalize_header_key,
     parse_date_obj,
     pick_matching_cces,
+    refresh_amc_usage_and_sync_customers,
     repair_corrupted_not_started_statuses,
+    resolve_amc_entitled_services,
     resolve_branch_by_jc_or_staff,
     resolve_staff_branch,
     restore_active_stage_from_fields,
@@ -3420,6 +3422,8 @@ def detect_service_sheet_type(df):
     if df is None or df.empty:
         return None
     norm_cols = {normalize_header_key(c) for c in df.columns}
+    if "amcinvoiceno" in norm_cols and ("frameno" in norm_cols or "amcdescription" in norm_cols):
+        return "S409"
     if "invoicedate" in norm_cols and "invoiceno" in norm_cols and (
         "refcustomer" in norm_cols or "modelcolor" in norm_cols
     ) and ("frameno" in norm_cols or "frameno." in norm_cols or any("frame" in c for c in norm_cols)):
@@ -4642,6 +4646,23 @@ def _process_smart_service_files(files):
                         (tot_in, added, upd, excl, batch_id),
                     )
                     per_file_results.append({"file": fname_raw, "type": "S605", "added": added, "updated": upd, "excluded": excl})
+                    try:
+                        refresh_amc_usage_and_sync_customers(conn, target_frames=touched_keys or None)
+                    except Exception:
+                        pass
+                elif stype == "S409":
+                    s409_res = _process_s409_amc_df(conn, df, fname_raw, batch_id, now_dt_str)
+                    totals["s409_added"] = totals.get("s409_added", 0) + s409_res["upserted"]
+                    tot_in = s409_res["total"]
+                    conn.execute(
+                        "UPDATE upload_batches SET total_input_rows = ?, added_count = ?, skipped_dup = ?, excluded_count = ? WHERE id = ?",
+                        (tot_in, s409_res["upserted"], s409_res["skipped"], 0, batch_id),
+                    )
+                    per_file_results.append({
+                        "file": fname_raw, "type": "S409 (AMC)",
+                        "added": s409_res["upserted"], "skipped": s409_res["skipped"],
+                        "customers_synced": s409_res["customers_synced"],
+                    })
                 elif stype == "S904":
                     added, upd, excl = _process_s904_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref)
                     totals["s904_added"] = totals.get("s904_added", 0) + added
@@ -4819,6 +4840,187 @@ def _process_smart_service_files(files):
             + (f" | Rejected: {', '.join(unmatched_files)}" if unmatched_files else "")
         ),
     })
+
+
+def _parse_s409_date_iso(val, preferred_month=None):
+    """Parse S409 AMC Excel date safely, correcting Excel DD-MM vs MM-DD swaps when day <= 12."""
+    if val is None:
+        return ""
+    if isinstance(val, datetime):
+        dt = val.date()
+        if preferred_month and dt.month != preferred_month and dt.day == preferred_month and dt.month <= 12:
+            try:
+                return dt.replace(month=dt.day, day=dt.month).strftime("%Y-%m-%d")
+            except Exception:
+                pass
+        return dt.strftime("%Y-%m-%d")
+    s = str(val).strip()
+    if not s or s.lower() in ("nan", "nat", "none"):
+        return ""
+    dt_obj = parse_date_obj(s)
+    if not dt_obj:
+        return ""
+    if preferred_month and dt_obj.month != preferred_month and dt_obj.day == preferred_month and dt_obj.month <= 12:
+        try:
+            return dt_obj.replace(month=dt_obj.day, day=dt_obj.month).strftime("%Y-%m-%d")
+        except Exception:
+            pass
+    return dt_obj.strftime("%Y-%m-%d")
+
+
+def _process_s409_amc_df(conn, df, fname_raw, batch_id, now_dt_str):
+    """Import S409 AMC Excel into amc_contracts, compute Master entitlements, and sync usage."""
+    c_inv_no = _col_by_norms(df, "AMC_INVOICE_NO", "amc invoice no")
+    c_inv_dt = _col_by_norms(df, "AMC_INVOICE_DATE", "amc invoice date")
+    c_cust = _col_by_norms(df, "CUSTOMER_NAME", "customer name")
+    c_addr = _col_by_norms(df, "CUST_ADDRESS", "customer address", "address")
+    c_mob = _col_by_norms(df, "CONTACT_NO", "mobile", "phone")
+    c_model = _col_by_norms(df, "MODEL_DESC", "model", "vehicle model")
+    c_frame = _col_by_norms(df, "FRAME_NO", "frame no")
+    c_desc = _col_by_norms(df, "AMC_DESCRIPTION", "amc description")
+    c_basic = _col_by_norms(df, "BASIC_AMT", "basic amt")
+    c_tax = _col_by_norms(df, "TAX_VALUE", "tax value")
+    c_tot = _col_by_norms(df, "AMC_TOT_AMT", "amc tot amt", "total amt")
+    c_sold = _col_by_norms(df, "SOLD_IN", "sold in")
+    c_vfrom = _col_by_norms(df, "VALID_FROM", "valid from")
+    c_vtill = _col_by_norms(df, "VALID_TILL", "valid till")
+    c_st = _col_by_norms(df, "AMC_STATUS", "amc status")
+    c_av = _col_by_norms(df, "NO_OF_SERVICE_AVAILED", "no of service availed")
+    c_w_app = _col_by_norms(df, "NO_OF_WASH_FREE_APPLICABLE")
+    c_w_av = _col_by_norms(df, "NO_OF_WASH_FREE_AVAILED")
+    c_pd_app = _col_by_norms(df, "NO_OF_PICKUP_DROP_APPLICABLE")
+    c_pd_av = _col_by_norms(df, "NO_OF_PICKUP_DROP_AVAILED")
+    c_emp = _col_by_norms(df, "empName", "emp name", "advisor", "service advisor")
+
+    pref_month = None
+    if c_inv_dt:
+        text_months = []
+        for v in df[c_inv_dt].dropna().tolist():
+            if isinstance(v, str) and "-" in v:
+                d_tmp = parse_date_obj(v)
+                if d_tmp and d_tmp.day > 12:
+                    text_months.append(d_tmp.month)
+        if text_months:
+            pref_month = max(set(text_months), key=text_months.count)
+
+    sale_by_frame = {}
+    for svr in conn.execute("SELECT frame_no, sale_date FROM service_vehicles WHERE TRIM(COALESCE(sale_date,'')) != ''").fetchall():
+        fk = clean_vehicle_id(svr["frame_no"]).upper()
+        sd = format_date_iso(parse_date_obj(svr["sale_date"]))
+        if fk and sd and fk not in sale_by_frame:
+            sale_by_frame[fk] = sd
+    for cr in conn.execute("SELECT frame_no, sale_date FROM customers WHERE TRIM(COALESCE(sale_date,'')) != ''").fetchall():
+        fk = clean_vehicle_id(cr["frame_no"]).upper()
+        sd = format_date_iso(parse_date_obj(cr["sale_date"]))
+        if fk and sd and fk not in sale_by_frame:
+            sale_by_frame[fk] = sd
+
+    def _fnum(v):
+        try:
+            s = str(v or "").strip()
+            return float(s) if s and s.lower() != "nan" else 0.0
+        except Exception:
+            return 0.0
+
+    def _inum(v):
+        try:
+            return int(float(v)) if v is not None and str(v).strip().lower() not in ("", "nan") else 0
+        except Exception:
+            return 0
+
+    upserted = 0
+    skipped = 0
+    touched_frames = set()
+    for _, row in df.iterrows():
+        inv_no = str(row.get(c_inv_no) or "").strip().split(".")[0] if c_inv_no else ""
+        frame_no = clean_vehicle_id(row.get(c_frame) or "").upper() if c_frame else ""
+        if not inv_no or not frame_no:
+            skipped += 1
+            continue
+        inv_dt = _parse_s409_date_iso(row.get(c_inv_dt), preferred_month=pref_month) if c_inv_dt else ""
+        v_from = _parse_s409_date_iso(row.get(c_vfrom), preferred_month=pref_month) if c_vfrom else inv_dt
+        v_till = _parse_s409_date_iso(row.get(c_vtill), preferred_month=pref_month) if c_vtill else ""
+        adv_nm = str(row.get(c_emp) or "").strip() if c_emp else ""
+        if adv_nm.lower() == "nan":
+            adv_nm = ""
+        br = ""
+        if inv_no.isdigit():
+            br = "Palanichettipatti" if int(inv_no) < 10000 else "Rathinam Nagar"
+        if not br and adv_nm:
+            br = resolve_staff_branch(conn, "advisor", adv_nm, inv_dt, fallback_branch="Rathinam Nagar")
+        br = normalize_branch_label(br) or "Rathinam Nagar"
+
+        model_desc = str(row.get(c_model) or "").strip() if c_model else ""
+        sale_dt = sale_by_frame.get(frame_no, "")
+        ent_info = resolve_amc_entitled_services(conn, model_desc, sale_dt, inv_dt or v_from)
+        dms_av = _inum(row.get(c_av)) if c_av else 0
+        ent_cnt = int(ent_info["entitled_services"])
+        rem_cnt = max(0, ent_cnt - dms_av)
+        mob_clean = str(row.get(c_mob) or "").strip().split(".")[0] if c_mob else ""
+        if mob_clean.lower() == "nan":
+            mob_clean = ""
+
+        conn.execute(
+            """
+            INSERT INTO amc_contracts (
+                frame_no, amc_invoice_no, amc_invoice_date, customer_name, cust_address, contact_no,
+                model_desc, model_rule, amc_description, basic_amt, tax_value, amc_tot_amt, sold_in,
+                valid_from, valid_till, amc_status, branch, advisor_name, sale_date,
+                cutoff_months, entitled_services, dms_availed, paid_availed_since_amc, remaining_services,
+                wash_applicable, wash_availed, pd_applicable, pd_availed, batch_id, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(frame_no, amc_invoice_no) DO UPDATE SET
+                amc_invoice_date = excluded.amc_invoice_date,
+                customer_name = excluded.customer_name,
+                contact_no = excluded.contact_no,
+                model_desc = excluded.model_desc,
+                model_rule = excluded.model_rule,
+                amc_description = excluded.amc_description,
+                basic_amt = excluded.basic_amt,
+                tax_value = excluded.tax_value,
+                amc_tot_amt = excluded.amc_tot_amt,
+                valid_from = excluded.valid_from,
+                valid_till = excluded.valid_till,
+                amc_status = excluded.amc_status,
+                branch = excluded.branch,
+                advisor_name = excluded.advisor_name,
+                sale_date = COALESCE(NULLIF(excluded.sale_date, ''), amc_contracts.sale_date),
+                cutoff_months = excluded.cutoff_months,
+                entitled_services = excluded.entitled_services,
+                dms_availed = excluded.dms_availed,
+                wash_applicable = excluded.wash_applicable,
+                wash_availed = excluded.wash_availed,
+                pd_applicable = excluded.pd_applicable,
+                pd_availed = excluded.pd_availed,
+                batch_id = excluded.batch_id,
+                updated_at = excluded.updated_at
+            """,
+            (
+                frame_no, inv_no, inv_dt,
+                str(row.get(c_cust) or "").strip() if c_cust else "",
+                str(row.get(c_addr) or "").strip() if c_addr else "",
+                mob_clean, model_desc, ent_info["model_rule"],
+                str(row.get(c_desc) or "").strip() if c_desc else "",
+                _fnum(row.get(c_basic)) if c_basic else 0.0,
+                _fnum(row.get(c_tax)) if c_tax else 0.0,
+                _fnum(row.get(c_tot)) if c_tot else 0.0,
+                str(row.get(c_sold) or "").strip() if c_sold else "",
+                v_from, v_till,
+                str(row.get(c_st) or "Open").strip() if c_st else "Open",
+                br, adv_nm, sale_dt,
+                int(ent_info["cutoff_months"]), ent_cnt, dms_av, dms_av, rem_cnt,
+                _inum(row.get(c_w_app)) if c_w_app else 0,
+                _inum(row.get(c_w_av)) if c_w_av else 0,
+                _inum(row.get(c_pd_app)) if c_pd_app else 0,
+                _inum(row.get(c_pd_av)) if c_pd_av else 0,
+                batch_id, now_dt_str, now_dt_str,
+            ),
+        )
+        touched_frames.add(frame_no)
+        upserted += 1
+
+    sync_res = refresh_amc_usage_and_sync_customers(conn, target_frames=touched_frames)
+    return {"total": len(df), "upserted": upserted, "skipped": skipped, "customers_synced": sync_res.get("updated_customers", 0)}
 
 
 @upload_bp.route("/api/upload_smart", methods=["POST"])

@@ -2063,6 +2063,48 @@ def _init_db_impl():
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS amc_contracts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    frame_no TEXT NOT NULL,
+                    amc_invoice_no TEXT NOT NULL,
+                    amc_invoice_date TEXT DEFAULT '',
+                    customer_name TEXT DEFAULT '',
+                    cust_address TEXT DEFAULT '',
+                    contact_no TEXT DEFAULT '',
+                    model_desc TEXT DEFAULT '',
+                    model_rule TEXT DEFAULT '',
+                    amc_description TEXT DEFAULT '',
+                    basic_amt REAL DEFAULT 0,
+                    tax_value REAL DEFAULT 0,
+                    amc_tot_amt REAL DEFAULT 0,
+                    sold_in TEXT DEFAULT '',
+                    valid_from TEXT DEFAULT '',
+                    valid_till TEXT DEFAULT '',
+                    amc_status TEXT DEFAULT 'Open',
+                    branch TEXT DEFAULT '',
+                    advisor_name TEXT DEFAULT '',
+                    sale_date TEXT DEFAULT '',
+                    cutoff_months INTEGER DEFAULT 7,
+                    entitled_services INTEGER DEFAULT 3,
+                    dms_availed INTEGER DEFAULT 0,
+                    paid_availed_since_amc INTEGER DEFAULT 0,
+                    remaining_services INTEGER DEFAULT 0,
+                    wash_applicable INTEGER DEFAULT 0,
+                    wash_availed INTEGER DEFAULT 0,
+                    pd_applicable INTEGER DEFAULT 0,
+                    pd_availed INTEGER DEFAULT 0,
+                    batch_id INTEGER,
+                    created_at TEXT DEFAULT '',
+                    updated_at TEXT DEFAULT '',
+                    UNIQUE(frame_no, amc_invoice_no)
+                )
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_amc_frame ON amc_contracts(frame_no)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_amc_inv_date ON amc_contracts(amc_invoice_date)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_amc_adv ON amc_contracts(advisor_name)")
             _seed_default_amc_master(conn)
         except Exception:
             pass
@@ -2478,6 +2520,107 @@ def resolve_amc_entitled_services(conn, model_str, sale_date_str, amc_date_str):
         "tier": "within_cutoff" if is_within else "above_cutoff",
         "entitled_services": entitled,
     }
+
+
+def refresh_amc_usage_and_sync_customers(conn, target_frames=None):
+    """
+    Recompute Paid Services availed on/after amc_invoice_date from service_vehicles,
+    update amc_contracts.remaining_services, and sync amc_* summary columns on customers
+    without altering follow-up status, CCE assignment, or 90d/120d deferrals.
+    """
+    frames_clean = sorted({clean_vehicle_id(f).upper() for f in (target_frames or []) if clean_vehicle_id(f)})
+    if target_frames is not None and not frames_clean:
+        return {"updated_contracts": 0, "updated_customers": 0}
+
+    if frames_clean:
+        amc_rows = []
+        for i in range(0, len(frames_clean), 250):
+            chunk = frames_clean[i:i + 250]
+            ph = ",".join("?" for _ in chunk)
+            amc_rows.extend(
+                conn.execute(
+                    f"SELECT * FROM amc_contracts WHERE UPPER(REPLACE(COALESCE(frame_no,''), ' ', '')) IN ({ph}) ORDER BY amc_invoice_date DESC, id DESC",
+                    chunk,
+                ).fetchall()
+            )
+    else:
+        amc_rows = conn.execute("SELECT * FROM amc_contracts ORDER BY amc_invoice_date DESC, id DESC").fetchall()
+
+    if not amc_rows:
+        return {"updated_contracts": 0, "updated_customers": 0}
+
+    all_frames = sorted({clean_vehicle_id(r["frame_no"]).upper() for r in amc_rows if clean_vehicle_id(r["frame_no"])})
+    paid_dates_by_frame = {}
+    for i in range(0, len(all_frames), 250):
+        chunk = all_frames[i:i + 250]
+        ph = ",".join("?" for _ in chunk)
+        for svr in conn.execute(
+            f"""
+            SELECT frame_no, job_card_date, service_type, jc_status, is_pdi
+            FROM service_vehicles
+            WHERE UPPER(REPLACE(COALESCE(frame_no,''), ' ', '')) IN ({ph})
+              AND COALESCE(is_pdi, 0) = 0
+              AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+            """,
+            chunk,
+        ).fetchall():
+            jt_low = str(svr['service_type'] or '').lower()
+            if "paid" not in jt_low:
+                continue
+            if any(tok in jt_low for tok in ("running", "accident", "psf", "free")):
+                continue
+            fk = clean_vehicle_id(svr["frame_no"]).upper()
+            jd = normalize_date_iso(svr["job_card_date"])
+            if fk and jd:
+                paid_dates_by_frame.setdefault(fk, set()).add(jd)
+
+    ts = now_ist_str()
+    upd_contracts = []
+    latest_by_frame = {}
+    for r in amc_rows:
+        fk = clean_vehicle_id(r["frame_no"]).upper()
+        inv_d = normalize_date_iso(r["amc_invoice_date"]) or normalize_date_iso(r["valid_from"]) or ""
+        paid_cnt = sum(1 for jd in paid_dates_by_frame.get(fk, set()) if (not inv_d or jd >= inv_d))
+        availed = max(paid_cnt, int(r["dms_availed"] or 0))
+        ent = int(r["entitled_services"] or 3)
+        rem = max(0, ent - availed)
+        upd_contracts.append((availed, rem, ts, r["id"]))
+        if fk not in latest_by_frame:
+            latest_by_frame[fk] = (inv_d, normalize_date_iso(r["valid_till"]) or "", str(availed), str(rem))
+
+    if upd_contracts:
+        conn.executemany(
+            "UPDATE amc_contracts SET paid_availed_since_amc = ?, remaining_services = ?, updated_at = ? WHERE id = ?",
+            upd_contracts,
+        )
+
+    upd_cust = 0
+    for i in range(0, len(all_frames), 250):
+        chunk = all_frames[i:i + 250]
+        ph = ",".join("?" for _ in chunk)
+        c_rows = conn.execute(
+            f"SELECT id, frame_no FROM customers WHERE UPPER(REPLACE(COALESCE(frame_no,''), ' ', '')) IN ({ph})",
+            chunk,
+        ).fetchall()
+        c_params = []
+        for cr in c_rows:
+            fk = clean_vehicle_id(cr["frame_no"]).upper()
+            if fk in latest_by_frame:
+                j_d, v_t, av_s, rem_s = latest_by_frame[fk]
+                c_params.append((j_d, v_t, av_s, rem_s, ts, cr["id"]))
+        if c_params:
+            conn.executemany(
+                "UPDATE customers SET amc_joining_date = ?, amc_valid_till = ?, amc_availed = ?, amc_pending = ?, updated_at = ? WHERE id = ?",
+                c_params,
+            )
+            upd_cust += len(c_params)
+
+        conn.executemany(
+            "UPDATE service_vehicles SET is_amc = 'Yes' WHERE UPPER(REPLACE(COALESCE(frame_no,''), ' ', '')) = ? AND TRIM(COALESCE(is_amc, '')) = ''",
+            [(fk,) for fk in chunk],
+        )
+
+    return {"updated_contracts": len(upd_contracts), "updated_customers": upd_cust}
 
 
 def normalize_master_vehicle_model(raw_model):
