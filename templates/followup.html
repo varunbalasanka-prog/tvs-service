@@ -10417,68 +10417,56 @@
                     const dAud = await resAud.json();
                     if (!resAud.ok || dAud.status !== 'success') { box.innerHTML = `<span style="color:red;">${dAud.message || 'Error loading audit report'}</span>`; return; }
                     const sumRows = dAud.summary || [];
-                    const detRows = dAud.details || [];
+                    window._sameDayApptAuditDetails = dAud.details || [];
+                    const mkAuditClick = (cceNm, bucket, cnt, colorStyle) => {
+                        const c = Number(cnt || 0);
+                        if (!c) return `<span style="color:#94a3b8;">0</span>`;
+                        return `<button type="button" onclick="openSameDayApptAuditDrill('${escHtml(cceNm).replace(/'/g, "\\'")}', '${bucket}')" style="background:none; border:none; text-decoration:underline; cursor:pointer; font-weight:800; font-size:12.5px; ${colorStyle}">${c}</button>`;
+                    };
+                    const totS = sumRows.reduce((a, s) => ({
+                        tot: a.tot + (s.total_same_day || 0),
+                        fut: a.fut + (s.future_booked_arrived_today || 0),
+                        jcb: a.jcb + (s.jc_before_appt || 0),
+                        abj: a.abj + (s.appt_before_jc || 0),
+                        w60: a.w60 + (s.within_60m || 0)
+                    }), { tot: 0, fut: 0, jcb: 0, abj: 0, w60: 0 });
                     box.innerHTML = `
                         <div style="margin-bottom:8px; padding:8px 10px; background:#fef2f2; border:1px solid #fecaca; border-radius:6px; font-size:12px; color:#991b1b;">
-                            <b>🚨 Same-Day Appt Creation vs Job Card Audit (${dAud.from_date} to ${dAud.to_date}) — Total: ${dAud.total || 0} vehicles</b><br>
-                            ஒரே நாளில் Appointment create செய்து அதே நாளில் Job Card / Service Done ஆன வண்டிகள் (நாளைக்கு எனப் போட்டு இன்றே வந்தவை &amp; Appt-JC நேர வித்தியாசம்).
+                            <b>🚨 Same-Day Appt Creation vs Job Card Audit (${dAud.from_date} to ${dAud.to_date}) — Total: ${dAud.total || 0} vehicles</b>
+                            <span style="margin-left:8px; color:#7f1d1d;">(Click any number to view vehicle &amp; timing details)</span>
                         </div>
-                        <div style="overflow-x:auto; margin-bottom:12px;">
+                        <div style="overflow-x:auto;">
                             <table class="boxed-report-table">
                                 <thead>
                                     <tr>
                                         <th>CCE Name</th>
                                         <th>Total Same-Day Appt &rarr; JC</th>
-                                        <th>Booked for Future / Arrived Same Day</th>
-                                        <th>JC Before Appt</th>
+                                        <th>JC Before Appt (வந்த பிறகு Appt)</th>
+                                        <th>Appt Before JC (வருவதற்கு முன் Appt)</th>
                                         <th>Within &le; 60 Mins</th>
+                                        <th>Future-Booked Arrived Same Day</th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     ${sumRows.length ? sumRows.map(s => `
                                         <tr>
                                             <td style="font-weight:700;">${escHtml(s.cce_name)}</td>
-                                            <td style="text-align:center; font-weight:800;">${s.total_same_day}</td>
-                                            <td style="text-align:center; color:#b45309; font-weight:700;">${s.future_booked_arrived_today}</td>
-                                            <td style="text-align:center; color:#b91c1c; font-weight:800;">${s.jc_before_appt}</td>
-                                            <td style="text-align:center; color:#dc2626; font-weight:700;">${s.within_60m}</td>
+                                            <td style="text-align:center;">${mkAuditClick(s.cce_name, 'all', s.total_same_day, 'color:#1e3a8a;')}</td>
+                                            <td style="text-align:center;">${mkAuditClick(s.cce_name, 'jc_before_appt', s.jc_before_appt, 'color:#b91c1c;')}</td>
+                                            <td style="text-align:center;">${mkAuditClick(s.cce_name, 'appt_before_jc', s.appt_before_jc, 'color:#0f766e;')}</td>
+                                            <td style="text-align:center;">${mkAuditClick(s.cce_name, 'within_60m', s.within_60m, 'color:#dc2626;')}</td>
+                                            <td style="text-align:center;">${mkAuditClick(s.cce_name, 'future_booked', s.future_booked_arrived_today, 'color:#b45309;')}</td>
                                         </tr>
-                                    `).join('') : '<tr><td colspan="5" style="text-align:center;">No same-day Appt-to-JC matches found in this date range.</td></tr>'}
-                                </tbody>
-                            </table>
-                        </div>
-                        <div style="overflow-x:auto;">
-                            <table class="boxed-report-table">
-                                <thead>
-                                    <tr>
-                                        <th>CCE</th>
-                                        <th>Branch</th>
-                                        <th>Reg No</th>
-                                        <th>Customer</th>
-                                        <th>Model</th>
-                                        <th>Appt Created Time</th>
-                                        <th>Booked Appt Date</th>
-                                        <th>JC No &amp; Time</th>
-                                        <th>Time Diff (JC - Appt)</th>
-                                        <th>Advisor</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    ${detRows.length ? detRows.map(r => {
-                                        const diffBg = r.risk_level === 'jc_before_appt' ? 'background:#fee2e2; color:#991b1b; font-weight:800;' : (r.risk_level === 'within_60m' ? 'background:#ffedd5; color:#9a3412; font-weight:800;' : 'color:#334155; font-weight:700;');
-                                        return `<tr>
-                                            <td><b>${escHtml(r.cce_name)}</b></td>
-                                            <td>${escHtml(r.branch)}</td>
-                                            <td><b>${escHtml(r.reg_no)}</b></td>
-                                            <td>${escHtml(r.customer_name)}</td>
-                                            <td>${escHtml(r.model)}</td>
-                                            <td>${escHtml(r.appt_created_time)}</td>
-                                            <td>${escHtml(r.booked_appt_date)}${r.is_future_booked ? ' <span style="background:#fef3c7; color:#92400e; padding:1px 5px; border-radius:3px; font-size:10px; font-weight:700;">Future-Booked!</span>' : ''}</td>
-                                            <td>#${escHtml(r.jc_no)}<br><small>${escHtml(r.jc_time)}</small></td>
-                                            <td style="${diffBg}">${escHtml(r.diff_label)}</td>
-                                            <td>${escHtml(r.advisor_name)}</td>
-                                        </tr>`;
-                                    }).join('') : '<tr><td colspan="10" style="text-align:center;">No matching vehicles found.</td></tr>'}
+                                    `).join('') + `
+                                        <tr style="background:#f1f5f9; font-weight:800;">
+                                            <td>TOTAL</td>
+                                            <td style="text-align:center;">${mkAuditClick('__ALL__', 'all', totS.tot, 'color:#1e3a8a;')}</td>
+                                            <td style="text-align:center;">${mkAuditClick('__ALL__', 'jc_before_appt', totS.jcb, 'color:#b91c1c;')}</td>
+                                            <td style="text-align:center;">${mkAuditClick('__ALL__', 'appt_before_jc', totS.abj, 'color:#0f766e;')}</td>
+                                            <td style="text-align:center;">${mkAuditClick('__ALL__', 'within_60m', totS.w60, 'color:#dc2626;')}</td>
+                                            <td style="text-align:center;">${mkAuditClick('__ALL__', 'future_booked', totS.fut, 'color:#b45309;')}</td>
+                                        </tr>
+                                    ` : '<tr><td colspan="6" style="text-align:center;">No same-day Appt-to-JC matches found in this date range.</td></tr>'}
                                 </tbody>
                             </table>
                         </div>
@@ -13690,6 +13678,57 @@
                         <td>${escHtml(c.remarks || '-')}</td>
                     </tr>`).join('') || '<tr><td colspan="8">No vehicles found.</td></tr>'}</tbody>
                 </table>
+            </div>`;
+            document.body.appendChild(wrap);
+        }
+        function openSameDayApptAuditDrill(cceName, bucket) {
+            const allRows = Array.isArray(window._sameDayApptAuditDetails) ? window._sameDayApptAuditDetails : [];
+            const list = allRows.filter(r => {
+                if (cceName !== '__ALL__' && r.cce_name !== cceName) return false;
+                if (bucket === 'jc_before_appt') return r.risk_level === 'jc_before_appt';
+                if (bucket === 'appt_before_jc') return r.diff_mins !== null && r.diff_mins >= 0;
+                if (bucket === 'within_60m') return r.risk_level === 'within_60m';
+                if (bucket === 'future_booked') return Boolean(r.is_future_booked);
+                return true;
+            });
+            const titleMap = {
+                all: 'All Same-Day Appt → JC',
+                jc_before_appt: 'JC Opened Before Appt (வந்த பிறகு Appt)',
+                appt_before_jc: 'Appt Created Before JC (வருவதற்கு முன் Appt)',
+                within_60m: 'Within ≤ 60 Mins (Appt → JC)',
+                future_booked: 'Future-Booked Arrived Same Day'
+            };
+            const old = document.getElementById('sameDayApptDrillModal');
+            if (old) old.remove();
+            const wrap = document.createElement('div');
+            wrap.id = 'sameDayApptDrillModal';
+            wrap.style.cssText = 'position:fixed; inset:0; background:rgba(15,23,42,0.62); z-index:99999; display:flex; align-items:center; justify-content:center; padding:16px;';
+            wrap.onclick = (e) => { if (e.target === wrap) wrap.remove(); };
+            wrap.innerHTML = `<div style="background:#fff; border-radius:12px; max-width:1050px; width:100%; max-height:86vh; overflow:auto; padding:16px 18px; border-top:4px solid #b91c1c;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px; flex-wrap:wrap;">
+                    <h3 style="margin:0; font-size:15px; color:#991b1b;">🚨 ${escHtml(cceName === '__ALL__' ? 'All CCEs' : cceName)} — ${escHtml(titleMap[bucket] || bucket)} (${list.length})</h3>
+                    <button type="button" onclick="document.getElementById('sameDayApptDrillModal').remove()" style="border:none; background:#ef4444; color:#fff; border-radius:6px; padding:4px 10px; font-weight:700; cursor:pointer;">✖ Close</button>
+                </div>
+                <div style="overflow-x:auto;">
+                    <table class="boxed-report-table">
+                        <thead><tr style="background:#f8fafc;"><th>CCE</th><th>Branch</th><th>Reg No</th><th>Customer</th><th>Model</th><th>Appt Created Time</th><th>Booked Appt Date</th><th>JC No &amp; Time</th><th>Time Diff (JC - Appt)</th><th>Advisor</th></tr></thead>
+                        <tbody>${list.map(r => {
+                            const diffBg = r.risk_level === 'jc_before_appt' ? 'background:#fee2e2; color:#991b1b; font-weight:800;' : (r.risk_level === 'within_60m' ? 'background:#ffedd5; color:#9a3412; font-weight:800;' : 'color:#334155; font-weight:700;');
+                            return `<tr>
+                                <td><b>${escHtml(r.cce_name)}</b></td>
+                                <td>${escHtml(r.branch)}</td>
+                                <td><b>${escHtml(r.reg_no)}</b></td>
+                                <td>${escHtml(r.customer_name)}</td>
+                                <td>${escHtml(r.model)}</td>
+                                <td>${escHtml(r.appt_created_time)}</td>
+                                <td>${escHtml(r.booked_appt_date)}${r.is_future_booked ? ' <span style="background:#fef3c7; color:#92400e; padding:1px 5px; border-radius:3px; font-size:10px; font-weight:700;">Future-Booked!</span>' : ''}</td>
+                                <td>#${escHtml(r.jc_no)}<br><small>${escHtml(r.jc_time)}</small></td>
+                                <td style="${diffBg}">${escHtml(r.diff_label)}</td>
+                                <td>${escHtml(r.advisor_name)}</td>
+                            </tr>`;
+                        }).join('') || '<tr><td colspan="10" style="text-align:center;">No vehicles found.</td></tr>'}</tbody>
+                    </table>
+                </div>
             </div>`;
             document.body.appendChild(wrap);
         }

@@ -14289,6 +14289,7 @@ def api_reports_cce_same_day_appt_jc_audit():
                 "total_same_day": 0,
                 "future_booked_arrived_today": 0,
                 "jc_before_appt": 0,
+                "appt_before_jc": 0,
                 "within_60m": 0,
             })
             s_ent["total_same_day"] += 1
@@ -14296,8 +14297,11 @@ def api_reports_cce_same_day_appt_jc_audit():
                 s_ent["future_booked_arrived_today"] += 1
             if risk_level == "jc_before_appt":
                 s_ent["jc_before_appt"] += 1
-            elif risk_level == "within_60m":
-                s_ent["within_60m"] += 1
+            else:
+                if diff_mins is not None and diff_mins >= 0:
+                    s_ent["appt_before_jc"] += 1
+                if risk_level == "within_60m":
+                    s_ent["within_60m"] += 1
 
     details.sort(key=lambda x: (x["diff_mins"] if x["diff_mins"] is not None else 999999, x["cce_name"]))
     summary_rows = sorted(cce_summary.values(), key=lambda x: (-x["total_same_day"], x["cce_name"]))
