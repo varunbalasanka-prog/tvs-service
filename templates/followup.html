@@ -11321,8 +11321,23 @@
                 try {
                     const mpRes = await fetch(`/api/pickup_drop/manpower_state?date=${encodeURIComponent(targetDate)}&branch=${encodeURIComponent(branchFilter || '')}`);
                     const mpJson = await mpRes.json();
-                    if (mpRes.ok && Array.isArray(mpJson.selected_names) && mpJson.selected_names.length > 0) {
-                        cmdSelectedLow = new Set(mpJson.selected_names.map(x => String(x || '').trim().toLowerCase()).filter(Boolean));
+                    if (mpRes.ok) {
+                        const selPool = new Set();
+                        if (Array.isArray(mpJson.selected_names)) {
+                            mpJson.selected_names.forEach(x => { const s = String(x || '').trim().toLowerCase(); if (s) selPool.add(s); });
+                        }
+                        const collectChecked = (arr) => {
+                            if (!Array.isArray(arr)) return;
+                            arr.forEach(it => { if (it && it.checked && it.name) selPool.add(String(it.name).trim().toLowerCase()); });
+                        };
+                        collectChecked(mpJson.pd_staff);
+                        collectChecked(mpJson.assistant_techs);
+                        if (mpJson.add_pools) {
+                            collectChecked(mpJson.add_pools.step1_pd);
+                            collectChecked(mpJson.add_pools.step2_asst);
+                            collectChecked(mpJson.add_pools.step3_tech);
+                        }
+                        if (selPool.size > 0) cmdSelectedLow = selPool;
                     }
                 } catch (e) {}
             }

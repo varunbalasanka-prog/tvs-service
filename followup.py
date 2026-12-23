@@ -8876,7 +8876,10 @@ def api_pd_manpower_state():
         with db_session() as conn:
             scope_key = f"pd_manpower:{branch_f or 'All'}:{req_date}"
             sel_row = conn.execute("SELECT selected_names FROM allocation_selections WHERE scope_key = ?", (scope_key,)).fetchone()
-            selected_set = {x.strip().lower() for x in _parse_saved_names_raw(sel_row["selected_names"])} if sel_row else set()
+            if not sel_row and branch_f:
+                sel_row = conn.execute("SELECT selected_names FROM allocation_selections WHERE scope_key = ?", (f"pd_manpower:All:{req_date}",)).fetchone()
+            selected_raw_list = _parse_saved_names_raw(sel_row["selected_names"]) if sel_row else []
+            selected_set = {x.strip().lower() for x in selected_raw_list}
 
             excl_rows = conn.execute(
                 "SELECT staff_name, removed_at, replaced_by, replace_after_time FROM pd_daily_exclusions WHERE target_date = ?",
@@ -8943,6 +8946,7 @@ def api_pd_manpower_state():
             "pd_staff": pd_staff,
             "assistant_techs": asst_techs,
             "add_pools": {"step1_pd": add_step1_pd, "step2_asst": add_step2_asst, "step3_tech": add_step3_tech},
+            "selected_names": [x for x in selected_raw_list if x.strip().lower() not in excluded_map],
             "excluded_today": list(excluded_map.values()),
             "is_tomorrow_allotted": nxt_sel > 0,
             "show_5pm_cce_reminder": bool(is_after_5pm and nxt_sel == 0),
@@ -10441,18 +10445,18 @@ def api_dms_stock_reconcile():
             reg_clean_sr = clean_vehicle_id(sr["reg_no"]).upper()
             match_ids = {sr["id"]}
             if jc_clean_sr:
-                for mr in conn.execute(
-                    """
-                    SELECT id FROM service_vehicles
-                    WHERE REPLACE(TRIM(COALESCE(jc_no, '')), '.0', '') = ?
-                      AND (
-                          (? != '' AND REPLACE(UPPER(COALESCE(reg_no, '')), ' ', '') = ?)
-                          OR (? != '' AND substr(COALESCE(job_card_date, inflow_date, ''), 1, 10) = ?)
-                      )
-                    """,
-                    (jc_clean_sr, reg_clean_sr, reg_clean_sr, jc_iso, jc_iso),
-                ).fetchall():
-                    match_ids.add(mr["id"])
+                if reg_clean_sr:
+                    for mr in conn.execute(
+                        "SELECT id FROM service_vehicles WHERE REPLACE(TRIM(COALESCE(jc_no, '')), '.0', '') = ? AND REPLACE(UPPER(COALESCE(reg_no, '')), ' ', '') = ?",
+                        (jc_clean_sr, reg_clean_sr),
+                    ).fetchall():
+                        match_ids.add(mr["id"])
+                if jc_iso:
+                    for mr in conn.execute(
+                        "SELECT id FROM service_vehicles WHERE REPLACE(TRIM(COALESCE(jc_no, '')), '.0', '') = ? AND substr(COALESCE(job_card_date, inflow_date, ''), 1, 10) = ?",
+                        (jc_clean_sr, jc_iso),
+                    ).fetchall():
+                        match_ids.add(mr["id"])
             if reg_clean_sr and jc_iso:
                 for mr in conn.execute(
                     "SELECT id FROM service_vehicles WHERE REPLACE(UPPER(COALESCE(reg_no, '')), ' ', '') = ? AND substr(COALESCE(job_card_date, inflow_date, ''), 1, 10) = ?",
