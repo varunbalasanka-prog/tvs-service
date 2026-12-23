@@ -3001,8 +3001,9 @@ def is_on_or_after_psf_cutoff(psf_date_str="", jc_date_str=""):
 
 
 def extract_date_and_slot_12h(dt_str):
-    """Extract ('YYYY-MM-DD', 'HH:MM AM/PM') from a requested datetime string."""
-    dt = parse_dt_flexible(dt_str)
+    """Extract ('YYYY-MM-DD', 'HH:MM AM/PM') from a requested datetime or commitment window string."""
+    cleaned = re.sub(r"\s*-\s*\d{1,2}:\d{2}(?:\s*(?:AM|PM))?\s*$", "", str(dt_str or "").strip(), flags=re.I)
+    dt = parse_dt_flexible(cleaned)
     if not dt:
         return ("", "")
     return (dt.strftime("%Y-%m-%d"), dt.strftime("%I:%M %p"))
@@ -4304,13 +4305,17 @@ def validate_pd_schedule_slots(
     eff_br = normalize_branch_label(branch) or str(branch or "").strip()
     if is_pd:
         if not is_d_only and pickup_date and pickup_time:
+            _, p_slot_norm = extract_date_and_slot_12h(f"2026-01-01 {pickup_time}")
+            p_chk_slot = p_slot_norm or str(pickup_time).strip()
             booked_p = get_booked_slots_for_date(conn, pickup_date, eff_br, exclude_customer_id=exclude_customer_id)
-            if pickup_time in booked_p:
-                return False, f"{eff_br} ({pickup_date} - {pickup_time}) Pickup slot is already booked!", 409
+            if p_chk_slot in booked_p:
+                return False, f"{eff_br} ({pickup_date} - {p_chk_slot}) Pickup slot is already booked!", 409
         if not is_p_only and drop_date and drop_time:
+            _, d_slot_norm = extract_date_and_slot_12h(f"2026-01-01 {drop_time}")
+            d_chk_slot = d_slot_norm or str(drop_time).strip()
             booked_d = get_booked_slots_for_date(conn, drop_date, eff_br, exclude_customer_id=exclude_customer_id)
-            if drop_time in booked_d:
-                return False, f"{eff_br} ({drop_date} - {drop_time}) Dropping slot is already booked!", 409
+            if d_chk_slot in booked_d:
+                return False, f"{eff_br} ({drop_date} - {d_chk_slot}) Dropping slot is already booked!", 409
 
     return True, "", 200
 

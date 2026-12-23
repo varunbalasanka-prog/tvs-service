@@ -9087,8 +9087,18 @@
                             </thead>
                             <tbody>
                                 ${rowsList.map(c => {
-                                    const opts1 = ['<option value="">-- Select --</option>', ...c.pool.map(n => `<option value="${escHtml(n)}" ${c.slot1 === n ? 'selected' : ''}>${escHtml(n)}</option>`)].join('');
-                                    const opts2 = ['<option value="">-- None (Single) --</option>', ...c.pool.map(n => `<option value="${escHtml(n)}" ${c.slot2 === n ? 'selected' : ''}>${escHtml(n)}</option>`)].join('');
+                                    const busyAtSameSlot = new Set();
+                                    rowsList.forEach(o => {
+                                        if (o.pd_id === c.pd_id || o.is_locked) return;
+                                        if ((o.pickup_req_time || '').trim() && (o.pickup_req_time || '').trim() === (c.pickup_req_time || '').trim()) {
+                                            if (o.slot1) busyAtSameSlot.add(o.slot1.toLowerCase());
+                                            if (o.slot2) busyAtSameSlot.add(o.slot2.toLowerCase());
+                                        }
+                                    });
+                                    const avail1 = c.pool.filter(n => n === c.slot1 || (!busyAtSameSlot.has(n.toLowerCase()) && n !== c.slot2));
+                                    const avail2 = c.pool.filter(n => n === c.slot2 || (!busyAtSameSlot.has(n.toLowerCase()) && n !== c.slot1));
+                                    const opts1 = ['<option value="">-- Select --</option>', ...avail1.map(n => `<option value="${escHtml(n)}" ${c.slot1 === n ? 'selected' : ''}>${escHtml(n)}</option>`)].join('');
+                                    const opts2 = ['<option value="">-- None (Single) --</option>', ...avail2.map(n => `<option value="${escHtml(n)}" ${c.slot2 === n ? 'selected' : ''}>${escHtml(n)}</option>`)].join('');
                                     return `<tr style="border-bottom:1px solid #f1f5f9;">
                                         <td style="padding:7px;"><span style="font-weight:700; color:${c.dayLabel==='Today'?'#0f766e':'#1d4ed8'};">${c.dayLabel}</span><br><span style="font-size:11px; color:#64748b;">${escHtml(c.pickup_req_time || '-')}</span></td>
                                         <td style="padding:7px;"><b>${escHtml(c.reg_no || '')}</b><br><span style="font-size:11px; color:#475569;">${escHtml(c.customer_name || '')}</span><br><span style="font-size:10px; font-weight:700; color:#6d28d9;">${escHtml(c.booking_source || 'CCE Booking')} | ${escHtml(c.branch || '')}</span></td>
@@ -11770,38 +11780,35 @@
                 <div id="scCardResult" style="margin-top:8px; font-size:12px;"></div>
             </div>
             <div style="border:1px solid #cbd5e1; border-radius:8px; padding:12px;">
-                <div style="font-weight:700; color:#1e3a8a; margin-bottom:6px;">2. Unified Stock Check &amp; DMS Opening / Closing Verify &amp; Reconcile</div>
+                <div style="font-weight:700; color:#1e3a8a; margin-bottom:6px;">2. Stock Difference Verify &amp; Reconcile (DMS Excel vs Portal)</div>
                 <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:end;">
-                    <select id="scStockBranch" class="form-control-select">
-                        <option value="">All Branches</option>
-                        <option value="Rathinam Nagar">Rathinam Nagar</option>
-                        <option value="Palanichettipatti">Palanichettipatti</option>
-                    </select>
-                    <input type="number" id="scDmsOpening" class="form-input" placeholder="DMS Opening" style="width:115px;">
-                    <input type="number" id="scDmsClosing" class="form-input" placeholder="DMS Closing" style="width:115px;">
-                    <button type="button" class="top-btn" style="background:#2563eb;" onclick="runStockSelfCheck(false)">🔍 Verify Count</button>
-                    <button type="button" class="top-btn" style="background:#15803d;" onclick="runStockSelfCheck(true)">🔧 Auto-Heal DB</button>
+                    <div>
+                        <div style="font-size:10.5px; font-weight:700; color:#475569;">Branch (Required for Branch File)</div>
+                        <select id="scStockBranch" class="form-control-select">
+                            <option value="Rathinam Nagar" selected>Rathinam Nagar</option>
+                            <option value="Palanichettipatti">Palanichettipatti</option>
+                            <option value="">All Branches</option>
+                        </select>
+                    </div>
+                    <div>
+                        <div style="font-size:10.5px; font-weight:700; color:#475569;">Date</div>
+                        <input type="date" id="scDmsVerifyDate" class="form-input" style="width:135px;">
+                    </div>
+                    <div style="flex:1; min-width:165px;">
+                        <div style="font-size:10.5px; font-weight:700; color:#475569;">DMS Opening Stock File</div>
+                        <input type="file" id="scDmsOpenFile" class="form-input" accept=".xlsx,.xls,.csv,.txt" style="padding:4px; font-size:11px;">
+                    </div>
+                    <div style="flex:1; min-width:165px;">
+                        <div style="font-size:10.5px; font-weight:700; color:#475569;">DMS Closing Stock File</div>
+                        <input type="file" id="scDmsCloseFile" class="form-input" accept=".xlsx,.xls,.csv,.txt" style="padding:4px; font-size:11px;">
+                    </div>
+                </div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px;">
+                    <button type="button" class="top-btn" style="background:#0f766e;" onclick="runUnifiedDmsStockVerify()">📊 Compare &amp; Auto-Diagnose</button>
+                    <button type="button" class="top-btn" style="background:#15803d;" onclick="runStockSelfCheck(true)">🔧 Auto-Heal Portal DB</button>
                 </div>
                 <div id="scStockResult" style="margin-top:8px; font-size:12px;"></div>
-                <div style="margin-top:10px; padding-top:10px; border-top:1px dashed #cbd5e1;">
-                    <div style="font-weight:700; color:#0f766e; margin-bottom:6px; font-size:12.5px;">📂 Upload DMS Opening / Closing Stock File (Portal Stock Already Inside — Auto-Compare &amp; Reconcile)</div>
-                    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:end;">
-                        <div>
-                            <div style="font-size:10.5px; font-weight:700; color:#475569;">Date</div>
-                            <input type="date" id="scDmsVerifyDate" class="form-input" style="width:135px;">
-                        </div>
-                        <div style="flex:1; min-width:170px;">
-                            <div style="font-size:10.5px; font-weight:700; color:#475569;">DMS Opening Stock File</div>
-                            <input type="file" id="scDmsOpenFile" class="form-input" accept=".xlsx,.xls,.csv,.txt" style="padding:4px; font-size:11px;">
-                        </div>
-                        <div style="flex:1; min-width:170px;">
-                            <div style="font-size:10.5px; font-weight:700; color:#475569;">DMS Closing Stock File</div>
-                            <input type="file" id="scDmsCloseFile" class="form-input" accept=".xlsx,.xls,.csv,.txt" style="padding:4px; font-size:11px;">
-                        </div>
-                        <button type="button" class="top-btn" style="background:#0f766e;" onclick="runUnifiedDmsStockVerify()">📊 Compare &amp; Auto-Diagnose</button>
-                    </div>
-                    <div id="scDmsFileResult" style="margin-top:8px; font-size:12px;"></div>
-                </div>
+                <div id="scDmsFileResult" style="margin-top:8px; font-size:12px;"></div>
             </div>
             <div style="border:1px solid #cbd5e1; border-radius:8px; padding:12px; margin-top:12px;">
                 <div style="font-weight:700; color:#1e3a8a; margin-bottom:6px;">3. Portal-Wide Auto-Cleanup (All CCEs, Service Details &amp; Unverified Service Done)</div>

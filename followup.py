@@ -5425,7 +5425,11 @@ def api_pickup_drop_command_center():
                             "reg_no": pr["reg_no"] or pr["frame_no"] or "",
                             "model": pr["model"] or "",
                             "assigned_time": str(pr["advisor_assigned_time"] or ""),
-                            "pickup_place": str(pr["pickup_place_name"] or ""),
+                            "pickup_place": (
+                            str(pr["pickup_place_name"] or "").strip()
+                            if (str(pr["pickup_place_name"] or "").strip() and not re.fullmatch(r"[\d.\s,-]+", str(pr["pickup_place_name"] or "").strip()))
+                            else get_place_display_for_location(pr["pickup_location"], allow_external=False)
+                        ) or "Map Location",
                         })
                     elif p_date_iso == target_date and p_done:
                         adv_map[alloc_adv.lower()]["completed_today"] += 1
@@ -5442,7 +5446,11 @@ def api_pickup_drop_command_center():
                         "model": str(pr["model"] or ""),
                         "branch": pr_br,
                         "type_of_request": str(pr["type_of_request"] or "Pickup & Drop"),
-                        "pickup_place": str(pr["pickup_place_name"] or ""),
+                        "pickup_place": (
+                            str(pr["pickup_place_name"] or "").strip()
+                            if (str(pr["pickup_place_name"] or "").strip() and not re.fullmatch(r"[\d.\s,-]+", str(pr["pickup_place_name"] or "").strip()))
+                            else get_place_display_for_location(pr["pickup_location"], allow_external=False)
+                        ) or "Map Location",
                         "pickup_location": str(pr["pickup_location"] or ""),
                         "dropping_location": str(pr["dropping_location"] or ""),
                         "lat": p_coords[0] if p_coords else None,
@@ -9061,8 +9069,12 @@ def api_pd_save_day_manpower():
                 if len(name_list) >= 2:
                     for i in range(0, len(name_list), 2):
                         p1 = name_list[i]
-                        p2 = name_list[i + 1] if (i + 1) < len(name_list) else name_list[0]
-                        out_p.append((f"{p1}, {p2}" if p1.lower() != p2.lower() else p1, "pair" if p1.lower() != p2.lower() else "single"))
+                        if (i + 1) < len(name_list):
+                            p2 = name_list[i + 1]
+                            out_p.append((f"{p1}, {p2}" if p1.lower() != p2.lower() else p1, "pair" if p1.lower() != p2.lower() else "single"))
+                        else:
+                            # Odd technician count: keep last technician as Single instead of duplicating p1 across two pairs
+                            out_p.append((p1, "single"))
                 elif len(name_list) == 1:
                     out_p.append((name_list[0], "single"))
                 return out_p
@@ -9090,6 +9102,7 @@ def api_pd_save_day_manpower():
                     (target_date, target_date),
                 ).fetchall()
                 ptr_by_br = {}
+                busy_by_slot = {}
                 for tr in pd_trips:
                     tr_br = normalize_branch_label(tr["branch"] or "")
                     if branch_f and tr_br and tr_br.lower() != branch_f.lower():
@@ -9104,31 +9117,57 @@ def api_pd_save_day_manpower():
                     p_locked = any(tok in p_st_l for tok in ("done", "picked", "complet", "deliver", "cancel", "drop")) or p_otp_l == "verified"
                     d_locked = any(tok in d_st_l for tok in ("done", "deliver", "complet", "cancel", "drop"))
 
-                    p_dt_iso = normalize_date_iso(tr["pickup_req_time"])
-                    d_dt_iso = normalize_date_iso(tr["drop_req_time"])
+                    p_dt_iso, p_slot_12 = extract_date_and_slot_12h(tr["pickup_req_time"])
+                    p_dt_iso = p_dt_iso or normalize_date_iso(tr["pickup_req_time"])
+                    d_dt_iso, d_slot_12 = extract_date_and_slot_12h(tr["drop_req_time"])
+                    d_dt_iso = d_dt_iso or normalize_date_iso(tr["drop_req_time"])
                     existing_tech = str(tr["allocated_technician"] or "").strip()
 
-                    cur_ptr = ptr_by_br.get(br_key, 0)
-                    chosen_lbl, mode_lbl = br_pairs[cur_ptr % len(br_pairs)]
+                    def _pick_non_overlapping_pair(slot_key):
+                        cur_ptr = ptr_by_br.get(br_key, 0)
+                        busy_set = busy_by_slot.get(slot_key, set())
+                        for off in range(len(br_pairs)):
+                            cand_lbl, cand_mode = br_pairs[(cur_ptr + off) % len(br_pairs)]
+                            cand_members = {x.strip().lower() for x in cand_lbl.replace("(Bus)", "").split(",") if x.strip()}
+                            if not (cand_members & busy_set):
+                                ptr_by_br[br_key] = cur_ptr + off + 1
+                                return cand_lbl, cand_mode, cand_members
+                        cand_lbl, cand_mode = br_pairs[cur_ptr % len(br_pairs)]
+                        ptr_by_br[br_key] = cur_ptr + 1
+                        cand_members = {x.strip().lower() for x in cand_lbl.replace("(Bus)", "").split(",") if x.strip()}
+                        return cand_lbl, cand_mode, cand_members
+
                     if p_dt_iso == target_date and not p_locked:
+                        p_slot_key = (br_key, p_dt_iso, p_slot_12 or str(tr["pickup_req_time"] or "").strip())
                         # Auto-settle on Tomorrow save, or explicit Reshuffle, or unallocated Today trips
                         if is_tomorrow_target or is_explicit_reshuffle or not existing_tech:
-                            ptr_by_br[br_key] = cur_ptr + 1
+                            chosen_lbl, mode_lbl, chosen_members = _pick_non_overlapping_pair(p_slot_key)
+                            busy_by_slot.setdefault(p_slot_key, set()).update(chosen_members)
                             conn.execute(
                                 "UPDATE pickup_drop SET allocated_technician = ?, allocated_drop_person = ?, pd_mode = ?, updated_at = ? WHERE id = ?",
                                 (chosen_lbl, chosen_lbl if not d_locked else tr["allocated_drop_person"], mode_lbl, now_str, tr["id"]),
                             )
                             allocated_trips += 1
                             existing_tech = chosen_lbl
+                        else:
+                            busy_by_slot.setdefault(p_slot_key, set()).update(
+                                {x.strip().lower() for x in existing_tech.replace("(Bus)", "").split(",") if x.strip()}
+                            )
                     elif d_dt_iso == target_date and not d_locked:
+                        d_slot_key = (br_key, d_dt_iso, d_slot_12 or str(tr["drop_req_time"] or "").strip())
                         existing_dp = str(tr["allocated_drop_person"] or "").strip()
                         if is_tomorrow_target or is_explicit_reshuffle or not existing_dp:
-                            ptr_by_br[br_key] = cur_ptr + 1
+                            chosen_lbl, mode_lbl, chosen_members = _pick_non_overlapping_pair(d_slot_key)
+                            busy_by_slot.setdefault(d_slot_key, set()).update(chosen_members)
                             conn.execute(
                                 "UPDATE pickup_drop SET allocated_drop_person = ?, updated_at = ? WHERE id = ?",
                                 (chosen_lbl, now_str, tr["id"]),
                             )
                             allocated_trips += 1
+                        else:
+                            busy_by_slot.setdefault(d_slot_key, set()).update(
+                                {x.strip().lower() for x in existing_dp.replace("(Bus)", "").split(",") if x.strip()}
+                            )
 
                     if p_dt_iso == target_date and not p_locked:
                         coords = extract_coords_from_location(tr["pickup_location"])
@@ -13690,7 +13729,7 @@ def api_pd_day_cards():
                    type_of_request, pickup_req_time, drop_req_time,
                    pickup_status, drop_status, pickup_otp_status, drop_otp_status,
                    allocated_technician, allocated_drop_person, allocated_advisor,
-                   pickup_place_name, pickup_km, pd_mode,
+                   pickup_location, pickup_place_name, pickup_km, pd_mode,
                    source, revised_created_through
             FROM pickup_drop
             WHERE SUBSTR(COALESCE(pickup_req_time, ''), 1, 10) = ?
@@ -13716,6 +13755,11 @@ def api_pd_day_cards():
                 bk_src = f"CCE Booking ({raw_src})"
             else:
                 bk_src = "CCE Booking"
+            raw_p_place = str(r["pickup_place_name"] or "").strip()
+            if not raw_p_place or raw_p_place == "-" or re.fullmatch(r"[\d.\s,-]+", raw_p_place):
+                raw_p_place = get_place_display_for_location(r["pickup_location"], allow_external=False)
+                if not raw_p_place or re.fullmatch(r"[\d.\s,-]+", raw_p_place):
+                    raw_p_place = "Map Location" if str(r["pickup_location"] or "").strip() else "-"
             cards.append({
                 "pd_id": r["id"],
                 "customer_id": r["customer_id"],
@@ -13724,7 +13768,7 @@ def api_pd_day_cards():
                 "model": r["model"] or "-",
                 "branch": br or "-",
                 "pickup_req_time": r["pickup_req_time"] or "-",
-                "pickup_place_name": r["pickup_place_name"] or "-",
+                "pickup_place_name": raw_p_place,
                 "pickup_km": round_km_half_up(r["pickup_km"] or 0),
                 "pickup_status": r["pickup_status"] or "Pending",
                 "pd_mode": r["pd_mode"] or "pair",
