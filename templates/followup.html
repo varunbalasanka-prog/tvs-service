@@ -3709,15 +3709,18 @@
             if (!isWaitingForDroppingCustomer(cust)) return false;
             const pSt = (cust.pd_pickup_status || '').toLowerCase();
             const otpSt = (cust.pd_pickup_otp_status || '').toLowerCase();
+            const todayIso = getTodayIsoLocal();
+            const pDt = getPdPickupDateIso(cust);
+            // Future scheduled pickup (e.g. Tomorrow) without verified OTP / actual pickup time must NEVER show Drop OTP!
+            if (pDt && pDt > todayIso && otpSt !== 'verified' && !cust.pd_actual_pickup_time) return false;
             const realPickupDone = Boolean(
                 otpSt === 'verified'
                 || pSt.includes('done')
                 || pSt.includes('picked')
                 || pSt.includes('complet')
-                || pSt.includes('jc opened')
             );
             if (!realPickupDone) return false;
-            return Boolean(cust.pd_is_invoiced || (cust.pd_jc_date && cust.is_invoiced_or_delivered));
+            return Boolean(cust.pd_is_invoiced || (cust.pd_jc_date && (!pDt || cust.pd_jc_date >= pDt) && cust.is_invoiced_or_delivered));
         }
 
         function isDroppingDoneOrClosed(cust) {
@@ -5181,8 +5184,15 @@
                         </div>
                     `;
                 }
-                if (isPd && !isClosedCard && (cust.pd_allocated_drop_person || (cust.pd_mode || '').toLowerCase() === 'single')) {
-                    pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:700; color:#5b21b6;">${cust.pd_allocated_drop_person ? `🚚 Drop: ${cust.pd_allocated_drop_person}` : ''}${(cust.pd_mode || '').toLowerCase() === 'single' ? ' | 👤 Single Rider' : ''}</div>`;
+                if (isPd && !isClosedCard) {
+                    const isSingleMode = (cust.pd_mode || '').toLowerCase() === 'single';
+                    const singleTag = isSingleMode ? ' | 👤 Single Rider' : '';
+                    if (!pickedFlag) {
+                        pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:700; color:#1d4ed8;">🧑‍🔧 Pickup Tech: ${escHtml(cust.pd_allocated_person || 'Pending')}${singleTag}</div>`;
+                    } else if (!isPickupOnlyCustomer(cust)) {
+                        const dTechLbl = cust.pd_allocated_drop_person || cust.pd_allocated_person || 'Pending';
+                        pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:700; color:#5b21b6;">🚚 Drop Tech: ${escHtml(dTechLbl)}${singleTag}</div>`;
+                    }
                 }
 
                 const return30dBadge = (!isClosedCard && cust.previous_history) ? `<span class="badge" style="background:#fffbeb; color:#975a16; border:1px solid #f6ad55; margin-left:4px;">🔁 30D Return</span>` : '';
@@ -5753,13 +5763,8 @@
                 lines.push(`📏 தூரம் & கட்டண விவரம்: Pickup ${rPickupKm} KM (₹${rPickupChg}) | Drop ${rDropKm} KM (₹${rDropChg}) | மொத்த கட்டணம்: ₹${rTotalChg}`);
             }
             if (pOtp) lines.push(`🔐 Pickup OTP: ${pOtp}`);
-            if (!isPickupOnly && dOtp) lines.push(`🔐 Dropping OTP: ${dOtp}`);
 
-            if (isPickupOnly) {
-                lines.push(`வாகனத்தை பிக்கப் செய்ய வரும் எங்களது பணியாளரிடம் (Staff) Pickup OTP-யைத் தெரிவிக்கவும். மேலும் விவரங்களுக்கு ${cceMobile} எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`);
-            } else {
-                lines.push(`வாகனத்தை பிக்கப் செய்ய வரும் எங்களது பணியாளரிடம் (Staff) Pickup OTP-யையும், சர்வீஸ் முடிந்து வாகனத்தை டெலிவரி கொடுக்க வரும்போது Dropping OTP-யையும் தெரிவிக்கவும். மேலும் விவரங்களுக்கு ${cceMobile} எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`);
-            }
+            lines.push(`வாகனத்தை பிக்கப் செய்ய வரும் எங்களது பணியாளரிடம் (Staff) Pickup OTP-யைத் தெரிவிக்கவும். மேலும் விவரங்களுக்கு ${cceMobile} எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`);
             return lines.join('\n');
         }
 
