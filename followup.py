@@ -10278,18 +10278,54 @@ def api_dms_stock_verify():
                 continue
             key = e["jc_no"] or clean_vehicle_id(e["reg_no"])
             portal_stock[key] = {
-                "jc_no": e["jc_no"], "reg_no": clean_vehicle_id(e["reg_no"]), "jc_date": e["jc_iso"],
-                "jc_status": e["jc_status"], "service_type": e["service_type"],
-                "model": e["model"], "customer": e["customer_name"],
-                "advisor": e["adv_stock_key"], "branch": e["eff_br"],
+                "sv_id": e["sv_id"],
+                "jc_no": e["jc_no"],
+                "reg_no": clean_vehicle_id(e["reg_no"]),
+                "jc_date": e["jc_iso"],
+                "jc_status": e["jc_status"],
+                "jc_closed_time": e.get("jc_closed_time") or "",
+                "delivery_date": e.get("del_iso") or "",
+                "has_s605": bool(e.get("has_s605")),
+                "service_type": e["service_type"],
+                "model": e["model"],
+                "customer": e["customer_name"],
+                "advisor": e["adv_stock_key"],
+                "branch": e["eff_br"],
             }
 
     matched = [k for k in dms_by_jc if k in portal_stock]
     extra_in_portal = []
     for k, pv in portal_stock.items():
         if k not in dms_by_jc:
-            reason = "S604 Closed without S605" if str(pv["jc_status"]).strip().lower() == "closed" else "Pending in Portal (Delivered/Closed in DMS — S605 not uploaded yet)"
-            extra_in_portal.append({**pv, "reason": reason})
+            jc_st_l = str(pv["jc_status"] or "").strip().lower()
+            jc_br_true = resolve_branch_from_jc_no(pv["jc_no"])
+            if jc_br_true and pv["branch"] and jc_br_true.lower() != str(pv["branch"]).strip().lower():
+                diag_code = "wrong_branch"
+                reason = f"Branch Mismatch: Portal shows '{pv['branch']}', JC belongs to '{jc_br_true}'"
+                suggested_action = "fix_branch"
+            elif "reopen" in jc_st_l and pv["has_s605"]:
+                diag_code = "reopened_with_s605"
+                reason = "Has S605 Invoice, but JC Status is Reopened"
+                suggested_action = "mark_closed_before_target" if mode == "opening" else "mark_closed_on_target"
+            elif jc_st_l in ("closed", "jc closed", "job card closed"):
+                diag_code = "closed_missing_time"
+                reason = "S604 Closed without jc_closed_time / S605"
+                suggested_action = "mark_closed_before_target" if mode == "opening" else "mark_closed_on_target"
+            else:
+                diag_code = "not_in_dms_open"
+                reason = (
+                    "Open in Portal, missing from DMS Opening Stock (Closed/Cancelled before today without S605)"
+                    if mode == "opening"
+                    else "Open in Portal, missing from DMS Closing Stock (Billed/Cancelled today without S605)"
+                )
+                suggested_action = "mark_closed_before_target" if mode == "opening" else "mark_closed_on_target"
+            extra_in_portal.append({
+                **pv,
+                "diag_code": diag_code,
+                "reason": reason,
+                "suggested_action": suggested_action,
+                "target_branch": jc_br_true or pv["branch"],
+            })
 
     missing_in_portal = []
     for k, dv in dms_by_jc.items():
@@ -10298,7 +10334,7 @@ def api_dms_stock_verify():
             if not sr:
                 reason = "Not in Portal DB (Upload S604)"
             elif sr["has_s605"]:
-                reason = f"Marked Delivered in DB (S605 Delivery Date: {sr['delivery_date'] or '-'}) — Cross-day Invoice"
+                reason = f"Marked Delivered in DB (S605 Delivery Date: {sr['delivery_date'] or '-'}) — Check if Bill Cancelled/Reopened in DMS"
             else:
                 reason = f"In DB under different branch/date ({sr['resolved_branch']} | {sr['job_card_date']})"
             missing_in_portal.append({**dv, "reason": reason})
@@ -10313,6 +10349,100 @@ def api_dms_stock_verify():
         "exact_match_count": len(matched),
         "extra_in_portal": extra_in_portal,
         "missing_in_portal": missing_in_portal,
+    })
+
+
+@followup_bp.route("/api/reports/dms_stock_reconcile", methods=["POST"])
+def api_dms_stock_reconcile():
+    """Safe, audit-logged reconciliation of Portal Stock mismatches found by DMS Stock Verify."""
+    data = request.get_json() or {}
+    role = str(session.get("user_role") or data.get("role") or "").strip().lower()
+    actor = str(session.get("user_name") or data.get("actor_name") or "Admin").strip()
+    if role not in ("super_admin", "admin", "uploader"):
+        return jsonify({"status": "error", "message": "Only Admin / Super Admin / Uploader can reconcile stock!"}), 403
+
+    target_date = normalize_date_iso(str(data.get("target_date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
+    mode = str(data.get("mode") or "opening").strip().lower()
+    items = data.get("items") or []
+    if not isinstance(items, list) or not items:
+        return jsonify({"status": "error", "message": "No items selected to reconcile!"}), 400
+
+    target_dt = parse_date_obj(target_date) or datetime.now().date()
+    pre_target_iso = (target_dt - timedelta(days=1)).strftime("%Y-%m-%d")
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    init_db()
+    updated_items = []
+    with db_session() as conn:
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            sv_id = it.get("sv_id")
+            jc_no = str(it.get("jc_no") or "").strip()
+            action_type = str(it.get("action_type") or ("mark_closed_before_target" if mode == "opening" else "mark_closed_on_target")).strip()
+            target_branch = normalize_branch_label(it.get("target_branch") or "")
+
+            sr = None
+            if sv_id:
+                sr = conn.execute("SELECT * FROM service_vehicles WHERE id = ?", (int(sv_id),)).fetchone()
+            if not sr and jc_no:
+                sr = conn.execute("SELECT * FROM service_vehicles WHERE TRIM(COALESCE(jc_no, '')) = ? ORDER BY id DESC LIMIT 1", (jc_no,)).fetchone()
+            if not sr:
+                continue
+
+            jc_iso = normalize_date_iso(sr["job_card_date"] or sr["inflow_date"]) or pre_target_iso
+            real_closed_iso = normalize_date_iso(sr["jc_closed_time"]) or normalize_date_iso(sr["veh_out_time"]) or normalize_date_iso(sr["delivery_date"])
+
+            if action_type == "fix_branch":
+                new_br = target_branch or resolve_branch_from_jc_no(sr["jc_no"])
+                if new_br:
+                    conn.execute(
+                        "UPDATE service_vehicles SET branch = ?, resolved_branch = ?, updated_at = ? WHERE id = ?",
+                        (new_br, new_br, now_str, sr["id"]),
+                    )
+                    updated_items.append(f"{sr['jc_no'] or sr['reg_no']} -> Branch: {new_br}")
+            elif action_type == "mark_cancelled":
+                conn.execute(
+                    "UPDATE service_vehicles SET jc_status = 'Cancelled', updated_at = ? WHERE id = ?",
+                    (now_str, sr["id"]),
+                )
+                updated_items.append(f"{sr['jc_no'] or sr['reg_no']} -> Cancelled")
+            else:
+                # Never blindly put today on Opening Stock extra rows: preserve real closed date or use pre-target date
+                if action_type == "mark_closed_before_target":
+                    use_del_iso = real_closed_iso if (real_closed_iso and real_closed_iso < target_date and real_closed_iso >= jc_iso) else max(jc_iso, pre_target_iso)
+                    if use_del_iso >= target_date:
+                        use_del_iso = jc_iso if jc_iso < target_date else pre_target_iso
+                else:
+                    use_del_iso = real_closed_iso if (real_closed_iso and real_closed_iso <= target_date and real_closed_iso >= jc_iso) else max(jc_iso, target_date)
+
+                conn.execute(
+                    """
+                    UPDATE service_vehicles
+                    SET jc_status = 'Closed',
+                        jc_closed_time = CASE WHEN TRIM(COALESCE(jc_closed_time, '')) = '' THEN ? ELSE jc_closed_time END,
+                        delivery_date = ?,
+                        has_s605 = 1,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (use_del_iso, use_del_iso, now_str, sr["id"]),
+                )
+                updated_items.append(f"{sr['jc_no'] or sr['reg_no']} -> Closed ({use_del_iso})")
+
+        if updated_items:
+            log_sync_event(
+                conn,
+                action_type="dms_stock_reconcile",
+                summary=f"DMS Stock Reconcile ({mode} | {target_date}) by {actor}: {len(updated_items)} record(s)",
+                details={"mode": mode, "target_date": target_date, "actor": actor, "items": updated_items},
+            )
+
+    return jsonify({
+        "status": "success",
+        "reconciled_count": len(updated_items),
+        "updated_items": updated_items,
+        "message": f"Reconciled {len(updated_items)} record(s) across Workshop Stock, Advisor Stock & MD Live Screen!",
     })
 
 

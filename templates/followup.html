@@ -11770,19 +11770,38 @@
                 <div id="scCardResult" style="margin-top:8px; font-size:12px;"></div>
             </div>
             <div style="border:1px solid #cbd5e1; border-radius:8px; padding:12px;">
-                <div style="font-weight:700; color:#1e3a8a; margin-bottom:6px;">2. Stock Difference Self-Verification &amp; Clear</div>
+                <div style="font-weight:700; color:#1e3a8a; margin-bottom:6px;">2. Unified Stock Check &amp; DMS Opening / Closing Verify &amp; Reconcile</div>
                 <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:end;">
                     <select id="scStockBranch" class="form-control-select">
                         <option value="">All Branches</option>
                         <option value="Rathinam Nagar">Rathinam Nagar</option>
                         <option value="Palanichettipatti">Palanichettipatti</option>
                     </select>
-                    <input type="number" id="scDmsOpening" class="form-input" placeholder="DMS Opening" style="width:120px;">
-                    <input type="number" id="scDmsClosing" class="form-input" placeholder="DMS Closing" style="width:120px;">
-                    <button type="button" class="top-btn" style="background:#2563eb;" onclick="runStockSelfCheck(false)">🔍 Verify</button>
-                    <button type="button" class="top-btn" style="background:#15803d;" onclick="runStockSelfCheck(true)">🔧 Reconcile</button>
+                    <input type="number" id="scDmsOpening" class="form-input" placeholder="DMS Opening" style="width:115px;">
+                    <input type="number" id="scDmsClosing" class="form-input" placeholder="DMS Closing" style="width:115px;">
+                    <button type="button" class="top-btn" style="background:#2563eb;" onclick="runStockSelfCheck(false)">🔍 Verify Count</button>
+                    <button type="button" class="top-btn" style="background:#15803d;" onclick="runStockSelfCheck(true)">🔧 Auto-Heal DB</button>
                 </div>
                 <div id="scStockResult" style="margin-top:8px; font-size:12px;"></div>
+                <div style="margin-top:10px; padding-top:10px; border-top:1px dashed #cbd5e1;">
+                    <div style="font-weight:700; color:#0f766e; margin-bottom:6px; font-size:12.5px;">📂 Upload DMS Opening / Closing Stock File (Portal Stock Already Inside — Auto-Compare &amp; Reconcile)</div>
+                    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:end;">
+                        <div>
+                            <div style="font-size:10.5px; font-weight:700; color:#475569;">Date</div>
+                            <input type="date" id="scDmsVerifyDate" class="form-input" style="width:135px;">
+                        </div>
+                        <div style="flex:1; min-width:170px;">
+                            <div style="font-size:10.5px; font-weight:700; color:#475569;">DMS Opening Stock File</div>
+                            <input type="file" id="scDmsOpenFile" class="form-input" accept=".xlsx,.xls,.csv,.txt" style="padding:4px; font-size:11px;">
+                        </div>
+                        <div style="flex:1; min-width:170px;">
+                            <div style="font-size:10.5px; font-weight:700; color:#475569;">DMS Closing Stock File</div>
+                            <input type="file" id="scDmsCloseFile" class="form-input" accept=".xlsx,.xls,.csv,.txt" style="padding:4px; font-size:11px;">
+                        </div>
+                        <button type="button" class="top-btn" style="background:#0f766e;" onclick="runUnifiedDmsStockVerify()">📊 Compare &amp; Auto-Diagnose</button>
+                    </div>
+                    <div id="scDmsFileResult" style="margin-top:8px; font-size:12px;"></div>
+                </div>
             </div>
             <div style="border:1px solid #cbd5e1; border-radius:8px; padding:12px; margin-top:12px;">
                 <div style="font-weight:700; color:#1e3a8a; margin-bottom:6px;">3. Portal-Wide Auto-Cleanup (All CCEs, Service Details &amp; Unverified Service Done)</div>
@@ -11817,6 +11836,8 @@
         }
         function openSelfCheckModal() {
             const m = document.getElementById('selfCheckModal');
+            const dtEl = document.getElementById('scDmsVerifyDate');
+            if (dtEl && !dtEl.value) dtEl.value = getTodayIsoLocal();
             if (m) m.style.display = 'flex';
         }
         async function runCardSelfCheck(autoFix) {
@@ -11867,6 +11888,125 @@
                 ${fix ? `<ul style="margin:6px 0 0 18px;">${fix}</ul>` : ''}
                 ${vehTable}
             </div>`;
+        }
+        window._lastDmsVerifyByMode = {};
+        async function runUnifiedDmsStockVerify() {
+            const out = document.getElementById('scDmsFileResult');
+            const openInp = document.getElementById('scDmsOpenFile');
+            const closeInp = document.getElementById('scDmsCloseFile');
+            const br = document.getElementById('scStockBranch')?.value || '';
+            const dtVal = document.getElementById('scDmsVerifyDate')?.value || getTodayIsoLocal();
+            const hasOpen = openInp && openInp.files && openInp.files.length > 0;
+            const hasClose = closeInp && closeInp.files && closeInp.files.length > 0;
+            if (!hasOpen && !hasClose) {
+                out.innerHTML = '<span style="color:#b91c1c; font-weight:700;">முதலில் DMS Opening அல்லது Closing Stock ஃபைலைத் தேர்ந்தெடுக்கவும்!</span>';
+                return;
+            }
+            out.innerHTML = '<span style="color:#0f766e; font-weight:700;">Comparing DMS file(s) with Portal Stock &amp; diagnosing mismatches...</span>';
+            const sections = [];
+            const jobs = [];
+            if (hasOpen) jobs.push({ mode: 'opening', label: 'Opening Stock', files: openInp.files });
+            if (hasClose) jobs.push({ mode: 'closing', label: 'Closing Stock', files: closeInp.files });
+            try {
+                for (const job of jobs) {
+                    const fd = new FormData();
+                    for (let i = 0; i < job.files.length; i++) fd.append('files[]', job.files[i]);
+                    fd.append('target_date', dtVal);
+                    fd.append('mode', job.mode);
+                    fd.append('branch', br);
+                    const res = await fetch('/api/reports/dms_stock_verify', { method: 'POST', body: fd });
+                    const d = await res.json();
+                    if (!res.ok) {
+                        sections.push(`<div style="color:#b91c1c; font-weight:700;">${job.label}: ${d.message || 'Error'}</div>`);
+                        continue;
+                    }
+                    window._lastDmsVerifyByMode[job.mode] = d;
+                    const extraRows = (d.extra_in_portal || []).map((x, idx) => `
+                        <tr>
+                            <td><input type="checkbox" class="dms-rec-chk-${job.mode}" data-idx="${idx}" checked></td>
+                            <td><b>${escHtml(x.jc_no || '-')}</b></td>
+                            <td>${escHtml(x.reg_no || '-')}</td>
+                            <td>${escHtml(x.jc_date || '-')}</td>
+                            <td>${escHtml(x.jc_status || '-')}</td>
+                            <td>${escHtml(x.branch || '-')}</td>
+                            <td style="color:#9a3412;">${escHtml(x.reason || '-')}</td>
+                            <td>
+                                <select class="dms-rec-act-${job.mode}" data-idx="${idx}" style="font-size:11px; padding:2px;">
+                                    <option value="mark_closed_before_target" ${x.suggested_action === 'mark_closed_before_target' ? 'selected' : ''}>Closed (Pre-Opening)</option>
+                                    <option value="mark_closed_on_target" ${x.suggested_action === 'mark_closed_on_target' ? 'selected' : ''}>Closed (Target Date)</option>
+                                    <option value="mark_cancelled" ${x.suggested_action === 'mark_cancelled' ? 'selected' : ''}>Cancelled JC</option>
+                                    <option value="fix_branch" ${x.suggested_action === 'fix_branch' ? 'selected' : ''}>Move Branch (${escHtml(x.target_branch || '-')})</option>
+                                </select>
+                            </td>
+                        </tr>
+                    `).join('');
+                    const missRows = (d.missing_in_portal || []).map(x => `
+                        <tr><td><b>${escHtml(x.jc_no || '-')}</b></td><td>${escHtml(x.reg_no || '-')}</td><td>${escHtml(x.jc_date || '-')}</td><td>${escHtml(x.jc_status || '-')}</td><td style="color:#b91c1c;">${escHtml(x.reason || '-')}</td></tr>
+                    `).join('');
+                    sections.push(`
+                        <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:8px; margin-bottom:8px;">
+                            <div style="margin-bottom:6px;">
+                                <b>${job.label} (${d.target_date} | ${d.branch}):</b>
+                                DMS=<b>${d.dms_count}</b> | Portal=<b>${d.portal_count}</b> |
+                                <span style="color:#047857;"><b>Match: ${d.exact_match_count}</b></span> |
+                                <span style="color:#b45309;"><b>Extra in Portal: ${(d.extra_in_portal || []).length}</b></span> |
+                                <span style="color:#b91c1c;"><b>Missing in Portal: ${(d.missing_in_portal || []).length}</b></span>
+                            </div>
+                            ${(d.extra_in_portal || []).length ? `
+                                <div style="max-height:190px; overflow:auto; margin-bottom:6px;">
+                                    <table class="boxed-report-table" style="font-size:11px;">
+                                        <thead><tr style="background:#fef3c7;"><th>✓</th><th>JC No</th><th>Regn No</th><th>JC Date</th><th>Status</th><th>Branch</th><th>Auto-Diagnosed Reason</th><th>Safe Action</th></tr></thead>
+                                        <tbody>${extraRows}</tbody>
+                                    </table>
+                                </div>
+                                <button type="button" class="top-btn" style="background:#15803d; font-size:11.5px; padding:5px 10px;" onclick="reconcileUnifiedDmsRows('${job.mode}')">🔧 Safe Reconcile Selected (${job.label})</button>
+                            ` : '<div style="color:#15803d; font-weight:700;">✅ Extra in Portal: 0 (100% Clean)</div>'}
+                            ${(d.missing_in_portal || []).length ? `
+                                <details style="margin-top:6px;"><summary style="cursor:pointer; font-weight:700; color:#b91c1c;">⚠️ Missing in Portal (${d.missing_in_portal.length})</summary>
+                                    <div style="max-height:150px; overflow:auto; margin-top:4px;"><table class="boxed-report-table" style="font-size:11px;"><thead><tr style="background:#fee2e2;"><th>JC No</th><th>Regn No</th><th>JC Date</th><th>Status</th><th>Reason</th></tr></thead><tbody>${missRows}</tbody></table></div>
+                                </details>
+                            ` : ''}
+                        </div>
+                    `);
+                }
+                out.innerHTML = sections.join('');
+            } catch (e) {
+                out.innerHTML = `<span style="color:#b91c1c;">Error verifying DMS stock: ${e}</span>`;
+            }
+        }
+        async function reconcileUnifiedDmsRows(mode) {
+            const d = window._lastDmsVerifyByMode && window._lastDmsVerifyByMode[mode];
+            if (!d || !Array.isArray(d.extra_in_portal)) return;
+            const chks = Array.from(document.querySelectorAll(`.dms-rec-chk-${mode}:checked`));
+            if (!chks.length) { alert('Select at least one row to reconcile!'); return; }
+            const items = chks.map(chk => {
+                const idx = Number(chk.dataset.idx);
+                const row = d.extra_in_portal[idx] || {};
+                const actEl = document.querySelector(`.dms-rec-act-${mode}[data-idx="${idx}"]`);
+                return {
+                    sv_id: row.sv_id,
+                    jc_no: row.jc_no,
+                    action_type: actEl ? actEl.value : (row.suggested_action || 'mark_closed_before_target'),
+                    target_branch: row.target_branch || ''
+                };
+            });
+            if (!confirm(`Reconcile ${items.length} selected ${mode} stock record(s)? This updates Portal Stock, Advisor Stock & MD Live Screen together.`)) return;
+            const res = await fetch('/api/reports/dms_stock_reconcile', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    role: getCurrentRole(),
+                    actor_name: localStorage.getItem('userName') || 'Admin',
+                    target_date: d.target_date,
+                    mode,
+                    items
+                })
+            });
+            const rj = await res.json().catch(() => ({}));
+            alert(rj.message || 'Done');
+            if (res.ok) {
+                await runUnifiedDmsStockVerify();
+            }
         }
         async function runSameDayMisuseCheck(autoFix) {
             const out = document.getElementById('scMisuseResult');
