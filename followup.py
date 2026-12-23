@@ -10470,14 +10470,14 @@ def api_dms_stock_reconcile():
                 new_br = target_branch or resolve_branch_from_jc_no(sr["jc_no"])
                 if new_br:
                     conn.execute(
-                        f"UPDATE service_vehicles SET branch = ?, resolved_branch = ?, updated_at = ? WHERE id IN ({id_ph})",
-                        [new_br, new_br, now_str] + id_list,
+                        f"UPDATE service_vehicles SET branch = ?, resolved_branch = ? WHERE id IN ({id_ph})",
+                        [new_br, new_br] + id_list,
                     )
                     updated_items.append(f"{sr['jc_no'] or sr['reg_no']} -> Branch: {new_br} ({len(id_list)} row)")
             elif action_type == "mark_cancelled":
                 conn.execute(
-                    f"UPDATE service_vehicles SET jc_status = 'Cancelled', updated_at = ? WHERE id IN ({id_ph})",
-                    [now_str] + id_list,
+                    f"UPDATE service_vehicles SET jc_status = 'Cancelled' WHERE id IN ({id_ph})",
+                    id_list,
                 )
                 updated_items.append(f"{sr['jc_no'] or sr['reg_no']} -> Cancelled ({len(id_list)} row)")
             else:
@@ -10495,11 +10495,10 @@ def api_dms_stock_reconcile():
                     SET jc_status = 'Closed',
                         jc_closed_time = CASE WHEN TRIM(COALESCE(jc_closed_time, '')) = '' THEN ? ELSE jc_closed_time END,
                         delivery_date = ?,
-                        has_s605 = 1,
-                        updated_at = ?
+                        has_s605 = 1
                     WHERE id IN ({id_ph})
                     """,
-                    [use_del_iso, use_del_iso, now_str] + id_list,
+                    [use_del_iso, use_del_iso] + id_list,
                 )
                 updated_items.append(f"{sr['jc_no'] or sr['reg_no']} -> Closed ({use_del_iso}, {len(id_list)} row)")
 

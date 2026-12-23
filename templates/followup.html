@@ -12082,7 +12082,7 @@
                 })
             });
             const rj = await res.json().catch(() => ({}));
-            alert(rj.message || 'Done');
+            alert(rj.message || (res.ok ? 'Done' : `Error (${res.status}) updating stock!`));
             if (res.ok) {
                 await runUnifiedDmsStockVerify();
                 const scBox = document.getElementById('scStockResult');
