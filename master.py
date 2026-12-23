@@ -2640,7 +2640,8 @@ def api_master_dealerships():
                     company_tamil, address, official_phone, json.dumps(branches_list), status, now_str, now_str,
                 ),
             )
-            # Seed clean message_templates for this new dealership using its own company_tamil
+            # Seed clean message_templates & default pd_charge_slabs for this new dealership
+            from db import DEFAULT_PD_SLABS
             for tpl in rconn.execute(
                 "SELECT template_key, title, target_role, trigger_stage, body, is_active, is_builtin FROM message_templates WHERE dealer_code = ?",
                 (DEFAULT_DEALER_CODE,),
@@ -2654,7 +2655,18 @@ def api_master_dealerships():
                     """,
                     (new_tkey, tpl["title"], tpl["target_role"], tpl["trigger_stage"], txt, tpl["is_active"], tpl["is_builtin"], now_str, dc),
                 )
-            msg = f"Created Dealership '{display_name}' ({dc}) with isolated DB scope & templates!"
+            for slab in DEFAULT_PD_SLABS:
+                rconn.execute(
+                    """
+                    INSERT INTO pd_charge_slabs (vehicle_condition, base_max_km, base_charge, mid_max_km, mid_per_km, high_per_km, dealer_code)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        slab["vehicle_condition"], slab["base_max_km"], slab["base_charge"],
+                        slab["mid_max_km"], slab["mid_per_km"], slab["high_per_km"], dc,
+                    ),
+                )
+            msg = f"Created Dealership '{display_name}' ({dc}) with isolated DB scope, templates & P&D charge slabs!"
 
     return jsonify({"status": "success", "message": msg, "dealership": get_dealer_branding(dealer_code=dc)})
 

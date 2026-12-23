@@ -117,10 +117,25 @@
         let customerData = {};
         let currentStage = "1st";
 
-        let branchCoordsMap = {
-            "Rathinam Nagar": { lat: 10.038379, lng: 77.486997 },
-            "Palanichettipatti": { lat: 9.996576, lng: 77.464349 }
-        };
+        const _activeDealerBranches = {{ (active_dealer.branches if active_dealer and active_dealer.branches else []) | tojson }};
+        let branchCoordsMap = (function() {
+            const m = {};
+            if (Array.isArray(_activeDealerBranches)) {
+                _activeDealerBranches.forEach(b => {
+                    const n = String((b && b.name) || '').trim();
+                    const lat = Number(b && b.lat);
+                    const lng = Number(b && b.lng);
+                    if (n && !Number.isNaN(lat) && !Number.isNaN(lng) && (lat !== 0 || lng !== 0)) {
+                        m[n] = { lat, lng };
+                    }
+                });
+            }
+            if (!Object.keys(m).length) {
+                m["Rathinam Nagar"] = { lat: 10.038379, lng: 77.486997 };
+                m["Palanichettipatti"] = { lat: 9.996576, lng: 77.464349 };
+            }
+            return m;
+        })();
 
         let cbMap = null;
         let cbMarker = null;
@@ -768,8 +783,7 @@
                         <label>கிளையைத் தேர்ந்தெடுக்கவும் <span class="req-star">*</span>:</label>
                         <select id="cbBranchSelect" class="form-control" onchange="onCbBranchChanged()">
                             <option value="">-- கிளையைத் தேர்ந்தெடுக்கவும் --</option>
-                            <option value="Rathinam Nagar" ${existingBranch === 'Rathinam Nagar' ? 'selected' : ''}>Rathinam Nagar</option>
-                            <option value="Palanichettipatti" ${existingBranch === 'Palanichettipatti' ? 'selected' : ''}>Palanichettipatti</option>
+                            ${Object.keys(branchCoordsMap).map(bn => `<option value="${bn.replace(/"/g, '&quot;')}" ${existingBranch === bn ? 'selected' : ''}>${bn}</option>`).join('')}
                         </select>
                     </div>
 

@@ -4,6 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ active_dealer.display_name }} - Dashboard</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script>window.ACTIVE_DEALER = {{ active_dealer | tojson }};</script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
@@ -4059,6 +4061,7 @@
         function openDealershipMasterModal() {
             const m = document.getElementById('dealershipMasterModal');
             if (m) m.style.display = 'flex';
+            renderDlrBranchRows();
             loadDealershipMasterList();
         }
 
@@ -4086,6 +4089,60 @@
             }).join('');
         }
 
+        window._dlrBranchRows = [];
+        function renderDlrBranchRows() {
+            const box = document.getElementById('dlrBranchRowsBox');
+            if (!box) return;
+            if (!window._dlrBranchRows.length) {
+                window._dlrBranchRows = [{ name: '', lat: 9.58, lng: 77.96, radius_km: 8 }];
+            }
+            box.innerHTML = window._dlrBranchRows.map((b, i) => `
+                <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-bottom:5px; background:#fff; padding:5px; border:1px solid #e2e8f0; border-radius:6px;">
+                    <input type="text" value="${(b.name || '').replace(/"/g, '&quot;')}" onchange="window._dlrBranchRows[${i}].name=this.value" placeholder="Branch Name (e.g. Virudhunagar Main)" class="form-control" style="flex:2; min-width:140px; padding:5px; font-size:12px;">
+                    <input type="number" step="0.000001" value="${b.lat || ''}" onchange="window._dlrBranchRows[${i}].lat=parseFloat(this.value)||0" placeholder="Lat" class="form-control" style="width:105px; padding:5px; font-size:12px;">
+                    <input type="number" step="0.000001" value="${b.lng || ''}" onchange="window._dlrBranchRows[${i}].lng=parseFloat(this.value)||0" placeholder="Lng" class="form-control" style="width:105px; padding:5px; font-size:12px;">
+                    <button type="button" onclick="openDlrBranchMapPicker(${i})" style="background:#0284c7; color:#fff; border:none; border-radius:4px; padding:5px 8px; font-size:11px; font-weight:700; cursor:pointer;">📍 Pick on Map</button>
+                    <button type="button" onclick="window._dlrBranchRows.splice(${i},1); renderDlrBranchRows()" style="background:#ef4444; color:#fff; border:none; border-radius:4px; padding:5px 8px; font-size:11px; cursor:pointer;">✕</button>
+                </div>
+            `).join('');
+        }
+        function addDlrBranchRow() {
+            window._dlrBranchRows.push({ name: '', lat: 9.58, lng: 77.96, radius_km: 8 });
+            renderDlrBranchRows();
+        }
+        let _dlrMap = null, _dlrMarker = null, _dlrPickIdx = 0;
+        function openDlrBranchMapPicker(idx) {
+            _dlrPickIdx = idx;
+            const b = window._dlrBranchRows[idx] || { lat: 9.58, lng: 77.96 };
+            const wrap = document.getElementById('dlrShowroomMapWrap');
+            if (wrap) wrap.style.display = 'block';
+            const lat = Number(b.lat) || 9.58;
+            const lng = Number(b.lng) || 77.96;
+            setTimeout(() => {
+                if (!_dlrMap && typeof L !== 'undefined') {
+                    _dlrMap = L.map('dlrShowroomMapDiv').setView([lat, lng], 13);
+                    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(_dlrMap);
+                    _dlrMarker = L.marker([lat, lng], { draggable: true }).addTo(_dlrMap);
+                    _dlrMap.on('click', (ev) => {
+                        _dlrMarker.setLatLng(ev.latlng);
+                        window._dlrBranchRows[_dlrPickIdx].lat = Number(ev.latlng.lat.toFixed(6));
+                        window._dlrBranchRows[_dlrPickIdx].lng = Number(ev.latlng.lng.toFixed(6));
+                        renderDlrBranchRows();
+                    });
+                    _dlrMarker.on('dragend', (ev) => {
+                        const p = ev.target.getLatLng();
+                        window._dlrBranchRows[_dlrPickIdx].lat = Number(p.lat.toFixed(6));
+                        window._dlrBranchRows[_dlrPickIdx].lng = Number(p.lng.toFixed(6));
+                        renderDlrBranchRows();
+                    });
+                } else if (_dlrMap) {
+                    _dlrMap.invalidateSize();
+                    _dlrMap.setView([lat, lng], 13);
+                    if (_dlrMarker) _dlrMarker.setLatLng([lat, lng]);
+                }
+            }, 150);
+        }
+
         function editDealershipRow(idx) {
             const x = (window._dealershipMasterCache || [])[idx];
             if (!x) return;
@@ -4095,7 +4152,8 @@
             document.getElementById('dlrTamilInp').value = x.company_name_tamil || '';
             document.getElementById('dlrAddressInp').value = x.address || '';
             document.getElementById('dlrPhoneInp').value = x.official_phone || '';
-            document.getElementById('dlrBranchesInp').value = (x.branches || []).map(b => b.name || b).join(', ');
+            window._dlrBranchRows = (x.branches || []).map(b => typeof b === 'object' ? { ...b } : { name: String(b), lat: 0, lng: 0, radius_km: 8 });
+            renderDlrBranchRows();
         }
 
         async function saveDealershipMaster() {
@@ -4105,7 +4163,7 @@
             const company_name_tamil = (document.getElementById('dlrTamilInp')?.value || '').trim();
             const address = (document.getElementById('dlrAddressInp')?.value || '').trim();
             const official_phone = (document.getElementById('dlrPhoneInp')?.value || '').trim();
-            const branches = (document.getElementById('dlrBranchesInp')?.value || '').trim();
+            const branches = (window._dlrBranchRows || []).filter(b => String(b.name || '').trim());
             const msgEl = document.getElementById('dlrSaveMsg');
             if (!dealer_code || !showroom_name || !location_name) {
                 if (msgEl) { msgEl.style.color = '#b91c1c'; msgEl.innerText = 'Dealer Code, Showroom Name, and Location Name are required!'; }
@@ -4253,7 +4311,20 @@
                 <div><label style="font-size:11px; font-weight:700;">Tamil Company Name</label><input type="text" id="dlrTamilInp" class="form-control" placeholder="பாலசங்கா டிவிஎஸ், விருதுநகர்"></div>
                 <div><label style="font-size:11px; font-weight:700;">Address (Master)</label><input type="text" id="dlrAddressInp" class="form-control" placeholder="Full Showroom Address"></div>
                 <div><label style="font-size:11px; font-weight:700;">Official Phone</label><input type="text" id="dlrPhoneInp" class="form-control" placeholder="Official Contact No"></div>
-                <div style="grid-column:1/-1;"><label style="font-size:11px; font-weight:700;">Branches (comma-separated)</label><input type="text" id="dlrBranchesInp" class="form-control" placeholder="e.g. Virudhunagar Main, Aruppukottai Road"></div>
+                <div style="grid-column:1/-1;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                        <label style="font-size:11px; font-weight:700;">Branches &amp; Showroom Map Locations (Click 📍 Pick on Map for exact KM)</label>
+                        <button type="button" onclick="addDlrBranchRow()" style="background:#334155; color:#fff; border:none; border-radius:4px; padding:3px 8px; font-size:11px; font-weight:700; cursor:pointer;">+ Add Branch</button>
+                    </div>
+                    <div id="dlrBranchRowsBox"></div>
+                    <div id="dlrShowroomMapWrap" style="display:none; margin-top:6px; border:1px solid #0284c7; border-radius:8px; padding:6px; background:#f0f9ff;">
+                        <div style="display:flex; justify-content:space-between; font-size:11px; font-weight:700; color:#0369a1; margin-bottom:4px;">
+                            <span>Click anywhere on the map to set Showroom Lat / Lng:</span>
+                            <button type="button" onclick="document.getElementById('dlrShowroomMapWrap').style.display='none'" style="border:none; background:none; cursor:pointer; font-weight:700;">✕ Close Map</button>
+                        </div>
+                        <div id="dlrShowroomMapDiv" style="height:220px; border-radius:6px;"></div>
+                    </div>
+                </div>
                 <div style="grid-column:1/-1; display:flex; gap:8px; align-items:center;">
                     <button type="button" onclick="saveDealershipMaster()" style="background:#0f766e; color:#fff; border:none; border-radius:6px; padding:7px 14px; font-weight:700; cursor:pointer;">💾 Save Dealership / Location</button>
                     <span id="dlrSaveMsg" style="font-size:12px; font-weight:700;"></span>

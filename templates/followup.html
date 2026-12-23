@@ -2162,10 +2162,62 @@
         let reschedDropGeo = { lat: null, lng: null, label: '' };
         let reschedChargeState = { pickupKm: 0, dropKm: 0, pickupCharge: 0, dropCharge: 0, totalCharge: 0 };
 
-        const branchCoords = {
-            "Rathinam Nagar": { lat: 10.038379, lng: 77.486997 },
-            "Palanichettipatti": { lat: 9.996576, lng: 77.464349 }
-        };
+        const _activeDealerBranches = {{ (active_dealer.branches if active_dealer and active_dealer.branches else []) | tojson }};
+        const branchCoords = (function() {
+            const m = {};
+            if (Array.isArray(_activeDealerBranches)) {
+                _activeDealerBranches.forEach(b => {
+                    const n = String((b && b.name) || '').trim();
+                    const lat = Number(b && b.lat);
+                    const lng = Number(b && b.lng);
+                    if (n && !Number.isNaN(lat) && !Number.isNaN(lng) && (lat !== 0 || lng !== 0)) {
+                        m[n] = { lat, lng };
+                    }
+                });
+            }
+            if (!Object.keys(m).length) {
+                m["Rathinam Nagar"] = { lat: 10.038379, lng: 77.486997 };
+                m["Palanichettipatti"] = { lat: 9.996576, lng: 77.464349 };
+            }
+            return m;
+        })();
+
+        (function initDealerBranchSelectSync() {
+            const customNames = Object.keys(branchCoords);
+            const isDefaultSMM = customNames.length === 2 && customNames.includes("Rathinam Nagar") && customNames.includes("Palanichettipatti");
+            if (isDefaultSMM || !customNames.length) return;
+            function syncSelect(sel) {
+                if (!sel || sel.dataset.dealerSynced === '1') return;
+                const opts = Array.from(sel.options || []);
+                const hasHardcoded = opts.some(o => o.value === 'Rathinam Nagar') && opts.some(o => o.value === 'Palanichettipatti');
+                if (!hasHardcoded) return;
+                const curVal = sel.value;
+                const kept = opts.filter(o => o.value !== 'Rathinam Nagar' && o.value !== 'Palanichettipatti');
+                sel.innerHTML = '';
+                kept.forEach(o => sel.appendChild(o));
+                customNames.forEach(bn => {
+                    const opt = document.createElement('option');
+                    opt.value = bn;
+                    opt.textContent = bn;
+                    sel.appendChild(opt);
+                });
+                if (customNames.includes(curVal) || kept.some(o => o.value === curVal)) {
+                    sel.value = curVal;
+                }
+                sel.dataset.dealerSynced = '1';
+            }
+            function syncAll() {
+                document.querySelectorAll('select').forEach(syncSelect);
+            }
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', syncAll);
+            } else {
+                syncAll();
+            }
+            const obs = new MutationObserver(() => syncAll());
+            if (document.body) obs.observe(document.body, { childList: true, subtree: true });
+            else document.addEventListener('DOMContentLoaded', () => obs.observe(document.body, { childList: true, subtree: true }));
+        })();
 
         const reschedSlotList = [
             "08:00 AM", "08:30 AM", "09:00 AM", "09:30 AM",
@@ -2375,7 +2427,7 @@
                             <div style="margin-top:4px;"><b>Customer:</b> ${d.customer_name || 'N/A'} | <b>Model:</b> ${d.model || 'N/A'}</div>
                             <div style="margin-top:6px; font-size:14px;">
                                 🔐 <b>Pickup OTP:</b> <span style="color:#047857; font-size:16px;">${d.pickup_otp || 'Not Generated'}</span>
-                                ${!pOnly ? `&nbsp;&nbsp;|&nbsp;&nbsp;🔐 <b>Dropping OTP:</b> <span style="color:#1e3a8a; font-size:16px;">${d.drop_otp || 'N/A'}</span>` : ''}
+                                ${!pOnly && d.drop_otp ? `&nbsp;&nbsp;|&nbsp;&nbsp;🔐 <b>Dropping OTP:</b> <span style="color:#1e3a8a; font-size:16px;">${d.drop_otp}</span>` : ''}
                             </div>
                         </div>
                     `;
@@ -5241,7 +5293,8 @@
                 const tempCoverNoteHtml = (!isClosedCard && isTempCover)
                     ? `<div style="background:#ede9fe; border:1px solid #c4b5fd; color:#5b21b6; border-radius:5px; padding:5px 7px; font-size:11px; font-weight:700; margin-bottom:6px;">⚠️ இந்த CCE (${cust.temp_cover_from_cce}) லீவில் இருப்பதால் அவரின் இந்த வேலையைப் பார்த்து அப்டேட் செய்யவும் (${cust.temp_cce_from} – ${cust.temp_cce_to})</div>`
                     : ((!isClosedCard && latestTransferNote) ? `<div style="background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; border-radius:4px; padding:2px 6px; font-size:10.5px; font-weight:700; margin-bottom:5px;">🔄 ${latestTransferNote}</div>` : '');
-                const superAdminOverrideBtn = roleNow === 'super_admin'
+                const canOverrideSt = (roleNow === 'super_admin' || hasFeaturePerm('status_override'));
+                const superAdminOverrideBtn = canOverrideSt
                     ? `<button type="button" class="pill-btn pill-danger" onclick="event.stopPropagation(); openSuperAdminStatusModal(${cust.row_index}, '${String(cust.current_status || '').replace(/'/g, '')}')">⚡ Override</button>`
                     : '';
 
@@ -8535,7 +8588,7 @@
         }
 
         function openSuperAdminStatusModal(rowIndex, currentStatus) {
-            if (getCurrentRole() !== 'super_admin' || !rowIndex) return;
+            if ((getCurrentRole() !== 'super_admin' && !hasFeaturePerm('status_override')) || !rowIndex) return;
             document.getElementById('saOvRowIndex').value = rowIndex;
             document.getElementById('saOvCustId').innerText = rowIndex;
             document.getElementById('saOvCurrentStatus').innerText = currentStatus || 'Follow-up Not Started';
@@ -8546,7 +8599,7 @@
         }
 
         async function submitSuperAdminStatusOverride() {
-            if (getCurrentRole() !== 'super_admin') return;
+            if (getCurrentRole() !== 'super_admin' && !hasFeaturePerm('status_override')) return;
             const rowIndex = document.getElementById('saOvRowIndex').value;
             const target_status = document.getElementById('saOverrideTargetSelect').value;
             const target_date = (document.getElementById('saOverrideHiddenDt')?.value || '').trim();
@@ -11984,6 +12037,7 @@
                         <label><input type="checkbox" class="upm-chk" value="pd_admin"> 🚐 Pickup &amp; Drop Admin</label>
                         <label><input type="checkbox" class="upm-chk" value="transfer_requests"> 🔄 Transfer Requests</label>
                         <label><input type="checkbox" class="upm-chk" value="self_check"> 🛠️ Self Error Check</label>
+                        <label><input type="checkbox" class="upm-chk" value="status_override"> ⚡ Status Override / Reverse</label>
                     </div>
                     <div style="display:flex; justify-content:space-between; gap:8px;">
                         <button type="button" class="top-btn" style="background:#64748b;" onclick="saveUpmPermissions(true)">↩ Reset to Role Default</button>

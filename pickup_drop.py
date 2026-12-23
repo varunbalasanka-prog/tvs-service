@@ -4,6 +4,7 @@ from security import otp_limiter
 
 from db import (
     BRANCH_LOCATIONS,
+    get_dealer_branch_locations,
     build_normalized_phone_list,
     build_pd_duty_sig,
     clean_mobile_str,
@@ -341,7 +342,7 @@ def get_pickup_drop_details():
                 "appointment_date": appt_date_val,
                 "current_status": cur_status_val,
                 "remarks": remarks_val,
-                "branch_locations": BRANCH_LOCATIONS,
+                "branch_locations": get_dealer_branch_locations(),
                 **pd_info,
             },
         })

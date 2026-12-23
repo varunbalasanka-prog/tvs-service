@@ -867,12 +867,14 @@ CREATE TABLE IF NOT EXISTS technicians (
 
 CREATE TABLE IF NOT EXISTS pd_charge_slabs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    vehicle_condition TEXT NOT NULL UNIQUE,
+    vehicle_condition TEXT NOT NULL,
     base_max_km REAL NOT NULL DEFAULT 5.0,
     base_charge REAL NOT NULL DEFAULT 0.0,
     mid_max_km REAL NOT NULL DEFAULT 15.0,
     mid_per_km REAL NOT NULL DEFAULT 10.0,
-    high_per_km REAL NOT NULL DEFAULT 15.0
+    high_per_km REAL NOT NULL DEFAULT 15.0,
+    dealer_code TEXT NOT NULL DEFAULT 'SMM',
+    UNIQUE(dealer_code, vehicle_condition)
 );
 
 CREATE TABLE IF NOT EXISTS allocation_selections (
@@ -1887,8 +1889,8 @@ def _init_db_impl():
         if not d_cnt_row or int(d_cnt_row["c"] or 0) == 0:
             import json as _json_dlr
             smm_branches = _json_dlr.dumps([
-                {"name": "Rathinam Nagar", "lat": 10.0156, "lng": 77.4820, "radius_km": 8.0, "aliases": ["RN", "Rathinam Nagar", "Theni"]},
-                {"name": "Palanichettipatti", "lat": 9.9850, "lng": 77.4560, "radius_km": 6.0, "aliases": ["PCP", "Palanichettipatti", "Pallichettipatti"]},
+                {"name": "Rathinam Nagar", "lat": 10.038379, "lng": 77.486997, "radius_km": 8.0, "aliases": ["RN", "Rathinam Nagar", "Theni"]},
+                {"name": "Palanichettipatti", "lat": 9.996576, "lng": 77.464349, "radius_km": 6.0, "aliases": ["PCP", "Palanichettipatti", "Pallichettipatti"]},
             ])
             conn.execute(
                 """
@@ -1906,6 +1908,21 @@ def _init_db_impl():
                     smm_branches,
                 ),
             )
+        else:
+            try:
+                import json as _json_dlr_mig
+                _smm_row = conn.execute("SELECT branches_json FROM dealerships WHERE dealer_code = 'SMM'").fetchone()
+                if _smm_row:
+                    _raw_b = _smm_row["branches_json"] if isinstance(_smm_row, dict) or hasattr(_smm_row, "keys") else _smm_row[0]
+                    _b_list = _json_dlr_mig.loads(_raw_b or "[]")
+                    if any(abs(float(x.get("lat", 0)) - 10.0156) < 1e-4 for x in _b_list if isinstance(x, dict)):
+                        _smm_fixed = _json_dlr_mig.dumps([
+                            {"name": "Rathinam Nagar", "lat": 10.038379, "lng": 77.486997, "radius_km": 8.0, "aliases": ["RN", "Rathinam Nagar", "Theni"]},
+                            {"name": "Palanichettipatti", "lat": 9.996576, "lng": 77.464349, "radius_km": 6.0, "aliases": ["PCP", "Palanichettipatti", "Pallichettipatti"]},
+                        ])
+                        conn.execute("UPDATE dealerships SET branches_json = ? WHERE dealer_code = 'SMM'", (_smm_fixed,))
+            except Exception:
+                pass
         if "is_owner" not in sa_cols:
             # Owner accounts can only be edited by themselves and can never be removed through the portal.
             conn.execute("ALTER TABLE super_admin ADD COLUMN is_owner INTEGER DEFAULT 0")
@@ -2256,6 +2273,46 @@ def _init_db_impl():
             conn.execute("ALTER TABLE portal_broadcasts ADD COLUMN target_roles TEXT DEFAULT 'all'")
 
         seed_default_role_permissions_matrix(conn)
+
+        # Ensure pd_charge_slabs uniqueness is per (dealer_code, vehicle_condition), not global vehicle_condition
+        try:
+            if USE_POSTGRES:
+                conn.execute("ALTER TABLE pd_charge_slabs DROP CONSTRAINT IF EXISTS pd_charge_slabs_vehicle_condition_key")
+                conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_pd_charge_slabs_dealer_cond ON pd_charge_slabs (dealer_code, vehicle_condition)")
+            else:
+                _pd_cols = {r[1] for r in conn.execute("PRAGMA table_info(pd_charge_slabs)").fetchall()}
+                if "dealer_code" not in _pd_cols:
+                    conn.execute("ALTER TABLE pd_charge_slabs ADD COLUMN dealer_code TEXT NOT NULL DEFAULT 'SMM'")
+                _pd_ddl_row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='pd_charge_slabs'").fetchone()
+                _pd_ddl = (_pd_ddl_row["sql"] if hasattr(_pd_ddl_row, "keys") else _pd_ddl_row[0]) if _pd_ddl_row else ""
+                if "vehicle_condition TEXT NOT NULL UNIQUE" in (_pd_ddl or ""):
+                    conn.execute(
+                        """
+                        CREATE TABLE pd_charge_slabs_new (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            vehicle_condition TEXT NOT NULL,
+                            base_max_km REAL NOT NULL DEFAULT 5.0,
+                            base_charge REAL NOT NULL DEFAULT 0.0,
+                            mid_max_km REAL NOT NULL DEFAULT 15.0,
+                            mid_per_km REAL NOT NULL DEFAULT 10.0,
+                            high_per_km REAL NOT NULL DEFAULT 15.0,
+                            dealer_code TEXT NOT NULL DEFAULT 'SMM',
+                            UNIQUE(dealer_code, vehicle_condition)
+                        )
+                        """
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO pd_charge_slabs_new (id, vehicle_condition, base_max_km, base_charge, mid_max_km, mid_per_km, high_per_km, dealer_code)
+                        SELECT id, vehicle_condition, base_max_km, base_charge, mid_max_km, mid_per_km, high_per_km, COALESCE(NULLIF(TRIM(dealer_code), ''), 'SMM')
+                        FROM pd_charge_slabs
+                        """
+                    )
+                    conn.execute("DROP TABLE pd_charge_slabs")
+                    conn.execute("ALTER TABLE pd_charge_slabs_new RENAME TO pd_charge_slabs")
+                conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_pd_charge_slabs_dealer_cond ON pd_charge_slabs (dealer_code, vehicle_condition)")
+        except Exception:
+            pass
 
         cur = conn.execute("SELECT COUNT(*) AS cnt FROM pd_charge_slabs")
         if cur.fetchone()["cnt"] == 0:
@@ -4622,7 +4679,9 @@ def sync_pickup_drop_row(conn, cust_row, updates, pd_charge_config=None, allow_e
     if d_loc and not d_place:
         d_place = get_place_display_for_location(d_loc, allow_external=allow_external_geo)
 
-    br_info = BRANCH_LOCATIONS.get(branch, BRANCH_LOCATIONS["Rathinam Nagar"])
+    dlr_brs = get_dealer_branch_locations()
+    first_br = next(iter(dlr_brs.values()), BRANCH_LOCATIONS["Rathinam Nagar"])
+    br_info = dlr_brs.get(branch) or next((v for k, v in dlr_brs.items() if k.lower() == str(branch or "").strip().lower()), first_br)
     b_lat, b_lng = br_info["lat"], br_info["lng"]
 
     p_km = updates.get("pickup_km")
@@ -4840,6 +4899,7 @@ ROLE_DEFAULT_FEATURE_PERMS = {
         "pd_admin": True,
         "transfer_requests": True,
         "self_check": True,
+        "status_override": True,
     },
     "admin": {
         "md_live_screen": False,
@@ -4851,6 +4911,7 @@ ROLE_DEFAULT_FEATURE_PERMS = {
         "pd_admin": True,
         "transfer_requests": False,
         "self_check": True,
+        "status_override": False,
     },
     "uploader": {
         "md_live_screen": False,
@@ -4862,6 +4923,7 @@ ROLE_DEFAULT_FEATURE_PERMS = {
         "pd_admin": False,
         "transfer_requests": False,
         "self_check": True,
+        "status_override": False,
     },
     "cce": {
         "md_live_screen": False,
@@ -4873,6 +4935,7 @@ ROLE_DEFAULT_FEATURE_PERMS = {
         "pd_admin": False,
         "transfer_requests": False,
         "self_check": False,
+        "status_override": False,
     },
     "advisor": {
         "md_live_screen": False,
@@ -4884,6 +4947,7 @@ ROLE_DEFAULT_FEATURE_PERMS = {
         "pd_admin": False,
         "transfer_requests": False,
         "self_check": False,
+        "status_override": False,
     },
     "technician": {
         "md_live_screen": False,
@@ -4895,6 +4959,7 @@ ROLE_DEFAULT_FEATURE_PERMS = {
         "pd_admin": False,
         "transfer_requests": False,
         "self_check": False,
+        "status_override": False,
     },
 }
 
@@ -8003,6 +8068,29 @@ def get_all_dealerships(conn=None, active_only=True):
         return _run(conn)
     with raw_db_session() as own_c:
         return _run(own_c)
+
+
+def get_dealer_branch_locations(conn=None, dealer_code=None):
+    """Return {branch_name: {name, lat, lng, maps_link}} for the active or requested dealership."""
+    brand = get_dealer_branding(conn=conn, dealer_code=dealer_code)
+    out = {}
+    for b in (brand.get("branches") or []):
+        if isinstance(b, dict) and b.get("name"):
+            nm = str(b["name"]).strip()
+            lat = float(b.get("lat") or 0)
+            lng = float(b.get("lng") or 0)
+            if (lat == 0.0 and lng == 0.0) and nm in BRANCH_LOCATIONS:
+                lat = BRANCH_LOCATIONS[nm]["lat"]
+                lng = BRANCH_LOCATIONS[nm]["lng"]
+            out[nm] = {
+                "name": nm,
+                "lat": lat,
+                "lng": lng,
+                "maps_link": str(b.get("maps_link") or "").strip(),
+            }
+    if not out:
+        return dict(BRANCH_LOCATIONS)
+    return out
 
 
 def get_dealer_branding(conn=None, dealer_code=None):

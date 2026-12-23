@@ -9225,15 +9225,18 @@ def api_pd_save_day_manpower():
 def api_super_admin_override_status():
     """Point 2: Super Admin ONLY status override / reverse with mandatory reason & clean field reset."""
     data = request.get_json() or {}
-    role = str(data.get("role") or "").strip().lower()
-    actor = str(data.get("actor_name") or "Super Admin").strip()
+    role = str(session.get("user_role") or data.get("role") or "").strip().lower()
+    actor = str(session.get("user_name") or data.get("actor_name") or "Super Admin").strip()
     row_index = data.get("row_index")
     target_status = str(data.get("target_status") or "").strip()
     reason = str(data.get("reason") or "").strip()
     target_date = str(data.get("target_date") or "").strip()
 
-    if role != "super_admin":
-        return jsonify({"status": "error", "message": "Only Super Admin is authorized to override or reverse Current Status!"}), 403
+    from db import user_has_feature_perm
+    with db_session() as _perm_conn:
+        has_ov_perm = (role == "super_admin") or user_has_feature_perm(_perm_conn, role, actor, "status_override")
+    if not has_ov_perm:
+        return jsonify({"status": "error", "message": "Only Super Admin or authorized users (Status Override permission) can override Current Status!"}), 403
     if not row_index or not target_status:
         return jsonify({"status": "error", "message": "Customer ID and Target Status are required!"}), 400
     if not reason:
