@@ -6347,7 +6347,16 @@
             document.getElementById('pdDropLocInput').value = isPickupOnly ? '' : existingDLoc;
 
             document.getElementById('pdModalMapPanel').style.display = 'none';
-            await populateFuPdStaffSelects(cust.pd_allocated_person || '', cust.pd_allocated_drop_person || '', cust.branch || '');
+            await populateFuPdStaffSelects(
+                cust.pd_allocated_person || '',
+                cust.pd_allocated_drop_person || '',
+                cust.branch || '',
+                {
+                    targetDate: getPdPickupDateIso(cust),
+                    reqTime: cust.pd_pickup_req || cust['Appointment Date'] || '',
+                    rowIndex: cust.row_index
+                }
+            );
             const modeSelEl = document.getElementById('pdModeSelect');
             if (modeSelEl) modeSelEl.value = (cust.pd_mode || 'pair').toLowerCase() === 'single' ? 'single' : 'pair';
             togglePdModalSlot2Visibility();
@@ -6549,6 +6558,7 @@
                 if (res.ok) {
                     if (activeCustomerObj) {
                         activeCustomerObj.pd_pickup_status = document.getElementById('pdPickupStatusSelect').value;
+                        activeCustomerObj.pd_allocated_person = data.allocated_technician || combinedAllocPerson || '';
                         activeCustomerObj.pd_allocated_drop_person = data.allocated_drop_person || document.getElementById('pdAllocatedDropPersonInput')?.value.trim() || '';
                         activeCustomerObj.pd_mode = data.pd_mode || document.getElementById('pdModeSelect')?.value || 'pair';
                         if (data.drop_otp) activeCustomerObj.pd_drop_otp = data.drop_otp;
@@ -8913,6 +8923,9 @@
                 }
                 if (msgEl) { msgEl.style.color = '#047857'; msgEl.innerText = d.message || '✅ Updated!'; }
                 await loadPdCommandCenter();
+                if (typeof loadCustomersForSource === 'function') {
+                    loadCustomersForSource('', document.getElementById('cceSelect')?.value || '', true);
+                }
             } catch (e) {
                 if (msgEl) { msgEl.style.color = '#b91c1c'; msgEl.innerText = 'Network error'; }
             }
@@ -11294,21 +11307,64 @@
             return s;
         }
 
-        async function populateFuPdStaffSelects(pickupVal = '', dropVal = '', branchFilter = '') {
+        async function populateFuPdStaffSelects(pickupVal = '', dropVal = '', branchFilter = '', ctx = {}) {
             if (!_fuMasterStaffCache.technicians.length && !_fuMasterStaffCache.advisors.length) {
                 await populateFuMasterStaffLists();
             }
             const targetBr = _normPdBranchJs(branchFilter);
+            const targetDate = String(ctx?.targetDate || '').trim();
+            const reqTime = String(ctx?.reqTime || '').trim();
+            const curRowIdx = ctx?.rowIndex;
+
+            let cmdSelectedLow = null;
+            if (targetDate) {
+                try {
+                    const mpRes = await fetch(`/api/pickup_drop/manpower_state?date=${encodeURIComponent(targetDate)}&branch=${encodeURIComponent(branchFilter || '')}`);
+                    const mpJson = await mpRes.json();
+                    if (mpRes.ok && Array.isArray(mpJson.selected_names) && mpJson.selected_names.length > 0) {
+                        cmdSelectedLow = new Set(mpJson.selected_names.map(x => String(x || '').trim().toLowerCase()).filter(Boolean));
+                    }
+                } catch (e) {}
+            }
+
+            const busyAtSlot = new Set();
+            if (targetDate && reqTime && Array.isArray(currentCustomersData)) {
+                const normSlot = (s) => {
+                    const m = String(s || '').match(/(\d{1,2}:\d{2}\s*(?:AM|PM))/i);
+                    return m ? m[1].replace(/\s+/g, ' ').toUpperCase().replace(/^(\d):/, '0$1:') : String(s || '').trim().toUpperCase();
+                };
+                const mySlot = normSlot(reqTime);
+                currentCustomersData.forEach(o => {
+                    if (!o || String(o.row_index) === String(curRowIdx)) return;
+                    if (!isPickupDropCustomer(o) || isPickupDoneOrOtpVerified(o)) return;
+                    if (_normPdBranchJs(o.branch) && targetBr && _normPdBranchJs(o.branch) !== targetBr) return;
+                    if (getPdPickupDateIso(o) !== targetDate) return;
+                    const oSlot = normSlot(o.pd_pickup_req || o['Appointment Date'] || '');
+                    if (oSlot && mySlot && oSlot === mySlot) {
+                        String(o.pd_allocated_person || '').replace(/\(Bus\)/gi, '').split(',').forEach(nm => {
+                            const cl = nm.trim().toLowerCase();
+                            if (cl) busyAtSlot.add(cl);
+                        });
+                    }
+                });
+            }
+
+            const pParts = String(pickupVal || '').replace(/\(Bus\)/gi, '').split(',').map(x => x.trim()).filter(Boolean);
+            const slot1Val = pParts[0] || '';
+            const slot2Val = pParts[1] || '';
+            const ownAssignedLow = new Set([slot1Val, slot2Val, dropVal].map(x => String(x || '').trim().toLowerCase()).filter(Boolean));
+
             const techs = (_fuMasterStaffCache.technicians || []).filter(t => {
                 if (String(t.status || 'Active').toLowerCase() === 'inactive') return false;
                 const tBr = _normPdBranchJs(t.branch);
                 if (targetBr && tBr && tBr !== targetBr) return false;
+                const tLow = String(t.name || '').trim().toLowerCase();
+                if (ownAssignedLow.has(tLow)) return true;
+                if (cmdSelectedLow && !cmdSelectedLow.has(tLow)) return false;
+                if (busyAtSlot.has(tLow)) return false;
                 return true;
             });
             const optsHtml = techs.map(t => `<option value="${escHtml(t.name)}">${escHtml(t.name)}${t.role ? ' (' + escHtml(t.role) + ')' : ''}</option>`).join('');
-            const pParts = String(pickupVal || '').replace(/\(Bus\)/gi, '').split(',').map(x => x.trim()).filter(Boolean);
-            const slot1Val = pParts[0] || '';
-            const slot2Val = pParts[1] || '';
 
             const pSel = document.getElementById('pdAllocatedPersonInput');
             const pSel2 = document.getElementById('pdAllocatedPerson2Input');
@@ -12005,6 +12061,7 @@
                     role: getCurrentRole(),
                     actor_name: localStorage.getItem('userName') || 'Admin',
                     target_date: d.target_date,
+                    branch: d.branch === 'All Branches' ? '' : (d.branch || ''),
                     mode,
                     items
                 })

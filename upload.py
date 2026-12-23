@@ -3616,8 +3616,8 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         cust_raw_604 = _cell_str(row, c_cust) or "N/A"
         if _is_pdi_job(jtype_raw) or is_cancelled_status(jstat_raw):
             excl += 1
-            if is_cancelled_status(jstat_raw) and jc_no:
-                cancel_jc_params.append((jc_no,))
+            if is_cancelled_status(jstat_raw) and (jc_no or (r_no and jc_iso)):
+                cancel_jc_params.append((jc_no.split(".")[0].strip(), r_no, r_no, jc_iso[:10], jc_iso[:10]))
             reason_604 = "PDI Job Excluded" if _is_pdi_job(jtype_raw) else f"Cancelled Job Card ({jstat_raw})"
             rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), reason_604))
             continue
@@ -3710,7 +3710,16 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         added += 1
 
     if cancel_jc_params:
-        conn.executemany("UPDATE service_vehicles SET jc_status = 'Cancelled' WHERE jc_no = ?", cancel_jc_params)
+        conn.executemany(
+            """
+            UPDATE service_vehicles
+            SET jc_status = 'Cancelled'
+            WHERE (TRIM(COALESCE(?, '')) != '' AND REPLACE(TRIM(COALESCE(jc_no, '')), '.0', '') = ?)
+               OR (TRIM(COALESCE(?, '')) != '' AND REPLACE(UPPER(COALESCE(reg_no, '')), ' ', '') = ?
+                   AND TRIM(COALESCE(?, '')) != '' AND substr(COALESCE(job_card_date, inflow_date, ''), 1, 10) = ?)
+            """,
+            [(p[0], p[0], p[1], p[2], p[3], p[4]) for p in cancel_jc_params],
+        )
     if merge_upd_params:
         conn.executemany(
             """
@@ -4061,7 +4070,10 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             added += 1
 
     if cancel_jc_params_605:
-        conn.executemany("UPDATE service_vehicles SET jc_status = 'Cancelled' WHERE jc_no = ?", cancel_jc_params_605)
+        conn.executemany(
+            "UPDATE service_vehicles SET jc_status = 'Cancelled' WHERE REPLACE(TRIM(COALESCE(jc_no, '')), '.0', '') = ?",
+            [(p[0].split(".")[0].strip(),) for p in cancel_jc_params_605 if p and p[0]],
+        )
     if upd_params_605:
         conn.executemany(
             """

@@ -10410,9 +10410,12 @@ def api_dms_stock_reconcile():
     target_dt = parse_date_obj(target_date) or datetime.now().date()
     pre_target_iso = (target_dt - timedelta(days=1)).strftime("%Y-%m-%d")
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    branch_filter = str(data.get("branch") or "").strip()
 
     init_db()
     updated_items = []
+    portal_open_after = None
+    portal_close_after = None
     with db_session() as conn:
         for it in items:
             if not isinstance(it, dict):
@@ -10504,11 +10507,23 @@ def api_dms_stock_reconcile():
                 details={"mode": mode, "target_date": target_date, "actor": actor, "items": updated_items},
             )
 
+        canon_after, _, _ = _iter_canonical_stock_entries(
+            conn,
+            ref_start=target_date,
+            ref_end=target_date,
+            branch_filter=branch_filter,
+            include_s605_only_deliveries=False,
+        )
+        portal_open_after = sum(1 for e in canon_after if e["was_open_at_start"])
+        portal_close_after = sum(1 for e in canon_after if e["is_closing_open"])
+
     return jsonify({
         "status": "success",
         "reconciled_count": len(updated_items),
         "updated_items": updated_items,
-        "message": f"Reconciled {len(updated_items)} record(s) across Workshop Stock, Advisor Stock & MD Live Screen!",
+        "portal_opening_count": portal_open_after,
+        "portal_closing_count": portal_close_after,
+        "message": f"Reconciled {len(updated_items)} record(s)! Updated Portal Stock ({branch_filter or 'All'}): Opening={portal_open_after}, Closing={portal_close_after}",
     })
 
 
