@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Shri Murugesan Motor LLP - Pickup & Drop Sheet & Allocation</title>
+    <title>{{ active_dealer.display_name }} - Pickup & Drop Sheet & Allocation</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="/static/free_map_autocomplete.js"></script>
@@ -469,9 +469,9 @@
             if (!isPickupOnly && dOtp) lines.push(`Dropping OTP: ${dOtp}`);
 
             if (isPickupOnly) {
-                lines.push(`வாகனத்தை பிக்கப் செய்ய வரும் எங்களது பணியாளரிடம் (Staff) Pickup OTP-யைத் தெரிவிக்கவும். மேலும் விவரங்களுக்கு ${cceMobile} எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`);
+                lines.push(`வாகனத்தை பிக்கப் செய்ய வரும் எங்களது பணியாளரிடம் (Staff) Pickup OTP-யைத் தெரிவிக்கவும். மேலும் விவரங்களுக்கு ${cceMobile} எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, {{ active_dealer.company_name_tamil }}.`);
             } else {
-                lines.push(`வாகனத்தை பிக்கப் செய்ய வரும் எங்களது பணியாளரிடம் (Staff) Pickup OTP-யையும், சர்வீஸ் முடிந்து வாகனத்தை டெலிவரி கொடுக்க வரும்போது Dropping OTP-யையும் தெரிவிக்கவும். மேலும் விவரங்களுக்கு ${cceMobile} எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`);
+                lines.push(`வாகனத்தை பிக்கப் செய்ய வரும் எங்களது பணியாளரிடம் (Staff) Pickup OTP-யையும், சர்வீஸ் முடிந்து வாகனத்தை டெலிவரி கொடுக்க வரும்போது Dropping OTP-யையும் தெரிவிக்கவும். மேலும் விவரங்களுக்கு ${cceMobile} எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, {{ active_dealer.company_name_tamil }}.`);
             }
             return lines.join('\n');
         }
@@ -994,7 +994,7 @@
                         <div class="hdr" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
                             <img src="/static/balasanka_logo.png" alt="Balasanga Logo" style="height:48px; object-fit:contain;">
                             <div style="flex:1; text-align:center;">
-                                <h2 style="margin:0; color:#1a365d;">Shri Murugesan Motor LLP</h2>
+                                <h2 style="margin:0; color:#1a365d;">{{ active_dealer.display_name }}</h2>
                                 <div style="font-weight:bold; color:#0f766e; font-size:15px;">${isPickupOnly ? 'Pickup Duty Card' : 'Pickup Duty Card (Pickup & Drop)'}</div>
                             </div>
                         </div>

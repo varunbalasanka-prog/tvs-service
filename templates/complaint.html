@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Shri Murugesan Motor LLP - Customer Complaint & Resolution</title>
+    <title>{{ active_dealer.display_name }} - Customer Complaint & Resolution</title>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
         body { background-color: #f0f4f8; padding: 14px; color: #1e293b; }
@@ -468,7 +468,7 @@
             const isLocalHost = _orig.includes('127.0.0.1') || _orig.includes('localhost');
             const directComplaintLink = isLocalHost ? '' : `${_orig}/followup_dashboard?focus_row=${rowIndex}&open_complaint=1`;
 
-            const custMsg = `அன்பார்ந்த வாடிக்கையாளர் ${custName} அவர்களே, தங்களது வாகனம் ${model} ${custVehNo} குறித்து ${nowStr} அன்று தொடர்பு கொண்டபோது, தங்களது முந்தைய சர்வீஸில் திருப்தி இல்லாமல் இருந்ததை அறிந்து கொண்டோம். தங்களுக்கு ஏற்பட்ட சிரமத்திற்கு வருந்துகிறோம். தாங்கள் குறிப்பிட்ட "${complaint}" என்ற புகாரைச் சிறந்த முறையில் சரி செய்து தருவதற்காக எங்களது சர்வீஸ் அட்வைசர் ${advName} தங்களை விரைவில் தொடர்பு கொள்வார்.\n\nநன்றி,\nஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`;
+            const custMsg = `அன்பார்ந்த வாடிக்கையாளர் ${custName} அவர்களே, தங்களது வாகனம் ${model} ${custVehNo} குறித்து ${nowStr} அன்று தொடர்பு கொண்டபோது, தங்களது முந்தைய சர்வீஸில் திருப்தி இல்லாமல் இருந்ததை அறிந்து கொண்டோம். தங்களுக்கு ஏற்பட்ட சிரமத்திற்கு வருந்துகிறோம். தாங்கள் குறிப்பிட்ட "${complaint}" என்ற புகாரைச் சிறந்த முறையில் சரி செய்து தருவதற்காக எங்களது சர்வீஸ் அட்வைசர் ${advName} தங்களை விரைவில் தொடர்பு கொள்வார்.\n\nநன்றி,\n{{ active_dealer.company_name_tamil }}.`;
 
             const advMsg = `DISSATISFIED CUSTOMER ALERT\nஅன்பார்ந்த ${advName},\nகடந்த சர்வீஸில் தாங்கள் அட்டென்ட் செய்த வாடிக்கையாளர் இப்போது சர்வீஸில் அதிருப்தியில் (Dissatisfied) உள்ளார்:\n• வாடிக்கையாளர் பெயர்: ${custName}\n• வண்டி எண் / சேஸ் எண்: ${vehDisplay}\n• மாடல்: ${model}\n• மொபைல்: ${custMobiles.join(', ')}\n• Last Service Date: ${lastDate} | KM: ${lastKm}\n• Previous Technician: ${techName}\n• Previous Advisor: ${advName}\n• புகார் (Complaint): ${complaint}\n\nஇந்தப் புகாரை ${deadlineStr}-க்குள் வாடிக்கையாளரைத் தொடர்பு கொண்டு பிரச்சினையைச் சரி செய்து ஸ்டேட்டஸ் அப்டேட் செய்யவும்.\n🔗 Direct Card Link: ${directComplaintLink}\n\nநன்றி,\nCCE: ${cceName}`;
 

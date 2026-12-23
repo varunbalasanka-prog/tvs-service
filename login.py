@@ -2,7 +2,7 @@ from datetime import datetime
 import json
 import os
 import re
-from flask import Blueprint, jsonify, render_template, request, session
+from flask import Blueprint, g, jsonify, render_template, request, session
 import secrets
 from werkzeug.utils import secure_filename
 
@@ -15,14 +15,19 @@ from security import (
 )
 
 from db import (
+    DEFAULT_DEALER_CODE,
     super_admin_row_by_login,
     SUPER_ADMIN_WHATSAPP,
     db_session,
+    get_all_dealerships,
     get_booking_link_expiry_days,
+    get_dealer_branding,
     get_or_rotate_security_code,
     get_role_permissions_matrix,
     init_db,
+    normalize_dealer_code,
     parse_permissions_list,
+    raw_db_session,
     set_portal_setting,
 )
 
@@ -335,30 +340,36 @@ def _verify_and_upgrade_password(conn, table_name, row_id, stored_pw, entered_pw
     return True
 
 
-def verify_user_login(username, password):
-    """Authenticate a user across all 5 portal roles against SQLite."""
+def verify_user_login(username, password, dealer_code=""):
+    """Authenticate a user across all 5 portal roles strictly within the selected dealer_code (Super Admin can access any)."""
     init_db()
     uname_low = str(username or "").strip().lower()
     pass_str = str(password or "").strip()
+    target_dc = normalize_dealer_code(dealer_code) if dealer_code else DEFAULT_DEALER_CODE
+    g.active_dealer_code = target_dc
 
-    # 1. Super Admin (supports multiple dynamically added Super Admins)
-    with db_session() as conn:
-        role_matrix = get_role_permissions_matrix(conn)
-        for row in conn.execute("SELECT * FROM super_admin ORDER BY id ASC").fetchall():
+    # 1. Super Admin (global across dealerships)
+    with raw_db_session() as rconn:
+        for row in rconn.execute("SELECT * FROM super_admin ORDER BY id ASC").fetchall():
             sa_name = str(row["name"] or DEFAULT_SA_NAME).strip()
             sa_id = str(row["login_id"] or DEFAULT_SA_ID).strip()
             sa_pw = str(row["password"] or "").strip()
-            if uname_low in {sa_id.lower(), sa_name.lower()} and _verify_and_upgrade_password(conn, "super_admin", row["id"], sa_pw, pass_str):
+            if uname_low in {sa_id.lower(), sa_name.lower()} and _verify_and_upgrade_password(rconn, "super_admin", row["id"], sa_pw, pass_str):
                 return {
                     "role": "super_admin",
                     "name": sa_name,
                     "login_id": sa_id,
+                    "dealer_code": target_dc,
                     "category": str(row["category"] or "Owner").strip(),
                     "official_mobile": str(row["official_mobile"] or "").strip(),
                     "permissions": parse_permissions_list(row["permissions_json"]) or ["all"],
                     "role_permissions": {"all": True},
                     "redirect_url": "/dashboard",
                 }
+
+    # 2..5 Role users strictly scoped to target_dc via TenantScopedConnection
+    with db_session() as conn:
+        role_matrix = get_role_permissions_matrix(conn)
 
         # 2. Admin
         for row in conn.execute("SELECT id, name, login_id, password, permissions_json, official_mobile, mobile FROM admins").fetchall():
@@ -443,7 +454,27 @@ def login_page():
             return redir
     except Exception:
         pass
-    return render_template("login.html")
+    init_db()
+    dealerships = get_all_dealerships(active_only=True)
+    return render_template("login.html", dealerships=dealerships)
+
+
+@login_bp.route("/api/dealerships/public", methods=["GET"])
+def api_public_dealerships():
+    init_db()
+    dlrs = get_all_dealerships(active_only=True)
+    return jsonify({
+        "status": "success",
+        "dealerships": [
+            {
+                "dealer_code": d["dealer_code"],
+                "showroom_name": d["showroom_name"],
+                "location_name": d["location_name"],
+                "display_name": d["display_name"],
+            }
+            for d in dlrs
+        ],
+    })
 
 
 @login_bp.route("/api/login", methods=["POST"])
@@ -452,16 +483,18 @@ def api_login():
     username = str(data.get("username", "")).strip()
     password = str(data.get("password", "")).strip()
     security_code = str(data.get("security_code", "")).strip()
+    dealer_code = normalize_dealer_code(data.get("dealer_code") or DEFAULT_DEALER_CODE)
 
     if not username or not password:
         return jsonify({"status": "error", "message": "Login ID and Password are required!"}), 400
 
     client_ip = str(request.remote_addr or "")
-    rl_keys = (f"ip:{client_ip}", f"user:{username.lower()}")
+    rl_keys = (f"ip:{client_ip}", f"user:{dealer_code}:{username.lower()}")
     if any(login_limiter.is_blocked(k) for k in rl_keys):
         return jsonify({"status": "error", "message": "Too many failed attempts. Please wait 15 minutes and try again."}), 429
 
-    user = verify_user_login(username, password)
+    g.active_dealer_code = dealer_code
+    user = verify_user_login(username, password, dealer_code=dealer_code)
     if not user:
         for k in rl_keys:
             login_limiter.hit(k)
@@ -537,14 +570,19 @@ def api_login():
             login_limiter.reset(k)
         session.clear()
         session.permanent = True
+        session["dealer_code"] = dealer_code
         session["user_role"] = user["role"]
         session["user_name"] = prof.get("name") or user["name"]
         session["login_id"] = user["login_id"]
         session["allow_followup_dashboard"] = bool(user.get("allow_followup_dashboard"))
         session["session_id"] = session_id
+        dlr_brand = get_dealer_branding(dealer_code=dealer_code)
 
         return jsonify({
             "status": "success",
+            "dealer_code": dealer_code,
+            "dealer_display_name": dlr_brand.get("display_name") or dealer_code,
+            "dealer_branding": dlr_brand,
             "role": user["role"],
             "name": prof.get("name") or user["name"],
             "login_id": user["login_id"],

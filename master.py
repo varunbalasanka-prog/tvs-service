@@ -2556,3 +2556,129 @@ def api_admin_storage_cleanup():
             f"pruned {res['pruned_logs']} old log(s), kept {res['backups_kept']} backup(s)."
         ),
     })
+
+
+# ==========================================
+# MULTI-DEALERSHIP / LOCATION MASTER (SUPER ADMIN)
+# ==========================================
+
+@master_bp.route("/api/master/dealerships", methods=["GET", "POST"])
+def api_master_dealerships():
+    from flask import g, session
+    from db import (
+        DEFAULT_DEALER_CODE,
+        get_active_dealer_code,
+        get_all_dealerships,
+        get_dealer_branding,
+        normalize_dealer_code,
+        raw_db_session,
+    )
+    ok, err_resp = _check_super_admin_role()
+    if not ok:
+        return err_resp
+
+    init_db()
+    if request.method == "GET":
+        return jsonify({
+            "status": "success",
+            "active_dealer_code": get_active_dealer_code(),
+            "dealerships": get_all_dealerships(active_only=False),
+        })
+
+    data = request.get_json(silent=True) or {}
+    raw_dc = str(data.get("dealer_code") or "").strip()
+    if not raw_dc:
+        return jsonify({"status": "error", "message": "Dealership Code (e.g. BLSK_VNR) is required!"}), 400
+    dc = normalize_dealer_code(raw_dc)
+    showroom_name = str(data.get("showroom_name") or "").strip()
+    location_name = str(data.get("location_name") or "").strip()
+    if not showroom_name or not location_name:
+        return jsonify({"status": "error", "message": "Showroom Name and Location Name are both required!"}), 400
+    display_name = str(data.get("display_name") or f"{showroom_name} - {location_name}").strip()
+    company_tamil = str(data.get("company_name_tamil") or display_name).strip()
+    address = str(data.get("address") or location_name).strip()
+    official_phone = str(data.get("official_phone") or "").strip()
+    status = str(data.get("status") or "Active").strip() or "Active"
+    raw_branches = data.get("branches")
+    if isinstance(raw_branches, str):
+        branch_names = [b.strip() for b in raw_branches.split(",") if b.strip()]
+        branches_list = [{"name": bn, "lat": 0.0, "lng": 0.0, "radius_km": 8.0, "aliases": [bn]} for bn in branch_names]
+    elif isinstance(raw_branches, list):
+        branches_list = raw_branches
+    else:
+        branches_list = [{"name": location_name, "lat": 0.0, "lng": 0.0, "radius_km": 8.0, "aliases": [location_name]}]
+
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with raw_db_session() as rconn:
+        existing = rconn.execute("SELECT id FROM dealerships WHERE UPPER(TRIM(dealer_code)) = ?", (dc,)).fetchone()
+        if existing:
+            rconn.execute(
+                """
+                UPDATE dealerships
+                SET showroom_name = ?, location_name = ?, display_name = ?,
+                    company_name_tamil = ?, address = ?, official_phone = ?,
+                    branches_json = ?, status = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    showroom_name, location_name, display_name,
+                    company_tamil, address, official_phone,
+                    json.dumps(branches_list), status, now_str, existing["id"],
+                ),
+            )
+            msg = f"Updated Dealership '{display_name}' ({dc})!"
+        else:
+            rconn.execute(
+                """
+                INSERT INTO dealerships (
+                    dealer_code, showroom_name, location_name, display_name,
+                    company_name_tamil, address, official_phone, branches_json, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    dc, showroom_name, location_name, display_name,
+                    company_tamil, address, official_phone, json.dumps(branches_list), status, now_str, now_str,
+                ),
+            )
+            # Seed clean message_templates for this new dealership using its own company_tamil
+            for tpl in rconn.execute(
+                "SELECT template_key, title, target_role, trigger_stage, body, is_active, is_builtin FROM message_templates WHERE dealer_code = ?",
+                (DEFAULT_DEALER_CODE,),
+            ).fetchall():
+                txt = str(tpl["body"] or "").replace("ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி", company_tamil).replace("முருகேசன் மோட்டார் எல்எல்பி", company_tamil)
+                new_tkey = f"{dc}__{tpl['template_key']}"
+                rconn.execute(
+                    """
+                    INSERT INTO message_templates (template_key, title, target_role, trigger_stage, body, is_active, is_builtin, updated_by, updated_at, dealer_code)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'System', ?, ?)
+                    """,
+                    (new_tkey, tpl["title"], tpl["target_role"], tpl["trigger_stage"], txt, tpl["is_active"], tpl["is_builtin"], now_str, dc),
+                )
+            msg = f"Created Dealership '{display_name}' ({dc}) with isolated DB scope & templates!"
+
+    return jsonify({"status": "success", "message": msg, "dealership": get_dealer_branding(dealer_code=dc)})
+
+
+@master_bp.route("/api/master/switch_dealership", methods=["POST"])
+def api_master_switch_dealership():
+    from flask import g, session
+    from db import get_dealer_branding, normalize_dealer_code, raw_db_session
+    ok, err_resp = _check_super_admin_role()
+    if not ok:
+        return err_resp
+    data = request.get_json(silent=True) or {}
+    dc = normalize_dealer_code(data.get("dealer_code") or "")
+    init_db()
+    with raw_db_session() as rconn:
+        row = rconn.execute("SELECT dealer_code FROM dealerships WHERE UPPER(TRIM(dealer_code)) = ?", (dc,)).fetchone()
+        if not row:
+            return jsonify({"status": "error", "message": f"Dealership '{dc}' not found!"}), 404
+    session["dealer_code"] = dc
+    g.active_dealer_code = dc
+    brand = get_dealer_branding(dealer_code=dc)
+    return jsonify({
+        "status": "success",
+        "dealer_code": dc,
+        "dealer_branding": brand,
+        "message": f"Switched active dealership to {brand.get('display_name') or dc}!",
+    })

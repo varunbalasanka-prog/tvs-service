@@ -3,7 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Shri Murugesan Motor LLP - Followup Dashboard</title>
+    <title>{{ active_dealer.display_name }} - Followup Dashboard</title>
+    <script>window.ACTIVE_DEALER = {{ active_dealer | tojson }};</script>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="/static/free_map_autocomplete.js"></script>
@@ -362,7 +363,7 @@
         <aside class="sidebar">
             <div class="sidebar-brand">
                 <img src="{{ url_for('static', filename='balasanka_logo.png') }}" alt="Balasanga Logo">
-                <h2>Shri Murugesan Motor LLP</h2>
+                <h2>{{ active_dealer.display_name }}</h2>
             </div>
 
             <div class="user-mini-card">
@@ -609,7 +610,14 @@
                     <h1 id="activeSectionTitle">Follow-up Not Started</h1>
                 </div>
                 <div style="display:flex; justify-content:flex-end; align-items:center; gap:6px; font-size:11.5px; color:#475569;">
-                    <span id="headerTodayBadge" style="background:#f1f5f9; border:1px solid #cbd5e1; padding:3px 9px; border-radius:999px; font-weight:700;">SMM Portal</span>
+                    {% if all_dealerships %}
+                    <select id="fuDealerSwitcher" onchange="switchFuDealership(this.value)" style="padding:2px 8px; border-radius:999px; border:1px solid #0f766e; font-size:11px; font-weight:700; color:#0f766e; background:#f0fdfa;" title="Switch Dealership / Location">
+                        {% for d in all_dealerships %}
+                        <option value="{{ d.dealer_code }}" {% if d.dealer_code == active_dealer.dealer_code %}selected{% endif %}>🏢 {{ d.display_name }}</option>
+                        {% endfor %}
+                    </select>
+                    {% endif %}
+                    <span id="headerTodayBadge" style="background:#f1f5f9; border:1px solid #cbd5e1; padding:3px 9px; border-radius:999px; font-weight:700;">{{ active_dealer.dealer_code }} Portal</span>
                 </div>
             </div>
 
@@ -2905,7 +2913,7 @@
                 reg_no: vNo,
                 customer_name: cNm,
                 branch: brNm
-            }, `அன்பார்ந்த ${advLabel} அவர்களே,\nவாகனம் ${mNm} (${vNo}) பிக்கப் செய்யப்பட்டு OTP உறுதி செய்யப்பட்டது.\nஇந்த வாகனம் Job Card உருவாக்க உங்கள் பெயரில் ஒதுக்கப்பட்டுள்ளது (Customer: ${cNm}, Phone: ${cMob || 'N/A'}, கிளை: ${brNm}, Pickup Technician: ${techNm}).\nவாகனம் ஷோரூமிற்கு வந்தவுடன் உடனடியாக Job Card உருவாக்கவும்.\n\n- ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`);
+            }, `அன்பார்ந்த ${advLabel} அவர்களே,\nவாகனம் ${mNm} (${vNo}) பிக்கப் செய்யப்பட்டு OTP உறுதி செய்யப்பட்டது.\nஇந்த வாகனம் Job Card உருவாக்க உங்கள் பெயரில் ஒதுக்கப்பட்டுள்ளது (Customer: ${cNm}, Phone: ${cMob || 'N/A'}, கிளை: ${brNm}, Pickup Technician: ${techNm}).\nவாகனம் ஷோரூமிற்கு வந்தவுடன் உடனடியாக Job Card உருவாக்கவும்.\n\n- ${(window.ACTIVE_DEALER && window.ACTIVE_DEALER.company_name_tamil) || "TVS Service"}.`);
 
             const custMsg = renderActiveTemplate('pd_pickup_customer', {
                 customer_name: cNm,
@@ -2914,7 +2922,7 @@
                 reg_no: vNo,
                 advisor_name: advWithMob,
                 branch: brNm
-            }, `அன்பார்ந்த ${cNm} அவர்களே,\nதங்களது வாகனம் ${mNm} ${vNo} பிக்கப் செய்யப்பட்டு OTP உறுதி செய்யப்பட்டது.\nவாகனம் ஷோரூமிற்கு வந்தவுடன் எங்களது சர்வீஸ் அட்வைசர் ${advWithMob} தங்களைத் தொடர்பு கொள்வார்.\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`);
+            }, `அன்பார்ந்த ${cNm} அவர்களே,\nதங்களது வாகனம் ${mNm} ${vNo} பிக்கப் செய்யப்பட்டு OTP உறுதி செய்யப்பட்டது.\nவாகனம் ஷோரூமிற்கு வந்தவுடன் எங்களது சர்வீஸ் அட்வைசர் ${advWithMob} தங்களைத் தொடர்பு கொள்வார்.\n\nநன்றி, ${(window.ACTIVE_DEALER && window.ACTIVE_DEALER.company_name_tamil) || "TVS Service"}.`);
 
             const advWaHref = buildAdvisorWaLink(advMob, advMsg);
             const custWaHref = cMob ? `https://wa.me/91${cMob}?text=${encodeURIComponent(custMsg)}` : `https://wa.me/?text=${encodeURIComponent(custMsg)}`;
@@ -5116,7 +5124,7 @@
                     const brPd = cust.branch || 'Rathinam Nagar';
                     const pOtpPd = String(cust.pd_pickup_otp || '').trim();
                     const cMobPd = String(cust.confirmed_pickup_phone || cust.mobile || '').replace(/\D/g, '').slice(-10);
-                    const pOtpMsg = `வணக்கம் ${cNmPd}, தங்களது ${mNmPd} (${vNoPd}) வாகனத்தின் Pickup & Drop முன்பதிவு உறுதி செய்யப்பட்டது (${brPd}).${pDtMsg ? `\n• Pickup நேரம்: ${pDtMsg}` : ''}${dDtMsg ? `\n• டெலிவரி (Delivery) நேரம்: ${dDtMsg}` : ''}\n• மொத்த கட்டணம்: ₹${cust.pd_total_charge || '0'}\nPickup Technician வண்டியை எடுக்க வரும்போது இந்த Pickup OTP: ${pOtpPd || 'N/A'}-ஐ பகிரவும்.\n\nநன்றி,\nஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி.`;
+                    const pOtpMsg = `வணக்கம் ${cNmPd}, தங்களது ${mNmPd} (${vNoPd}) வாகனத்தின் Pickup & Drop முன்பதிவு உறுதி செய்யப்பட்டது (${brPd}).${pDtMsg ? `\n• Pickup நேரம்: ${pDtMsg}` : ''}${dDtMsg ? `\n• டெலிவரி (Delivery) நேரம்: ${dDtMsg}` : ''}\n• மொத்த கட்டணம்: ₹${cust.pd_total_charge || '0'}\nPickup Technician வண்டியை எடுக்க வரும்போது இந்த Pickup OTP: ${pOtpPd || 'N/A'}-ஐ பகிரவும்.\n\nநன்றி,\n${(window.ACTIVE_DEALER && window.ACTIVE_DEALER.company_name_tamil) || "TVS Service"}.`;
                     if (isSuperAdminView && pOtpPd) {
                         const cceFwdText = `CCE PICKUP OTP FORWARD (${cNmPd} - ${vNoPd})\nகஸ்டமருக்கு இந்த Pickup OTP மெசேஜை உங்கள் நம்பரிலிருந்து அனுப்பவும்:\n\n${pOtpMsg}`;
                         const cceWaUrl = cceMobClean ? `https://wa.me/91${cceMobClean}?text=${encodeURIComponent(cceFwdText)}` : `https://wa.me/?text=${encodeURIComponent(cceFwdText)}`;
@@ -5148,7 +5156,7 @@
                     const dropTechNm = cust.pd_allocated_drop_person || cust.pd_allocated_person || 'Drop Tech';
                     const dropMobPd = String(cust.pd_drop_person_mobile || cust.pd_first_tech_mobile || '').replace(/\D/g, '').slice(-10);
                     const dtLinesDrop = `${pDtMsg ? `\n• Pickup நேரம்: ${pDtMsg}` : ''}${dDtMsg ? `\n• டெலிவரி (Delivery) நேரம்: ${dDtMsg}` : ''}`;
-                    const dropCustMsg = `வணக்கம் ${cNmPd}, தங்களது ${mNmPd} (${vNoPd}) வாகனத்தின் சர்வீஸ் முடிந்து டெலிவரிக்கு தயாராக உள்ளது (${brPd}).${dtLinesDrop}\nDropping Technician (${dropTechNm}) வண்டியை டெலிவரி செய்ய வரும்போது இந்த Dropping OTP: ${dOtpPd || 'N/A'}-ஐ பகிரவும்.\n\nநன்றி,\nஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி.`;
+                    const dropCustMsg = `வணக்கம் ${cNmPd}, தங்களது ${mNmPd} (${vNoPd}) வாகனத்தின் சர்வீஸ் முடிந்து டெலிவரிக்கு தயாராக உள்ளது (${brPd}).${dtLinesDrop}\nDropping Technician (${dropTechNm}) வண்டியை டெலிவரி செய்ய வரும்போது இந்த Dropping OTP: ${dOtpPd || 'N/A'}-ஐ பகிரவும்.\n\nநன்றி,\n${(window.ACTIVE_DEALER && window.ACTIVE_DEALER.company_name_tamil) || "TVS Service"}.`;
                     const dropDutyMsg = buildDutyCardWaMessage(cust, { stage: 'drop', dropTech: dropTechNm });
                     const dcWaUrl = cMobPd ? `https://wa.me/91${cMobPd}?text=${encodeURIComponent(dropCustMsg)}` : `https://wa.me/?text=${encodeURIComponent(dropCustMsg)}`;
                     const dcSmsUrl = cMobPd ? `sms:${cMobPd}?body=${encodeURIComponent(dropCustMsg)}` : `sms:?body=${encodeURIComponent(dropCustMsg)}`;
@@ -5184,7 +5192,7 @@
                     const cMobPd = String(cust.confirmed_pickup_phone || cust.mobile || '').replace(/\D/g, '').slice(-10);
                     const techNmPd = cust.pd_allocated_person || 'Assigned';
                     const dtLinesPick = `${pDtMsg ? `\n• Pickup நேரம்: ${pDtMsg}` : ''}${dDtMsg ? `\n• டெலிவரி (Delivery) நேரம்: ${dDtMsg}` : ''}`;
-                    const custConfirmedMsg = `வணக்கம் ${cNmPd}, தங்களது ${mNmPd} (${vNoPd}) வாகனம் சர்வீஸுக்காக Pickup செய்யப்பட்டு OTP உறுதி செய்யப்பட்டுவிட்டது.${dtLinesPick}\nவாகனம் ${brPd} ஷோரூமுக்கு வந்தவுடன் எங்களது சர்வீஸ் அட்வைசர் ${advNmPd}${advMobPd ? ' (' + advMobPd + ')' : ''} உங்களை விரைவில் தொடர்பு கொள்வார்.\n\nநன்றி,\nஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி.`;
+                    const custConfirmedMsg = `வணக்கம் ${cNmPd}, தங்களது ${mNmPd} (${vNoPd}) வாகனம் சர்வீஸுக்காக Pickup செய்யப்பட்டு OTP உறுதி செய்யப்பட்டுவிட்டது.${dtLinesPick}\nவாகனம் ${brPd} ஷோரூமுக்கு வந்தவுடன் எங்களது சர்வீஸ் அட்வைசர் ${advNmPd}${advMobPd ? ' (' + advMobPd + ')' : ''} உங்களை விரைவில் தொடர்பு கொள்வார்.\n\nநன்றி,\n${(window.ACTIVE_DEALER && window.ACTIVE_DEALER.company_name_tamil) || "TVS Service"}.`;
                     const advAlertMsg = `ADVISOR PICKUP ALERT\n• வாடிக்கையாளர்: ${cNmPd}\n• வண்டி எண்: ${vNoPd}\n• மாடல்: ${mNmPd}\n• மொபைல்: ${cMobPd}\n• கிளை: ${brPd} | Technician: ${techNmPd}${dtLinesPick}\n\nஇந்த வண்டி Pickup செய்யப்பட்டு OTP உறுதி செய்யப்பட்டுவிட்டது. ஷோரூமுக்கு வந்தவுடன் வாடிக்கையாளரைத் தொடர்பு கொண்டு Job Card உருவாக்கவும்.`;
                     const cWaUrl = cMobPd ? `https://wa.me/91${cMobPd}?text=${encodeURIComponent(custConfirmedMsg)}` : `https://wa.me/?text=${encodeURIComponent(custConfirmedMsg)}`;
                     const aWaUrl = advMobPd ? `https://wa.me/91${advMobPd}?text=${encodeURIComponent(advAlertMsg)}` : `https://wa.me/?text=${encodeURIComponent(advAlertMsg)}`;
@@ -5802,7 +5810,7 @@
                 cce_name: cust.cce_name || 'CCE',
                 cce_mobile: cust.cce_mobile || '',
                 appointment_link: buildRevisedBookingUrl(cust.row_index, cust.link_sig)
-            }, 'Hello from Shri Murugesan Motor LLP');
+            }, `Hello from ${(window.ACTIVE_DEALER && window.ACTIVE_DEALER.display_name) || 'TVS Service'}`);
             const modalCallBox = document.getElementById('modalCallActions');
             const mobArr = (cust.all_mobiles && cust.all_mobiles.length) ? cust.all_mobiles : (primaryMob ? [primaryMob] : []);
             if (modalCallBox) {
@@ -5979,7 +5987,7 @@
             }
             if (pOtp) lines.push(`🔐 Pickup OTP: ${pOtp}`);
 
-            lines.push(`வாகனத்தை பிக்கப் செய்ய வரும் எங்களது பணியாளரிடம் (Staff) Pickup OTP-யைத் தெரிவிக்கவும். மேலும் விவரங்களுக்கு ${cceMobile} எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`);
+            lines.push(`வாகனத்தை பிக்கப் செய்ய வரும் எங்களது பணியாளரிடம் (Staff) Pickup OTP-யைத் தெரிவிக்கவும். மேலும் விவரங்களுக்கு ${cceMobile} எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ${(window.ACTIVE_DEALER && window.ACTIVE_DEALER.company_name_tamil) || "TVS Service"}.`);
             return lines.join('\n');
         }
 
@@ -6707,7 +6715,7 @@
                     <div class="sheet-box">
                         <div class="hdr">
                             <img src="/static/balasanka_logo.png" alt="Balasanga Logo" style="height:44px; object-fit:contain;">
-                            <h2>Shri Murugesan Motor LLP — Pickup Duty Card</h2>
+                            <h2>${(window.ACTIVE_DEALER && window.ACTIVE_DEALER.display_name) || 'TVS Service'} — Pickup Duty Card</h2>
                             <div>${isPickupOnly ? 'Pickup Only Duty Sheet' : 'Pickup & Drop Duty Sheet'}</div>
                         </div>
                         <table>
@@ -7107,7 +7115,7 @@
                         due_date: `${origAppt}, 1வது மாற்றம் ${r1}, 2வது மாற்றம் ${r2}`,
                         cce_mobile: cceMobile,
                         appointment_link: revisedLink
-                    }, `அன்பார்ந்த ${cName} அவர்களே, தங்களது வாகனம் ${model} ${regNo} வாகனத்திற்கான சர்வீஸ் அப்பாயின்ட்மென்ட் ${origAppt}, 1வது மாற்றம் ${r1}, 2வது மாற்றம் ${r2} என மாற்றப்பட்டிருந்தது. இதற்குப் பிறகு தங்களது சர்வீஸ் அப்பாயின்ட்மென்ட்டை மேலும் நீட்டிக்க முடியாது என்பதை வருத்தத்துடன் தெரிவித்துக் கொள்கிறோம். தாங்கள் சர்வீஸுக்கு வருவதற்கு முன் ${cceMobile} இந்த எண்ணைத் தொடர்பு கொள்ளவும் அல்லது கீழே உள்ள லிங்கை பயன்படுத்தி தாங்கள் விரும்பிய தேதியில் சர்வீஸ் புக்கிங் செய்து கொள்ளவும்:\n${revisedLink}\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`);
+                    }, `அன்பார்ந்த ${cName} அவர்களே, தங்களது வாகனம் ${model} ${regNo} வாகனத்திற்கான சர்வீஸ் அப்பாயின்ட்மென்ட் ${origAppt}, 1வது மாற்றம் ${r1}, 2வது மாற்றம் ${r2} என மாற்றப்பட்டிருந்தது. இதற்குப் பிறகு தங்களது சர்வீஸ் அப்பாயின்ட்மென்ட்டை மேலும் நீட்டிக்க முடியாது என்பதை வருத்தத்துடன் தெரிவித்துக் கொள்கிறோம். தாங்கள் சர்வீஸுக்கு வருவதற்கு முன் ${cceMobile} இந்த எண்ணைத் தொடர்பு கொள்ளவும் அல்லது கீழே உள்ள லிங்கை பயன்படுத்தி தாங்கள் விரும்பிய தேதியில் சர்வீஸ் புக்கிங் செய்து கொள்ளவும்:\n${revisedLink}\n\nநன்றி, ${(window.ACTIVE_DEALER && window.ACTIVE_DEALER.company_name_tamil) || "TVS Service"}.`);
 
                     dynamicDiv.innerHTML = `
                         <div class="whatsapp-preview-box" style="margin-top: 10px;">
@@ -7544,10 +7552,10 @@
                 const msgText = has1stReschedDone
                     ? renderActiveTemplate('appt_not_contactable_2nd', {
                         customer_name: cName, model, vehicle_no: regNo, reg_no: regNo, due_date: baseDateText, appointment_date: nextDayStr, cce_mobile: cceMobile
-                    }, `அன்பார்ந்த ${cName} அவர்களே, தங்களது வாகனம் ${model} ${regNo} சர்வீஸிற்காக ${baseDateText} அன்று வருவீர்கள் என அப்பாயின்ட்மென்ட் செய்யப்பட்டிருந்தது. ஆனால் தாங்கள் குறிப்பிட்டபடி சர்வீஸிற்கு வரவில்லை. தாங்கள் தொடர்புகொள்ள இயலாத காரணத்தினால், தங்களது வாகனத்திற்கான சர்வீஸ் அப்பாயின்ட்மென்ட் ${nextDayStr} தேதிக்கு மாற்றி அமைக்கப்பட்டுள்ளது. இதற்குப் பிறகு தங்களது சர்வீஸ் அப்பாயின்ட்மென்ட்டை மேலும் நீட்டிக்க முடியாது என்பதை வருத்தத்துடன் தெரிவித்துக் கொள்கிறோம். வேறு ஏதேனும் தகவல் தேவைப்பட்டால் ${cceMobile} இந்த எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`)
+                    }, `அன்பார்ந்த ${cName} அவர்களே, தங்களது வாகனம் ${model} ${regNo} சர்வீஸிற்காக ${baseDateText} அன்று வருவீர்கள் என அப்பாயின்ட்மென்ட் செய்யப்பட்டிருந்தது. ஆனால் தாங்கள் குறிப்பிட்டபடி சர்வீஸிற்கு வரவில்லை. தாங்கள் தொடர்புகொள்ள இயலாத காரணத்தினால், தங்களது வாகனத்திற்கான சர்வீஸ் அப்பாயின்ட்மென்ட் ${nextDayStr} தேதிக்கு மாற்றி அமைக்கப்பட்டுள்ளது. இதற்குப் பிறகு தங்களது சர்வீஸ் அப்பாயின்ட்மென்ட்டை மேலும் நீட்டிக்க முடியாது என்பதை வருத்தத்துடன் தெரிவித்துக் கொள்கிறோம். வேறு ஏதேனும் தகவல் தேவைப்பட்டால் ${cceMobile} இந்த எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ${(window.ACTIVE_DEALER && window.ACTIVE_DEALER.company_name_tamil) || "TVS Service"}.`)
                     : renderActiveTemplate('appt_not_contactable_1st', {
                         customer_name: cName, model, vehicle_no: regNo, reg_no: regNo, due_date: baseDateText, appointment_date: nextDayStr, cce_mobile: cceMobile
-                    }, `அன்பார்ந்த ${cName} அவர்களே, தங்களது வாகனம் ${model} ${regNo} சர்வீஸிற்காக ${baseDateText} அன்று வருவீர்கள் என அப்பாயின்ட்மென்ட் செய்யப்பட்டிருந்தது. ஆனால் தாங்கள் குறிப்பிட்டபடி சர்வீஸிற்கு வரவில்லை. தாங்கள் தொடர்புகொள்ள இயலாத காரணத்தினால், தங்களது வாகனத்திற்கான சர்வீஸ் அப்பாயின்ட்மென்ட் ${nextDayStr} தேதிக்கு மாற்றி அமைக்கப்பட்டுள்ளது. வேறு ஏதேனும் தகவல் தேவைப்பட்டால் ${cceMobile} இந்த எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`);
+                    }, `அன்பார்ந்த ${cName} அவர்களே, தங்களது வாகனம் ${model} ${regNo} சர்வீஸிற்காக ${baseDateText} அன்று வருவீர்கள் என அப்பாயின்ட்மென்ட் செய்யப்பட்டிருந்தது. ஆனால் தாங்கள் குறிப்பிட்டபடி சர்வீஸிற்கு வரவில்லை. தாங்கள் தொடர்புகொள்ள இயலாத காரணத்தினால், தங்களது வாகனத்திற்கான சர்வீஸ் அப்பாயின்ட்மென்ட் ${nextDayStr} தேதிக்கு மாற்றி அமைக்கப்பட்டுள்ளது. வேறு ஏதேனும் தகவல் தேவைப்பட்டால் ${cceMobile} இந்த எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ${(window.ACTIVE_DEALER && window.ACTIVE_DEALER.company_name_tamil) || "TVS Service"}.`);
 
                 subDiv.innerHTML = `
                     <div class="whatsapp-preview-box">
@@ -7558,7 +7566,7 @@
             } else if (reasonVal === "Dropped / Cancelled") {
                 const msgText = renderActiveTemplate('appt_dropped_cancelled', {
                     customer_name: cName, model, vehicle_no: regNo, reg_no: regNo, due_date: baseDateText, cce_mobile: cceMobile, appointment_link: revisedLink
-                }, `அன்பார்ந்த ${cName} அவர்களே, தங்களது வாகனம் ${model} ${regNo} வாகனத்திற்கான சர்வீஸ் அப்பாயின்ட்மென்ட் ${baseDateText} தேதியில் செய்யப்பட்டிருந்தது. தாங்கள் வர முடியாத காரணத்தினால் தங்களது அப்பாயின்ட்மென்ட்டை மேலும் நீட்டிக்க முடியாது என்பதை வருத்தத்துடன் தெரிவித்துக் கொள்கிறோம். தாங்கள் சர்வீஸுக்கு வருவதற்கு முன் ${cceMobile} இந்த எண்ணைத் தொடர்பு கொள்ளவும் அல்லது கீழே உள்ள லிங்கை பயன்படுத்தி தாங்கள் விரும்பிய தேதியில் சர்வீஸ் புக்கிங் செய்து கொள்ளவும்:\n${revisedLink}\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`);
+                }, `அன்பார்ந்த ${cName} அவர்களே, தங்களது வாகனம் ${model} ${regNo} வாகனத்திற்கான சர்வீஸ் அப்பாயின்ட்மென்ட் ${baseDateText} தேதியில் செய்யப்பட்டிருந்தது. தாங்கள் வர முடியாத காரணத்தினால் தங்களது அப்பாயின்ட்மென்ட்டை மேலும் நீட்டிக்க முடியாது என்பதை வருத்தத்துடன் தெரிவித்துக் கொள்கிறோம். தாங்கள் சர்வீஸுக்கு வருவதற்கு முன் ${cceMobile} இந்த எண்ணைத் தொடர்பு கொள்ளவும் அல்லது கீழே உள்ள லிங்கை பயன்படுத்தி தாங்கள் விரும்பிய தேதியில் சர்வீஸ் புக்கிங் செய்து கொள்ளவும்:\n${revisedLink}\n\nநன்றி, ${(window.ACTIVE_DEALER && window.ACTIVE_DEALER.company_name_tamil) || "TVS Service"}.`);
 
                 subDiv.innerHTML = `
                     <div class="whatsapp-preview-box">
@@ -7629,10 +7637,10 @@
             const msgText = has1stReschedDone
                 ? renderActiveTemplate('appt_rescheduled_final', {
                     customer_name: cName, model, vehicle_no: regNo, reg_no: regNo, due_date: baseDateText, appointment_date: formattedDate, appointment_time: '', cce_mobile: cceMobile
-                }, `அன்பார்ந்த ${cName} அவர்களே, தங்களது வாகனம் ${model} ${regNo} வாகனத்திற்கான சர்வீஸ் அப்பாயின்ட்மென்ட் ${baseDateText} தேதியிலிருந்து தாங்கள் கேட்டுக்கொண்டபடி ${formattedDate} தேதிக்கு மாற்றப்பட்டுள்ளது.${pdExtra} இதற்குப் பிறகு தங்களது சர்வீஸ் அப்பாயின்ட்மென்ட்டை மேலும் நீட்டிக்க முடியாது என்பதை வருத்தத்துடன் தெரிவித்துக் கொள்கிறோம். வேறு ஏதேனும் தகவல் தேவைப்பட்டால் ${cceMobile} இந்த எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`)
+                }, `அன்பார்ந்த ${cName} அவர்களே, தங்களது வாகனம் ${model} ${regNo} வாகனத்திற்கான சர்வீஸ் அப்பாயின்ட்மென்ட் ${baseDateText} தேதியிலிருந்து தாங்கள் கேட்டுக்கொண்டபடி ${formattedDate} தேதிக்கு மாற்றப்பட்டுள்ளது.${pdExtra} இதற்குப் பிறகு தங்களது சர்வீஸ் அப்பாயின்ட்மென்ட்டை மேலும் நீட்டிக்க முடியாது என்பதை வருத்தத்துடன் தெரிவித்துக் கொள்கிறோம். வேறு ஏதேனும் தகவல் தேவைப்பட்டால் ${cceMobile} இந்த எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ${(window.ACTIVE_DEALER && window.ACTIVE_DEALER.company_name_tamil) || "TVS Service"}.`)
                 : renderActiveTemplate('appt_rescheduled', {
                     customer_name: cName, model, vehicle_no: regNo, reg_no: regNo, due_date: origAppt, appointment_date: formattedDate, appointment_time: '', cce_mobile: cceMobile
-                }, `அன்பார்ந்த ${cName} அவர்களே, தங்களது வாகனம் ${model} ${regNo} வாகனத்திற்கான சர்வீஸ் அப்பாயின்ட்மென்ட் ${origAppt} தேதியிலிருந்து தாங்கள் கேட்டுக்கொண்டபடி ${formattedDate} தேதிக்கு மாற்றப்பட்டுள்ளது.${pdExtra} வேறு ஏதேனும் தகவல் தேவைப்பட்டால் ${cceMobile} இந்த எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி.`);
+                }, `அன்பார்ந்த ${cName} அவர்களே, தங்களது வாகனம் ${model} ${regNo} வாகனத்திற்கான சர்வீஸ் அப்பாயின்ட்மென்ட் ${origAppt} தேதியிலிருந்து தாங்கள் கேட்டுக்கொண்டபடி ${formattedDate} தேதிக்கு மாற்றப்பட்டுள்ளது.${pdExtra} வேறு ஏதேனும் தகவல் தேவைப்பட்டால் ${cceMobile} இந்த எண்ணைத் தொடர்பு கொள்ளவும்.\n\nநன்றி, ${(window.ACTIVE_DEALER && window.ACTIVE_DEALER.company_name_tamil) || "TVS Service"}.`);
 
             previewDiv.innerHTML = `
                 <div class="whatsapp-preview-box">
@@ -9387,6 +9395,22 @@
             }
         }
 
+        async function switchFuDealership(dc) {
+            if (!dc) return;
+            const res = await fetch('/api/master/switch_dealership', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ role: getCurrentRole(), dealer_code: dc })
+            });
+            const d = await res.json().catch(() => ({}));
+            if (res.ok && d.status === 'success') {
+                localStorage.setItem('dealerCode', d.dealer_code || dc);
+                localStorage.setItem('dealerDisplayName', (d.dealer_branding && d.dealer_branding.display_name) || dc);
+                window.location.reload();
+            } else {
+                alert(d.message || 'Unable to switch dealership!');
+            }
+        }
         function toggleFuPwdEye(inputId, btn) {
             const inp = document.getElementById(inputId);
             if (!inp) return;
@@ -13557,7 +13581,7 @@
                 `இன்றைய (${dt}) *#1 ${roleTitle} STAR PERFORMER* பட்டம் வென்றதற்கு மனமார்ந்த வாழ்த்துகள்! 🎉👏\n\n` +
                 `📊 *இன்றைய சாதனை:* ${statsLine}\n\n` +
                 `உங்கள் அர்ப்பணிப்பும் கடின உழைப்பும் நமது குழுவிற்குப் பெரும் உத்வேகமாக உள்ளது! இதே வேகத்துடன் தொடர்ந்து முதலிடத்தில் ஜொலிக்க வாழ்த்துகிறோம்! 💪🚀\n\n` +
-                `— *Shri Murugesan Motor LLP (Management)*`;
+                `— *${(window.ACTIVE_DEALER && window.ACTIVE_DEALER.display_name) || 'TVS Service'} (Management)*`;
         }
 
         function _buildWinnerWaHref(roleTitle, winnerName, mobile, statsLine) {

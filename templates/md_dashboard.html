@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Shri Murugesan Motor LLP — Executive MD Live Screen</title>
+    <title>{{ active_dealer.display_name }} — Executive MD Live Screen</title>
     <style>
         :root {
             --bg-page: #f1f5f9;
@@ -680,7 +680,7 @@
             if (v.is_advisor_only) {
                 titleEl.innerText = `Advisor Live Service & PSF Monitor — ${v.name}`;
             } else {
-                titleEl.innerText = 'Shri Murugesan Motor LLP — Executive Live Screen';
+                titleEl.innerText = '{{ active_dealer.display_name }} — Executive Live Screen';
             }
             subEl.innerText = `${data.branch} | Period: ${data.from_date} to ${data.to_date} | Live Synced: ${data.generated_at}`;
             const todayBtn = document.getElementById('presetTodayBtn');

@@ -130,10 +130,199 @@ def get_connection():
     return conn
 
 
+DEFAULT_DEALER_CODE = "SMM"
+
+TENANT_TABLES = frozenset({
+    "admins", "uploaders", "cces", "advisors", "technicians",
+    "pd_charge_slabs", "allocation_selections", "customers",
+    "service_vehicles", "pickup_drop", "saved_locations",
+    "sync_logs", "followup_activity_logs", "upload_batches",
+    "login_sessions", "error_reports", "portal_messages",
+    "call_button_clicks", "card_open_events", "dismissed_notifications",
+    "user_feature_permissions", "pd_staff_leaves", "staff_branch_history",
+    "blacklisted_reentry_audit", "psf_cards", "pd_daily_exclusions",
+    "upload_rejected_records", "portal_broadcasts", "portal_broadcast_acks",
+    "portal_guide_acks", "technician_match_queue", "vehicle_sales",
+    "transfer_requests", "service_schedule_master", "security_audit_logs",
+    "message_templates", "vehicle_free_service_overrides", "portal_settings",
+    "booking_links", "cce_overtake_alerts", "misuse_audit_logs",
+    "customer_phone_statuses", "wrong_numbers_registry", "phone_audit_history",
+    "amc_service_master", "amc_contracts", "psf_refollowup_logs",
+})
+
+_TENANT_BYPASS_LOCAL = threading.local()
+
+
+def normalize_dealer_code(raw_dc):
+    dc = re.sub(r"[^A-Za-z0-9_-]+", "", str(raw_dc or "").strip()).upper()
+    return dc[:24] if dc else DEFAULT_DEALER_CODE
+
+
+def get_active_dealer_code():
+    """Resolve active dealership code for the current request/context."""
+    if getattr(_TENANT_BYPASS_LOCAL, "bypass", False):
+        return "__RAW__"
+    try:
+        from flask import g, has_request_context, session
+        if has_request_context():
+            g_dc = getattr(g, "active_dealer_code", "")
+            if g_dc:
+                return normalize_dealer_code(g_dc)
+            s_dc = session.get("dealer_code")
+            if s_dc:
+                return normalize_dealer_code(s_dc)
+    except Exception:
+        pass
+    return DEFAULT_DEALER_CODE
+
+
+@contextmanager
+def raw_db_session():
+    """Unscoped transactional DB session for global tables (dealerships, super_admin, init_db)."""
+    prev = getattr(_TENANT_BYPASS_LOCAL, "bypass", False)
+    _TENANT_BYPASS_LOCAL.bypass = True
+    conn = get_connection()
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        _TENANT_BYPASS_LOCAL.bypass = prev
+        conn.close()
+
+
+def _scope_sql_with_dealer_code(sql, dealer_code):
+    """Automatically enforce dealer_code isolation on tenant tables when not already scoped."""
+    if not dealer_code or dealer_code == "__RAW__":
+        return sql
+    s = str(sql or "").strip()
+    if not s:
+        return sql
+    low = s.lower()
+    if "dealer_code" in low or "pragma " in low or low.startswith(("create ", "alter ", "drop ", "begin", "commit", "rollback")):
+        return sql
+
+    # 1) INSERT INTO <table> (...) VALUES (...)
+    m_ins = re.match(r"^(INSERT(?:\s+OR\s+\w+)?\s+INTO\s+)([a-zA-Z_][a-zA-Z0-9_]*)(\s*\(([^)]+)\)\s*VALUES\s*\()", s, flags=re.I | re.S)
+    if m_ins:
+        tbl = m_ins.group(2).lower()
+        if tbl in TENANT_TABLES:
+            cols_part = m_ins.group(4)
+            if "dealer_code" not in cols_part.lower():
+                prefix = m_ins.group(1) + m_ins.group(2) + f" ({cols_part}, dealer_code) VALUES ("
+                rest = s[m_ins.end():]
+                # Find matching closing paren of first VALUES (...) — handles single-row VALUES (...)
+                depth = 1
+                in_sq = False
+                end_idx = -1
+                for i, ch in enumerate(rest):
+                    if ch == "'" and (i == 0 or rest[i - 1] != "\\"):
+                        in_sq = not in_sq
+                    elif not in_sq:
+                        if ch == "(":
+                            depth += 1
+                        elif ch == ")":
+                            depth -= 1
+                            if depth == 0:
+                                end_idx = i
+                                break
+                if end_idx != -1:
+                    return f"{prefix}{rest[:end_idx]}, '{dealer_code}'{rest[end_idx:]}"
+        return sql
+
+    # 2) UPDATE <table> SET ... [WHERE ...]
+    m_upd = re.match(r"^UPDATE\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+SET\s+", s, flags=re.I)
+    if m_upd:
+        tbl = m_upd.group(1).lower()
+        if tbl in TENANT_TABLES:
+            if re.search(r"\bWHERE\b", s, flags=re.I):
+                return re.sub(r"\bWHERE\b", f"WHERE {tbl}.dealer_code = '{dealer_code}' AND (", s, count=1, flags=re.I) + ")" if False else re.sub(
+                    r"\bWHERE\b(.*?)(\bORDER\s+BY\b|\bLIMIT\b|;|$)",
+                    lambda m: f"WHERE dealer_code = '{dealer_code}' AND ({m.group(1).strip()}) {m.group(2)}",
+                    s, count=1, flags=re.I | re.S,
+                )
+            m_tail = re.search(r"(\bORDER\s+BY\b|\bLIMIT\b|;|$)", s, flags=re.I)
+            pos = m_tail.start() if m_tail else len(s)
+            return f"{s[:pos]} WHERE dealer_code = '{dealer_code}' {s[pos:]}"
+        return sql
+
+    # 3) DELETE FROM <table> [WHERE ...]
+    m_del = re.match(r"^DELETE\s+FROM\s+([a-zA-Z_][a-zA-Z0-9_]*)\b", s, flags=re.I)
+    if m_del:
+        tbl = m_del.group(1).lower()
+        if tbl in TENANT_TABLES:
+            if re.search(r"\bWHERE\b", s, flags=re.I):
+                return re.sub(
+                    r"\bWHERE\b(.*?)(\bORDER\s+BY\b|\bLIMIT\b|;|$)",
+                    lambda m: f"WHERE dealer_code = '{dealer_code}' AND ({m.group(1).strip()}) {m.group(2)}",
+                    s, count=1, flags=re.I | re.S,
+                )
+            m_tail = re.search(r"(\bORDER\s+BY\b|\bLIMIT\b|;|$)", s, flags=re.I)
+            pos = m_tail.start() if m_tail else len(s)
+            return f"{s[:pos]} WHERE dealer_code = '{dealer_code}' {s[pos:]}"
+        return sql
+
+    # 4) SELECT ... FROM <table> [alias] (supports both single-table and JOIN queries)
+    if low.startswith("select ") and " union " not in low:
+        m_from = re.search(r"\bFROM\s+([a-zA-Z_][a-zA-Z0-9_]*)(?:\s+(?:AS\s+)?([a-zA-Z_][a-zA-Z0-9_]*))?\b", s, flags=re.I)
+        if m_from:
+            tbl = m_from.group(1).lower()
+            alias = m_from.group(2)
+            if alias and alias.upper() in {"WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "INNER", "LEFT", "RIGHT", "CROSS", "JOIN", "ON"}:
+                alias = None
+            col_ref = f"{alias}.dealer_code" if alias else "dealer_code"
+            if tbl in TENANT_TABLES:
+                if re.search(r"\bWHERE\b", s, flags=re.I):
+                    return re.sub(
+                        r"\bWHERE\b(.*?)(\bGROUP\s+BY\b|\bHAVING\b|\bORDER\s+BY\b|\bLIMIT\b|;|$)",
+                        lambda m: f"WHERE {col_ref} = '{dealer_code}' AND ({m.group(1).strip()}) {m.group(2)}",
+                        s, count=1, flags=re.I | re.S,
+                    )
+                m_tail = re.search(r"(\bGROUP\s+BY\b|\bHAVING\b|\bORDER\s+BY\b|\bLIMIT\b|;|$)", s, flags=re.I)
+                pos = m_tail.start() if m_tail else len(s)
+                return f"{s[:pos]} WHERE {col_ref} = '{dealer_code}' {s[pos:]}"
+    return sql
+
+
+class TenantScopedConnection:
+    """Thin proxy around SQLite/Postgres connections enforcing dealer_code isolation."""
+
+    def __init__(self, raw_conn, dealer_code):
+        self._conn = raw_conn
+        self._dc = dealer_code
+
+    def execute(self, sql, params=()):
+        scoped_sql = _scope_sql_with_dealer_code(sql, self._dc)
+        return self._conn.execute(scoped_sql, params) if params != () else self._conn.execute(scoped_sql)
+
+    def executemany(self, sql, seq_of_params):
+        scoped_sql = _scope_sql_with_dealer_code(sql, self._dc)
+        return self._conn.executemany(scoped_sql, seq_of_params)
+
+    def executescript(self, sql_script):
+        return self._conn.executescript(sql_script)
+
+    def commit(self):
+        return self._conn.commit()
+
+    def rollback(self):
+        return self._conn.rollback()
+
+    def close(self):
+        return self._conn.close()
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
 @contextmanager
 def db_session():
-    """Transactional context manager for SQLite operations."""
-    conn = get_connection()
+    """Transactional context manager for SQLite/Postgres operations with automatic dealer_code isolation."""
+    raw_conn = get_connection()
+    dc = get_active_dealer_code()
+    conn = raw_conn if dc == "__RAW__" else TenantScopedConnection(raw_conn, dc)
     try:
         yield conn
         conn.commit()
@@ -1331,6 +1520,21 @@ CREATE TABLE IF NOT EXISTS security_code_state (
     created_at TEXT DEFAULT (datetime('now', 'localtime'))
 );
 
+CREATE TABLE IF NOT EXISTS dealerships (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dealer_code TEXT NOT NULL UNIQUE,
+    showroom_name TEXT NOT NULL DEFAULT '',
+    location_name TEXT NOT NULL DEFAULT '',
+    display_name TEXT NOT NULL DEFAULT '',
+    company_name_tamil TEXT DEFAULT '',
+    address TEXT DEFAULT '',
+    official_phone TEXT DEFAULT '',
+    branches_json TEXT DEFAULT '[]',
+    status TEXT DEFAULT 'Active',
+    created_at TEXT DEFAULT (datetime('now', 'localtime')),
+    updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+
 CREATE TABLE IF NOT EXISTS portal_settings (
     setting_key TEXT PRIMARY KEY,
     setting_value TEXT NOT NULL,
@@ -1545,7 +1749,7 @@ def _hash_plaintext_passwords():
 def _init_db_impl():
     """Create SQLite tables, indexes, and seed default PD charge slabs if empty."""
     ensure_sql_data_dir()
-    with db_session() as conn:
+    with raw_db_session() as conn:
         if USE_POSTGRES:
             # Several serverless instances can cold-start at once; serialise the schema/backfill work
             # (held until this transaction commits) so they don't deadlock on the same tables.
@@ -1661,6 +1865,47 @@ def _init_db_impl():
             conn.execute("ALTER TABLE super_admin ADD COLUMN permissions_json TEXT DEFAULT '[\"all\"]'")
         if "official_mobile" not in sa_cols:
             conn.execute("ALTER TABLE super_admin ADD COLUMN official_mobile TEXT DEFAULT ''")
+        if "dealer_code" not in sa_cols:
+            conn.execute("ALTER TABLE super_admin ADD COLUMN dealer_code TEXT DEFAULT 'ALL'")
+
+        # Multi-Dealership / Multi-Location Isolation: ensure dealer_code column + indexes across ALL tenant tables
+        for _t_tbl in sorted(TENANT_TABLES):
+            try:
+                _t_cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({_t_tbl})").fetchall()}
+                if _t_cols and "dealer_code" not in _t_cols:
+                    conn.execute(f"ALTER TABLE {_t_tbl} ADD COLUMN dealer_code TEXT NOT NULL DEFAULT 'SMM'")
+            except Exception:
+                pass
+        for _idx_tbl in ("customers", "service_vehicles", "pickup_drop", "vehicle_sales", "amc_contracts", "followup_activity_logs", "cces", "advisors", "technicians", "upload_batches"):
+            try:
+                conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{_idx_tbl}_dealer_code ON {_idx_tbl}(dealer_code)")
+            except Exception:
+                pass
+
+        # Seed default Shri Murugesan Motor LLP (SMM) dealership if dealerships table is empty
+        d_cnt_row = conn.execute("SELECT COUNT(*) AS c FROM dealerships").fetchone()
+        if not d_cnt_row or int(d_cnt_row["c"] or 0) == 0:
+            import json as _json_dlr
+            smm_branches = _json_dlr.dumps([
+                {"name": "Rathinam Nagar", "lat": 10.0156, "lng": 77.4820, "radius_km": 8.0, "aliases": ["RN", "Rathinam Nagar", "Theni"]},
+                {"name": "Palanichettipatti", "lat": 9.9850, "lng": 77.4560, "radius_km": 6.0, "aliases": ["PCP", "Palanichettipatti", "Pallichettipatti"]},
+            ])
+            conn.execute(
+                """
+                INSERT INTO dealerships (dealer_code, showroom_name, location_name, display_name, company_name_tamil, address, official_phone, branches_json, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Active')
+                """,
+                (
+                    "SMM",
+                    "Shri Murugesan Motor LLP",
+                    "Theni",
+                    "Shri Murugesan Motor LLP - Theni",
+                    "ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி",
+                    "Theni (Rathinam Nagar & Palanichettipatti)",
+                    "9976260177",
+                    smm_branches,
+                ),
+            )
         if "is_owner" not in sa_cols:
             # Owner accounts can only be edited by themselves and can never be removed through the portal.
             conn.execute("ALTER TABLE super_admin ADD COLUMN is_owner INTEGER DEFAULT 0")
@@ -4823,7 +5068,9 @@ def compose_pickup_otp_messages(pd_row, cust_row=None, otp_code="", tech_names="
     cname = str(p_d.get("customer_name") or c_d.get("customer_name") or c_d.get("Customer Name") or "Customer").strip()
     reg = str(p_d.get("reg_no") or c_d.get("reg_no") or c_d.get("Regn. No.") or "").strip()
     model = str(p_d.get("model") or c_d.get("model") or c_d.get("Vehicle Model") or "").strip()
-    branch = str(p_d.get("branch") or c_d.get("branch") or c_d.get("Branch") or "Shri Murugesan Motor LLP").strip()
+    br_info = get_dealer_branding(dealer_code=get_active_dealer_code())
+    comp_disp = br_info.get("display_name") or br_info.get("showroom_name") or "Shri Murugesan Motor LLP"
+    branch = str(p_d.get("branch") or c_d.get("branch") or c_d.get("Branch") or comp_disp).strip()
     p_time = str(p_d.get("pickup_commitment_time") or p_d.get("pickup_req_time") or "").strip()
     d_time = str(p_d.get("drop_commitment_time") or p_d.get("drop_req_time") or "").strip()
     d_loc = str(p_d.get("dropping_location") or p_d.get("pickup_location") or "").strip()
@@ -4835,7 +5082,7 @@ def compose_pickup_otp_messages(pd_row, cust_row=None, otp_code="", tech_names="
     drop_tech = str(p_d.get("allocated_drop_person") or tech).strip()
 
     cust_msg = (
-        f"அன்பார்ந்த {cname}, Shri Murugesan Motor LLP ({branch})-இல் தங்களது {model} ({reg}) வாகன சர்வீஸ் பிக்கப் பதிவு செய்யப்பட்டுள்ளது"
+        f"அன்பார்ந்த {cname}, {comp_disp} ({branch})-இல் தங்களது {model} ({reg}) வாகன சர்வீஸ் பிக்கப் பதிவு செய்யப்பட்டுள்ளது"
         f"{' (' + p_time + ')' if p_time else ''}. Technician: {tech}"
         f"{' (' + tech_mobile + ')' if tech_mobile else ''}. "
         f"Pickup & Drop Charge: Rs.{int(float(total_chg or 0))}. "
@@ -4845,7 +5092,7 @@ def compose_pickup_otp_messages(pd_row, cust_row=None, otp_code="", tech_names="
         f"Pickup Duty - {cname} ({reg}, {model}) | Branch: {branch} | Time: {p_time or 'Scheduled'}"
     ).strip()
     delivery_cust_msg = (
-        f"அன்பார்ந்த {cname} அவர்களே, Shri Murugesan Motor LLP ({branch})-இல் தங்களது வாகனம் {model} ({reg}) சர்வீஸ் முடிந்து டெலிவரிக்குக் (Delivery) கொண்டு வரப்படுகிறது"
+        f"அன்பார்ந்த {cname} அவர்களே, {comp_disp} ({branch})-இல் தங்களது வாகனம் {model} ({reg}) சர்வீஸ் முடிந்து டெலிவரிக்குக் (Delivery) கொண்டு வரப்படுகிறது"
         f"{' (' + d_time + ')' if d_time else ''}. Dropping Staff: {drop_tech}. "
         f"{'Delivery OTP: ' + drop_otp + ' — வாகனத்தைப் பெறும்போது டெலிவரி நபரிடம் தவறாமல் இந்த OTP-ஐத் தெரிவிக்கவும்.' if drop_otp else 'வாகனத்தைப் பெறும்போது Delivery OTP-ஐத் தெரிவிக்கவும்.'}"
     ).strip()
@@ -7733,6 +7980,68 @@ def audit_and_reverse_same_day_misuse(conn, apply_fix=False):
         "reversed_count": reversed_count,
         "items": items,
     }
+
+
+def get_all_dealerships(conn=None, active_only=True):
+    """Return all configured dealerships from global dealerships table."""
+    def _run(c):
+        sql = "SELECT * FROM dealerships"
+        if active_only:
+            sql += " WHERE LOWER(COALESCE(status, 'Active')) = 'active'"
+        sql += " ORDER BY id ASC"
+        out = []
+        for r in c.execute(sql).fetchall():
+            d = dict(r)
+            try:
+                d["branches"] = json.loads(d.get("branches_json") or "[]")
+            except Exception:
+                d["branches"] = []
+            out.append(d)
+        return out
+
+    if conn is not None:
+        return _run(conn)
+    with raw_db_session() as own_c:
+        return _run(own_c)
+
+
+def get_dealer_branding(conn=None, dealer_code=None):
+    """Return branding, address, and branch metadata for the active or requested dealer_code."""
+    dc = normalize_dealer_code(dealer_code or get_active_dealer_code())
+    def _run(c):
+        row = c.execute("SELECT * FROM dealerships WHERE UPPER(TRIM(dealer_code)) = ?", (dc,)).fetchone()
+        if not row and dc != DEFAULT_DEALER_CODE:
+            row = c.execute("SELECT * FROM dealerships WHERE UPPER(TRIM(dealer_code)) = ?", (DEFAULT_DEALER_CODE,)).fetchone()
+        if not row:
+            return {
+                "dealer_code": dc,
+                "showroom_name": "Shri Murugesan Motor LLP",
+                "location_name": "Theni",
+                "display_name": "Shri Murugesan Motor LLP - Theni",
+                "company_name_tamil": "ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி",
+                "address": "Theni",
+                "official_phone": "9976260177",
+                "branches": [
+                    {"name": "Rathinam Nagar", "lat": 10.0156, "lng": 77.4820, "radius_km": 8.0},
+                    {"name": "Palanichettipatti", "lat": 9.9850, "lng": 77.4560, "radius_km": 6.0},
+                ],
+                "status": "Active",
+            }
+        d = dict(row)
+        try:
+            d["branches"] = json.loads(d.get("branches_json") or "[]")
+        except Exception:
+            d["branches"] = []
+        if not d.get("display_name"):
+            sn = str(d.get("showroom_name") or "").strip()
+            ln = str(d.get("location_name") or "").strip()
+            d["display_name"] = f"{sn} - {ln}" if (sn and ln) else (sn or ln or dc)
+        return d
+
+    if conn is not None:
+        return _run(conn)
+    with raw_db_session() as own_c:
+        return _run(own_c)
 
 
 if __name__ == "__main__":

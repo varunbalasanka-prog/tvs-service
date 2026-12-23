@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Pickup OTP Verification - Shri Murugesan Motor LLP</title>
+    <title>Pickup OTP Verification - {{ active_dealer.display_name }}</title>
     <style>
         * {
             box-sizing: border-box;
@@ -117,7 +117,7 @@
         <div class="hdr">
             <img src="{{ url_for('static', filename='balasanka_logo.png') }}" alt="Balasanga Logo" class="lh-logo">
             <div style="text-align:center; flex:1;">
-                <h2>Shri Murugesan Motor LLP</h2>
+                <h2>{{ active_dealer.display_name }}</h2>
                 <p>{{ 'Dropping Duty Card & Drop OTP' if stage == 'drop' else ('Pickup Duty Card & Pickup OTP' if is_duty_view else 'Technician Pickup Duty & OTP') }}</p>
             </div>
         </div>

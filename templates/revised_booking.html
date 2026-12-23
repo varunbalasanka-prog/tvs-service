@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Shri Murugesan Motor LLP - Revised / Re-entry Service Booking</title>
+    <title>{{ active_dealer.display_name }} - Revised / Re-entry Service Booking</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="/static/free_map_autocomplete.js"></script>
@@ -58,7 +58,7 @@
         <div class="letterhead">
             <img src="{{ url_for('static', filename='balasanka_logo.png') }}" alt="Balasanga Logo" class="lh-logo">
             <div class="letterhead-center">
-                <h1>Shri Murugesan Motor LLP</h1>
+                <h1>{{ active_dealer.display_name }}</h1>
                 <p>225, ரத்தினம் நகர், பெரியகுளம் ரோடு, தேனி.<br>தொடர்புக்கு: {{ cce_mobile }}</p>
             </div>
         </div>

@@ -3,7 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Shri Murugesan Motor LLP - Dashboard</title>
+    <title>{{ active_dealer.display_name }} - Dashboard</title>
+    <script>window.ACTIVE_DEALER = {{ active_dealer | tojson }};</script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
         body { background-color: #f0f4f8; padding: 10px; }
@@ -93,8 +94,8 @@
             <div class="header-left">
                 <img src="{{ url_for('static', filename='balasanka_logo.png') }}" alt="Balasanga Logo" class="logo-img">
                 <div class="company-info">
-                    <h1>Shri Murugesan Motor LLP</h1>
-                    <p>Service Followup Management System</p>
+                    <h1>{{ active_dealer.display_name }}</h1>
+                    <p>Service Followup Management System • <span style="color:#0f766e;">{{ active_dealer.address or active_dealer.location_name }}</span></p>
                 </div>
             </div>
             <div class="header-actions">
@@ -111,6 +112,14 @@
         <div class="welcome-bar">
             <p id="welcomeUser" style="color: #2d3748; font-size: 14px; font-weight: bold;">Welcome!</p>
             <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                {% if all_dealerships %}
+                <select id="dashDealerSwitcher" onchange="switchActiveDealership(this.value)" style="padding:6px 10px; border-radius:6px; border:1px solid #0f766e; font-size:12.5px; font-weight:700; color:#0f766e; background:#f0fdfa;" title="Switch Active Dealership / Location">
+                    {% for d in all_dealerships %}
+                    <option value="{{ d.dealer_code }}" {% if d.dealer_code == active_dealer.dealer_code %}selected{% endif %}>🏢 {{ d.display_name }} ({{ d.dealer_code }})</option>
+                    {% endfor %}
+                </select>
+                {% endif %}
+                <button type="button" id="dashDealershipMasterBtn" class="btn-corp" style="background-color:#0f766e; color:#fff; display:none;" onclick="openDealershipMasterModal()" title="Super Admin: Create / Manage Locations & Dealerships">🏢 Locations / Dealerships</button>
                 <a href="/user_access" id="dashUserAccessBtn" class="btn-corp" style="background-color:#312e81; color:#fff; display:none; text-decoration:none;" title="Super Admin: User Access & Permissions">🔐 User Access &amp; Permissions</a>
                 <button type="button" class="btn-corp" id="dashSecurityCodeBtn" style="background-color:#7c2d12; color:#fff; display:none;" title="Security Code & Active Users" onclick="openDashSecurityCodeModal()">🔐 Security Code</button>
                 <button type="button" class="sa-edit-btn btn-corp" id="saEditToggleBtn" style="background-color:#334155;" title="Credentials & Password Reset" onclick="toggleSuperAdminBox()">Password Reset</button>
@@ -4026,7 +4035,96 @@
             if (b && (r === 'super_admin' || r === 'admin')) b.style.display = 'inline-flex';
             const ua = document.getElementById('dashUserAccessBtn');
             if (ua && r === 'super_admin') ua.style.display = 'inline-flex';
+            const dm = document.getElementById('dashDealershipMasterBtn');
+            if (dm && r === 'super_admin') dm.style.display = 'inline-flex';
         })();
+
+        async function switchActiveDealership(dc) {
+            if (!dc) return;
+            const res = await fetch('/api/master/switch_dealership', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ role: localStorage.getItem('userRole') || '', dealer_code: dc })
+            });
+            const d = await res.json().catch(() => ({}));
+            if (res.ok && d.status === 'success') {
+                localStorage.setItem('dealerCode', d.dealer_code || dc);
+                localStorage.setItem('dealerDisplayName', (d.dealer_branding && d.dealer_branding.display_name) || dc);
+                window.location.reload();
+            } else {
+                alert(d.message || 'Unable to switch dealership!');
+            }
+        }
+
+        function openDealershipMasterModal() {
+            const m = document.getElementById('dealershipMasterModal');
+            if (m) m.style.display = 'flex';
+            loadDealershipMasterList();
+        }
+
+        async function loadDealershipMasterList() {
+            const body = document.getElementById('dlrMasterTableBody');
+            if (!body) return;
+            body.innerHTML = '<tr><td colspan="5" style="padding:10px; text-align:center;">Loading...</td></tr>';
+            const res = await fetch('/api/master/dealerships');
+            const d = await res.json().catch(() => ({}));
+            if (!res.ok) { body.innerHTML = `<tr><td colspan="5" style="color:red; padding:8px;">${d.message || 'Error'}</td></tr>`; return; }
+            window._dealershipMasterCache = d.dealerships || [];
+            body.innerHTML = (d.dealerships || []).map((x, idx) => {
+                const brStr = (x.branches || []).map(b => b.name || b).join(', ') || '-';
+                const isAct = (x.dealer_code === d.active_dealer_code);
+                return `<tr style="border-bottom:1px solid #e2e8f0; background:${isAct ? '#f0fdfa' : '#fff'};">
+                    <td style="padding:7px;"><b>${x.dealer_code}</b></td>
+                    <td style="padding:7px;"><b>${x.display_name || (x.showroom_name + ' - ' + x.location_name)}</b><br><span style="font-size:11px; color:#475569;">${x.company_name_tamil || ''}</span></td>
+                    <td style="padding:7px; font-size:11.5px;">${x.address || '-'}<br><span style="color:#0f766e;">${x.official_phone || ''}</span></td>
+                    <td style="padding:7px; font-size:11.5px;">${brStr}</td>
+                    <td style="padding:7px; display:flex; gap:5px; flex-wrap:wrap;">
+                        <button type="button" onclick="editDealershipRow(${idx})" style="background:#2563eb; color:#fff; border:none; border-radius:4px; padding:4px 8px; font-size:11px; cursor:pointer;">✏️ Edit</button>
+                        ${isAct ? '<span style="background:#047857; color:#fff; border-radius:4px; padding:4px 8px; font-size:11px; font-weight:700;">Active</span>' : `<button type="button" onclick="switchActiveDealership('${x.dealer_code}')" style="background:#0f766e; color:#fff; border:none; border-radius:4px; padding:4px 8px; font-size:11px; cursor:pointer;">Enter Location →</button>`}
+                    </td>
+                </tr>`;
+            }).join('');
+        }
+
+        function editDealershipRow(idx) {
+            const x = (window._dealershipMasterCache || [])[idx];
+            if (!x) return;
+            document.getElementById('dlrCodeInp').value = x.dealer_code || '';
+            document.getElementById('dlrShowroomInp').value = x.showroom_name || '';
+            document.getElementById('dlrLocationInp').value = x.location_name || '';
+            document.getElementById('dlrTamilInp').value = x.company_name_tamil || '';
+            document.getElementById('dlrAddressInp').value = x.address || '';
+            document.getElementById('dlrPhoneInp').value = x.official_phone || '';
+            document.getElementById('dlrBranchesInp').value = (x.branches || []).map(b => b.name || b).join(', ');
+        }
+
+        async function saveDealershipMaster() {
+            const dealer_code = (document.getElementById('dlrCodeInp')?.value || '').trim();
+            const showroom_name = (document.getElementById('dlrShowroomInp')?.value || '').trim();
+            const location_name = (document.getElementById('dlrLocationInp')?.value || '').trim();
+            const company_name_tamil = (document.getElementById('dlrTamilInp')?.value || '').trim();
+            const address = (document.getElementById('dlrAddressInp')?.value || '').trim();
+            const official_phone = (document.getElementById('dlrPhoneInp')?.value || '').trim();
+            const branches = (document.getElementById('dlrBranchesInp')?.value || '').trim();
+            const msgEl = document.getElementById('dlrSaveMsg');
+            if (!dealer_code || !showroom_name || !location_name) {
+                if (msgEl) { msgEl.style.color = '#b91c1c'; msgEl.innerText = 'Dealer Code, Showroom Name, and Location Name are required!'; }
+                return;
+            }
+            const res = await fetch('/api/master/dealerships', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ role: localStorage.getItem('userRole') || '', dealer_code, showroom_name, location_name, company_name_tamil, address, official_phone, branches })
+            });
+            const d = await res.json().catch(() => ({}));
+            if (msgEl) {
+                msgEl.style.color = res.ok ? '#047857' : '#b91c1c';
+                msgEl.innerText = d.message || 'Done';
+            }
+            if (res.ok) {
+                loadDealershipMasterList();
+            }
+        }
 
         function openDashSecurityCodeModal() {
             const m = document.getElementById('dashSecurityCodeModal');
@@ -4138,6 +4236,34 @@
                         <tbody id="dashSecActiveUsersBody"></tbody>
                     </table>
                 </div>
+            </div>
+        </div>
+    </div>
+    <!-- DEALERSHIP & LOCATION MASTER MODAL (SUPER ADMIN) -->
+    <div id="dealershipMasterModal" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.65); z-index:9999; align-items:center; justify-content:center; padding:12px;">
+        <div style="background:#fff; border-radius:12px; max-width:820px; width:100%; max-height:90vh; overflow:auto; padding:18px; box-shadow:0 16px 40px rgba(0,0,0,0.3);">
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0; padding-bottom:10px; margin-bottom:12px;">
+                <h3 style="margin:0; font-size:16px; color:#0f766e;">🏢 Dealership &amp; Location Master (100% Isolated DB per Location)</h3>
+                <button type="button" onclick="document.getElementById('dealershipMasterModal').style.display='none'" style="border:none; background:#f1f5f9; border-radius:6px; padding:4px 10px; cursor:pointer; font-weight:700;">✖</button>
+            </div>
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:8px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:10px; margin-bottom:12px;">
+                <div><label style="font-size:11px; font-weight:700;">Dealer Code *</label><input type="text" id="dlrCodeInp" class="form-control" placeholder="e.g. BLSK_VNR"></div>
+                <div><label style="font-size:11px; font-weight:700;">Showroom Name *</label><input type="text" id="dlrShowroomInp" class="form-control" placeholder="e.g. Balasanka TVS"></div>
+                <div><label style="font-size:11px; font-weight:700;">Location Name *</label><input type="text" id="dlrLocationInp" class="form-control" placeholder="e.g. Virudhunagar"></div>
+                <div><label style="font-size:11px; font-weight:700;">Tamil Company Name</label><input type="text" id="dlrTamilInp" class="form-control" placeholder="பாலசங்கா டிவிஎஸ், விருதுநகர்"></div>
+                <div><label style="font-size:11px; font-weight:700;">Address (Master)</label><input type="text" id="dlrAddressInp" class="form-control" placeholder="Full Showroom Address"></div>
+                <div><label style="font-size:11px; font-weight:700;">Official Phone</label><input type="text" id="dlrPhoneInp" class="form-control" placeholder="Official Contact No"></div>
+                <div style="grid-column:1/-1;"><label style="font-size:11px; font-weight:700;">Branches (comma-separated)</label><input type="text" id="dlrBranchesInp" class="form-control" placeholder="e.g. Virudhunagar Main, Aruppukottai Road"></div>
+                <div style="grid-column:1/-1; display:flex; gap:8px; align-items:center;">
+                    <button type="button" onclick="saveDealershipMaster()" style="background:#0f766e; color:#fff; border:none; border-radius:6px; padding:7px 14px; font-weight:700; cursor:pointer;">💾 Save Dealership / Location</button>
+                    <span id="dlrSaveMsg" style="font-size:12px; font-weight:700;"></span>
+                </div>
+            </div>
+            <div style="overflow-x:auto; border:1px solid #cbd5e1; border-radius:8px;">
+                <table style="width:100%; border-collapse:collapse; font-size:12px;">
+                    <thead><tr style="background:#0f172a; color:#fff; text-align:left;"><th style="padding:7px;">Code</th><th style="padding:7px;">Showroom &amp; Location</th><th style="padding:7px;">Address / Phone</th><th style="padding:7px;">Branches</th><th style="padding:7px;">Action</th></tr></thead>
+                    <tbody id="dlrMasterTableBody"></tbody>
+                </table>
             </div>
         </div>
     </div>

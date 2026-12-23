@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Shri Murugesan Motor LLP - Re-entry Booking Confirmed</title>
+    <title>{{ active_dealer.display_name }} - Re-entry Booking Confirmed</title>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
         body { background-color: #f0f4f8; padding: 20px; display: flex; justify-content: center; align-items: center; min-height: 100vh; }
@@ -25,7 +25,7 @@
         <div class="letterhead">
             <img src="{{ url_for('static', filename='balasanka_logo.png') }}" alt="Balasanga Logo" class="lh-logo">
             <div style="text-align:center; flex:1;">
-                <b style="color:#1a365d; font-size:16px;">Shri Murugesan Motor LLP</b>
+                <b style="color:#1a365d; font-size:16px;">{{ active_dealer.display_name }}</b>
                 <div style="color:#4a5568; font-size:11px;">Theni | {{ cce_mobile }}</div>
             </div>
         </div>
@@ -60,7 +60,7 @@
         {% endif %}
 
         <div class="footer-note">
-            தொடர்புக்கு: <b>{{ cce_mobile }}</b> — <b>Shri Murugesan Motor LLP, தேனி</b>.
+            தொடர்புக்கு: <b>{{ cce_mobile }}</b> — <b>{{ active_dealer.display_name }}, தேனி</b>.
         </div>
     </div>
 </body>

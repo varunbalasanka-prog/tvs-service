@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Shri Murugesan Motor LLP - Login</title>
+    <title>{{ active_dealer.display_name }} - Login</title>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
         body { background-color: #f0f4f8; display: flex; justify-content: center; align-items: center; height: 100vh; padding: 15px; }
@@ -32,7 +32,7 @@
         <div class="dual-logo-row" style="justify-content:center;">
             <img src="{{ url_for('static', filename='balasanka_logo.png') }}" alt="Balasanga Logo" class="logo-img">
         </div>
-        <h2>Shri Murugesan Motor LLP</h2>
+        <h2>{{ active_dealer.display_name }}</h2>
         <p>Service Followup Management System</p>
         
         <div class="form-group">

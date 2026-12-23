@@ -13,7 +13,7 @@ os.environ["TZ"] = os.environ.get("TVS_TZ", "IST-5:30")  # POSIX form: needs no 
 if hasattr(time, "tzset"):
     time.tzset()
 
-from flask import Flask, jsonify, redirect, render_template, request, session
+from flask import Flask, g, jsonify, redirect, render_template, request, session
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from paths import writable_dir
@@ -87,7 +87,20 @@ _BP_ASSET_VER = _compute_bp_asset_ver()
 
 @app.context_processor
 def inject_static_versions():
-    return {'bp_ver': _BP_ASSET_VER}
+    from db import get_all_dealerships, get_dealer_branding, init_db
+    try:
+        init_db()
+        active_dlr = get_dealer_branding()
+        dlr_list = get_all_dealerships(active_only=True) if str(session.get('user_role') or '').lower() == 'super_admin' else []
+    except Exception:
+        active_dlr = {
+            'dealer_code': 'SMM', 'showroom_name': 'Shri Murugesan Motor LLP',
+            'location_name': 'Theni', 'display_name': 'Shri Murugesan Motor LLP - Theni',
+            'company_name_tamil': 'ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி', 'address': 'Theni',
+            'official_phone': '9976260177', 'branches': [],
+        }
+        dlr_list = []
+    return {'bp_ver': _BP_ASSET_VER, 'active_dealer': active_dlr, 'all_dealerships': dlr_list}
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 app.config['SESSION_COOKIE_SECURE'] = os.environ.get('SESSION_COOKIE_SECURE', '').strip() == '1'
@@ -96,6 +109,7 @@ app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(hours=int(os.environ.get('S
 _PUBLIC_API_PATHS = {
     '/api/login',
     '/api/logout',
+    '/api/dealerships/public',
     '/api/session/heartbeat',
     '/api/technician_otp/verify',
     '/api/pickup_drop/calculate_charge',
@@ -281,6 +295,15 @@ def enforce_access_policy():
         if path.startswith(_STAFF_PAGE_PREFIXES) and not sess_role:
             return redirect('/')
         m = _SIGNED_PAGE_RE.match(path)
+        if m and not sess_role:
+            try:
+                from db import normalize_dealer_code, raw_db_session
+                with raw_db_session() as rconn:
+                    cr_dc = rconn.execute("SELECT dealer_code FROM customers WHERE id = ?", (int(m.group(2)),)).fetchone()
+                    if cr_dc and cr_dc["dealer_code"]:
+                        g.active_dealer_code = normalize_dealer_code(cr_dc["dealer_code"])
+            except Exception:
+                pass
         if m and not sess_role:
             has_booking_token = m.group(1) == 'booking' and (request.args.get('t') or request.form.get('token'))
             if m.group(1) == 'tech_duty':

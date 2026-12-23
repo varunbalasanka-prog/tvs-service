@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Booking Status - Shri Murugesan Motor LLP</title>
+    <title>Booking Status - {{ active_dealer.display_name }}</title>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
         body { background-color: #f0f4f8; padding: 20px; display: flex; justify-content: center; align-items: center; min-height: 100vh; }
@@ -27,7 +27,7 @@
         <div class="letterhead">
             <img src="{{ url_for('static', filename='balasanka_logo.png') }}" alt="Balasanga Logo" class="lh-logo">
             <div class="letterhead-center">
-                <h1>Shri Murugesan Motor LLP</h1>
+                <h1>{{ active_dealer.display_name }}</h1>
                 <p>225, ரத்தினம் நகர், பெரியகுளம் ரோடு, தேனி.<br>தொடர்புக்கு: {{ cce_mobile }}</p>
             </div>
         </div>
@@ -55,9 +55,9 @@
                 </div>
             {% endif %}
 
-            <p>Shri Murugesan Motor LLP உங்களை அன்புடன் வரவேற்கிறது. மேலும் விவரங்களுக்கு <b>{{ cce_mobile }}</b> என்ற எண்ணைத் தொடர்பு கொள்ளவும்.</p>
+            <p>{{ active_dealer.display_name }} உங்களை அன்புடன் வரவேற்கிறது. மேலும் விவரங்களுக்கு <b>{{ cce_mobile }}</b> என்ற எண்ணைத் தொடர்பு கொள்ளவும்.</p>
         {% endif %}
-        <div class="badge">நன்றி, Shri Murugesan Motor LLP, தேனி.</div>
+        <div class="badge">நன்றி, {{ active_dealer.display_name }}, தேனி.</div>
     </div>
 </body>
 </html>
