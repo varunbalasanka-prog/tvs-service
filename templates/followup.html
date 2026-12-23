@@ -3678,17 +3678,43 @@
             const pSt = (cust.pd_pickup_status || '').toLowerCase();
             const otpSt = (cust.pd_pickup_otp_status || '').toLowerCase();
             const curSt = (cust.current_status || '').toLowerCase();
-            return Boolean(
+            const explicitPicked = Boolean(
                 pSt.includes('done')
                 || pSt.includes('picked')
                 || pSt.includes('complet')
                 || pSt.includes('jc opened')
                 || otpSt === 'verified'
-                || cust.pd_has_open_jc
-                || cust.pd_is_invoiced
-                || cust.is_invoiced_or_delivered
-                || curSt.includes('service done')
             );
+            if (explicitPicked) return true;
+
+            const todayIso = getTodayIsoLocal();
+            const pDt = getPdPickupDateIso(cust);
+            // Future scheduled pickup (e.g. Tomorrow / Upcoming) that has NOT been picked up yet
+            // must NEVER be treated as Pickup Done or leaked into Tomorrow/Upcoming Dropping!
+            if (pDt && pDt > todayIso) return false;
+
+            const jcDt = String(cust.pd_jc_date || '').trim().slice(0, 10);
+            const jcOnOrAfterPickup = Boolean(jcDt && (!pDt || jcDt >= pDt));
+            if (cust.pd_has_open_jc && jcOnOrAfterPickup) return true;
+            if (cust.pd_is_invoiced && jcOnOrAfterPickup) return true;
+            if (!pDt && (cust.is_invoiced_or_delivered || curSt.includes('service done'))) return true;
+            return false;
+        }
+
+        function isRealPickupAndInvoicedForDropOtp(cust) {
+            if (isPickupOnlyCustomer(cust)) return false;
+            if (!isWaitingForDroppingCustomer(cust)) return false;
+            const pSt = (cust.pd_pickup_status || '').toLowerCase();
+            const otpSt = (cust.pd_pickup_otp_status || '').toLowerCase();
+            const realPickupDone = Boolean(
+                otpSt === 'verified'
+                || pSt.includes('done')
+                || pSt.includes('picked')
+                || pSt.includes('complet')
+                || pSt.includes('jc opened')
+            );
+            if (!realPickupDone) return false;
+            return Boolean(cust.pd_is_invoiced || (cust.pd_jc_date && cust.is_invoiced_or_delivered));
         }
 
         function isDroppingDoneOrClosed(cust) {
@@ -5062,7 +5088,39 @@
                 };
                 const pDtMsg = fmtPdMsgDt(cust.pd_actual_pickup_time || cust.pd_pickup_commitment || cust.pd_pickup_req);
                 const dDtMsg = isPickupOnlyCustomer(cust) ? '' : fmtPdMsgDt(cust.pd_drop_commitment || cust.pd_drop_req);
-                if (isPd && isWaitingForDroppingCustomer(cust)) {
+                const cceMobClean = String(cust.cce_mobile || '').replace(/\D/g, '').slice(-10);
+                const cceNmDisp = cust.cce_name || 'CCE';
+                const isSuperAdminView = (roleNow === 'super_admin');
+                if (isPd && !pickedFlag && confStatus.toLowerCase() === 'confirmed') {
+                    const cNmPd = cust.customer_name || 'Customer';
+                    const vNoPd = cust.reg_no || cust.frame_no || '';
+                    const mNmPd = cust.model || 'Vehicle';
+                    const brPd = cust.branch || 'Rathinam Nagar';
+                    const pOtpPd = String(cust.pd_pickup_otp || '').trim();
+                    const cMobPd = String(cust.confirmed_pickup_phone || cust.mobile || '').replace(/\D/g, '').slice(-10);
+                    const pOtpMsg = `வணக்கம் ${cNmPd}, தங்களது ${mNmPd} (${vNoPd}) வாகனத்தின் Pickup & Drop முன்பதிவு உறுதி செய்யப்பட்டது (${brPd}).${pDtMsg ? `\n• Pickup நேரம்: ${pDtMsg}` : ''}${dDtMsg ? `\n• டெலிவரி (Delivery) நேரம்: ${dDtMsg}` : ''}\n• மொத்த கட்டணம்: ₹${cust.pd_total_charge || '0'}\nPickup Technician வண்டியை எடுக்க வரும்போது இந்த Pickup OTP: ${pOtpPd || 'N/A'}-ஐ பகிரவும்.\n\nநன்றி,\nஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி.`;
+                    if (isSuperAdminView && pOtpPd) {
+                        const cceFwdText = `CCE PICKUP OTP FORWARD (${cNmPd} - ${vNoPd})\nகஸ்டமருக்கு இந்த Pickup OTP மெசேஜை உங்கள் நம்பரிலிருந்து அனுப்பவும்:\n\n${pOtpMsg}`;
+                        const cceWaUrl = cceMobClean ? `https://wa.me/91${cceMobClean}?text=${encodeURIComponent(cceFwdText)}` : `https://wa.me/?text=${encodeURIComponent(cceFwdText)}`;
+                        cardNotifButtonsHtml = `
+                            <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:6px; align-items:center;" onclick="event.stopPropagation()">
+                                <a href="${cceWaUrl}" target="_blank" style="background:#7c3aed; color:#fff; padding:3px 8px; border-radius:4px; font-size:10.5px; font-weight:700; text-decoration:none;">📲 Send Pickup OTP to CCE (${escHtml(cceNmDisp)})</a>
+                                ${cust.pd_pickup_otp_msg_sent ? `<button type="button" onclick="togglePdOtpMsgStatus(${cust.row_index}, 'pickup', 'unlock')" style="background:#d97706; color:#fff; border:none; padding:3px 8px; border-radius:4px; font-size:10.5px; font-weight:700; cursor:pointer;">🔓 Unlock CCE OTP</button>` : `<span style="font-size:10.5px; color:#b45309; font-weight:700;">⏳ CCE Send Pending</span>`}
+                            </div>
+                        `;
+                    } else if (pOtpPd && !cust.pd_pickup_otp_msg_sent) {
+                        const pWaUrl = cMobPd ? `https://wa.me/91${cMobPd}?text=${encodeURIComponent(pOtpMsg)}` : `https://wa.me/?text=${encodeURIComponent(pOtpMsg)}`;
+                        const pSmsUrl = cMobPd ? `sms:${cMobPd}?body=${encodeURIComponent(pOtpMsg)}` : `sms:?body=${encodeURIComponent(pOtpMsg)}`;
+                        cardNotifButtonsHtml = `
+                            <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:6px;" onclick="event.stopPropagation()">
+                                <a href="${pWaUrl}" target="_blank" onclick="togglePdOtpMsgStatus(${cust.row_index}, 'pickup', 'mark_sent')" style="background:#d97706; color:#fff; padding:3px 8px; border-radius:4px; font-size:10.5px; font-weight:700; text-decoration:none;">⏳ Send Pickup OTP (WA)</a>
+                                <a href="${pSmsUrl}" onclick="togglePdOtpMsgStatus(${cust.row_index}, 'pickup', 'mark_sent')" style="background:#0f766e; color:#fff; padding:3px 8px; border-radius:4px; font-size:10.5px; font-weight:700; text-decoration:none;">💬 Pickup OTP (SMS)</a>
+                            </div>
+                        `;
+                    } else if (cust.pd_pickup_otp_msg_sent) {
+                        cardNotifButtonsHtml = `<div style="margin-top:5px;"><span style="font-size:10.5px; font-weight:700; color:#047857; background:#ecfdf5; border:1px solid #a7f3d0; padding:2px 6px; border-radius:4px;">✅ Pickup OTP Sent</span></div>`;
+                    }
+                } else if (isPd && isRealPickupAndInvoicedForDropOtp(cust)) {
                     const cNmPd = cust.customer_name || 'Customer';
                     const vNoPd = cust.reg_no || cust.frame_no || '';
                     const mNmPd = cust.model || 'Vehicle';
@@ -5077,13 +5135,27 @@
                     const dcWaUrl = cMobPd ? `https://wa.me/91${cMobPd}?text=${encodeURIComponent(dropCustMsg)}` : `https://wa.me/?text=${encodeURIComponent(dropCustMsg)}`;
                     const dcSmsUrl = cMobPd ? `sms:${cMobPd}?body=${encodeURIComponent(dropCustMsg)}` : `sms:?body=${encodeURIComponent(dropCustMsg)}`;
                     const dtWaUrl = dropMobPd ? `https://wa.me/91${dropMobPd}?text=${encodeURIComponent(dropDutyMsg)}` : `https://wa.me/?text=${encodeURIComponent(dropDutyMsg)}`;
-                    cardNotifButtonsHtml = `
-                        <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:6px;" onclick="event.stopPropagation()">
-                            <a href="${dcSmsUrl}" style="background:#0f766e; color:#fff; padding:3px 8px; border-radius:4px; font-size:10.5px; font-weight:700; text-decoration:none;">💬 Drop Cust SMS</a>
-                            <a href="${dcWaUrl}" target="_blank" style="background:#15803d; color:#fff; padding:3px 8px; border-radius:4px; font-size:10.5px; font-weight:700; text-decoration:none;">📲 Drop Cust WA</a>
-                            <a href="${dtWaUrl}" target="_blank" style="background:#7c3aed; color:#fff; padding:3px 8px; border-radius:4px; font-size:10.5px; font-weight:700; text-decoration:none;">🚚 Drop Tech WA (${escHtml(dropTechNm)})</a>
-                        </div>
-                    `;
+                    if (isSuperAdminView) {
+                        const cceDropFwd = `CCE DROP OTP FORWARD (${cNmPd} - ${vNoPd})\nகஸ்டமருக்கு இந்த Dropping OTP மெசேஜை உங்கள் நம்பரிலிருந்து அனுப்பவும்:\n\n${dropCustMsg}`;
+                        const cceDropWaUrl = cceMobClean ? `https://wa.me/91${cceMobClean}?text=${encodeURIComponent(cceDropFwd)}` : `https://wa.me/?text=${encodeURIComponent(cceDropFwd)}`;
+                        cardNotifButtonsHtml = `
+                            <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:6px; align-items:center;" onclick="event.stopPropagation()">
+                                <a href="${cceDropWaUrl}" target="_blank" style="background:#0f766e; color:#fff; padding:3px 8px; border-radius:4px; font-size:10.5px; font-weight:700; text-decoration:none;">📲 Send Drop OTP to CCE (${escHtml(cceNmDisp)})</a>
+                                ${cust.pd_drop_otp_msg_sent ? `<button type="button" onclick="togglePdOtpMsgStatus(${cust.row_index}, 'drop', 'unlock')" style="background:#d97706; color:#fff; border:none; padding:3px 8px; border-radius:4px; font-size:10.5px; font-weight:700; cursor:pointer;">🔓 Unlock Drop OTP</button>` : ''}
+                                <a href="${dtWaUrl}" target="_blank" style="background:#7c3aed; color:#fff; padding:3px 8px; border-radius:4px; font-size:10.5px; font-weight:700; text-decoration:none;">🚚 Drop Tech WA (${escHtml(dropTechNm)})</a>
+                            </div>
+                        `;
+                    } else {
+                        cardNotifButtonsHtml = `
+                            <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:6px; align-items:center;" onclick="event.stopPropagation()">
+                                ${!cust.pd_drop_otp_msg_sent ? `
+                                    <a href="${dcSmsUrl}" onclick="togglePdOtpMsgStatus(${cust.row_index}, 'drop', 'mark_sent')" style="background:#0f766e; color:#fff; padding:3px 8px; border-radius:4px; font-size:10.5px; font-weight:700; text-decoration:none;">💬 Drop Cust SMS</a>
+                                    <a href="${dcWaUrl}" target="_blank" onclick="togglePdOtpMsgStatus(${cust.row_index}, 'drop', 'mark_sent')" style="background:#15803d; color:#fff; padding:3px 8px; border-radius:4px; font-size:10.5px; font-weight:700; text-decoration:none;">📲 Drop Cust WA</a>
+                                ` : `<span style="font-size:10.5px; font-weight:700; color:#047857; background:#ecfdf5; border:1px solid #a7f3d0; padding:2px 6px; border-radius:4px;">✅ Drop OTP Sent</span>`}
+                                <a href="${dtWaUrl}" target="_blank" style="background:#7c3aed; color:#fff; padding:3px 8px; border-radius:4px; font-size:10.5px; font-weight:700; text-decoration:none;">🚚 Drop Tech WA (${escHtml(dropTechNm)})</a>
+                            </div>
+                        `;
+                    }
                 } else if (isPd && isPickupDoneOrOtpVerified(cust)) {
                     const cNmPd = cust.customer_name || 'Customer';
                     const vNoPd = cust.reg_no || cust.frame_no || '';
@@ -5683,11 +5755,44 @@
             if (advBox) advBox.innerHTML = '';
         }
 
-        function markPdMsgBtnSentAndAutoClose(el, modalId) {
+        async function togglePdOtpMsgStatus(rowIndex, stage, action) {
+            try {
+                const res = await fetch('/api/pickup_drop/otp_msg_status', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ row_index: rowIndex, stage: stage || 'pickup', action: action || 'mark_sent' })
+                });
+                const d = await res.json();
+                if (d.status === 'success') {
+                    const target = (currentCustomersData || []).find(x => String(x.row_index) === String(rowIndex)) || activeCustomerObj;
+                    if (target) {
+                        if (stage === 'drop') {
+                            target.pd_drop_otp_msg_sent = Boolean(d.msg_sent);
+                            target.pd_drop_otp_msg_sent_at = d.sent_at || '';
+                            target.pd_drop_otp_msg_sent_by = d.sent_by || '';
+                        } else {
+                            target.pd_pickup_otp_msg_sent = Boolean(d.msg_sent);
+                            target.pd_pickup_otp_msg_sent_at = d.sent_at || '';
+                            target.pd_pickup_otp_msg_sent_by = d.sent_by || '';
+                        }
+                    }
+                    renderActiveView();
+                } else if (action === 'unlock') {
+                    alert(d.message || 'Unable to unlock OTP send.');
+                }
+            } catch (e) {
+                console.error('togglePdOtpMsgStatus error:', e);
+            }
+        }
+
+        function markPdMsgBtnSentAndAutoClose(el, modalId, stage = 'pickup') {
             if (el) {
                 el.dataset.sent = '1';
                 el.innerText = '✅ Opened / Sent';
                 el.style.opacity = '0.8';
+            }
+            if (activeCustomerObj && activeCustomerObj.row_index) {
+                togglePdOtpMsgStatus(activeCustomerObj.row_index, stage || 'pickup', 'mark_sent');
             }
             setTimeout(() => {
                 const m = document.getElementById(modalId || 'pickupDropModal');
@@ -6066,6 +6171,10 @@
                         activeCustomerObj.pd_allocated_person = data.allocated_technician;
                         document.getElementById('pdAllocatedPersonInput').value = data.allocated_technician;
                     }
+                    if (data.pickup_otp) activeCustomerObj.pd_pickup_otp = data.pickup_otp;
+                    if (data.drop_otp) activeCustomerObj.pd_drop_otp = data.drop_otp;
+                    activeCustomerObj.pd_booking_confirmation_status = 'Confirmed';
+                    activeCustomerObj.pd_pickup_otp_msg_sent = false;
                     refreshTechShareLink(activeCustomerObj);
 
                     document.getElementById('pdBookingConfStatusDisplay').value = 'Confirmed';

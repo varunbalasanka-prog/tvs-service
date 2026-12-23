@@ -1940,7 +1940,7 @@ def get_followup_customers():
 
                 p_req_raw = str(pr["revised_pickup_req_date"] or pr["pickup_req_time"] or "").strip()
                 d_req_raw = "" if is_p_only else str(pr["drop_req_time"] or "").strip()
-                sv_pd = _match_sv_for_pd(pd_sv_reg, pd_sv_frame, pr["reg_no"], pr["frame_no"], p_req_raw or pr["created_at"])
+                sv_pd = _match_sv_for_pd(pd_sv_reg, pd_sv_frame, pr["reg_no"], pr["frame_no"], p_req_raw or pr["created_at"], strict_on_or_after=bool(p_req_raw))
                 p_comm_raw = str(pr["revised_pickup_commitment_date"] or pr["pickup_commitment_time"] or "").strip()
                 d_comm_raw = "" if is_p_only else str(pr["drop_commitment_time"] or "").strip()
 
@@ -2031,7 +2031,14 @@ def get_followup_customers():
                     "duty_card_shared_at": str(pr["duty_card_shared_at"] or "").strip() if "duty_card_shared_at" in pr.keys() else "",
                     "duty_card_shared_by": str(pr["duty_card_shared_by"] or "").strip() if "duty_card_shared_by" in pr.keys() else "",
                     "duty_card_share_targets": raw_share_targets,
+                    "pd_pickup_otp": str(pr["pickup_otp"] or "").strip(),
                     "pd_drop_otp": "" if is_p_only else str(pr["drop_otp"] or "").strip(),
+                    "pd_pickup_otp_msg_sent": bool(int(pr["pickup_otp_msg_sent"] or 0)) if "pickup_otp_msg_sent" in pr.keys() else False,
+                    "pd_pickup_otp_msg_sent_at": str(pr["pickup_otp_msg_sent_at"] or "").strip() if "pickup_otp_msg_sent_at" in pr.keys() else "",
+                    "pd_pickup_otp_msg_sent_by": str(pr["pickup_otp_msg_sent_by"] or "").strip() if "pickup_otp_msg_sent_by" in pr.keys() else "",
+                    "pd_drop_otp_msg_sent": False if is_p_only else (bool(int(pr["drop_otp_msg_sent"] or 0)) if "drop_otp_msg_sent" in pr.keys() else False),
+                    "pd_drop_otp_msg_sent_at": "" if is_p_only else (str(pr["drop_otp_msg_sent_at"] or "").strip() if "drop_otp_msg_sent_at" in pr.keys() else ""),
+                    "pd_drop_otp_msg_sent_by": "" if is_p_only else (str(pr["drop_otp_msg_sent_by"] or "").strip() if "drop_otp_msg_sent_by" in pr.keys() else ""),
                     "pd_allow_revised": str(pr["allow_revised"] or "Yes").strip(),
                     "pd_pickup_charge": str(round_charge_clean(pr["pickup_charge"] or 0)),
                     "pd_drop_charge": "0" if is_p_only else str(round_charge_clean(pr["drop_charge"] or 0)),
@@ -2520,7 +2527,14 @@ def get_followup_customers():
                         "duty_card_shared_at": pd_match.get("duty_card_shared_at", ""),
                         "duty_card_shared_by": pd_match.get("duty_card_shared_by", ""),
                         "duty_card_share_targets": pd_match.get("duty_card_share_targets") or [],
+                        "pd_pickup_otp": pd_match.get("pd_pickup_otp", ""),
                         "pd_drop_otp": "" if is_p_only_final else pd_match.get("pd_drop_otp", ""),
+                        "pd_pickup_otp_msg_sent": bool(pd_match.get("pd_pickup_otp_msg_sent")),
+                        "pd_pickup_otp_msg_sent_at": pd_match.get("pd_pickup_otp_msg_sent_at", ""),
+                        "pd_pickup_otp_msg_sent_by": pd_match.get("pd_pickup_otp_msg_sent_by", ""),
+                        "pd_drop_otp_msg_sent": False if is_p_only_final else bool(pd_match.get("pd_drop_otp_msg_sent")),
+                        "pd_drop_otp_msg_sent_at": "" if is_p_only_final else pd_match.get("pd_drop_otp_msg_sent_at", ""),
+                        "pd_drop_otp_msg_sent_by": "" if is_p_only_final else pd_match.get("pd_drop_otp_msg_sent_by", ""),
                         "pd_allow_revised": pd_match.get("pd_allow_revised", "Yes"),
                         "pd_created_by": pd_src_val,
                         "pd_booking_confirmation_status": pd_conf_st,
@@ -9377,17 +9391,18 @@ def _build_sv_pd_jc_maps(conn):
     return by_reg, by_frame
 
 
-def _match_sv_for_pd(sv_by_reg, sv_by_frame, reg_no, frame_no, pd_anchor_raw):
-    """Return latest matching service_vehicles dict on/after (pd_anchor - 2 days), if any."""
+def _match_sv_for_pd(sv_by_reg, sv_by_frame, reg_no, frame_no, pd_anchor_raw, strict_on_or_after=False):
+    """Return latest matching service_vehicles dict on/after pd_anchor (or -2d if no scheduled pickup date), if any."""
     rk = clean_vehicle_id(reg_no).lower()
     fk = clean_vehicle_id(frame_no).lower()
     cands = (sv_by_reg.get(rk, []) if rk else []) + (sv_by_frame.get(fk, []) if fk else [])
     if not cands:
         return None
     pd_anchor = parse_date_obj(pd_anchor_raw)
+    min_delta = 0 if strict_on_or_after else -2
     best = None
     for c_sv in cands:
-        if pd_anchor and (c_sv["jc_date"] - pd_anchor).days < -2:
+        if pd_anchor and (c_sv["jc_date"] - pd_anchor).days < min_delta:
             continue
         if best is None or (c_sv["has_605"] and not best["has_605"]) or c_sv["jc_date"] > best["jc_date"]:
             best = c_sv

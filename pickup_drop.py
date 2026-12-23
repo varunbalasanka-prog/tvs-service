@@ -232,6 +232,12 @@ def get_pickup_drop_details():
                     "drop_otp": "" if is_p_only else str(pr.get("drop_otp") or ""),
                     "pickup_otp_status": str(pr.get("pickup_otp_status") or ""),
                     "drop_otp_status": str(pr.get("drop_otp_status") or ""),
+                    "pickup_otp_msg_sent": bool(int(pr.get("pickup_otp_msg_sent") or 0)),
+                    "pickup_otp_msg_sent_at": str(pr.get("pickup_otp_msg_sent_at") or ""),
+                    "pickup_otp_msg_sent_by": str(pr.get("pickup_otp_msg_sent_by") or ""),
+                    "drop_otp_msg_sent": bool(int(pr.get("drop_otp_msg_sent") or 0)),
+                    "drop_otp_msg_sent_at": str(pr.get("drop_otp_msg_sent_at") or ""),
+                    "drop_otp_msg_sent_by": str(pr.get("drop_otp_msg_sent_by") or ""),
                     "pickup_km": str(round_km_half_up(pr.get("pickup_km") or 0)),
                     "drop_km": str(round_km_half_up(pr.get("drop_km") or 0)),
                     "pickup_charge": str(round_charge_clean(pr.get("pickup_charge") or 0)),
@@ -295,6 +301,12 @@ def get_pickup_drop_details():
                     "drop_otp": "",
                     "pickup_otp_status": "",
                     "drop_otp_status": "",
+                    "pickup_otp_msg_sent": False,
+                    "pickup_otp_msg_sent_at": "",
+                    "pickup_otp_msg_sent_by": "",
+                    "drop_otp_msg_sent": False,
+                    "drop_otp_msg_sent_at": "",
+                    "drop_otp_msg_sent_by": "",
                     "pickup_km": "0",
                     "drop_km": "0",
                     "pickup_charge": "0",
@@ -748,6 +760,85 @@ def log_duty_card_whatsapp_share():
             "duty_card_shared_at": now_str,
             "duty_card_shared_by": actor_name,
             "duty_card_share_targets": merged_targets,
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@pickup_drop_bp.route("/api/pickup_drop/otp_msg_status", methods=["POST"])
+def update_pd_otp_msg_status():
+    """Track one-time OTP message send status (mark_sent) or Super Admin/Admin unlock."""
+    data = request.get_json() or {}
+    row_index = data.get("row_index")
+    stage = str(data.get("stage") or "pickup").strip().lower()
+    action = str(data.get("action") or "mark_sent").strip().lower()
+    if stage not in ("pickup", "drop"):
+        return jsonify({"status": "error", "message": "Invalid stage!"}), 400
+    if action not in ("mark_sent", "unlock"):
+        return jsonify({"status": "error", "message": "Invalid action!"}), 400
+    if not row_index:
+        return jsonify({"status": "error", "message": "row_index is required!"}), 400
+
+    actor_name = str(session.get("user_name") or data.get("actor_name") or "Staff").strip()
+    actor_role = str(session.get("user_role") or data.get("actor_role") or "staff").strip().lower()
+    if action == "unlock" and actor_role not in ("super_admin", "admin"):
+        return jsonify({"status": "error", "message": "Only Super Admin / Admin can unlock OTP resend!"}), 403
+
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    sent_col = f"{stage}_otp_msg_sent"
+    at_col = f"{stage}_otp_msg_sent_at"
+    by_col = f"{stage}_otp_msg_sent_by"
+
+    init_db()
+    try:
+        with db_session() as conn:
+            cust_row = get_customer_by_ref(conn, row_index)
+            if not cust_row:
+                return jsonify({"status": "error", "message": "Customer record not found!"}), 404
+            pd_row = get_existing_pickup_row(conn, cust_row)
+            if not pd_row:
+                return jsonify({"status": "error", "message": "Pickup & Drop record not found!"}), 404
+
+            if action == "mark_sent":
+                conn.execute(
+                    f"""
+                    UPDATE pickup_drop
+                    SET {sent_col} = 1,
+                        {at_col} = ?,
+                        {by_col} = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (now_str, actor_name, now_str, pd_row["id"]),
+                )
+            else:
+                conn.execute(
+                    f"""
+                    UPDATE pickup_drop
+                    SET {sent_col} = 0,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (now_str, pd_row["id"]),
+                )
+
+            log_followup_transition(
+                conn,
+                cust_row,
+                action_type=f"{stage}_otp_msg_{action}",
+                actor_name=actor_name,
+                actor_role=actor_role,
+                updates_applied={sent_col: 1 if action == "mark_sent" else 0},
+                notes=f"{stage.title()} OTP message {action.replace('_', ' ')} by {actor_name}",
+            )
+
+        return jsonify({
+            "status": "success",
+            "stage": stage,
+            "action": action,
+            "msg_sent": (action == "mark_sent"),
+            "sent_at": now_str if action == "mark_sent" else "",
+            "sent_by": actor_name if action == "mark_sent" else "",
         })
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500

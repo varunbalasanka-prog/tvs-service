@@ -852,6 +852,12 @@ CREATE TABLE IF NOT EXISTS pickup_drop (
     duty_card_shared_at TEXT DEFAULT '',
     duty_card_shared_by TEXT DEFAULT '',
     duty_card_share_targets_json TEXT DEFAULT '',
+    pickup_otp_msg_sent INTEGER DEFAULT 0,
+    pickup_otp_msg_sent_at TEXT DEFAULT '',
+    pickup_otp_msg_sent_by TEXT DEFAULT '',
+    drop_otp_msg_sent INTEGER DEFAULT 0,
+    drop_otp_msg_sent_at TEXT DEFAULT '',
+    drop_otp_msg_sent_by TEXT DEFAULT '',
     source TEXT DEFAULT '',
     branch TEXT DEFAULT '',
     vehicle_condition TEXT DEFAULT 'Running Condition',
@@ -1573,6 +1579,18 @@ def _init_db_impl():
             conn.execute("ALTER TABLE pickup_drop ADD COLUMN confirmed_pickup_phone TEXT DEFAULT ''")
         if "duty_link_token" not in pd_cols:
             conn.execute("ALTER TABLE pickup_drop ADD COLUMN duty_link_token TEXT DEFAULT ''")
+        if "pickup_otp_msg_sent" not in pd_cols:
+            conn.execute("ALTER TABLE pickup_drop ADD COLUMN pickup_otp_msg_sent INTEGER DEFAULT 0")
+        if "pickup_otp_msg_sent_at" not in pd_cols:
+            conn.execute("ALTER TABLE pickup_drop ADD COLUMN pickup_otp_msg_sent_at TEXT DEFAULT ''")
+        if "pickup_otp_msg_sent_by" not in pd_cols:
+            conn.execute("ALTER TABLE pickup_drop ADD COLUMN pickup_otp_msg_sent_by TEXT DEFAULT ''")
+        if "drop_otp_msg_sent" not in pd_cols:
+            conn.execute("ALTER TABLE pickup_drop ADD COLUMN drop_otp_msg_sent INTEGER DEFAULT 0")
+        if "drop_otp_msg_sent_at" not in pd_cols:
+            conn.execute("ALTER TABLE pickup_drop ADD COLUMN drop_otp_msg_sent_at TEXT DEFAULT ''")
+        if "drop_otp_msg_sent_by" not in pd_cols:
+            conn.execute("ALTER TABLE pickup_drop ADD COLUMN drop_otp_msg_sent_by TEXT DEFAULT ''")
         try:
             cps_cols = {r["name"] for r in conn.execute("PRAGMA table_info(customer_phone_statuses)").fetchall()}
             if cps_cols and "is_new_dms_number" not in cps_cols:
@@ -4427,6 +4445,8 @@ def sync_pickup_drop_row(conn, cust_row, updates, pd_charge_config=None, allow_e
         "revised_pickup_req_date", "revised_pickup_commitment_date", "revised_pickup_status",
         "delay_reason", "mobile_4", "confirmed_pickup_phone", "duty_link_token",
         "duty_card_shared_at", "duty_card_shared_by", "duty_card_share_targets_json",
+        "pickup_otp_msg_sent", "pickup_otp_msg_sent_at", "pickup_otp_msg_sent_by",
+        "drop_otp_msg_sent", "drop_otp_msg_sent_at", "drop_otp_msg_sent_by",
     )
     for col in passthrough_cols:
         if col in updates:
