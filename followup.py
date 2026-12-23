@@ -9303,6 +9303,17 @@ def api_super_admin_override_status():
 
             set_sql = ", ".join(f"{k} = ?" for k in updates.keys())
             conn.execute(f"UPDATE customers SET {set_sql} WHERE id = ?", list(updates.values()) + [cust_row["id"]])
+            # If Super Admin overrides to a non-P&D stage (e.g. Follow-up Not Started, Call Back, Regular Appointment, Dropped),
+            # clear any pending/online pickup_drop record so the customer does not remain stuck in P&D Booking/Confirmation.
+            is_non_pd_override = tl in (
+                "pending", "not started", "fresh follow-up", "follow-up not started",
+                "1st call back", "2nd call back", "3rd call back", "appointment fixed", "dropped / cancelled",
+            ) or not any(tok in tl for tok in ("pickup", "drop", "p&d", "otp verified"))
+            if is_non_pd_override:
+                pd_existing = get_existing_pickup_row(conn, cust_row)
+                if pd_existing:
+                    conn.execute("DELETE FROM pickup_drop WHERE id = ?", (pd_existing["id"],))
+                    updates["pickup_drop_cleared"] = pd_existing["id"]
             if tl in ("follow-up not started", "not started"):
                 conn.execute("DELETE FROM followup_activity_logs WHERE customer_id = ?", (cust_row["id"],))
             log_followup_transition(

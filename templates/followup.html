@@ -3630,6 +3630,9 @@
         }
 
         function isWaitingForCceConfirmation(cust) {
+            const pSt = (cust.pd_pickup_status || '').toLowerCase();
+            const dSt = (cust.pd_drop_status || '').toLowerCase();
+            if (pSt.includes('cancel') || dSt.includes('cancel')) return false;
             const via = (cust.pd_created_by || cust['Appointment Creation Through'] || cust.current_status || '').toLowerCase();
             const conf = (cust.pd_booking_confirmation_status || '').toLowerCase();
             const locMissing = (!cust.pd_pickup_location || cust.pd_pickup_location.trim() === '');
