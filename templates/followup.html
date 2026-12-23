@@ -4102,14 +4102,12 @@
             if (catKey === 'completed') {
                 return (isPickupDoneOrOtpVerified(cust) && pDoneDt === todayIso) || (!isPickupOnlyCustomer(cust) && isDroppingDoneOrClosed(cust) && dDoneDt === todayIso);
             }
-            // 'all' -> Active pending pickups/drops + Only Today's completed items (past-date completed auto-expire)
+            // 'all' -> Active pending pickups/drops only (completed items stay in Pickup/Dropping Completed Today tabs)
             return (
                 isWaitingForCceConfirmation(cust)
                 || isWaitingForPickupCustomer(cust)
                 || isWaitingForDroppingCustomer(cust)
                 || isAdvisorAssignedPendingJc(cust)
-                || (isPickupDoneOrOtpVerified(cust) && pDoneDt === todayIso)
-                || (!isPickupOnlyCustomer(cust) && isDroppingDoneOrClosed(cust) && dDoneDt === todayIso)
             );
         }
 
@@ -4531,7 +4529,7 @@
             const upDrpCnt = pdAllItems.filter(x => matchesPdCategory(x, 'upcoming_dropping')).length;
             const ovdDrpCnt = pdAllItems.filter(x => matchesPdCategory(x, 'overdue_dropping')).length;
             const drpCompCnt = pdAllItems.filter(x => matchesPdCategory(x, 'dropping_completed')).length;
-            const activePdTotal = cceWaitCnt + todayPkCnt + tomPkCnt + upPkCnt + ovdPkCnt + pkCompCnt + todayDrpCnt + tomDrpCnt + upDrpCnt + ovdDrpCnt + drpCompCnt;
+            const activePdTotal = cceWaitCnt + todayPkCnt + tomPkCnt + upPkCnt + ovdPkCnt + todayDrpCnt + tomDrpCnt + upDrpCnt + ovdDrpCnt;
 
             const pdAllEl = document.getElementById('cnt-pd-all');
             if (pdAllEl) pdAllEl.innerText = activePdTotal;
@@ -5010,12 +5008,14 @@
 
                 let pdExtraHtml = '';
                 const isPd = isPickupDropCustomer(cust);
+                let confStatus = '';
+                let pickedFlag = false;
                 if (isPd) {
                     const pTypeText = cust.pd_type_of_request || 'Pickup & Drop';
                     const viaText = cust.pd_created_by || '';
-                    const confStatus = cust.pd_booking_confirmation_status || ((viaText || '').toLowerCase().includes('cce') ? 'Confirmed' : 'Pending');
+                    confStatus = cust.pd_booking_confirmation_status || ((viaText || '').toLowerCase().includes('cce') ? 'Confirmed' : 'Pending');
                     const locMissing = (!cust.pd_pickup_location || cust.pd_pickup_location.trim() === '');
-                    const pickedFlag = isPickupDoneOrOtpVerified(cust);
+                    pickedFlag = isPickupDoneOrOtpVerified(cust);
                     const advName = cust.pd_allocated_advisor || '';
                     const advMob = cust.pd_advisor_mobile || '';
 
