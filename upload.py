@@ -1084,7 +1084,13 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
             c_up_dt = parse_date_obj(crow["uploaded_at"]) or parse_date_obj(crow["created_at"])
             f1_dt_only = parse_date_obj(crow["f1_date"])
             matched_entry = None
+            appt_dt_only = parse_date_obj(crow["appointment_date"])
+            has_appt = _has_appointment_created(crow)
+            fu_started = has_followup_started(crow)
             for sv in candidates:
+                # Never mark a vehicle as Service Done from an older JC dated BEFORE its active/future Appointment
+                if has_appt and appt_dt_only and sv["jc_date"] < appt_dt_only:
+                    continue
                 is_post_due_or_fu = bool(
                     (c_anchor and sv["jc_date"] >= c_anchor)
                     or (c_up_dt and sv["jc_date"] >= c_up_dt)
@@ -1120,9 +1126,7 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
                     )
                 continue
 
-            has_appt = _has_appointment_created(crow)
-            fu_started = has_followup_started(crow)
-            serviced_before_fu = (not fu_started) or bool(f1_dt_only and matched_entry["jc_date"] < f1_dt_only)
+            serviced_before_fu = (not has_appt) and ((not fu_started) or bool(f1_dt_only and matched_entry["jc_date"] < f1_dt_only))
             c_br_norm = normalize_branch_label(crow["branch"] or "")
             sv_br_norm = normalize_branch_label(matched_entry.get("resolved_branch") or "")
             is_cross_branch = bool(c_br_norm and sv_br_norm and c_br_norm.lower() != sv_br_norm.lower())

@@ -589,6 +589,14 @@ def update_pickup_drop_record():
 
                     existing_adv = str(pd_saved.get("allocated_advisor") or "").strip()
                     if existing_adv:
+                        adv_br_row = conn.execute(
+                            "SELECT branch FROM advisors WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1",
+                            (existing_adv,),
+                        ).fetchone()
+                        existing_adv_br = normalize_branch_label(adv_br_row["branch"] or "") if adv_br_row else ""
+                        if existing_adv_br and existing_adv_br.lower() != active_br.lower():
+                            existing_adv = ""
+                    if existing_adv:
                         out_adv_name = existing_adv
                         out_adv_mob = adv_mob_map.get(existing_adv.lower(), "")
                     else:

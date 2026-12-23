@@ -3767,10 +3767,11 @@
                 return curSt.includes('appointment fixed') ? 'appointment' : 'callback';
             }
 
-            if (cust.service_done_without_followup || curSt.includes('without follow-up') || curSt.includes('without followup')) {
+            const hasPendingPd = isPickupDropCustomer(cust) && (isWaitingForCceConfirmation(cust) || isWaitingForPickupCustomer(cust));
+            if (!hasPendingPd && (cust.service_done_without_followup || curSt.includes('without follow-up') || curSt.includes('without followup'))) {
                 return 'sd_without_fu';
             }
-            if (cust.service_done_without_appointment || curSt.includes('without appointment')) {
+            if (!hasPendingPd && (cust.service_done_without_appointment || curSt.includes('without appointment'))) {
                 return 'sd_without_appt';
             }
             if (curSt.startsWith('service done') && !curSt.includes('without')) {
@@ -5294,11 +5295,26 @@
                     const gapBadgeStr = (cust.service_gap_label && cust.service_gap_bucket !== 'none')
                         ? ` <span style="background:#fef3c7; color:#92400e; padding:1px 5px; border-radius:4px; font-size:10px; font-weight:700;">${cust.service_gap_label}${cust.service_gap_days != null ? ` (${cust.service_gap_days}d)` : ''}</span>`
                         : '';
+                    const pdTimingMeta = [];
+                    if (isPd) {
+                        if (!pickedFlag) {
+                            pdTimingMeta.push({ label: '🚚 Pickup Time', val: pDtMsg || 'Pending', valStyle: 'color:#1d4ed8; font-weight:800;' });
+                            if (!isPickupOnlyCustomer(cust) && dDtMsg) {
+                                pdTimingMeta.push({ label: '📦 Drop Time', val: dDtMsg, valStyle: 'color:#5b21b6; font-weight:700;' });
+                            }
+                        } else {
+                            pdTimingMeta.push({ label: '✅ Picked Up', val: pDtMsg || 'Done', valStyle: 'color:#047857; font-weight:700;' });
+                            if (!isPickupOnlyCustomer(cust)) {
+                                pdTimingMeta.push({ label: '📦 Dropping Time', val: dDtMsg || 'Pending', valStyle: 'color:#6d28d9; font-weight:800;' });
+                            }
+                        }
+                    }
                     bodyInnerHtml = `
                         ${renderCardMetaGrid([
                             { label: 'Customer', val: cust.customer_name || 'N/A' },
                             { label: 'Regn / Frame', val: cust.vehicle_id || 'N/A' },
                             { label: 'Model', val: (cust.model || 'N/A') + ageBadgeHtml + amcBadgeHtml },
+                            ...pdTimingMeta,
                             { label: 'Service Due', val: dueDtDisplay, valStyle: 'color:#b91c1c;' },
                             { label: 'Last Service', val: lastSvcDisplay + gapBadgeStr },
                             { label: 'Date of Sale', val: cust.sale_date ? formatReadableDate(cust.sale_date) : 'N/A' },

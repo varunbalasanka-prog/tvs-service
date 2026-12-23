@@ -823,6 +823,31 @@ def change_customer_branch():
                 if final_d_str:
                     pd_updates["drop_req_time"] = final_d_str
                     pd_updates["drop_commitment_time"] = format_commitment_window(final_d_str)
+                # Clear cross-branch advisor/technician if branch changed
+                if pd_row:
+                    old_adv = str(pd_row["allocated_advisor"] or "").strip()
+                    if old_adv:
+                        adv_br_r = conn.execute(
+                            "SELECT branch FROM advisors WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1",
+                            (old_adv,),
+                        ).fetchone()
+                        if adv_br_r and normalize_branch_label(adv_br_r["branch"] or "").lower() != new_branch.lower():
+                            pd_updates["allocated_advisor"] = ""
+                            pd_updates["advisor_assigned_status"] = ""
+                    old_tech = str(pd_row["allocated_technician"] or "").strip()
+                    if old_tech:
+                        t_br_rows = conn.execute("SELECT name, branch FROM technicians").fetchall()
+                        t_br_lk = {str(x["name"] or "").strip().lower(): normalize_branch_label(x["branch"] or "") for x in t_br_rows}
+                        first_t = old_tech.replace("(Bus)", "").split(",")[0].strip().lower()
+                        if t_br_lk.get(first_t) and t_br_lk[first_t].lower() != new_branch.lower():
+                            pd_updates["allocated_technician"] = ""
+                    old_drop_t = str(pd_row["allocated_drop_person"] or "").strip() if "allocated_drop_person" in pd_row.keys() else ""
+                    if old_drop_t:
+                        t_br_rows = conn.execute("SELECT name, branch FROM technicians").fetchall()
+                        t_br_lk = {str(x["name"] or "").strip().lower(): normalize_branch_label(x["branch"] or "") for x in t_br_rows}
+                        first_dt = old_drop_t.replace("(Bus)", "").split(",")[0].strip().lower()
+                        if t_br_lk.get(first_dt) and t_br_lk[first_dt].lower() != new_branch.lower():
+                            pd_updates["allocated_drop_person"] = ""
 
                 sync_pickup_drop_row(conn, cust_row, pd_updates, allow_external_geo=False)
 
@@ -990,7 +1015,14 @@ def save_pickup_drop_allocation_status():
                 if "done" in pickup_status.lower():
                     pd_updates["actual_pickup_time"] = now_str
                     existing_adv = str((pd_row["allocated_advisor"] if pd_row else "") or "").strip()
-                    branch_nm = str((pd_row["branch"] if pd_row else "") or cust_row["branch"] or "Rathinam Nagar").strip()
+                    branch_nm = normalize_branch_label(str((pd_row["branch"] if pd_row else "") or cust_row["branch"] or "Rathinam Nagar").strip()) or "Rathinam Nagar"
+                    if existing_adv:
+                        adv_br_r = conn.execute(
+                            "SELECT branch FROM advisors WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1",
+                            (existing_adv,),
+                        ).fetchone()
+                        if adv_br_r and normalize_branch_label(adv_br_r["branch"] or "").lower() != branch_nm.lower():
+                            existing_adv = ""
                     if existing_adv:
                         assigned_adv_name = existing_adv
                         assigned_adv_mob = get_advisor_mobile_mapping(conn).get(existing_adv.lower(), "")
@@ -2280,6 +2312,9 @@ def get_followup_customers():
                     or {}
                 )
                 has_pickup_drop = bool(pd_match)
+                if has_pickup_drop and str(pd_match.get("pd_pickup_status") or "Pending").strip().lower() == "pending" and str(pd_match.get("pd_pickup_otp_status") or "").strip().lower() != "verified" and not pd_match.get("pd_has_open_jc"):
+                    is_sd_without_fu = False
+                    is_sd_without_appt = False
 
                 rk_u = clean_vehicle_id(reg_no).upper()
                 fk_u = clean_vehicle_id(frame_no).upper()
