@@ -10276,10 +10276,11 @@ def api_dms_stock_verify():
             in_target = e["is_closing_open"] if mode == "closing" else e["was_open_at_start"]
             if not in_target:
                 continue
-            key = e["jc_no"] or clean_vehicle_id(e["reg_no"])
+            jc_clean = str(e["jc_no"] or "").split(".")[0].strip()
+            key = jc_clean or clean_vehicle_id(e["reg_no"])
             portal_stock[key] = {
                 "sv_id": e["sv_id"],
-                "jc_no": e["jc_no"],
+                "jc_no": jc_clean or e["jc_no"],
                 "reg_no": clean_vehicle_id(e["reg_no"]),
                 "jc_date": e["jc_iso"],
                 "jc_status": e["jc_status"],
@@ -10393,20 +10394,46 @@ def api_dms_stock_reconcile():
             jc_iso = normalize_date_iso(sr["job_card_date"] or sr["inflow_date"]) or pre_target_iso
             real_closed_iso = normalize_date_iso(sr["jc_closed_time"]) or normalize_date_iso(sr["veh_out_time"]) or normalize_date_iso(sr["delivery_date"])
 
+            # Update ALL matching service_vehicles rows (handles duplicate S604/S904/S605 rows or '.0' suffix)
+            jc_clean_sr = str(sr["jc_no"] or "").split(".")[0].strip()
+            reg_clean_sr = clean_vehicle_id(sr["reg_no"]).upper()
+            match_ids = {sr["id"]}
+            if jc_clean_sr:
+                for mr in conn.execute(
+                    """
+                    SELECT id FROM service_vehicles
+                    WHERE REPLACE(TRIM(COALESCE(jc_no, '')), '.0', '') = ?
+                      AND (
+                          (? != '' AND REPLACE(UPPER(COALESCE(reg_no, '')), ' ', '') = ?)
+                          OR (? != '' AND substr(COALESCE(job_card_date, inflow_date, ''), 1, 10) = ?)
+                      )
+                    """,
+                    (jc_clean_sr, reg_clean_sr, reg_clean_sr, jc_iso, jc_iso),
+                ).fetchall():
+                    match_ids.add(mr["id"])
+            if reg_clean_sr and jc_iso:
+                for mr in conn.execute(
+                    "SELECT id FROM service_vehicles WHERE REPLACE(UPPER(COALESCE(reg_no, '')), ' ', '') = ? AND substr(COALESCE(job_card_date, inflow_date, ''), 1, 10) = ?",
+                    (reg_clean_sr, jc_iso),
+                ).fetchall():
+                    match_ids.add(mr["id"])
+            id_ph = ",".join("?" for _ in match_ids)
+            id_list = sorted(match_ids)
+
             if action_type == "fix_branch":
                 new_br = target_branch or resolve_branch_from_jc_no(sr["jc_no"])
                 if new_br:
                     conn.execute(
-                        "UPDATE service_vehicles SET branch = ?, resolved_branch = ?, updated_at = ? WHERE id = ?",
-                        (new_br, new_br, now_str, sr["id"]),
+                        f"UPDATE service_vehicles SET branch = ?, resolved_branch = ?, updated_at = ? WHERE id IN ({id_ph})",
+                        [new_br, new_br, now_str] + id_list,
                     )
-                    updated_items.append(f"{sr['jc_no'] or sr['reg_no']} -> Branch: {new_br}")
+                    updated_items.append(f"{sr['jc_no'] or sr['reg_no']} -> Branch: {new_br} ({len(id_list)} row)")
             elif action_type == "mark_cancelled":
                 conn.execute(
-                    "UPDATE service_vehicles SET jc_status = 'Cancelled', updated_at = ? WHERE id = ?",
-                    (now_str, sr["id"]),
+                    f"UPDATE service_vehicles SET jc_status = 'Cancelled', updated_at = ? WHERE id IN ({id_ph})",
+                    [now_str] + id_list,
                 )
-                updated_items.append(f"{sr['jc_no'] or sr['reg_no']} -> Cancelled")
+                updated_items.append(f"{sr['jc_no'] or sr['reg_no']} -> Cancelled ({len(id_list)} row)")
             else:
                 # Never blindly put today on Opening Stock extra rows: preserve real closed date or use pre-target date
                 if action_type == "mark_closed_before_target":
@@ -10417,18 +10444,18 @@ def api_dms_stock_reconcile():
                     use_del_iso = real_closed_iso if (real_closed_iso and real_closed_iso <= target_date and real_closed_iso >= jc_iso) else max(jc_iso, target_date)
 
                 conn.execute(
-                    """
+                    f"""
                     UPDATE service_vehicles
                     SET jc_status = 'Closed',
                         jc_closed_time = CASE WHEN TRIM(COALESCE(jc_closed_time, '')) = '' THEN ? ELSE jc_closed_time END,
                         delivery_date = ?,
                         has_s605 = 1,
                         updated_at = ?
-                    WHERE id = ?
+                    WHERE id IN ({id_ph})
                     """,
-                    (use_del_iso, use_del_iso, now_str, sr["id"]),
+                    [use_del_iso, use_del_iso, now_str] + id_list,
                 )
-                updated_items.append(f"{sr['jc_no'] or sr['reg_no']} -> Closed ({use_del_iso})")
+                updated_items.append(f"{sr['jc_no'] or sr['reg_no']} -> Closed ({use_del_iso}, {len(id_list)} row)")
 
         if updated_items:
             log_sync_event(

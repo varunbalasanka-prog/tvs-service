@@ -12006,6 +12006,14 @@
             alert(rj.message || 'Done');
             if (res.ok) {
                 await runUnifiedDmsStockVerify();
+                const scBox = document.getElementById('scStockResult');
+                if (scBox && scBox.innerHTML.trim()) {
+                    await runStockSelfCheck(false);
+                }
+                const advMod = document.getElementById('advisorStockModal');
+                if (advMod && advMod.style.display === 'flex' && typeof loadAdvisorStockModalData === 'function') {
+                    loadAdvisorStockModalData();
+                }
             }
         }
         async function runSameDayMisuseCheck(autoFix) {
