@@ -10530,6 +10530,165 @@ def api_dms_stock_reconcile():
     })
 
 
+@followup_bp.route("/api/pickup_drop/allocate_dropping", methods=["POST"])
+def api_pd_allocate_dropping():
+    """
+    CCE 1-click Dropping Allocation & Drop OTP Generation:
+    - Requires Pickup to be Done / OTP Verified first.
+    - First preference: assigns the morning Pickup Technician(s) if free in the dropping slot.
+    - Otherwise picks a free technician/pair from Today's P&D Manpower pool (same branch, non-overlapping slot).
+    - Generates Drop OTP & returns Customer Delivery OTP + Drop Tech Duty messages.
+    """
+    data = request.get_json() or {}
+    row_index = data.get("row_index")
+    new_drop_time = str(data.get("new_drop_time") or "").strip()
+    reason = str(data.get("reason") or "").strip()
+    actor_name = str(session.get("user_name") or data.get("actor_name") or "CCE").strip()
+    actor_role = str(session.get("user_role") or data.get("actor_role") or "cce").strip().lower()
+    if not row_index:
+        return jsonify({"status": "error", "message": "row_index is required!"}), 400
+
+    init_db()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    today_iso = datetime.now().strftime("%Y-%m-%d")
+    with db_session() as conn:
+        cust_row = get_customer_by_ref(conn, row_index)
+        if not cust_row:
+            return jsonify({"status": "error", "message": "Customer not found!"}), 404
+        pd_row = get_existing_pickup_row(conn, cust_row)
+        if not pd_row:
+            return jsonify({"status": "error", "message": "Pickup & Drop record not found!"}), 404
+
+        p_st_l = str(pd_row["pickup_status"] or "").strip().lower()
+        p_otp_l = str(pd_row["pickup_otp_status"] or "").strip().lower()
+        if not (p_otp_l == "verified" or any(tok in p_st_l for tok in ("done", "picked", "complet", "jc opened"))):
+            return jsonify({"status": "error", "message": "முதலில் Pickup முடிந்த பிறகே Dropping Allocate & OTP உருவாக்க முடியும்!"}), 400
+
+        eff_br = normalize_branch_label(pd_row["branch"] or cust_row["branch"] or "Rathinam Nagar") or "Rathinam Nagar"
+        eff_drop_req = new_drop_time or str(pd_row["drop_req_time"] or "").strip() or f"{today_iso} 05:00 PM"
+        d_dt_iso, d_slot_12 = extract_date_and_slot_12h(eff_drop_req)
+        d_dt_iso = d_dt_iso or today_iso
+
+        # Build busy technician set at the same branch + drop date + drop slot
+        busy_set = set()
+        for otr in conn.execute(
+            """
+            SELECT id, branch, pickup_req_time, drop_req_time, pickup_status, drop_status,
+                   allocated_technician, allocated_drop_person
+            FROM pickup_drop
+            WHERE id != ?
+              AND (SUBSTR(COALESCE(pickup_req_time, ''), 1, 10) = ? OR SUBSTR(COALESCE(drop_req_time, ''), 1, 10) = ?)
+            """,
+            (pd_row["id"], d_dt_iso, d_dt_iso),
+        ).fetchall():
+            obr = normalize_branch_label(otr["branch"] or "")
+            if obr and obr.lower() != eff_br.lower():
+                continue
+            p_d, p_s = extract_date_and_slot_12h(otr["pickup_req_time"])
+            d_d, d_s = extract_date_and_slot_12h(otr["drop_req_time"])
+            ost_p = str(otr["pickup_status"] or "").lower()
+            ost_d = str(otr["drop_status"] or "").lower()
+            if p_d == d_dt_iso and (not d_slot_12 or p_s == d_slot_12) and not any(t in ost_p for t in ("done", "picked", "cancel", "drop")):
+                for nm in str(otr["allocated_technician"] or "").replace("(Bus)", "").split(","):
+                    if nm.strip():
+                        busy_set.add(nm.strip().lower())
+            if d_d == d_dt_iso and (not d_slot_12 or d_s == d_slot_12) and not any(t in ost_d for t in ("done", "deliver", "complet", "cancel", "closed")):
+                for nm in str(otr["allocated_drop_person"] or "").replace("(Bus)", "").split(","):
+                    if nm.strip():
+                        busy_set.add(nm.strip().lower())
+
+        # Also check daily exclusions
+        excl_rows = conn.execute("SELECT staff_name FROM pd_daily_exclusions WHERE target_date = ?", (d_dt_iso,)).fetchall()
+        for er in excl_rows:
+            if er["staff_name"]:
+                busy_set.add(str(er["staff_name"]).strip().lower())
+
+        # First preference: morning Pickup Technician(s) if free in this dropping slot
+        pickup_tech = str(pd_row["allocated_technician"] or "").strip()
+        chosen_drop_tech = ""
+        if pickup_tech:
+            p_members = [x.strip() for x in pickup_tech.replace("(Bus)", "").split(",") if x.strip()]
+            if p_members and not any(m.lower() in busy_set for m in p_members):
+                chosen_drop_tech = pickup_tech
+
+        # Fallback: free technician(s) from today's Command Window pool (same branch)
+        if not chosen_drop_tech:
+            sel_r = conn.execute(
+                "SELECT selected_names FROM allocation_selections WHERE scope_key = ?",
+                (f"pd_manpower:{eff_br}:{d_dt_iso}",),
+            ).fetchone()
+            if not sel_r:
+                sel_r = conn.execute(
+                    "SELECT selected_names FROM allocation_selections WHERE scope_key = ?",
+                    (f"pd_manpower:All:{d_dt_iso}",),
+                ).fetchone()
+            pool_names = _parse_saved_names_raw(sel_r["selected_names"]) if sel_r else []
+            tech_rows = conn.execute("SELECT name, branch, status FROM technicians WHERE LOWER(COALESCE(status,'Active'))='active' ORDER BY id ASC").fetchall()
+            tech_br_map = {str(t["name"] or "").strip().lower(): normalize_branch_label(t["branch"] or "") for t in tech_rows}
+            free_candidates = [
+                nm for nm in pool_names
+                if nm.strip().lower() not in busy_set
+                and (not tech_br_map.get(nm.strip().lower()) or tech_br_map[nm.strip().lower()].lower() == eff_br.lower())
+            ]
+            if not free_candidates:
+                free_candidates = [
+                    str(t["name"]).strip()
+                    for t in tech_rows
+                    if str(t["name"] or "").strip()
+                    and str(t["name"]).strip().lower() not in busy_set
+                    and (not t["branch"] or normalize_branch_label(t["branch"]).lower() == eff_br.lower())
+                ]
+            if len(free_candidates) >= 2 and str(pd_row["pd_mode"] or "pair").lower() == "pair":
+                chosen_drop_tech = f"{free_candidates[0]}, {free_candidates[1]}"
+            elif free_candidates:
+                chosen_drop_tech = free_candidates[0]
+            elif pickup_tech:
+                chosen_drop_tech = pickup_tech
+
+        drop_otp = str(pd_row["drop_otp"] or "").strip() or generate_4digit_otp()
+        upd = {
+            "allocated_drop_person": chosen_drop_tech,
+            "drop_otp": drop_otp,
+            "drop_otp_status": "Generated",
+            "drop_req_time": eff_drop_req,
+            "drop_commitment_time": format_commitment_window(eff_drop_req),
+        }
+        if reason:
+            old_dl = str(pd_row["delay_reason"] or "").strip()
+            upd["delay_reason"] = f"{old_dl} | {reason}".strip(" |") if old_dl else reason
+
+        _, saved_pd = sync_pickup_drop_row(conn, cust_row, upd, allow_external_geo=False)
+        cust_dict_pd = customer_row_to_sheet_dict(cust_row)
+        deliv_msgs = compose_pickup_otp_messages(saved_pd, cust_row=cust_dict_pd)
+        drop_sig = build_pd_duty_sig(saved_pd, cust_row["id"], cust_branch=eff_br)
+        drop_duty_url = f"/tech_duty/{cust_row['id']}?stage=drop&s={drop_sig}"
+        tech_contacts = extract_tech_contacts(conn, saved_pd.get("allocated_technician", ""), chosen_drop_tech)
+        drop_tech_mob = tech_contacts["drop"][0]["mobile"] if tech_contacts["drop"] else ""
+
+        log_followup_transition(
+            conn,
+            cust_row,
+            action_type="allocate_dropping_and_otp",
+            actor_name=actor_name,
+            actor_role=actor_role,
+            updates_applied=upd,
+            notes=f"Dropping Allocated to {chosen_drop_tech or 'Pending'} | Drop OTP Generated ({eff_drop_req})",
+        )
+
+    return jsonify({
+        "status": "success",
+        "allocated_drop_person": chosen_drop_tech,
+        "drop_tech_mobile": drop_tech_mob,
+        "drop_otp": drop_otp,
+        "drop_req_time": eff_drop_req,
+        "drop_commitment_time": saved_pd.get("drop_commitment_time", ""),
+        "drop_duty_url": drop_duty_url,
+        "customer_delivery_message": deliv_msgs.get("customer_delivery_message", ""),
+        "dropping_person_message": (deliv_msgs.get("dropping_person_message", "") + f"\n• Drop Duty & OTP Link: {drop_duty_url}").strip(),
+        "message": f"Dropping Allocated ({chosen_drop_tech or 'Assigned'}) & Drop OTP: {drop_otp} Generated!",
+    })
+
+
 @followup_bp.route("/api/followup/recalculate_low_km", methods=["POST"])
 def api_recalculate_low_km():
     """Calculate actual km/day and reschedule follow-up date when customer reports low odometer KM."""

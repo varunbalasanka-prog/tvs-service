@@ -2414,6 +2414,10 @@
                         currentCustomersData = currentCustomersData.filter(r => Number(r.row_index) !== Number(targetRowIndex));
                     }
                     renderActiveView();
+                    setTimeout(checkPendingDroppingAlerts, 400);
+                    if (!window._pdDroppingAlertInterval) {
+                        window._pdDroppingAlertInterval = setInterval(checkPendingDroppingAlerts, 60000);
+                    }
                 }
             } catch (e) {}
         }
@@ -3711,7 +3715,6 @@
             const otpSt = (cust.pd_pickup_otp_status || '').toLowerCase();
             const todayIso = getTodayIsoLocal();
             const pDt = getPdPickupDateIso(cust);
-            // Future scheduled pickup (e.g. Tomorrow) without verified OTP / actual pickup time must NEVER show Drop OTP!
             if (pDt && pDt > todayIso && otpSt !== 'verified' && !cust.pd_actual_pickup_time) return false;
             const realPickupDone = Boolean(
                 otpSt === 'verified'
@@ -3720,7 +3723,7 @@
                 || pSt.includes('complet')
             );
             if (!realPickupDone) return false;
-            return Boolean(cust.pd_is_invoiced || (cust.pd_jc_date && (!pDt || cust.pd_jc_date >= pDt) && cust.is_invoiced_or_delivered));
+            return Boolean(String(cust.pd_drop_otp || '').trim());
         }
 
         function isDroppingDoneOrClosed(cust) {
@@ -4694,6 +4697,10 @@
                     pendingBranchChangeContext = null;
                     closeModal('branchConflictModal');
                     renderActiveView();
+                    setTimeout(checkPendingDroppingAlerts, 400);
+                    if (!window._pdDroppingAlertInterval) {
+                        window._pdDroppingAlertInterval = setInterval(checkPendingDroppingAlerts, 60000);
+                    }
                 } else {
                     msgEl.style.color = 'red';
                     msgEl.innerText = data.message || 'Slot conflict! Pick another slot.';
@@ -4722,6 +4729,10 @@
                 if (res.ok) {
                     if (item) item.branch = newBranch;
                     renderActiveView();
+                    setTimeout(checkPendingDroppingAlerts, 400);
+                    if (!window._pdDroppingAlertInterval) {
+                        window._pdDroppingAlertInterval = setInterval(checkPendingDroppingAlerts, 60000);
+                    }
                 } else if (res.status === 409 && data.status === 'conflict') {
                     pendingBranchChangeContext = {
                         rowIdx, oldBranch, newBranch, selectEl,
@@ -5177,8 +5188,12 @@
                     const advAlertMsg = `ADVISOR PICKUP ALERT\n• வாடிக்கையாளர்: ${cNmPd}\n• வண்டி எண்: ${vNoPd}\n• மாடல்: ${mNmPd}\n• மொபைல்: ${cMobPd}\n• கிளை: ${brPd} | Technician: ${techNmPd}${dtLinesPick}\n\nஇந்த வண்டி Pickup செய்யப்பட்டு OTP உறுதி செய்யப்பட்டுவிட்டது. ஷோரூமுக்கு வந்தவுடன் வாடிக்கையாளரைத் தொடர்பு கொண்டு Job Card உருவாக்கவும்.`;
                     const cWaUrl = cMobPd ? `https://wa.me/91${cMobPd}?text=${encodeURIComponent(custConfirmedMsg)}` : `https://wa.me/?text=${encodeURIComponent(custConfirmedMsg)}`;
                     const aWaUrl = advMobPd ? `https://wa.me/91${advMobPd}?text=${encodeURIComponent(advAlertMsg)}` : `https://wa.me/?text=${encodeURIComponent(advAlertMsg)}`;
+                    const allocDropBtn = (!isPickupOnlyCustomer(cust) && isWaitingForDroppingCustomer(cust))
+                        ? `<button type="button" onclick="allocateDroppingAndGenerateOtp(${cust.row_index})" style="background:#6d28d9; color:#fff; border:none; padding:3px 8px; border-radius:4px; font-size:10.5px; font-weight:700; cursor:pointer;">🚚 Allocate Dropping &amp; OTP</button>`
+                        : '';
                     cardNotifButtonsHtml = `
                         <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:6px;" onclick="event.stopPropagation()">
+                            ${allocDropBtn}
                             <a href="${cWaUrl}" target="_blank" style="background:#15803d; color:#fff; padding:3px 8px; border-radius:4px; font-size:10.5px; font-weight:700; text-decoration:none;">📲 Customer Msg</a>
                             <a href="${aWaUrl}" target="_blank" style="background:#1d4ed8; color:#fff; padding:3px 8px; border-radius:4px; font-size:10.5px; font-weight:700; text-decoration:none;">📲 Advisor Msg</a>
                         </div>
@@ -5403,6 +5418,10 @@
                         subEl.style.display = holdCnt > 0 ? 'inline-block' : 'none';
                     }
                     renderActiveView();
+                    setTimeout(checkPendingDroppingAlerts, 400);
+                    if (!window._pdDroppingAlertInterval) {
+                        window._pdDroppingAlertInterval = setInterval(checkPendingDroppingAlerts, 60000);
+                    }
                 } else {
                     grid.innerHTML = `<p style="grid-column: 1/-1; text-align: center; color: #b91c1c; font-weight: bold; margin-top: 30px;">${(data && data.message) ? data.message : 'Unable to load customer data. Please refresh or re-login.'}</p>`;
                 }
@@ -5410,6 +5429,202 @@
                 loading.style.display = "none";
                 console.error('loadCustomersForSource error:', e);
                 grid.innerHTML = `<p style="grid-column: 1/-1; text-align: center; color: red; font-weight: bold; margin-top: 30px;">Error loading customer data.${e && e.message ? ' (' + e.message + ')' : ''}</p>`;
+            }
+        }
+
+        window._dismissedDropAlertIds = window._dismissedDropAlertIds || new Set();
+        async function allocateDroppingAndGenerateOtp(rowIndex, opts = {}) {
+            try {
+                const res = await fetch('/api/pickup_drop/allocate_dropping', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        row_index: rowIndex,
+                        new_drop_time: opts.newDropTime || '',
+                        reason: opts.reason || '',
+                        actor_name: localStorage.getItem('userName') || 'CCE',
+                        actor_role: getCurrentRole()
+                    })
+                });
+                const d = await res.json();
+                if (!res.ok || d.status !== 'success') {
+                    alert(d.message || 'Unable to allocate dropping!');
+                    return null;
+                }
+                const target = (currentCustomersData || []).find(x => String(x.row_index) === String(rowIndex));
+                if (target) {
+                    target.pd_allocated_drop_person = d.allocated_drop_person || '';
+                    target.pd_drop_person_mobile = d.drop_tech_mobile || '';
+                    target.pd_drop_otp = d.drop_otp || '';
+                    target.pd_drop_otp_status = 'Generated';
+                    target.pd_drop_req = d.drop_req_time || target.pd_drop_req;
+                    target.pd_drop_commitment = d.drop_commitment_time || target.pd_drop_commitment;
+                }
+                renderActiveView();
+                if (!opts.silent) {
+                    alert(d.message || `Dropping Allocated (${d.allocated_drop_person}) & Drop OTP: ${d.drop_otp}`);
+                }
+                return d;
+            } catch (e) {
+                alert('Connection error allocating dropping!');
+                return null;
+            }
+        }
+
+        async function closeOverdueDroppingNoOtp(rowIndex, reason) {
+            if (!reason || !String(reason).trim()) {
+                alert('காரணம் (Reason) கட்டாயம் உள்ளிடவும்!');
+                return false;
+            }
+            try {
+                const res = await fetch('/api/pickup_drop/close_dropping_no_otp', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        row_index: rowIndex,
+                        reason: String(reason).trim(),
+                        actor_name: localStorage.getItem('userName') || 'CCE',
+                        actor_role: getCurrentRole()
+                    })
+                });
+                const d = await res.json();
+                if (!res.ok || d.status !== 'success') {
+                    alert(d.message || 'Failed to close dropping!');
+                    return false;
+                }
+                const target = (currentCustomersData || []).find(x => String(x.row_index) === String(rowIndex));
+                if (target) {
+                    target.pd_drop_closed_without_otp = true;
+                    target.pd_drop_close_reason = String(reason).trim();
+                    target.pd_drop_status = 'Closed (No OTP)';
+                }
+                renderActiveView();
+                return true;
+            } catch (e) {
+                alert('Connection error closing dropping!');
+                return false;
+            }
+        }
+
+        function checkPendingDroppingAlerts() {
+            const roleNow = getCurrentRole();
+            if (!['cce', 'admin', 'super_admin'].includes(roleNow)) return;
+            if (!Array.isArray(currentCustomersData) || !currentCustomersData.length) return;
+            if (document.getElementById('droppingWaitTakeoverModal')) return;
+
+            const todayIso = getTodayIsoLocal();
+            const nowMs = Date.now();
+            const overdueList = [];
+            const dueSoonList = [];
+
+            currentCustomersData.forEach(c => {
+                if (!isPickupDropCustomer(c) || !isWaitingForDroppingCustomer(c)) return;
+                if (window._dismissedDropAlertIds.has(String(c.row_index))) return;
+                const pSt = (c.pd_pickup_status || '').toLowerCase();
+                const otpSt = (c.pd_pickup_otp_status || '').toLowerCase();
+                const realPicked = (otpSt === 'verified' || pSt.includes('done') || pSt.includes('picked') || pSt.includes('complet'));
+                if (!realPicked) return;
+
+                const dDt = getPdDropDateIso(c);
+                if (dDt && dDt < todayIso) {
+                    overdueList.push(c);
+                } else if (dDt === todayIso && !String(c.pd_drop_otp || '').trim()) {
+                    const dropMs = _parseApptDateTimeMs(c.pd_drop_req || c.pd_drop_commitment || '');
+                    if (!isNaN(dropMs) && nowMs >= (dropMs - 60 * 60 * 1000)) {
+                        dueSoonList.push(c);
+                    }
+                }
+            });
+
+            if (!overdueList.length && !dueSoonList.length) return;
+
+            const modal = document.createElement('div');
+            modal.id = 'droppingWaitTakeoverModal';
+            modal.style.cssText = 'position:fixed; inset:0; background:rgba(15,23,42,0.72); z-index:10050; display:flex; align-items:center; justify-content:center; padding:12px;';
+
+            const buildDueSoonHtml = () => dueSoonList.map(c => `
+                <div id="dropAlertRow_${c.row_index}" style="background:#f5f3ff; border:1px solid #c4b5fd; border-radius:8px; padding:10px; margin-bottom:8px;">
+                    <div style="font-weight:800; color:#4c1d95; font-size:13px;">🚚 ${escHtml(c.customer_name || '')} — ${escHtml(c.vehicle_id || '')} (${escHtml(c.model || '')})</div>
+                    <div style="font-size:11.5px; color:#334155; margin-top:3px;">
+                        • <b>Requested Drop Time:</b> ${escHtml(c.pd_drop_commitment || c.pd_drop_req || 'Today')}<br>
+                        • <b>Morning Pickup Tech:</b> ${escHtml(c.pd_allocated_person || '-')} <span style="color:#6d28d9;">(ஃப்ரீயாக இருந்தால் இவரே Auto-Assign ஆவார்)</span>
+                    </div>
+                    <div id="dropAlertActions_${c.row_index}" style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">
+                        <button type="button" onclick="handleModalAllocateDrop(${c.row_index})" style="background:#6d28d9; color:#fff; border:none; border-radius:6px; padding:6px 12px; font-size:12px; font-weight:700; cursor:pointer;">🚚 Allocate Dropping &amp; Generate OTP</button>
+                    </div>
+                </div>
+            `).join('');
+
+            const buildOverdueHtml = () => overdueList.map(c => `
+                <div id="dropAlertRow_${c.row_index}" style="background:#fff7ed; border:1px solid #fdba74; border-radius:8px; padding:10px; margin-bottom:8px;">
+                    <div style="font-weight:800; color:#9a3412; font-size:13px;">⚠️ Old Pending Dropping: ${escHtml(c.customer_name || '')} — ${escHtml(c.vehicle_id || '')} (Due: ${escHtml(getPdDropDateIso(c) || '-')})</div>
+                    <div style="font-size:11.5px; color:#334155; margin-top:4px;">இந்த வண்டி இன்னும் Dropping ஆகாமல் உள்ளது. கீழே உள்ள காரணத்தைத் தேர்ந்தெடுத்து அப்டேட் செய்யவும்:</div>
+                    <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px; align-items:center;">
+                        <input type="text" id="ovDropReason_${c.row_index}" class="form-input" placeholder="காரணம் (எ.கா. Customer Self-Pickup / Work Pending)" style="flex:1; min-width:180px; font-size:11.5px; padding:5px 8px;">
+                        <button type="button" onclick="handleModalOverdueCloseNoOtp(${c.row_index})" style="background:#047857; color:#fff; border:none; border-radius:5px; padding:6px 10px; font-size:11.5px; font-weight:700; cursor:pointer;">✅ Delivered (No OTP / Self-Pickup)</button>
+                        <button type="button" onclick="handleModalOverdueAllocateToday(${c.row_index})" style="background:#6d28d9; color:#fff; border:none; border-radius:5px; padding:6px 10px; font-size:11.5px; font-weight:700; cursor:pointer;">🚚 Still in Workshop → Allocate Today Drop + OTP</button>
+                    </div>
+                </div>
+            `).join('');
+
+            modal.innerHTML = `
+                <div style="background:#fff; border-radius:12px; max-width:660px; width:100%; max-height:88vh; overflow:auto; padding:18px; box-shadow:0 16px 40px rgba(0,0,0,0.35);">
+                    <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0; padding-bottom:10px; margin-bottom:12px;">
+                        <h3 style="margin:0; font-size:16px; color:#4c1d95;">🚚 Dropping Vehicle Waiting — Immediate Action Required</h3>
+                        <button type="button" onclick="document.getElementById('droppingWaitTakeoverModal').remove()" style="border:none; background:#f1f5f9; border-radius:6px; padding:4px 10px; cursor:pointer; font-weight:700;">✕ Later</button>
+                    </div>
+                    ${dueSoonList.length ? `<div style="margin-bottom:10px;"><b style="color:#4c1d95; font-size:12.5px; display:block; margin-bottom:6px;">⏰ 1-Hour Pre-Dropping Alert (${dueSoonList.length})</b>${buildDueSoonHtml()}</div>` : ''}
+                    ${overdueList.length ? `<div><b style="color:#9a3412; font-size:12.5px; display:block; margin-bottom:6px;">📋 Yesterday / Old Pending Dropping (${overdueList.length})</b>${buildOverdueHtml()}</div>` : ''}
+                </div>
+            `;
+            document.body.appendChild(modal);
+        }
+
+        async function handleModalAllocateDrop(rowIndex) {
+            const box = document.getElementById(`dropAlertActions_${rowIndex}`);
+            if (box) box.innerHTML = '<span style="color:#6d28d9; font-weight:700;">Allocating Dropping &amp; Generating OTP...</span>';
+            const d = await allocateDroppingAndGenerateOtp(rowIndex, { silent: true });
+            if (!d) return;
+            window._dismissedDropAlertIds.add(String(rowIndex));
+            const cust = (currentCustomersData || []).find(x => String(x.row_index) === String(rowIndex)) || {};
+            const cMob = String(cust.confirmed_pickup_phone || cust.mobile || '').replace(/\D/g, '').slice(-10);
+            const tMob = String(d.drop_tech_mobile || '').replace(/\D/g, '').slice(-10);
+            const cWa = cMob ? `https://wa.me/91${cMob}?text=${encodeURIComponent(d.customer_delivery_message || '')}` : `https://wa.me/?text=${encodeURIComponent(d.customer_delivery_message || '')}`;
+            const cSms = cMob ? `sms:${cMob}?body=${encodeURIComponent(d.customer_delivery_message || '')}` : `sms:?body=${encodeURIComponent(d.customer_delivery_message || '')}`;
+            const tWa = tMob ? `https://wa.me/91${tMob}?text=${encodeURIComponent(d.dropping_person_message || '')}` : `https://wa.me/?text=${encodeURIComponent(d.dropping_person_message || '')}`;
+            if (box) {
+                box.innerHTML = `
+                    <div style="width:100%; background:#ecfdf5; border:1px solid #a7f3d0; border-radius:6px; padding:8px; font-size:11.5px;">
+                        <b style="color:#047857;">✅ Allocated: ${escHtml(d.allocated_drop_person || 'Assigned')} | Drop OTP: ${escHtml(d.drop_otp)}</b>
+                        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
+                            <a href="${cWa}" target="_blank" onclick="togglePdOtpMsgStatus(${rowIndex}, 'drop', 'mark_sent')" style="background:#15803d; color:#fff; padding:4px 10px; border-radius:4px; text-decoration:none; font-weight:700;">📲 Send Drop OTP (Cust WA)</a>
+                            <a href="${cSms}" onclick="togglePdOtpMsgStatus(${rowIndex}, 'drop', 'mark_sent')" style="background:#0f766e; color:#fff; padding:4px 10px; border-radius:4px; text-decoration:none; font-weight:700;">💬 Cust SMS</a>
+                            <a href="${tWa}" target="_blank" style="background:#7c3aed; color:#fff; padding:4px 10px; border-radius:4px; text-decoration:none; font-weight:700;">🚚 Drop Tech WA</a>
+                        </div>
+                    </div>
+                `;
+            }
+        }
+
+        async function handleModalOverdueCloseNoOtp(rowIndex) {
+            const reason = document.getElementById(`ovDropReason_${rowIndex}`)?.value.trim() || 'Customer Self-Pickup (Direct Delivery)';
+            if (!confirm(`Confirm "${reason}"? Dropping will be closed without OTP.`)) return;
+            const ok = await closeOverdueDroppingNoOtp(rowIndex, reason);
+            if (ok) {
+                window._dismissedDropAlertIds.add(String(rowIndex));
+                const rowEl = document.getElementById(`dropAlertRow_${rowIndex}`);
+                if (rowEl) rowEl.innerHTML = `<b style="color:#047857;">✅ Closed (${escHtml(reason)})</b>`;
+            }
+        }
+
+        async function handleModalOverdueAllocateToday(rowIndex) {
+            const reason = document.getElementById(`ovDropReason_${rowIndex}`)?.value.trim() || 'Work pending in workshop - rescheduled drop today';
+            const todayIso = getTodayIsoLocal();
+            const d = await allocateDroppingAndGenerateOtp(rowIndex, { newDropTime: `${todayIso} 05:00 PM`, reason, silent: true });
+            if (d) {
+                window._dismissedDropAlertIds.add(String(rowIndex));
+                const rowEl = document.getElementById(`dropAlertRow_${rowIndex}`);
+                if (rowEl) rowEl.innerHTML = `<b style="color:#6d28d9;">✅ Allocated Today (${escHtml(d.allocated_drop_person)}) | Drop OTP: ${escHtml(d.drop_otp)}</b>`;
             }
         }
 
@@ -5801,6 +6016,10 @@
                         }
                     }
                     renderActiveView();
+                    setTimeout(checkPendingDroppingAlerts, 400);
+                    if (!window._pdDroppingAlertInterval) {
+                        window._pdDroppingAlertInterval = setInterval(checkPendingDroppingAlerts, 60000);
+                    }
                 } else if (action === 'unlock') {
                     alert(d.message || 'Unable to unlock OTP send.');
                 }
@@ -6224,6 +6443,10 @@
                     );
                     renderOtpMessagePreviewBox(msgText);
                     renderActiveView();
+                    setTimeout(checkPendingDroppingAlerts, 400);
+                    if (!window._pdDroppingAlertInterval) {
+                        window._pdDroppingAlertInterval = setInterval(checkPendingDroppingAlerts, 60000);
+                    }
                 } else {
                     msgEl.style.color = 'red';
                     msgEl.innerText = data.message || 'Failed to confirm booking!';
@@ -6580,6 +6803,10 @@
                         if (data.advisor_mobile) activeCustomerObj.pd_advisor_mobile = data.advisor_mobile;
                         refreshTechShareLink(activeCustomerObj);
                         renderActiveView();
+                    setTimeout(checkPendingDroppingAlerts, 400);
+                    if (!window._pdDroppingAlertInterval) {
+                        window._pdDroppingAlertInterval = setInterval(checkPendingDroppingAlerts, 60000);
+                    }
                     }
                     if (data.advisor_message || data.customer_message || data.dropping_person_message || data.customer_delivery_message) {
                         renderAdvisorAndCustomerPickupMsgs(

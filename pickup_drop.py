@@ -552,10 +552,6 @@ def update_pickup_drop_record():
                         out_p_otp = generate_4digit_otp()
                         post_updates["pickup_otp"] = out_p_otp
                         post_updates["pickup_otp_status"] = "Generated"
-                    if not is_p_only and not out_d_otp:
-                        out_d_otp = generate_4digit_otp()
-                        post_updates["drop_otp"] = out_d_otp
-                        post_updates["drop_otp_status"] = "Generated"
                     out_conf_status = "Confirmed"
                     post_updates["booking_confirmation_status"] = "Confirmed"
                     if not out_p_comm and pd_saved.get("pickup_req_time"):
