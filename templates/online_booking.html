@@ -56,7 +56,8 @@
             <img src="{{ url_for('static', filename='balasanka_logo.png') }}" alt="Balasanga Logo" class="lh-logo">
             <div class="letterhead-center">
                 <h1>{{ active_dealer.display_name }}</h1>
-                <p>225, ரத்தினம் நகர், பெரியகுளம் ரோடு, தேனி.<br>தொடர்புக்கு: {{ cce_mobile }}</p>
+                {% set _lh_phone = cce_mobile or (active_dealer.official_phone if active_dealer else '') %}
+                <p><span id="letterheadAddressText">{{ active_dealer.address if active_dealer and active_dealer.address else '' }}</span>{% if _lh_phone %}<br>தொடர்புக்கு: {{ _lh_phone }}{% endif %}</p>
             </div>
         </div>
 
@@ -543,7 +544,20 @@
             } catch (e) {}
         }
 
+        const _defaultDealerAddress = {{ (active_dealer.address if active_dealer and active_dealer.address else '') | tojson }};
+        function updateLetterheadBranchAddress() {
+            const el = document.getElementById('letterheadAddressText');
+            if (!el) return;
+            const br = getSelectedBranch();
+            const found = Array.isArray(_activeDealerBranches)
+                ? _activeDealerBranches.find(b => String((b && b.name) || '').trim() === br)
+                : null;
+            const brAddr = (found && found.address) ? String(found.address).trim() : '';
+            el.innerText = brAddr || _defaultDealerAddress || '';
+        }
+
         async function onBranchChanged() {
+            updateLetterheadBranchAddress();
             await populateTimeSlots('pickup_date', 'pickup_time');
             await populateDropTimeSlots();
             await recalculateBookingCharges();

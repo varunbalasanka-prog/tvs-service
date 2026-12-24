@@ -8110,8 +8110,8 @@ def get_dealer_branding(conn=None, dealer_code=None):
                 "address": "Theni",
                 "official_phone": "9976260177",
                 "branches": [
-                    {"name": "Rathinam Nagar", "lat": 10.0156, "lng": 77.4820, "radius_km": 8.0},
-                    {"name": "Palanichettipatti", "lat": 9.9850, "lng": 77.4560, "radius_km": 6.0},
+                    {"name": "Rathinam Nagar", "lat": 10.038379, "lng": 77.486997, "radius_km": 8.0},
+                    {"name": "Palanichettipatti", "lat": 9.996576, "lng": 77.464349, "radius_km": 6.0},
                 ],
                 "status": "Active",
             }
