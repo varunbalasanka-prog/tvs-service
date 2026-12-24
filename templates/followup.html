@@ -5579,7 +5579,13 @@
             const overdueList = [];
             const dueSoonList = [];
 
+            const myCceLow = (localStorage.getItem('userName') || '').trim().toLowerCase();
             currentCustomersData.forEach(c => {
+                if (roleNow === 'cce' && myCceLow) {
+                    const rowCce = String(c.cce_name || '').trim().toLowerCase();
+                    const tmpCce = String(c.temp_assigned_cce || '').trim().toLowerCase();
+                    if (rowCce !== myCceLow && tmpCce !== myCceLow) return;
+                }
                 if (!isPickupDropCustomer(c) || !isWaitingForDroppingCustomer(c)) return;
                 if (window._dismissedDropAlertIds.has(String(c.row_index))) return;
                 const pSt = (c.pd_pickup_status || '').toLowerCase();

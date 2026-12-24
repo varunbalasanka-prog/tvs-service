@@ -5222,7 +5222,22 @@ def api_pickup_drop_command_center():
         tomorrow_is_sunday = (target_dt + timedelta(days=1)).weekday() == 6
 
         with db_session() as conn:
-            pd_rows = conn.execute("SELECT * FROM pickup_drop ORDER BY id DESC").fetchall()
+            sess_role_cmd = str(session.get("user_role") or request.args.get("role") or "").strip().lower()
+            sess_name_cmd = str(session.get("user_name") or request.args.get("cce_name") or "").strip().lower()
+            if sess_role_cmd == "cce" and sess_name_cmd:
+                pd_rows = conn.execute(
+                    """
+                    SELECT pd.* FROM pickup_drop pd
+                    LEFT JOIN customers c ON c.id = pd.customer_id
+                    WHERE LOWER(TRIM(COALESCE(c.cce_name, ''))) = ?
+                       OR LOWER(TRIM(COALESCE(c.temp_assigned_cce, ''))) = ?
+                       OR LOWER(COALESCE(pd.source, '')) LIKE ?
+                    ORDER BY pd.id DESC
+                    """,
+                    (sess_name_cmd, sess_name_cmd, f"%({sess_name_cmd})%"),
+                ).fetchall()
+            else:
+                pd_rows = conn.execute("SELECT * FROM pickup_drop ORDER BY id DESC").fetchall()
             tech_rows = conn.execute("SELECT id, name, branch, designation, mobile, status FROM technicians ORDER BY id ASC").fetchall()
             adv_rows = conn.execute("SELECT id, name, branch, mobile, status FROM advisors ORDER BY id ASC").fetchall()
             adm_rows = conn.execute("SELECT name, mobile, permissions_json FROM admins ORDER BY id ASC").fetchall()
@@ -13903,23 +13918,46 @@ def api_pd_day_cards():
     """Return P&D cards for a given date (Today/Tomorrow) with split Slot 1 / Slot 2 staff and lock status."""
     target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or today_ist_date().strftime("%Y-%m-%d")
     branch_f = normalize_branch_label(str(request.args.get("branch") or "").strip())
+    sess_role_dc = str(session.get("user_role") or request.args.get("role") or "").strip().lower()
+    sess_name_dc = str(session.get("user_name") or request.args.get("cce_name") or "").strip().lower()
     init_db()
     with db_session() as conn:
-        rows = conn.execute(
-            """
-            SELECT id, customer_id, reg_no, frame_no, customer_name, model, branch,
-                   type_of_request, pickup_req_time, drop_req_time,
-                   pickup_status, drop_status, pickup_otp_status, drop_otp_status,
-                   allocated_technician, allocated_drop_person, allocated_advisor,
-                   pickup_location, pickup_place_name, pickup_km, pd_mode,
-                   source, revised_created_through
-            FROM pickup_drop
-            WHERE SUBSTR(COALESCE(pickup_req_time, ''), 1, 10) = ?
-               OR SUBSTR(COALESCE(drop_req_time, ''), 1, 10) = ?
-            ORDER BY id ASC
-            """,
-            (target_date, target_date),
-        ).fetchall()
+        if sess_role_dc == "cce" and sess_name_dc:
+            rows = conn.execute(
+                """
+                SELECT pd.id, pd.customer_id, pd.reg_no, pd.frame_no, pd.customer_name, pd.model, pd.branch,
+                       pd.type_of_request, pd.pickup_req_time, pd.drop_req_time,
+                       pd.pickup_status, pd.drop_status, pd.pickup_otp_status, pd.drop_otp_status,
+                       pd.allocated_technician, pd.allocated_drop_person, pd.allocated_advisor,
+                       pd.pickup_location, pd.pickup_place_name, pd.pickup_km, pd.pd_mode,
+                       pd.source, pd.revised_created_through
+                FROM pickup_drop pd
+                LEFT JOIN customers c ON c.id = pd.customer_id
+                WHERE (SUBSTR(COALESCE(pd.pickup_req_time, ''), 1, 10) = ?
+                   OR SUBSTR(COALESCE(pd.drop_req_time, ''), 1, 10) = ?)
+                  AND (LOWER(TRIM(COALESCE(c.cce_name, ''))) = ?
+                   OR LOWER(TRIM(COALESCE(c.temp_assigned_cce, ''))) = ?
+                   OR LOWER(COALESCE(pd.source, '')) LIKE ?)
+                ORDER BY pd.id ASC
+                """,
+                (target_date, target_date, sess_name_dc, sess_name_dc, f"%({sess_name_dc})%"),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT id, customer_id, reg_no, frame_no, customer_name, model, branch,
+                       type_of_request, pickup_req_time, drop_req_time,
+                       pickup_status, drop_status, pickup_otp_status, drop_otp_status,
+                       allocated_technician, allocated_drop_person, allocated_advisor,
+                       pickup_location, pickup_place_name, pickup_km, pd_mode,
+                       source, revised_created_through
+                FROM pickup_drop
+                WHERE SUBSTR(COALESCE(pickup_req_time, ''), 1, 10) = ?
+                   OR SUBSTR(COALESCE(drop_req_time, ''), 1, 10) = ?
+                ORDER BY id ASC
+                """,
+                (target_date, target_date),
+            ).fetchall()
         cards = []
         for r in rows:
             br = normalize_branch_label(r["branch"] or "")
