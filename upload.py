@@ -3639,8 +3639,6 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), "Missing Reg/Frame/Mobile"))
             continue
         adv_name_604 = _cell_str(row, c_adv)
-        if not adv_name_604:
-            adv_name_604 = sv_adv_fallback.get(r_no.lower()) or sv_adv_fallback.get(f_no.lower()) or ""
         raw_br_604 = _cell_str(row, c_br)
         resolved_br_604 = resolve_branch_by_jc_or_staff(conn, jc_no, "advisor", adv_name_604, jc_iso, fallback_branch=raw_br_604)
 
