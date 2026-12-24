@@ -12059,6 +12059,7 @@
                 const d = await res.json().catch(() => ({}));
                 if (res.ok) {
                     window.cceVisibleCardsLimit = d.limit;
+                    renderActiveView();
                     alert(d.message || 'CCE Visible Cards Limit updated!');
                 } else {
                     alert(d.message || 'Failed to update setting!');

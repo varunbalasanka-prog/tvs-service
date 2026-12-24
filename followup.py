@@ -1878,6 +1878,7 @@ def get_followup_customers():
     try:
         _maybe_promote_due_90d(0 if str(request.args.get("refresh") or "") == "1" else 300)
         with db_session() as conn:
+            cce_vis_limit = _get_cce_visible_cards_limit(conn)
             ensure_one_time_dup_cleanup(conn)
             auto_revert_expired_temp_cce(conn)
             cce_mapping = get_cce_mobile_mapping(conn)
@@ -2681,7 +2682,7 @@ def get_followup_customers():
             "service_done_without_followup_count": sd_without_fu_count,
             "service_done_without_appointment_count": sd_without_appt_count,
             "deferred_90d_hold_count": hold_90d_count,
-            "cce_visible_cards_limit": _get_cce_visible_cards_limit(conn),
+            "cce_visible_cards_limit": cce_vis_limit,
         }
         if pagination_meta is not None:
             resp_payload["pagination"] = pagination_meta
@@ -13021,7 +13022,14 @@ def api_admin_cce_visible_cards_setting():
                 lim = 0
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             conn.execute(
-                "INSERT OR REPLACE INTO portal_settings (setting_key, setting_value, updated_at) VALUES (?, ?, ?)",
+                """
+                INSERT INTO portal_settings (setting_key, setting_value, updated_by, updated_at)
+                VALUES (?, ?, 'super_admin', ?)
+                ON CONFLICT(setting_key) DO UPDATE SET
+                    setting_value = excluded.setting_value,
+                    updated_by = excluded.updated_by,
+                    updated_at = excluded.updated_at
+                """,
                 (s_key, str(lim), now_str),
             )
             lbl = "Unlimited" if lim == 0 else f"{lim} card(s)"
