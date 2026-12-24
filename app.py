@@ -484,7 +484,10 @@ def index():
     redir = get_authenticated_home_redirect()
     if redir is not None:
         return redir
-    return render_template('login.html')
+    from db import init_db, get_all_dealerships
+    init_db()
+    dealerships = get_all_dealerships(active_only=True)
+    return render_template('login.html', dealerships=dealerships)
 
 
 @app.route('/dashboard')
