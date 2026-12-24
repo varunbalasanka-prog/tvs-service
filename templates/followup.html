@@ -675,6 +675,18 @@
                 <a href="/guide" target="_blank" class="top-btn" id="portalGuideBtn" style="background:#0f766e;" title="Open Visual Sample Guide &amp; SOP">📖 Portal Guide / SOP</a>
                 <button type="button" class="top-btn" id="topSelfCheckBtn" style="background:#475569; display:none;" onclick="openSelfCheckModal()" title="Self Error Check (Card View &amp; Stock Difference)">🛠️ Self Check</button>
                 <button type="button" class="top-btn" id="topMisuseLogBtn" style="background:#7f1d1d; display:none;" onclick="openSuperAdminMisuseLogModal()" title="Super Admin Only: Misuse Attempts &amp; Security Audit Log">🕵️ Misuse Log</button>
+                <div id="topCceCardLimitWrap" style="display:none; align-items:center; gap:5px; background:#0f172a; color:#fff; padding:4px 8px; border-radius:7px; font-size:11.5px; font-weight:700;" title="Super Admin: Control how many pending cards a CCE sees at one time">
+                    <span>🃏 CCE Cards:</span>
+                    <select id="cceVisibleCardsLimitSel" onchange="saveCceVisibleCardsLimit(this.value)" style="border:none; border-radius:5px; padding:2px 6px; font-size:11.5px; font-weight:700; cursor:pointer; background:#fff; color:#0f172a;">
+                        <option value="0">Unlimited (6/pg)</option>
+                        <option value="1">1 Card</option>
+                        <option value="2">2 Cards</option>
+                        <option value="3">3 Cards</option>
+                        <option value="4">4 Cards</option>
+                        <option value="5">5 Cards</option>
+                        <option value="6">6 Cards</option>
+                    </select>
+                </div>
                 <a href="/md_dashboard" class="top-btn" id="mdLiveScreenBtn" style="display:none; background:linear-gradient(135deg,#0f172a,#1e3a8a); color:#fff;" title="Open Executive MD Live & TV Dashboard">📊 MD Live Screen</a>
                 <a href="/dashboard" class="top-btn" id="superAdminDashboardBtn" style="display: none;" title="Open Master & Uploads Dashboard">Master Dashboard</a>
             </div>
@@ -5020,18 +5032,37 @@
                 return;
             }
 
-            const totalPages = Math.max(1, Math.ceil(matchingItems.length / CARDS_PER_PAGE));
-            if (currentCardPage > totalPages) currentCardPage = totalPages;
-            if (currentCardPage < 1) currentCardPage = 1;
+            const cceCardLim = Number(window.cceVisibleCardsLimit || 0);
+            const isCceQueueCapped = (
+                getCurrentRole() === 'cce'
+                && cceCardLim > 0
+                && ['today_works', 'not_started', 'in_followup', 'callback'].includes(currentSection)
+            );
+            let totalPages = Math.max(1, Math.ceil(matchingItems.length / CARDS_PER_PAGE));
+            let pageItems = [];
+            if (isCceQueueCapped) {
+                currentCardPage = 1;
+                totalPages = 1;
+                pageItems = matchingItems.slice(0, cceCardLim);
+                if (pageBar) {
+                    pageBar.style.display = 'flex';
+                    document.getElementById('prevPageBtn').disabled = true;
+                    document.getElementById('nextPageBtn').disabled = true;
+                    document.getElementById('pageIndicatorText').innerText = `🔒 Queue Lock: Showing ${pageItems.length} of ${matchingItems.length} cards (Max ${cceCardLim} open at a time — update a card to open next)`;
+                }
+            } else {
+                if (currentCardPage > totalPages) currentCardPage = totalPages;
+                if (currentCardPage < 1) currentCardPage = 1;
 
-            const startIdx = (currentCardPage - 1) * CARDS_PER_PAGE;
-            const pageItems = matchingItems.slice(startIdx, startIdx + CARDS_PER_PAGE);
+                const startIdx = (currentCardPage - 1) * CARDS_PER_PAGE;
+                pageItems = matchingItems.slice(startIdx, startIdx + CARDS_PER_PAGE);
 
-            if (pageBar) {
-                pageBar.style.display = 'flex';
-                document.getElementById('prevPageBtn').disabled = (currentCardPage <= 1);
-                document.getElementById('nextPageBtn').disabled = (currentCardPage >= totalPages);
-                document.getElementById('pageIndicatorText').innerText = `Page ${currentCardPage} of ${totalPages} (Showing ${pageItems.length} of ${matchingItems.length} cards - 6 per page)`;
+                if (pageBar) {
+                    pageBar.style.display = 'flex';
+                    document.getElementById('prevPageBtn').disabled = (currentCardPage <= 1);
+                    document.getElementById('nextPageBtn').disabled = (currentCardPage >= totalPages);
+                    document.getElementById('pageIndicatorText').innerText = `Page ${currentCardPage} of ${totalPages} (Showing ${pageItems.length} of ${matchingItems.length} cards - 6 per page)`;
+                }
             }
 
             let targetFocusElementId = null;
@@ -5472,6 +5503,11 @@
                     }
                     if (typeof data.service_done_without_appointment_count === 'number') {
                         serverSdWithoutApptCount = data.service_done_without_appointment_count;
+                    }
+                    if (typeof data.cce_visible_cards_limit === 'number') {
+                        window.cceVisibleCardsLimit = data.cce_visible_cards_limit;
+                        const limSel = document.getElementById('cceVisibleCardsLimitSel');
+                        if (limSel) limSel.value = String(window.cceVisibleCardsLimit);
                     }
                     const holdCnt = Number(data.deferred_90d_hold_count || 0);
                     const subEl = document.getElementById('hold90dInfoBadge');
@@ -11760,6 +11796,14 @@
             if (permMatrixBtn && role === 'super_admin') {
                 permMatrixBtn.style.display = 'inline-flex';
             }
+            const cceLimWrap = document.getElementById('topCceCardLimitWrap');
+            if (cceLimWrap && role === 'super_admin') {
+                cceLimWrap.style.display = 'inline-flex';
+                const limSel = document.getElementById('cceVisibleCardsLimitSel');
+                if (limSel && typeof window.cceVisibleCardsLimit === 'number') {
+                    limSel.value = String(window.cceVisibleCardsLimit);
+                }
+            }
             const amcMasterBtn = document.getElementById('topAmcMasterBtn');
             if (amcMasterBtn && ['admin', 'super_admin'].includes(role)) {
                 amcMasterBtn.style.display = 'inline-flex';
@@ -12001,6 +12045,26 @@
             if (res.ok) {
                 document.getElementById('singleAuditDecisionModal')?.remove();
                 loadCustomersForSource(document.getElementById('sourceSelect')?.value || '', document.getElementById('cceSelect')?.value || '', true);
+            }
+        }
+
+        async function saveCceVisibleCardsLimit(val) {
+            const lim = Math.max(0, Math.min(50, parseInt(val || '0', 10) || 0));
+            try {
+                const res = await fetch('/api/admin/cce_visible_cards_setting', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ limit: lim })
+                });
+                const d = await res.json().catch(() => ({}));
+                if (res.ok) {
+                    window.cceVisibleCardsLimit = d.limit;
+                    alert(d.message || 'CCE Visible Cards Limit updated!');
+                } else {
+                    alert(d.message || 'Failed to update setting!');
+                }
+            } catch (e) {
+                alert('Connection error saving CCE cards limit.');
             }
         }
 

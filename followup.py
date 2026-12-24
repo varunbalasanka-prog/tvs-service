@@ -2681,6 +2681,7 @@ def get_followup_customers():
             "service_done_without_followup_count": sd_without_fu_count,
             "service_done_without_appointment_count": sd_without_appt_count,
             "deferred_90d_hold_count": hold_90d_count,
+            "cce_visible_cards_limit": _get_cce_visible_cards_limit(conn),
         }
         if pagination_meta is not None:
             resp_payload["pagination"] = pagination_meta
@@ -12982,6 +12983,50 @@ def api_advisor_psf_refollowup_update():
                 ),
             )
     return jsonify({"status": "success", "final_status": final_status})
+
+
+def _get_cce_visible_cards_limit(conn):
+    """Return per-dealership max visible pending cards for CCE (0 = Unlimited)."""
+    try:
+        from db import get_active_dealer_code
+        dc = get_active_dealer_code()
+        row = conn.execute(
+            "SELECT setting_value FROM portal_settings WHERE setting_key = ?",
+            (f"cce_visible_cards_limit_{dc}",),
+        ).fetchone()
+        if row and str(row["setting_value"] or "").strip().isdigit():
+            val = int(str(row["setting_value"]).strip())
+            return max(0, min(50, val))
+    except Exception:
+        pass
+    return 0
+
+
+@followup_bp.route("/api/admin/cce_visible_cards_setting", methods=["GET", "POST"])
+def api_admin_cce_visible_cards_setting():
+    """Get or update how many pending cards a CCE can see at one time (0 = Unlimited)."""
+    from db import get_active_dealer_code
+    init_db()
+    with db_session() as conn:
+        dc = get_active_dealer_code()
+        s_key = f"cce_visible_cards_limit_{dc}"
+        if request.method == "POST":
+            sess_role = str(session.get("user_role") or "").strip().lower()
+            if sess_role != "super_admin":
+                return jsonify({"status": "error", "message": "Super Admin access required!"}), 403
+            data = request.get_json(silent=True) or {}
+            try:
+                lim = max(0, min(50, int(data.get("limit") if data.get("limit") is not None else 0)))
+            except Exception:
+                lim = 0
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            conn.execute(
+                "INSERT OR REPLACE INTO portal_settings (setting_key, setting_value, updated_at) VALUES (?, ?, ?)",
+                (s_key, str(lim), now_str),
+            )
+            lbl = "Unlimited" if lim == 0 else f"{lim} card(s)"
+            return jsonify({"status": "success", "limit": lim, "message": f"CCE Visible Cards Limit set to {lbl}!"})
+        return jsonify({"status": "success", "limit": _get_cce_visible_cards_limit(conn)})
 
 
 @followup_bp.route("/api/admin/psf_refollowup_settings", methods=["GET", "POST"])
