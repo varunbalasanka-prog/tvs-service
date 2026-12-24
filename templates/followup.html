@@ -1272,7 +1272,7 @@
                         <select id="psfRefollowupBatchSel" class="form-control-select" style="width:auto;" onchange="loadAdvisorPsfRefollowup()">
                             <option value="auto">Auto (Current Batch)</option>
                             <option value="10th">10th Batch (Prev 16 - End)</option>
-                            <option value="25th">25th Batch (1 - 15)</option>
+                            <option value="25th">25th Batch (Same Month 1 - 15)</option>
                         </select>
                         <select id="psfRefollowupViewFilter" class="form-control-select" style="width:auto;" onchange="renderPsfRefollowupGrid()">
                             <option value="fresh">🆕 Fresh / New Customers</option>
@@ -11212,8 +11212,8 @@
                             <div style="font-size:12px; color:#92400e; font-weight:700;">🎯 ${escHtml(dPr.batch_label || '')} · Cutoff: ${escHtml(dPr.cutoff_date || '-')} <span style="color:#64748b; font-weight:600;">(Strict Separation: PSF Re-Follow-up Dissatisfied only — S702 PSF Complaints தனி)</span></div>
                             <select id="psfReRptBatchSel" class="form-control-select" style="width:auto;" onchange="loadCleanSingleReport()">
                                 <option value="auto" ${bSel==='auto'?'selected':''}>Auto (Current Batch)</option>
-                                <option value="10th" ${bSel==='10th'?'selected':''}>10th Batch (16–End → Next 10)</option>
-                                <option value="25th" ${bSel==='25th'?'selected':''}>25th Batch (1–15 → Next 25)</option>
+                                <option value="10th" ${bSel==='10th'?'selected':''}>10th Batch (Prev 16–End → 10th)</option>
+                                <option value="25th" ${bSel==='25th'?'selected':''}>25th Batch (Same Month 1–15 → 25th)</option>
                             </select>
                         </div>
                         <table class="boxed-report-table">

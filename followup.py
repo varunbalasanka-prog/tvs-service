@@ -12618,8 +12618,8 @@ def _compute_psf_refollowup_window(batch_param, ref_dt=None):
     """
     Return (batch_key, window_start_iso, window_end_iso, open_date_iso, cutoff_date_iso, label)
     Rules:
-      - 1st–15th service/delivery -> next month's 25th PSF Re-follow-up
-      - 16th–30/31st service/delivery -> next month's 10th PSF Re-follow-up
+      - 1st–15th service/delivery (same month M) -> opens 25th of SAME month M (before HO calls 1st–15th of M+1)
+      - 16th–30/31st service/delivery (month M) -> opens 10th of NEXT month M+1 (before HO calls 16th–31st of M+1)
       - Active working list cutoff -> 5th of the month AFTER open_date (keeps historical reports)
     """
     d = ref_dt or datetime.now().date()
@@ -12655,16 +12655,16 @@ def _compute_psf_refollowup_window(batch_param, ref_dt=None):
             b = "10th"
             open_d = datetime(oy, om, 10).date()
 
-    # Service/delivery month is ALWAYS the month BEFORE open_d
-    sy, sm = _shift_year_month(open_d.year, open_d.month, -1)
     if b == "25th":
-        start_d = datetime(sy, sm, 1).date()
-        end_d = datetime(sy, sm, 15).date()
+        # 25th Batch: Same month 1st..15th service/delivery (HO calls 1st..15th of next month)
+        start_d = datetime(open_d.year, open_d.month, 1).date()
+        end_d = datetime(open_d.year, open_d.month, 15).date()
         lbl = f"25th Batch ({start_d.strftime('%d-%b-%Y')} to {end_d.strftime('%d-%b-%Y')} → Opens {open_d.strftime('%d-%b-%Y')})"
     else:
+        # 10th Batch: Previous month 16th..end service/delivery (HO calls 16th..end of current month)
+        sy, sm = _shift_year_month(open_d.year, open_d.month, -1)
         start_d = datetime(sy, sm, 16).date()
-        ny, nm = _shift_year_month(sy, sm, 1)
-        end_d = datetime(ny, nm, 1).date() - timedelta(days=1)
+        end_d = datetime(open_d.year, open_d.month, 1).date() - timedelta(days=1)
         lbl = f"10th Batch ({start_d.strftime('%d-%b-%Y')} to {end_d.strftime('%d-%b-%Y')} → Opens {open_d.strftime('%d-%b-%Y')})"
 
     cy, cm = _shift_year_month(open_d.year, open_d.month, 1)
