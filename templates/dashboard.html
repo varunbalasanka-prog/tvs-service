@@ -4069,12 +4069,17 @@
             const body = document.getElementById('dlrMasterTableBody');
             if (!body) return;
             body.innerHTML = '<tr><td colspan="5" style="padding:10px; text-align:center;">Loading...</td></tr>';
-            const res = await fetch('/api/master/dealerships');
+            const role = (localStorage.getItem('userRole') || '').trim().toLowerCase();
+            const res = await fetch(`/api/master/dealerships?role=${encodeURIComponent(role)}`);
             const d = await res.json().catch(() => ({}));
             if (!res.ok) { body.innerHTML = `<tr><td colspan="5" style="color:red; padding:8px;">${d.message || 'Error'}</td></tr>`; return; }
             window._dealershipMasterCache = d.dealerships || [];
             body.innerHTML = (d.dealerships || []).map((x, idx) => {
-                const brStr = (x.branches || []).map(b => b.name || b).join(', ') || '-';
+                const brStr = (x.branches || []).map(b => {
+                    const nm = b.name || b;
+                    const bt = (b.branch_type === 'Main Showroom' || b.is_main) ? 'Main' : 'Branch';
+                    return `${nm} <span style="font-size:10px; color:#0f766e;">(${bt})</span>`;
+                }).join(', ') || '-';
                 const isAct = (x.dealer_code === d.active_dealer_code);
                 return `<tr style="border-bottom:1px solid #e2e8f0; background:${isAct ? '#f0fdfa' : '#fff'};">
                     <td style="padding:7px;"><b>${x.dealer_code}</b></td>
@@ -4094,21 +4099,71 @@
             const box = document.getElementById('dlrBranchRowsBox');
             if (!box) return;
             if (!window._dlrBranchRows.length) {
-                window._dlrBranchRows = [{ name: '', lat: 9.58, lng: 77.96, radius_km: 8 }];
+                window._dlrBranchRows = [{ name: '', branch_type: 'Main Showroom', is_main: true, lat: 9.58, lng: 77.96, radius_km: 8 }];
             }
-            box.innerHTML = window._dlrBranchRows.map((b, i) => `
+            box.innerHTML = window._dlrBranchRows.map((b, i) => {
+                const bType = (b.branch_type === 'Main Showroom' || b.is_main || (i === 0 && !b.branch_type)) ? 'Main Showroom' : 'Branch';
+                b.branch_type = bType;
+                b.is_main = (bType === 'Main Showroom');
+                return `
                 <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-bottom:5px; background:#fff; padding:5px; border:1px solid #e2e8f0; border-radius:6px;">
-                    <input type="text" value="${(b.name || '').replace(/"/g, '&quot;')}" onchange="window._dlrBranchRows[${i}].name=this.value" placeholder="Branch Name (e.g. Virudhunagar Main)" class="form-control" style="flex:2; min-width:140px; padding:5px; font-size:12px;">
-                    <input type="number" step="0.000001" value="${b.lat || ''}" onchange="window._dlrBranchRows[${i}].lat=parseFloat(this.value)||0" placeholder="Lat" class="form-control" style="width:105px; padding:5px; font-size:12px;">
-                    <input type="number" step="0.000001" value="${b.lng || ''}" onchange="window._dlrBranchRows[${i}].lng=parseFloat(this.value)||0" placeholder="Lng" class="form-control" style="width:105px; padding:5px; font-size:12px;">
+                    <select onchange="window._dlrBranchRows[${i}].branch_type=this.value; window._dlrBranchRows[${i}].is_main=(this.value==='Main Showroom');" class="form-control" style="width:130px; padding:5px; font-size:11.5px; font-weight:700; color:#0f766e;">
+                        <option value="Main Showroom" ${bType === 'Main Showroom' ? 'selected' : ''}>Main Showroom</option>
+                        <option value="Branch" ${bType === 'Branch' ? 'selected' : ''}>Branch</option>
+                    </select>
+                    <input type="text" value="${(b.name || '').replace(/"/g, '&quot;')}" onchange="window._dlrBranchRows[${i}].name=this.value" placeholder="Showroom / Branch Name" class="form-control" style="flex:2; min-width:140px; padding:5px; font-size:12px;">
+                    <input type="number" step="0.000001" value="${b.lat || ''}" onchange="window._dlrBranchRows[${i}].lat=parseFloat(this.value)||0" placeholder="Lat" class="form-control" style="width:100px; padding:5px; font-size:12px;">
+                    <input type="number" step="0.000001" value="${b.lng || ''}" onchange="window._dlrBranchRows[${i}].lng=parseFloat(this.value)||0" placeholder="Lng" class="form-control" style="width:100px; padding:5px; font-size:12px;">
                     <button type="button" onclick="openDlrBranchMapPicker(${i})" style="background:#0284c7; color:#fff; border:none; border-radius:4px; padding:5px 8px; font-size:11px; font-weight:700; cursor:pointer;">📍 Pick on Map</button>
                     <button type="button" onclick="window._dlrBranchRows.splice(${i},1); renderDlrBranchRows()" style="background:#ef4444; color:#fff; border:none; border-radius:4px; padding:5px 8px; font-size:11px; cursor:pointer;">✕</button>
                 </div>
-            `).join('');
+            `;
+            }).join('');
         }
-        function addDlrBranchRow() {
-            window._dlrBranchRows.push({ name: '', lat: 9.58, lng: 77.96, radius_km: 8 });
+        function addDlrBranchRow(bType) {
+            const t = bType || 'Branch';
+            window._dlrBranchRows.push({ name: '', branch_type: t, is_main: (t === 'Main Showroom'), lat: 9.58, lng: 77.96, radius_km: 8 });
             renderDlrBranchRows();
+        }
+        const _TANGLISH_DICT = {
+            'balasanka': 'பாலசங்கா', 'balasanga': 'பாலசங்கா', 'tvs': 'டிவிஎஸ்',
+            'motors': 'மோட்டார்ஸ்', 'motor': 'மோட்டார்', 'llp': 'எல்எல்பி',
+            'shri': 'ஸ்ரீ', 'sri': 'ஸ்ரீ', 'murugesan': 'முருகேசன்',
+            'theni': 'தேனி', 'virudhunagar': 'விருதுநகர்', 'sivakasi': 'சிவகாசி',
+            'tenkasi': 'தென்காசி', 'madurai': 'மதுரை', 'service': 'சர்வீஸ்'
+        };
+        async function transliterateTanglishWord(word) {
+            const clean = String(word || '').trim();
+            if (!clean || !/^[A-Za-z]+$/.test(clean)) return word;
+            const low = clean.toLowerCase();
+            if (_TANGLISH_DICT[low]) return _TANGLISH_DICT[low];
+            try {
+                const url = `https://inputtools.google.com/request?text=${encodeURIComponent(clean)}&itc=ta-t-i0-und&num=1&cp=0&cs=1&ie=utf-8&oe=utf-8`;
+                const r = await fetch(url);
+                const j = await r.json();
+                if (Array.isArray(j) && j[0] === 'SUCCESS' && j[1] && j[1][0] && j[1][0][1] && j[1][0][1][0]) {
+                    return j[1][0][1][0];
+                }
+            } catch (e) {}
+            return word;
+        }
+        async function convertDlrTamilInputNow() {
+            const inp = document.getElementById('dlrTamilInp');
+            if (!inp) return;
+            const parts = String(inp.value || '').split(/(\s+|,)/);
+            const out = [];
+            for (const p of parts) {
+                if (/^[A-Za-z]+$/.test(p)) out.push(await transliterateTanglishWord(p));
+                else out.push(p);
+            }
+            inp.value = out.join('');
+        }
+        async function onDlrTamilKeyup(ev) {
+            const chk = document.getElementById('dlrTanglishChk');
+            if (!chk || !chk.checked) return;
+            if (ev.key === ' ' || ev.key === ',' || ev.key === 'Enter') {
+                await convertDlrTamilInputNow();
+            }
         }
         let _dlrMap = null, _dlrMarker = null, _dlrPickIdx = 0;
         function openDlrBranchMapPicker(idx) {
@@ -4308,13 +4363,27 @@
                 <div><label style="font-size:11px; font-weight:700;">Dealer Code *</label><input type="text" id="dlrCodeInp" class="form-control" placeholder="e.g. BLSK_VNR"></div>
                 <div><label style="font-size:11px; font-weight:700;">Showroom Name *</label><input type="text" id="dlrShowroomInp" class="form-control" placeholder="e.g. Balasanka TVS"></div>
                 <div><label style="font-size:11px; font-weight:700;">Location Name *</label><input type="text" id="dlrLocationInp" class="form-control" placeholder="e.g. Virudhunagar"></div>
-                <div><label style="font-size:11px; font-weight:700;">Tamil Company Name</label><input type="text" id="dlrTamilInp" class="form-control" placeholder="பாலசங்கா டிவிஎஸ், விருதுநகர்"></div>
+                <div>
+                    <div style="display:flex; justify-content:space-between; align-items:center;">
+                        <label style="font-size:11px; font-weight:700;">Tamil Company Name</label>
+                        <label style="font-size:10px; font-weight:700; color:#0f766e; cursor:pointer; display:flex; align-items:center; gap:3px;">
+                            <input type="checkbox" id="dlrTanglishChk" checked> Tanglish→தமிழ்
+                        </label>
+                    </div>
+                    <div style="display:flex; gap:4px;">
+                        <input type="text" id="dlrTamilInp" class="form-control" onkeyup="onDlrTamilKeyup(event)" placeholder="Type Tanglish e.g. balasanka tvs + Space">
+                        <button type="button" onclick="convertDlrTamilInputNow()" title="Convert Tanglish to Tamil" style="background:#0f766e; color:#fff; border:none; border-radius:6px; padding:0 8px; font-size:11px; font-weight:700; cursor:pointer;">த</button>
+                    </div>
+                </div>
                 <div><label style="font-size:11px; font-weight:700;">Address (Master)</label><input type="text" id="dlrAddressInp" class="form-control" placeholder="Full Showroom Address"></div>
                 <div><label style="font-size:11px; font-weight:700;">Official Phone</label><input type="text" id="dlrPhoneInp" class="form-control" placeholder="Official Contact No"></div>
                 <div style="grid-column:1/-1;">
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                        <label style="font-size:11px; font-weight:700;">Branches &amp; Showroom Map Locations (Click 📍 Pick on Map for exact KM)</label>
-                        <button type="button" onclick="addDlrBranchRow()" style="background:#334155; color:#fff; border:none; border-radius:4px; padding:3px 8px; font-size:11px; font-weight:700; cursor:pointer;">+ Add Branch</button>
+                        <label style="font-size:11px; font-weight:700;">Main Showroom &amp; Branches Map Locations (Click 📍 Pick on Map for exact KM)</label>
+                        <div style="display:flex; gap:5px;">
+                            <button type="button" onclick="addDlrBranchRow('Main Showroom')" style="background:#0f766e; color:#fff; border:none; border-radius:4px; padding:3px 8px; font-size:11px; font-weight:700; cursor:pointer;">+ Main Showroom</button>
+                            <button type="button" onclick="addDlrBranchRow('Branch')" style="background:#334155; color:#fff; border:none; border-radius:4px; padding:3px 8px; font-size:11px; font-weight:700; cursor:pointer;">+ Add Branch</button>
+                        </div>
                     </div>
                     <div id="dlrBranchRowsBox"></div>
                     <div id="dlrShowroomMapWrap" style="display:none; margin-top:6px; border:1px solid #0284c7; border-radius:8px; padding:6px; background:#f0f9ff;">

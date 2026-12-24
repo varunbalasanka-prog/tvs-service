@@ -1040,6 +1040,8 @@ def _check_super_admin_role():
     ).strip().lower()
     sess_role = str(session.get("user_role") or "").strip().lower()
     sess_user = str(session.get("user_name") or body.get("actor_name") or "").strip()
+    if not role and sess_role == "super_admin":
+        role = "super_admin"
     if sess_role and sess_role != "super_admin":
         log_security_tamper(
             sess_user, sess_role, role or "super_admin", request.path,
@@ -2610,8 +2612,14 @@ def api_master_dealerships():
 
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with raw_db_session() as rconn:
-        existing = rconn.execute("SELECT id FROM dealerships WHERE UPPER(TRIM(dealer_code)) = ?", (dc,)).fetchone()
+        existing = rconn.execute(
+            "SELECT id, company_name_tamil, official_phone, showroom_name FROM dealerships WHERE UPPER(TRIM(dealer_code)) = ?",
+            (dc,),
+        ).fetchone()
         if existing:
+            old_tamil = str(existing["company_name_tamil"] or "").strip()
+            old_phone = str(existing["official_phone"] or "").strip()
+            old_showroom = str(existing["showroom_name"] or "").strip()
             rconn.execute(
                 """
                 UPDATE dealerships
@@ -2626,7 +2634,20 @@ def api_master_dealerships():
                     json.dumps(branches_list), status, now_str, existing["id"],
                 ),
             )
-            msg = f"Updated Dealership '{display_name}' ({dc})!"
+            # Propagate updated Tamil company name / official phone / showroom name into this dealership's message templates
+            if (old_tamil and company_tamil and old_tamil != company_tamil) or (old_phone and official_phone and old_phone != official_phone) or (old_showroom and showroom_name and old_showroom != showroom_name):
+                for tpl in rconn.execute("SELECT id, body FROM message_templates WHERE dealer_code = ?", (dc,)).fetchall():
+                    b_txt = str(tpl["body"] or "")
+                    new_txt = b_txt
+                    if old_tamil and company_tamil and old_tamil != company_tamil:
+                        new_txt = new_txt.replace(old_tamil, company_tamil)
+                    if old_phone and official_phone and old_phone != official_phone:
+                        new_txt = new_txt.replace(old_phone, official_phone)
+                    if old_showroom and showroom_name and old_showroom != showroom_name:
+                        new_txt = new_txt.replace(old_showroom, showroom_name)
+                    if new_txt != b_txt:
+                        rconn.execute("UPDATE message_templates SET body = ?, updated_at = ? WHERE id = ?", (new_txt, now_str, tpl["id"]))
+            msg = f"Updated Dealership '{display_name}' ({dc}) & synced message templates!"
         else:
             rconn.execute(
                 """

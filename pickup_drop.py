@@ -100,12 +100,14 @@ def _compose_pd_messages(pd_row, cust_dict, adv_name="", adv_mob="", tech_name="
         cust_dt_lines += f"\n• Pickup நேரம்: {p_dt_disp}"
     if d_dt_disp:
         cust_dt_lines += f"\n• டெலிவரி (Delivery) நேரம்: {d_dt_disp}"
+    from db import get_dealer_branding
+    _comp_ta = get_dealer_branding().get("company_name_tamil") or "ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி."
     cust_msg = (
         f"வணக்கம் {c_nm}, தங்களது {m_nm} ({v_no}) வாகனம் சர்வீஸுக்காக Pickup செய்யப்பட்டு OTP உறுதி செய்யப்பட்டுவிட்டது."
         f"{cust_dt_lines}\n"
         f"வாகனம் {branch_name} ஷோரூமுக்கு வந்தவுடன் எங்களது சர்வீஸ் அட்வைசர் {adv_name or 'Service Advisor'}"
         f"{' (' + adv_mob + ')' if adv_mob else ''} உங்களை விரைவில் தொடர்பு கொள்வார்.\n\n"
-        f"நன்றி,\nஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி."
+        f"நன்றி,\n{_comp_ta}"
     ).strip()
     return adv_msg or msgs["technician_message"], cust_msg or msgs["customer_message"]
 

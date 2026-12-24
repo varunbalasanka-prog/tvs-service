@@ -678,9 +678,11 @@ def build_first_service_message(customer_name, model, due_date, cutoff_km, appoi
 
     cce_sig = f"{cce_val} ({cce_mob_val})" if cce_mob_val else cce_val
 
+    from db import get_dealer_branding
+    _comp_ta = get_dealer_branding().get("company_name_tamil") or "முருகேசன் மோட்டார் எல்எல்பி"
     return (
         f"வணக்கம் {c_name} அவர்களே,\n\n"
-        f"முருகேசன் மோட்டார் எல்எல்பி சார்பாகத் தாங்கள் எங்களிடம் {m_name} வாகனம் வாங்கியதற்கு மனமார்ந்த நன்றி!\n\n"
+        f"{_comp_ta} சார்பாகத் தாங்கள் எங்களிடம் {m_name} வாகனம் வாங்கியதற்கு மனமார்ந்த நன்றி!\n\n"
         f"{oil_para}\n\n"
         f"• சர்வீஸ் பார்க்க வேண்டிய கடைசி தேதி: {d_str}\n"
         f"• கிலோமீட்டர் வரம்பு: {km_val} km-க்குள்\n\n"
@@ -691,5 +693,5 @@ def build_first_service_message(customer_name, model, due_date, cutoff_km, appoi
         f"{link_val}\n\n"
         f"நன்றி!\n"
         f"{cce_sig}\n"
-        f"முருகேசன் மோட்டார் எல்எல்பி — TVS அங்கீகரிக்கப்பட்ட சர்வீஸ் மையம்"
+        f"{_comp_ta} — TVS அங்கீகரிக்கப்பட்ட சர்வீஸ் மையம்"
     )

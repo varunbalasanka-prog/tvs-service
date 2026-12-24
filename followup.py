@@ -6568,9 +6568,11 @@ def api_midday_pending_report():
             total_pending_all = sum(c["pending_total"] for c in cce_list)
             total_fresh_all = sum(c.get("fresh_today", 0) for c in cce_list)
 
+            from db import get_dealer_branding
+            _dlr_shw = get_dealer_branding().get("showroom_name") or "Shri Murugesan Motor LLP"
             lines = [
                 f"🕐 *{slot_title} PENDING FOLLOW-UP REPORT ({target_date})*",
-                f"Shri Murugesan Motor LLP | Due: *{total_due_all}* | Done: *{total_done_all}* | Pending: *{total_pending_all}* | Today Fresh: *{total_fresh_all}*",
+                f"{_dlr_shw} | Due: *{total_due_all}* | Done: *{total_done_all}* | Pending: *{total_pending_all}* | Today Fresh: *{total_fresh_all}*",
                 "",
             ]
             for c in cce_list:
