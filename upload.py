@@ -601,7 +601,7 @@ def _pick_cce_for_type(cce_list, service_type, index_counter, branch=""):
     return chosen["name"], chosen["mobile"]
 
 
-def _pick_cce_excluding_recent(conn, cce_list, service_type, index_counter, reg_no="", frame_no="", ref_date=None, branch=""):
+def _pick_cce_excluding_recent(conn, cce_list, service_type, index_counter, reg_no="", frame_no="", ref_date=None, branch="", preloaded_rows=None):
     """
     Pick an eligible CCE for `service_type` (and `branch` when specified), avoiding repeating
     the exact same CCE who already received/alerted this vehicle within the last 135 days.
@@ -614,19 +614,22 @@ def _pick_cce_excluding_recent(conn, cce_list, service_type, index_counter, reg_
     fk = clean_vehicle_id(frame_no)
     recent_cces = set()
     if rk or fk:
-        rows = conn.execute(
-            """
-            SELECT cce_name, prior_alert_cce, actual_service_date, last_service_date, uploaded_at
-            FROM customers
-            WHERE (TRIM(?) != '' AND UPPER(REPLACE(COALESCE(reg_no, ''), ' ', '')) = ?)
-               OR (TRIM(?) != '' AND UPPER(REPLACE(COALESCE(frame_no, ''), ' ', '')) = ?)
-            """,
-            (rk, rk, fk, fk),
-        ).fetchall()
+        if preloaded_rows is not None:
+            rows = preloaded_rows
+        else:
+            rows = conn.execute(
+                """
+                SELECT cce_name, prior_alert_cce, actual_service_date, last_service_date, uploaded_at
+                FROM customers
+                WHERE (TRIM(?) != '' AND UPPER(REPLACE(COALESCE(reg_no, ''), ' ', '')) = ?)
+                   OR (TRIM(?) != '' AND UPPER(REPLACE(COALESCE(frame_no, ''), ' ', '')) = ?)
+                """,
+                (rk, rk, fk, fk),
+            ).fetchall()
         for r in rows:
-            ref_dt = parse_date_obj(r["actual_service_date"]) or parse_date_obj(r["last_service_date"]) or parse_date_obj(r["uploaded_at"])
+            ref_dt = parse_date_obj(r.get("actual_service_date") if isinstance(r, dict) else r["actual_service_date"]) or parse_date_obj(r.get("last_service_date") if isinstance(r, dict) else r["last_service_date"]) or parse_date_obj(r.get("uploaded_at") if isinstance(r, dict) else r["uploaded_at"])
             if ref_dt and 0 <= (today_d - ref_dt).days <= 135:
-                for col_v in (r["cce_name"], r["prior_alert_cce"]):
+                for col_v in ((r.get("cce_name") if isinstance(r, dict) else r["cce_name"]), (r.get("prior_alert_cce") if isinstance(r, dict) else r["prior_alert_cce"])):
                     nm = str(col_v or "").strip().lower()
                     if nm and nm not in {"unassigned", "deferred (within 90d)"}:
                         recent_cces.add(nm)
@@ -1886,7 +1889,8 @@ def _process_uploaded_excel_files(files):
                        last_service_date, last_service_type, last_service_km,
                        mobile_1, mobile_2, address, current_status,
                        blacklist_status, dropped_reason, contacted_status,
-                       out_of_station_type, f1_status, f2_status, f3_status
+                       out_of_station_type, f1_status, f2_status, f3_status,
+                       cce_name, prior_alert_cce, actual_service_date, uploaded_at
                 FROM customers
                 """
             ).fetchall()
@@ -2001,6 +2005,44 @@ def _process_uploaded_excel_files(files):
                 batch_seen_idx = {}
                 file_has_valid_row = False
 
+                # Preload lookup tables once per file (avoids 30,000+ N+1 Postgres round-trips on 7k-row S408 files)
+                _vs_by_frame = {}
+                for _vsr in conn.execute("SELECT frame_no, invoice_date, model_color, is_ad FROM vehicle_sales").fetchall():
+                    _vfk = clean_vehicle_id(_vsr["frame_no"]).upper()
+                    if _vfk:
+                        _vs_by_frame[_vfk] = (
+                            str(_vsr["invoice_date"] or "").strip(),
+                            str(_vsr["model_color"] or "").strip(),
+                            int(_vsr["is_ad"] or 0),
+                        )
+                _sv_nonpdi_keys = set()
+                _sv_hist_by_key = {}
+                for _svr in conn.execute(
+                    "SELECT reg_no, frame_no, job_card_date, service_type, km, jc_status FROM service_vehicles WHERE COALESCE(is_pdi, 0) = 0"
+                ).fetchall():
+                    _srk = clean_vehicle_id(_svr["reg_no"]).upper()
+                    _sfk = clean_vehicle_id(_svr["frame_no"]).upper()
+                    if _srk:
+                        _sv_nonpdi_keys.add(_srk)
+                    if _sfk:
+                        _sv_nonpdi_keys.add(_sfk)
+                    if "cancel" not in str(_svr["jc_status"] or "").lower():
+                        _hitem = {"jc_date": _svr["job_card_date"], "service_type": _svr["service_type"], "km": _svr["km"]}
+                        if _srk:
+                            _sv_hist_by_key.setdefault(_srk, []).append(_hitem)
+                        if _sfk and _sfk != _srk:
+                            _sv_hist_by_key.setdefault(_sfk, []).append(_hitem)
+
+                _wnr_hint_keys = set()
+                for _wr in conn.execute("SELECT wrong_phone, reg_no, frame_no FROM wrong_numbers_registry WHERE is_active = 1").fetchall():
+                    for _wk in (clean_mobile_str(_wr["wrong_phone"]), clean_vehicle_id(_wr["reg_no"]).upper(), clean_vehicle_id(_wr["frame_no"]).upper()):
+                        if _wk:
+                            _wnr_hint_keys.add(_wk)
+                for _cpr in conn.execute("SELECT reg_no, frame_no, phone_normalized FROM customer_phone_statuses WHERE is_wrong_number = 1 OR is_verified_right = 1").fetchall():
+                    for _wk in (clean_mobile_str(_cpr["phone_normalized"]), clean_vehicle_id(_cpr["reg_no"]).upper(), clean_vehicle_id(_cpr["frame_no"]).upper()):
+                        if _wk:
+                            _wnr_hint_keys.add(_wk)
+
                 for _, row in df.iterrows():
                     def safe_get(col_name):
                         if col_name and col_name in df.columns and pd.notna(row[col_name]):
@@ -2038,7 +2080,13 @@ def _process_uploaded_excel_files(files):
                         )
                         continue
 
-                    if _is_ad_restricted_vehicle(conn, frame_no, reg_no):
+                    _vs_hit_pre = _vs_by_frame.get(frame_no.upper()) if frame_no else None
+                    _is_ad_restricted = bool(
+                        _vs_hit_pre and _vs_hit_pre[2] == 1
+                        and frame_no.upper() not in _sv_nonpdi_keys
+                        and (not reg_no or reg_no.upper() not in _sv_nonpdi_keys)
+                    )
+                    if _is_ad_restricted:
                         total_blocked_skipped += 1
                         f_blk += 1
                         blacklist_reason_counts["AD Sub-Dealer (Not Serviced Yet)"] = (
@@ -2081,14 +2129,11 @@ def _process_uploaded_excel_files(files):
                     model = safe_get(model_col)
                     sale_date = format_date_iso(parse_date_obj(safe_get(sale_date_col))) if sale_date_col else ""
                     if not sale_date and frame_no:
-                        vs_row = conn.execute(
-                            "SELECT invoice_date, model_color FROM vehicle_sales WHERE UPPER(TRIM(frame_no)) = ?",
-                            (frame_no.upper(),),
-                        ).fetchone()
+                        vs_row = _vs_by_frame.get(frame_no.upper())
                         if vs_row:
-                            sale_date = str(vs_row["invoice_date"] or "").strip()
-                            if not model and vs_row["model_color"]:
-                                model = str(vs_row["model_color"]).strip()
+                            sale_date = vs_row[0]
+                            if not model and vs_row[1]:
+                                model = vs_row[1]
 
                     raw_serv_type = safe_get(service_type_col)
                     service_type = format_exact_service_type(raw_serv_type, current_filename)
@@ -2123,24 +2168,7 @@ def _process_uploaded_excel_files(files):
                             except Exception:
                                 pass
                         if _eff_sale_s408:
-                            _sv_hist_s408 = []
-                            try:
-                                _hist_rows_408 = conn.execute(
-                                    """
-                                    SELECT job_card_date, service_type, km FROM service_vehicles
-                                    WHERE COALESCE(is_pdi, 0) = 0
-                                      AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
-                                      AND ((? != '' AND REPLACE(UPPER(TRIM(reg_no)), ' ', '') = ?)
-                                        OR (? != '' AND UPPER(TRIM(frame_no)) = ?))
-                                    """,
-                                    (reg_no.upper(), reg_no.upper(), frame_no.upper(), frame_no.upper()),
-                                ).fetchall()
-                                _sv_hist_s408 = [
-                                    {"jc_date": hr["job_card_date"], "service_type": hr["service_type"], "km": hr["km"]}
-                                    for hr in _hist_rows_408
-                                ]
-                            except Exception:
-                                _sv_hist_s408 = []
+                            _sv_hist_s408 = list(_sv_hist_by_key.get(frame_no.upper()) or _sv_hist_by_key.get(reg_no.upper()) or [])
                             _plan_408 = compute_vehicle_service_plan(
                                 model, _eff_sale_s408, _sv_hist_s408, today_dt=today_d_up, frame_no=frame_no
                             )
@@ -2183,19 +2211,28 @@ def _process_uploaded_excel_files(files):
                                     seen_ids.add(er["id"])
                                     matched_existing.append(er)
 
-                    dms_heal_s408 = apply_dms_wrong_number_auto_heal(
-                        conn,
-                        reg_no=reg_no,
-                        frame_no=frame_no,
-                        customer_id=(matched_existing[0]["id"] if matched_existing else None),
-                        incoming_mobiles=unique_mobiles,
-                        existing_mobiles=[matched_existing[0].get("mobile_1"), matched_existing[0].get("mobile_2")] if matched_existing else [],
-                        source=f"DMS S408 ({current_filename})",
-                        actor_name=uploaded_by or "Uploader",
+                    _needs_heal_s408 = bool(
+                        matched_existing
+                        or (reg_no and reg_no.upper() in _wnr_hint_keys)
+                        or (frame_no and frame_no.upper() in _wnr_hint_keys)
+                        or any(m in _wnr_hint_keys for m in unique_mobiles)
                     )
-                    if dms_heal_s408.get("healed"):
-                        wrong_no_dms_healed += 1
-                    healed_list = dms_heal_s408.get("final_mobiles") or unique_mobiles
+                    if _needs_heal_s408:
+                        dms_heal_s408 = apply_dms_wrong_number_auto_heal(
+                            conn,
+                            reg_no=reg_no,
+                            frame_no=frame_no,
+                            customer_id=(matched_existing[0]["id"] if matched_existing else None),
+                            incoming_mobiles=unique_mobiles,
+                            existing_mobiles=[matched_existing[0].get("mobile_1"), matched_existing[0].get("mobile_2")] if matched_existing else [],
+                            source=f"DMS S408 ({current_filename})",
+                            actor_name=uploaded_by or "Uploader",
+                        )
+                        if dms_heal_s408.get("healed"):
+                            wrong_no_dms_healed += 1
+                        healed_list = dms_heal_s408.get("final_mobiles") or unique_mobiles
+                    else:
+                        healed_list = unique_mobiles
                     fin_m1 = healed_list[0] if len(healed_list) > 0 else ""
                     fin_m2 = healed_list[1] if len(healed_list) > 1 else ""
                     fin_m3 = healed_list[2] if len(healed_list) > 2 else ""
@@ -2252,7 +2289,7 @@ def _process_uploaded_excel_files(files):
                             if new_v and _is_blank(dup_row.get(col_name)):
                                 updates[col_name] = new_v
                                 dup_row[col_name] = new_v
-                        if updates:
+                        if updates and dup_row.get("id"):
                             set_clause = ", ".join(f"{k} = ?" for k in updates) + ", updated_at = ?"
                             params = list(updates.values()) + [upload_date, dup_row["id"]]
                             conn.execute(f"UPDATE customers SET {set_clause} WHERE id = ?", params)
@@ -2331,6 +2368,7 @@ def _process_uploaded_excel_files(files):
                                     sv_sale_map[sk] = sd_s
                     cat_counters = {"Free Service": 0, "Paid Service": 0}
                     f_def90 = 0
+                    _cust_insert_params = []
                     for serv_cat, group in df_temp.groupby("serv_cat", sort=False):
                         for _, r in group.iterrows():
                             last_dt_obj = parse_date_obj(r["last_date"])
@@ -2362,43 +2400,30 @@ def _process_uploaded_excel_files(files):
                                 f_def90 += 1
                             else:
                                 idx_c = cat_counters.get(serv_cat, 0)
+                                _pre_cce_rows = (rows_by_key.get(rk, []) + rows_by_key.get(fk, [])) if (rk or fk) else []
                                 assigned_cce, assigned_cce_mob = _pick_cce_excluding_recent(
                                     conn, cce_list, serv_cat, idx_c,
                                     reg_no=r["reg_no"], frame_no=r["frame_no"], ref_date=upload_date_obj, branch=r.get("branch", ""),
+                                    preloaded_rows=_pre_cce_rows,
                                 )
                                 cat_counters[serv_cat] = idx_c + 1
                                 category_counts[serv_cat] = category_counts.get(serv_cat, 0) + 1
                                 init_cur_status = ""
                                 def_until_iso = ""
                                 excl_reason = ""
-                            cur = conn.execute(
-                                """
-                                INSERT INTO customers (
-                                    s_no, uploaded_at, customer_name, address,
-                                    mobile_1, mobile_2, mobile_3, mobile_4,
-                                    reg_no, model, frame_no, sale_date, service_type,
-                                    amc_joining_date, amc_valid_till, amc_availed, amc_pending,
-                                    service_due_date, last_service_location, last_service_date,
-                                    last_service_type, last_service_km, source,
-                                    cce_name, cce_mobile, branch, upload_batch_id,
-                                    current_status, deferred_until, excluded_90d_reason,
-                                    created_at, updated_at
-                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                                """,
-                                (
-                                    start_sno, upload_date, r["cust_name"], r["address"],
-                                    r["fin_m1"], r["fin_m2"], r["fin_m3"], r["fin_m4"],
-                                    r["reg_no"], r["model"], r["frame_no"], r["sale_date"], r["service_type"],
-                                    r["amc_joining"], r["amc_valid"], r["amc_availed"], r["amc_pending"],
-                                    r["service_due_date"], r["last_loc"], r["last_date"],
-                                    r["last_service_type_val"], r["last_km"], r["source"],
-                                    assigned_cce, assigned_cce_mob, r["branch"], fu_batch_id,
-                                    init_cur_status, def_until_iso, excl_reason,
-                                    upload_date, upload_date,
-                                ),
-                            )
+                            _cust_insert_params.append((
+                                start_sno, upload_date, r["cust_name"], r["address"],
+                                r["fin_m1"], r["fin_m2"], r["fin_m3"], r["fin_m4"],
+                                r["reg_no"], r["model"], r["frame_no"], r["sale_date"], r["service_type"],
+                                r["amc_joining"], r["amc_valid"], r["amc_availed"], r["amc_pending"],
+                                r["service_due_date"], r["last_loc"], r["last_date"],
+                                r["last_service_type_val"], r["last_km"], r["source"],
+                                assigned_cce, assigned_cce_mob, r["branch"], fu_batch_id,
+                                init_cur_status, def_until_iso, excl_reason,
+                                upload_date, upload_date,
+                            ))
                             new_rec = {
-                                "id": cur.lastrowid,
+                                "id": None,
                                 "reg_no": r["reg_no"],
                                 "frame_no": r["frame_no"],
                                 "service_type": r["service_type"],
@@ -2410,6 +2435,10 @@ def _process_uploaded_excel_files(files):
                                 "mobile_2": r["fin_m2"],
                                 "address": r["address"],
                                 "current_status": init_cur_status,
+                                "cce_name": assigned_cce,
+                                "prior_alert_cce": "",
+                                "actual_service_date": "",
+                                "uploaded_at": upload_date,
                             }
                             rk = r["reg_no"].lower()
                             fk = r["frame_no"].lower()
@@ -2422,6 +2451,22 @@ def _process_uploaded_excel_files(files):
                             if not within_90d:
                                 total_added_count += 1
                                 f_add += 1
+
+                    _ins_sql_cust = """
+                        INSERT INTO customers (
+                            s_no, uploaded_at, customer_name, address,
+                            mobile_1, mobile_2, mobile_3, mobile_4,
+                            reg_no, model, frame_no, sale_date, service_type,
+                            amc_joining_date, amc_valid_till, amc_availed, amc_pending,
+                            service_due_date, last_service_location, last_service_date,
+                            last_service_type, last_service_km, source,
+                            cce_name, cce_mobile, branch, upload_batch_id,
+                            current_status, deferred_until, excluded_90d_reason,
+                            created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """
+                    for _ci in range(0, len(_cust_insert_params), 500):
+                        conn.executemany(_ins_sql_cust, _cust_insert_params[_ci:_ci + 500])
 
                     conn.execute(
                         "UPDATE upload_batches SET excluded_count = ? WHERE id = ?",
