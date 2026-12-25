@@ -327,6 +327,21 @@ def read_excel_dynamic_header(file_path, max_scan_rows=20):
             return df_res
     except Exception:
         pass
+
+
+def _flush_rejected_records_batch(conn, rows_tuples):
+    if not rows_tuples:
+        return
+    try:
+        _sql_rej = """
+            INSERT INTO upload_rejected_records (
+                batch_id, sheet_type, source_file, reg_no, frame_no, customer_name, jc_no, jc_date, reason
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        for i in range(0, len(rows_tuples), 100):
+            conn.executemany(_sql_rej, rows_tuples[i:i + 100])
+    except Exception:
+        pass
     df_res = _try_delimited()
     if not df_res.empty:
         return df_res
@@ -1875,6 +1890,12 @@ def _process_uploaded_excel_files(files):
     file_errors = []
 
     with db_session() as conn:
+        from db import USE_POSTGRES
+        if USE_POSTGRES:
+            try:
+                conn.execute("SET LOCAL statement_timeout = '180000'")
+            except Exception:
+                pass
         cce_list = _load_cce_list(conn)
         max_sno_row = conn.execute(
             "SELECT COALESCE(MAX(s_no), MAX(id), 0) AS mx FROM customers"
@@ -2003,6 +2024,7 @@ def _process_uploaded_excel_files(files):
 
                 temp_parsed_rows = []
                 batch_seen_idx = {}
+                _rej_buf_s408 = []
                 file_has_valid_row = False
 
                 # Preload lookup tables once per file (avoids 30,000+ N+1 Postgres round-trips on 7k-row S408 files)
@@ -2073,11 +2095,11 @@ def _process_uploaded_excel_files(files):
                         total_blocked_skipped += 1
                         f_blk += 1
                         blacklist_reason_counts[blk_reason] = blacklist_reason_counts.get(blk_reason, 0) + 1
-                        _log_rejected_record(
-                            conn, fu_batch_id, "S408", current_filename,
-                            reg_no, frame_no, safe_get(c_name_col) or "N/A", "", "",
+                        _rej_buf_s408.append((
+                            str(fu_batch_id or ""), "S408", str(current_filename or ""),
+                            str(reg_no or ""), str(frame_no or ""), str(safe_get(c_name_col) or "N/A"), "", "",
                             f"Blocked ({blk_reason})",
-                        )
+                        ))
                         continue
 
                     _vs_hit_pre = _vs_by_frame.get(frame_no.upper()) if frame_no else None
@@ -2092,11 +2114,11 @@ def _process_uploaded_excel_files(files):
                         blacklist_reason_counts["AD Sub-Dealer (Not Serviced Yet)"] = (
                             blacklist_reason_counts.get("AD Sub-Dealer (Not Serviced Yet)", 0) + 1
                         )
-                        _log_rejected_record(
-                            conn, fu_batch_id, "S408", current_filename,
-                            reg_no, frame_no, safe_get(c_name_col) or "N/A", "", "",
+                        _rej_buf_s408.append((
+                            str(fu_batch_id or ""), "S408", str(current_filename or ""),
+                            str(reg_no or ""), str(frame_no or ""), str(safe_get(c_name_col) or "N/A"), "", "",
                             "Restricted (Sub-Dealer AD Vehicle - 0 Service)",
-                        )
+                        ))
                         continue
 
                     cust_name = safe_get(c_name_col) or "N/A"
@@ -2271,11 +2293,11 @@ def _process_uploaded_excel_files(files):
                     if dup_row is not None:
                         total_skipped_dup += 1
                         f_dup += 1
-                        _log_rejected_record(
-                            conn, fu_batch_id, "S408", current_filename,
-                            reg_no, frame_no, cust_name, "", service_due_date or last_date,
+                        _rej_buf_s408.append((
+                            str(fu_batch_id or ""), "S408", str(current_filename or ""),
+                            str(reg_no or ""), str(frame_no or ""), str(cust_name or ""), "", str(service_due_date or last_date or ""),
                             "Duplicate / Already Exists in Follow-up",
-                        )
+                        ))
                         updates = {}
                         for col_name, new_v in (
                             ("last_service_date", last_date),
@@ -2324,11 +2346,11 @@ def _process_uploaded_excel_files(files):
                                 prev_b[mk] = mv
                         total_skipped_dup += 1
                         f_dup += 1
-                        _log_rejected_record(
-                            conn, fu_batch_id, "S408", current_filename,
-                            reg_no, frame_no, cust_name, "", service_due_date or last_date,
+                        _rej_buf_s408.append((
+                            str(fu_batch_id or ""), "S408", str(current_filename or ""),
+                            str(reg_no or ""), str(frame_no or ""), str(cust_name or ""), "", str(service_due_date or last_date or ""),
                             "Intra-batch Duplicate (Same Vehicle in Upload)",
-                        )
+                        ))
                         continue
 
                     new_b_idx = len(temp_parsed_rows)
@@ -2465,13 +2487,20 @@ def _process_uploaded_excel_files(files):
                             created_at, updated_at
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """
-                    for _ci in range(0, len(_cust_insert_params), 500):
-                        conn.executemany(_ins_sql_cust, _cust_insert_params[_ci:_ci + 500])
+                    for _ci in range(0, len(_cust_insert_params), 100):
+                        conn.executemany(_ins_sql_cust, _cust_insert_params[_ci:_ci + 100])
+
+                    _flush_rejected_records_batch(conn, _rej_buf_s408)
+                    _rej_buf_s408.clear()
 
                     conn.execute(
                         "UPDATE upload_batches SET excluded_count = ? WHERE id = ?",
                         (f_def90, fu_batch_id),
                     )
+
+                if _rej_buf_s408:
+                    _flush_rejected_records_batch(conn, _rej_buf_s408)
+                    _rej_buf_s408.clear()
 
                 conn.execute(
                     """
@@ -3661,6 +3690,21 @@ def _log_rejected_record(conn, batch_id, sheet_type, source_file, reg_no, frame_
         pass
 
 
+def _flush_rejected_records_batch(conn, rows_tuples):
+    if not rows_tuples:
+        return
+    try:
+        _sql_rej = """
+            INSERT INTO upload_rejected_records (
+                batch_id, sheet_type, source_file, reg_no, frame_no, customer_name, jc_no, jc_date, reason
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        for i in range(0, len(rows_tuples), 100):
+            conn.executemany(_sql_rej, rows_tuples[i:i + 100])
+    except Exception:
+        pass
+
+
 def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
     c_tx = _col_by_norms(df, "TransactionDate")
     c_jcdt = _col_by_norms(df, "Jc Date", "Job Card Date")
@@ -4757,6 +4801,12 @@ def _process_smart_service_files(files):
                     del per_file_results[_pf_len_snap:]
                     _file_batch_id = None
                     with db_session() as conn:
+                        from db import USE_POSTGRES
+                        if USE_POSTGRES:
+                            try:
+                                conn.execute("SET LOCAL statement_timeout = '180000'")
+                            except Exception:
+                                pass
                         max_sno_row = conn.execute("SELECT COALESCE(MAX(s_no), 0) AS mx FROM service_vehicles").fetchone()
                         next_sno_ref = [int(max_sno_row["mx"] or 0) + 1]
                         cur_batch = conn.execute(
@@ -4898,6 +4948,21 @@ def _process_smart_service_files(files):
     try:
         from followup import invalidate_analytics_cache
         invalidate_analytics_cache()
+    except Exception:
+        pass
+
+
+def _flush_rejected_records_batch(conn, rows_tuples):
+    if not rows_tuples:
+        return
+    try:
+        _sql_rej = """
+            INSERT INTO upload_rejected_records (
+                batch_id, sheet_type, source_file, reg_no, frame_no, customer_name, jc_no, jc_date, reason
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        for i in range(0, len(rows_tuples), 100):
+            conn.executemany(_sql_rej, rows_tuples[i:i + 100])
     except Exception:
         pass
     pull_90d_res = {"added_count": 0}
