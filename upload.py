@@ -4950,21 +4950,6 @@ def _process_smart_service_files(files):
         invalidate_analytics_cache()
     except Exception:
         pass
-
-
-def _flush_rejected_records_batch(conn, rows_tuples):
-    if not rows_tuples:
-        return
-    try:
-        _sql_rej = """
-            INSERT INTO upload_rejected_records (
-                batch_id, sheet_type, source_file, reg_no, frame_no, customer_name, jc_no, jc_date, reason
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """
-        for i in range(0, len(rows_tuples), 100):
-            conn.executemany(_sql_rej, rows_tuples[i:i + 100])
-    except Exception:
-        pass
     pull_90d_res = {"added_count": 0}
     pull_30d_res = {"added_count": 0}
     if has_service_completion_or_sales:
