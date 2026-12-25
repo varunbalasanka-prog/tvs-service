@@ -7052,13 +7052,15 @@ def api_s605_analytics_report():
             total_inflow = 0
             same_day_total = same_day_hit = 0
             same_day_by_adv = {}
-            br_filter_norm = normalize_branch_label(branch_filter) if branch_filter else ""
+            from db import get_dealer_default_branch
+            _def_br_s605, _has_brs_s605 = get_dealer_default_branch(conn)
+            br_filter_norm = (normalize_branch_label(branch_filter) if branch_filter else "") if _has_brs_s605 else ""
             for r in s604_rows:
                 jstat_l = str(r["jc_status"] or "").lower()
                 if r["is_pdi"] or "pdi" in str(r["service_type"] or "").lower() or "cancel" in jstat_l or "pending" in jstat_l or "online" in jstat_l:
                     continue
                 d_iso = normalize_date_iso(r["inflow_date"] or r["job_card_date"])
-                eff_br = resolve_branch_by_jc_or_staff(conn, r["jc_no"], "advisor", r["advisor_name"], d_iso, fallback_branch=r["resolved_branch"] or r["branch"] or "") or "Rathinam Nagar"
+                eff_br = resolve_branch_by_jc_or_staff(conn, r["jc_no"], "advisor", r["advisor_name"], d_iso, fallback_branch=r["resolved_branch"] or r["branch"] or "") or _def_br_s605
                 if br_filter_norm and eff_br.lower() != br_filter_norm.lower():
                     continue
                 if from_date and d_iso and d_iso < from_date:
@@ -9547,7 +9549,9 @@ def _iter_canonical_stock_entries(
     today_iso = datetime.now().strftime("%Y-%m-%d")
     r_start = normalize_date_iso(ref_start) or today_iso
     r_end = normalize_date_iso(ref_end) or today_iso
-    br_filter_norm = normalize_branch_label(branch_filter) if branch_filter else ""
+    from db import get_dealer_default_branch
+    _def_br_stk, _has_brs_stk = get_dealer_default_branch(conn)
+    br_filter_norm = (normalize_branch_label(branch_filter) if branch_filter else "") if _has_brs_stk else ""
     ff_norm = str(fuel_filter or "All").strip().upper()
     st_filter_low = str(staff_filter or "").strip().lower()
 
@@ -9621,7 +9625,7 @@ def _iter_canonical_stock_entries(
         eff_br = resolve_branch_by_jc_or_staff(
             conn, sr["jc_no"], "advisor", raw_adv, jc_iso,
             fallback_branch=sr["resolved_branch"] or sr["branch"] or "",
-        ) or "Rathinam Nagar"
+        ) or _def_br_stk
         if br_filter_norm and eff_br.lower() != br_filter_norm.lower():
             continue
         if st_filter_low and (not raw_adv or st_filter_low not in raw_adv.lower()):

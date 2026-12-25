@@ -234,7 +234,9 @@ def _compute_workshop_and_revenue(
 ):
     """Compute unified stock (via canonical `_iter_canonical_stock_entries`), service-type summary,
     hourly inflow/delivery averages, and Today/MTD Labour-Spares-Discount totals."""
-    br_norm = normalize_branch_label(branch_filter) if branch_filter else ""
+    from db import get_dealer_default_branch
+    _def_br_md, _has_brs_md = get_dealer_default_branch(conn)
+    br_norm = (normalize_branch_label(branch_filter) if branch_filter else "") if _has_brs_md else ""
     ref_end_dt = parse_date_obj(to_date) or datetime.now().date()
     ref_end_iso = ref_end_dt.strftime("%Y-%m-%d")
 
@@ -550,7 +552,7 @@ def _compute_workshop_and_revenue(
             eff_br = resolve_branch_by_jc_or_staff(
                 conn, sr["jc_no"], "advisor", sr["advisor_name"], jc_iso,
                 fallback_branch=sr["resolved_branch"] or sr["branch"] or "",
-            ) or "Rathinam Nagar"
+            ) or _def_br_md
             if br_norm and eff_br.lower() != br_norm.lower():
                 continue
             adv_c = _canon_staff_name(sr["advisor_name"], adv_cmap, fallback="Unassigned")
@@ -726,7 +728,9 @@ def _compute_workshop_and_revenue(
 def _compute_complaints_data(conn, from_date, to_date, branch_filter="", advisor_scope=""):
     """Compute separate PSF Complaints (with 0D/1D/2D/3D/4D+ Not Started & In Follow-up aging)
     and Service Follow-up Dissatisfied (Open / In Follow-up / Closed), with Advisor & Mechanic breakdown."""
-    br_norm = normalize_branch_label(branch_filter) if branch_filter else ""
+    from db import get_dealer_default_branch
+    _def_br_md, _has_brs_md = get_dealer_default_branch(conn)
+    br_norm = (normalize_branch_label(branch_filter) if branch_filter else "") if _has_brs_md else ""
     ref_end_dt = parse_date_obj(to_date) or datetime.now().date()
     ref_end_iso = ref_end_dt.strftime("%Y-%m-%d")
 
@@ -943,7 +947,9 @@ def _compute_complaints_data(conn, from_date, to_date, branch_filter="", advisor
 def _compute_cce_followup_and_appts(conn, from_date, to_date, branch_filter=""):
     """Compute CCE Fresh vs Previous Follow-ups, Pending, Appointment Creation, Conversion,
     Exact Same-Day Arrivals, Dropped %, and Not Contacted % with clickable lists."""
-    br_norm = normalize_branch_label(branch_filter) if branch_filter else ""
+    from db import get_dealer_default_branch
+    _def_br_md, _has_brs_md = get_dealer_default_branch(conn)
+    br_norm = (normalize_branch_label(branch_filter) if branch_filter else "") if _has_brs_md else ""
     ref_end_iso = normalize_date_iso(to_date) or datetime.now().strftime("%Y-%m-%d")
     cce_cmap, cce_info = _build_staff_canon_map(conn, "cces")
 

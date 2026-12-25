@@ -5567,7 +5567,7 @@ def build_sv_latest_date_map(conn):
     import time as _time
 
     fp = _sv_light_fingerprint(conn)
-    key = (DB_PATH, fp)
+    key = (DB_PATH, get_active_dealer_code(), fp)
     now = _time.time()
     with _SV_MAP_LOCK:
         if _SV_MAP_CACHE["key"] == key and now - _SV_MAP_CACHE["ts"] < _SV_MAP_MAX_AGE:
@@ -6014,6 +6014,13 @@ def normalize_branch_label(raw_branch):
     return s
 
 
+def get_dealer_default_branch(conn=None):
+    """Return (default_branch_name, has_branches) for the active dealership."""
+    brand = get_dealer_branding(conn=conn)
+    eff = [str(b.get("name") or "").strip() for b in (brand.get("effective_branches") or []) if isinstance(b, dict) and b.get("name")]
+    return (eff[0] if eff else "Rathinam Nagar"), bool(brand.get("has_branches"))
+
+
 def resolve_branch_from_jc_no(jc_no):
     """Identify branch directly from DMS Job Card Number series for SMM (3xxx -> Palanichettipatti, >=10000 -> Rathinam Nagar)."""
     if get_active_dealer_code() != DEFAULT_DEALER_CODE:
@@ -6048,9 +6055,10 @@ def _staff_branch_lookup(conn):
     import time as _time
 
     now = _time.monotonic()
+    _sb_key = (DB_PATH, get_active_dealer_code())
     with _STAFF_BRANCH_LOCK:
         if (
-            _STAFF_BRANCH_GLOBAL["key"] == DB_PATH
+            _STAFF_BRANCH_GLOBAL["key"] == _sb_key
             and _STAFF_BRANCH_GLOBAL["data"] is not None
             and (now - _STAFF_BRANCH_GLOBAL["ts"]) < 60.0
         ):
@@ -6072,7 +6080,7 @@ def _staff_branch_lookup(conn):
         masters[role] = mp
     data = {"history": history, **masters}
     with _STAFF_BRANCH_LOCK:
-        _STAFF_BRANCH_GLOBAL.update(key=DB_PATH, ts=now, data=data)
+        _STAFF_BRANCH_GLOBAL.update(key=_sb_key, ts=now, data=data)
     return data
 
 
@@ -7245,7 +7253,7 @@ def build_sv_latest_details_map(conn):
     import time as _time
 
     fp = _sv_light_fingerprint(conn)
-    key = (DB_PATH, fp)
+    key = (DB_PATH, get_active_dealer_code(), fp)
     now = _time.time()
     with _SV_DET_LOCK:
         if _SV_DET_CACHE["key"] == key and now - _SV_DET_CACHE["ts"] < _SV_MAP_MAX_AGE:
