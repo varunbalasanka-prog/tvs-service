@@ -2279,6 +2279,10 @@ def _init_db_impl():
             if USE_POSTGRES:
                 conn.execute("ALTER TABLE pd_charge_slabs DROP CONSTRAINT IF EXISTS pd_charge_slabs_vehicle_condition_key")
                 conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_pd_charge_slabs_dealer_cond ON pd_charge_slabs (dealer_code, vehicle_condition)")
+                conn.execute("ALTER TABLE service_vehicles DROP CONSTRAINT IF EXISTS service_vehicles_dedup_key_key")
+                conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_service_vehicles_dealer_dedup ON service_vehicles (dealer_code, dedup_key)")
+                conn.execute("ALTER TABLE psf_cards DROP CONSTRAINT IF EXISTS psf_cards_dedup_key_key")
+                conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_psf_cards_dealer_dedup ON psf_cards (dealer_code, dedup_key)")
             else:
                 _pd_cols = {r[1] for r in conn.execute("PRAGMA table_info(pd_charge_slabs)").fetchall()}
                 if "dealer_code" not in _pd_cols:
