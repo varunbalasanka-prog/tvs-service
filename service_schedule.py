@@ -505,6 +505,8 @@ def compute_vehicle_service_plan(raw_model, sale_date_val, sv_history, today_dt=
         if chosen_step:
             step_days, step_km, step_label = chosen_step
             base_due = sale_dt + timedelta(days=step_days)
+            if last_jc_dt:
+                base_due = min(base_due, last_jc_dt + timedelta(days=paid_days))
             due_dt = _apply_km_velocity(base_due, step_km)
             return {
                 "model_family": family,

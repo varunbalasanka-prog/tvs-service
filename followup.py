@@ -6295,42 +6295,51 @@ def api_vehicle_history():
             last_del_dt_obj = parse_date_obj(last_del_date)
             days_since_delivery = max(0, (today - last_del_dt_obj).days) if last_del_dt_obj else days_since_last
 
-            # Classify Customer Behavior Trend: Hot / Prompt / Late / Regular
+            # Classify Customer Behaviour Category from Service History, Follow-up Effort & PSF Rating
             due_delays = []
-            has_retries_or_late = False
-            has_active_hot = False
+            has_tough_followup = False
+            has_low_psf = False
+            has_f1_easy = False
             for cr in matched_cu:
                 st_now = str(cr.get("current_status") or "").lower()
-                if any(tok in st_now for tok in ("appointment", "call back", "re entry", "dissatisfied", "p&d")):
-                    has_active_hot = True
-                if str(cr.get("f3_status") or "").strip() or "30d" in str(cr.get("source") or "").lower():
-                    has_retries_or_late = True
+                if any(tok in st_now for tok in ("dissatisfied", "dropped", "skipped", "re entry", "re-entry")):
+                    has_tough_followup = True
+                if str(cr.get("f3_status") or "").strip() or str(cr.get("resched_2_date") or "").strip() or "30d" in str(cr.get("source") or "").lower():
+                    has_tough_followup = True
+                if str(cr.get("f1_status") or "").strip().lower() == "contacted" and "appointment" in str(cr.get("contacted_status") or "").lower() and not str(cr.get("f2_actual") or "").strip():
+                    has_f1_easy = True
+                try:
+                    _pr_num = float(str(cr.get("psf_rating") or "").strip())
+                    if _pr_num > 0 and _pr_num <= 3:
+                        has_low_psf = True
+                except Exception:
+                    pass
                 due_d = parse_date_obj(cr.get("service_due_date"))
                 act_d = parse_date_obj(cr.get("actual_service_date"))
                 if due_d and act_d:
                     due_delays.append((act_d - due_d).days)
 
             avg_due_delay = (sum(due_delays) / len(due_delays)) if due_delays else None
-            _, sched_vh = get_model_schedule(str(latest_cu.get("model") or latest_sv.get("model") or ""))
-            model_thresh_days = sched_vh["paid_days"]
-            latest_due_d = parse_date_obj(latest_cu.get("service_due_date"))
-            is_due_or_overdue = bool(latest_due_d and latest_due_d <= today)
-            if has_active_hot or is_due_or_overdue or (days_since_last is not None and days_since_last >= model_thresh_days):
-                trend_tag = "Hot"
+            total_sv_cnt = len(matched_sv)
+            if has_low_psf or has_tough_followup or (avg_due_delay is not None and avg_due_delay > 30):
+                trend_tag = "Tough / High-Effort"
                 trend_reason = (
-                    f"Due / overdue ({days_since_last} days since last service; threshold {model_thresh_days}d)"
-                    if (is_due_or_overdue or (days_since_last is not None and days_since_last >= model_thresh_days))
-                    else "Active Appointment / Call Back / Priority customer"
+                    "Low PSF / Dissatisfied history — needs careful handling"
+                    if has_low_psf
+                    else "Needed multi-round follow-up (F2/F3/Reschedule) or arrived 30+ days late"
                 )
-            elif (avg_due_delay is not None and avg_due_delay > 20) or (avg_interval is not None and avg_interval > 125) or has_retries_or_late:
-                trend_tag = "Late"
-                trend_reason = "Usually arrives after due date / needed multi-round retries"
-            elif (avg_due_delay is not None and avg_due_delay <= 15) or (avg_interval is not None and avg_interval <= 105) or len(visits_1y) >= 3:
-                trend_tag = "Prompt"
-                trend_reason = "Regularly services on time within schedule"
+            elif total_sv_cnt <= 1 and (days_since_last is None or days_since_last <= 200):
+                trend_tag = "New / Early"
+                trend_reason = "Early service history (1 or fewer visits so far)"
+            elif (avg_interval is not None and avg_interval > 200) or (len(visits_1y) <= 1 and days_since_last is not None and days_since_last > 200):
+                trend_tag = "Occasional / Yearly"
+                trend_reason = f"Visits ~once a year / on own schedule (Avg gap: {int(round(avg_interval)) if avg_interval else days_since_last}d)"
+            elif (avg_interval is not None and avg_interval <= 125) or len(visits_1y) >= 3 or (has_f1_easy and (avg_due_delay is None or avg_due_delay <= 15)):
+                trend_tag = "Regular / Easy (3-4M)"
+                trend_reason = f"Regular 3-4M customer (1Y visits: {len(visits_1y)}, Avg gap: {int(round(avg_interval)) if avg_interval else '-'}d)"
             else:
-                trend_tag = "Regular"
-                trend_reason = "Standard service history"
+                trend_tag = "Periodic (5-6M)"
+                trend_reason = f"Comes every 5-6 months (~2 visits/year; Avg gap: {int(round(avg_interval)) if avg_interval else '-'}d)"
 
             followup_timeline = [
                 {

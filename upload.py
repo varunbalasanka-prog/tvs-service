@@ -2605,6 +2605,7 @@ def pull_serviced_vehicles_90d_to_followup(conn=None, skip_promote=False):
 
         sv_history_by_veh = {}
         latest_sv_by_veh = {}
+        latest_periodic_by_veh = {}
         for rv in sv_rows:
             if int(rv["is_pdi"] or 0) == 1:
                 continue
@@ -2640,7 +2641,7 @@ def pull_serviced_vehicles_90d_to_followup(conn=None, skip_promote=False):
                     c, "advisor", rv["advisor_name"], jc_iso_90,
                     fallback_branch=rv["resolved_branch"] or rv["branch"] or "",
                 )
-                latest_sv_by_veh[veh_primary] = {
+                _sv_entry_90 = {
                     "jc_date": jc_d,
                     "jc_iso": jc_iso_90,
                     "r_no": r_no,
@@ -2654,6 +2655,36 @@ def pull_serviced_vehicles_90d_to_followup(conn=None, skip_promote=False):
                     "sale_date": format_date_iso(parse_date_obj(rv["sale_date"])) or str(rv["sale_date"] or "").strip(),
                     "svc_label": cls_info["label"],
                 }
+                latest_sv_by_veh[veh_primary] = _sv_entry_90
+                if cls_info["affects_last_service"]:
+                    prev_p = latest_periodic_by_veh.get(veh_primary)
+                    if not prev_p or jc_d > prev_p["jc_date"]:
+                        latest_periodic_by_veh[veh_primary] = _sv_entry_90
+            elif cls_info["affects_last_service"]:
+                prev_p = latest_periodic_by_veh.get(veh_primary)
+                if not prev_p or jc_d > prev_p["jc_date"]:
+                    m_main = clean_mobile_str(rv["mobile"])
+                    m_1 = clean_mobile_str(rv["mobile_1"]) or m_main
+                    m_2 = clean_mobile_str(rv["mobile_2"])
+                    jc_iso_90 = format_date_iso(jc_d)
+                    eff_br_90 = resolve_staff_branch(
+                        c, "advisor", rv["advisor_name"], jc_iso_90,
+                        fallback_branch=rv["resolved_branch"] or rv["branch"] or "",
+                    )
+                    latest_periodic_by_veh[veh_primary] = {
+                        "jc_date": jc_d,
+                        "jc_iso": jc_iso_90,
+                        "r_no": r_no,
+                        "f_no": f_no,
+                        "model": str(rv["model"] or "").strip(),
+                        "cust_name": str(rv["customer_name"] or "").strip() or "N/A",
+                        "m1": m_1,
+                        "m2": m_2,
+                        "branch": eff_br_90,
+                        "km": str(rv["km"] or "").split(".")[0].strip(),
+                        "sale_date": format_date_iso(parse_date_obj(rv["sale_date"])) or str(rv["sale_date"] or "").strip(),
+                        "svc_label": cls_info["label"],
+                    }
 
         cust_rows = c.execute(
             """
@@ -2755,7 +2786,10 @@ def pull_serviced_vehicles_90d_to_followup(conn=None, skip_promote=False):
             )
 
         insert_90d_rows = []
-        for veh_primary, item in latest_sv_by_veh.items():
+        for veh_primary, raw_item in latest_sv_by_veh.items():
+            # Always anchor Paid/Free follow-up clock on the latest periodic (Free/Paid) service,
+            # NOT a later Running Repair / Rework / PSF visit.
+            item = latest_periodic_by_veh.get(veh_primary) or raw_item
             rk = item["r_no"].lower()
             fk = item["f_no"].lower()
             keys = [k for k in (rk, fk) if k]
@@ -2771,10 +2805,6 @@ def pull_serviced_vehicles_90d_to_followup(conn=None, skip_promote=False):
                         latest_cust_dt = already_pulled_keys[k]
 
             prev_cust = next((latest_cust_info[k] for k in keys if k in latest_cust_info), None)
-            if prev_cust and str(prev_cust["source"] or "").strip() == THREE_MONTHS_SOURCE_LABEL:
-                if latest_cust_dt and latest_cust_dt >= item["jc_date"]:
-                    continue
-
             vs_match = vs_by_frame.get(item["f_no"].upper()) if item["f_no"] else None
             sale_date = (
                 (str(vs_match["invoice_date"] or "").strip() if vs_match else "")
@@ -2801,6 +2831,12 @@ def pull_serviced_vehicles_90d_to_followup(conn=None, skip_promote=False):
             trigger_dt = (plan_due_dt - timedelta(days=7)) if is_free_next else plan_due_dt
             if today < trigger_dt:
                 continue
+            # Avoid duplicate re-pull only if prev_cust was already created on/after trigger_dt for this cycle
+            if prev_cust:
+                _pc_up = parse_date_obj(prev_cust["uploaded_at"])
+                _pc_act = parse_date_obj(prev_cust["actual_service_date"])
+                if _pc_up and _pc_up >= trigger_dt and (not _pc_act or _pc_act >= trigger_dt):
+                    continue
 
             if cce_list:
                 matching = pick_matching_cces(cce_list, next_svc_type, branch=item.get("branch", "")) or list(cce_list)
