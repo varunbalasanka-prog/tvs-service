@@ -2947,18 +2947,28 @@ def refresh_amc_usage_and_sync_customers(conn, target_frames=None):
                 paid_dates_by_frame.setdefault(fk, set()).add(jd)
 
     ts = now_ist_str()
+    today_iso = ts[:10]
     upd_contracts = []
     latest_by_frame = {}
     for r in amc_rows:
         fk = clean_vehicle_id(r["frame_no"]).upper()
         inv_d = normalize_date_iso(r["amc_invoice_date"]) or normalize_date_iso(r["valid_from"]) or ""
-        paid_cnt = sum(1 for jd in paid_dates_by_frame.get(fk, set()) if (not inv_d or jd >= inv_d))
+        v_till = normalize_date_iso(r["valid_till"]) or ""
+        st_low = str(r["amc_status"] or "").strip().lower()
+        is_expired_or_closed = bool(
+            (v_till and v_till < today_iso)
+            or any(tok in st_low for tok in ("expir", "cancel", "clos"))
+        )
+        paid_cnt = sum(
+            1 for jd in paid_dates_by_frame.get(fk, set())
+            if (not inv_d or jd >= inv_d) and (not v_till or jd <= v_till)
+        )
         availed = max(paid_cnt, int(r["dms_availed"] or 0))
         ent = int(r["entitled_services"] or 3)
-        rem = max(0, ent - availed)
+        rem = 0 if is_expired_or_closed else max(0, ent - availed)
         upd_contracts.append((availed, rem, ts, r["id"]))
         if fk not in latest_by_frame:
-            latest_by_frame[fk] = (inv_d, normalize_date_iso(r["valid_till"]) or "", str(availed), str(rem))
+            latest_by_frame[fk] = (inv_d, v_till, str(availed), str(rem))
 
     if upd_contracts:
         conn.executemany(

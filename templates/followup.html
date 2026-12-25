@@ -4966,7 +4966,9 @@
                 }
                 if (document.getElementById('amcAvailableOnlyChk')?.checked) {
                     const amcRem = parseInt(c.amc_pending || '0', 10) || 0;
-                    if (amcRem <= 0) return false;
+                    const amcValidIso = String(c.amc_valid || '').trim();
+                    const amcExpired = !!(amcValidIso && /^\d{4}-\d{2}-\d{2}$/.test(amcValidIso) && amcValidIso < todayIso);
+                    if (amcRem <= 0 || amcExpired) return false;
                 }
 
                 if (currentSection === 'morning_queue') {
@@ -5328,9 +5330,12 @@
                     ? `<span style="background:#ede9fe; color:#5b21b6; padding:1px 6px; border-radius:4px; font-size:10px; font-weight:700; margin-left:4px;">🛵 ${cust.vehicle_age_label}</span>`
                     : '';
                 const amcRemCnt = parseInt(cust.amc_pending || '0', 10) || 0;
-                const amcBadgeHtml = amcRemCnt > 0
+                const amcValidIso = String(cust.amc_valid || '').trim();
+                const amcTodayIso = new Date().toISOString().slice(0, 10);
+                const amcIsExpired = !!(amcValidIso && /^\d{4}-\d{2}-\d{2}$/.test(amcValidIso) && amcValidIso < amcTodayIso);
+                const amcBadgeHtml = (amcRemCnt > 0 && !amcIsExpired)
                     ? `<span style="background:#ccfbf1; color:#0f766e; border:1px solid #5eead4; padding:1px 6px; border-radius:4px; font-size:10px; font-weight:800; margin-left:4px;">🛡️ AMC Available (${amcRemCnt} Left${cust.amc_valid ? ' • Till ' + escHtml(cust.amc_valid) : ''})</span>`
-                    : '';
+                    : (amcIsExpired ? `<span style="background:#f1f5f9; color:#64748b; border:1px solid #cbd5e1; padding:1px 6px; border-radius:4px; font-size:10px; font-weight:700; margin-left:4px;">🛡️ AMC Expired (${escHtml(cust.amc_valid)})</span>` : '');
                 const isTempCover = !!cust.is_temp_leave_cover;
                 const tempCoverStyle = (!isClosedCard && isTempCover) ? ' style="border:2px solid #7c3aed; background:#f5f3ff;"' : '';
                 const latestTransferNote = cust.cce_transfer_note

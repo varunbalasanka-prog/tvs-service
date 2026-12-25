@@ -4994,6 +4994,13 @@ def _process_s409_amc_df(conn, df, fname_raw, batch_id, now_dt_str):
         except Exception:
             return 0
 
+    from db import get_dealer_branding
+    _s409_brand = get_dealer_branding(conn)
+    _s409_eff = [str(b.get("name") or "").strip() for b in (_s409_brand.get("effective_branches") or []) if isinstance(b, dict) and b.get("name")]
+    _s409_default_br = _s409_eff[0] if _s409_eff else "Rathinam Nagar"
+    _s409_has_branches = bool(_s409_brand.get("has_branches"))
+    _today_iso_409 = datetime.now().strftime("%Y-%m-%d")
+
     upserted = 0
     skipped = 0
     touched_frames = set()
@@ -5012,18 +5019,20 @@ def _process_s409_amc_df(conn, df, fname_raw, batch_id, now_dt_str):
         br = ""
         if adv_nm:
             br = resolve_staff_branch(conn, "advisor", adv_nm, inv_dt, fallback_branch="")
-        if not br and inv_no.isdigit():
+        if not br and _s409_has_branches and inv_no.isdigit():
             inv_num = int(inv_no)
             if inv_num < 1000:
                 br = "Palanichettipatti"
-        br = normalize_branch_label(br) or "Rathinam Nagar"
+        br = normalize_branch_label(br) or _s409_default_br
 
         model_desc = str(row.get(c_model) or "").strip() if c_model else ""
         sale_dt = sale_by_frame.get(frame_no, "")
         ent_info = resolve_amc_entitled_services(conn, model_desc, sale_dt, inv_dt or v_from)
         dms_av = _inum(row.get(c_av)) if c_av else 0
         ent_cnt = int(ent_info["entitled_services"])
-        rem_cnt = max(0, ent_cnt - dms_av)
+        _st_409 = str(row.get(c_st) or "Open").strip().lower() if c_st else "open"
+        _is_exp_409 = bool((v_till and v_till < _today_iso_409) or any(tok in _st_409 for tok in ("expir", "cancel", "clos")))
+        rem_cnt = 0 if _is_exp_409 else max(0, ent_cnt - dms_av)
         mob_clean = str(row.get(c_mob) or "").strip().split(".")[0] if c_mob else ""
         if mob_clean.lower() == "nan":
             mob_clean = ""
