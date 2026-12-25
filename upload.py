@@ -3596,8 +3596,9 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
     sv_adv_fallback = {}
     for er in existing_rows:
         jcn = str(er["jc_no"] or "").strip()
+        f_norm_er = clean_vehicle_id(er["frame_no"]).lower()
         if jcn and jcn not in by_jcno:
-            by_jcno[jcn] = er
+            by_jcno[jcn] = dict(er) if not isinstance(er, dict) else er
         vid = (clean_vehicle_id(er["reg_no"]) or clean_vehicle_id(er["frame_no"]) or clean_mobile_str(er["mobile_1"])).lower()
         jdt = format_date_iso(parse_date_obj(er["job_card_date"])) or str(er["job_card_date"] or "").strip()
         if vid and jdt and f"{vid}|{jdt}" not in by_veh_dt:
@@ -3654,7 +3655,12 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         resolved_br_604 = resolve_branch_by_jc_or_staff(conn, jc_no, "advisor", adv_name_604, jc_iso, fallback_branch=raw_br_604)
 
         veh_dt_key = f"{veh_id.lower()}|{jc_iso}"
-        existing_row = by_jcno.get(jc_no) if jc_no else None
+        existing_row = None
+        if jc_no and jc_no.lower() not in ("0", "-", "na", "n/a") and jc_no in by_jcno:
+            cand_jc = by_jcno[jc_no]
+            cand_fn_604 = clean_vehicle_id(cand_jc.get("frame_no") if isinstance(cand_jc, dict) else cand_jc["frame_no"]).lower()
+            if not f_no or not cand_fn_604 or f_no.lower() == cand_fn_604:
+                existing_row = cand_jc
         if not existing_row and veh_dt_key in by_veh_dt:
             cand_604 = by_veh_dt[veh_dt_key]
             cand_jcno = str((cand_604.get("jc_no") if isinstance(cand_604, dict) else cand_604["jc_no"]) or "").strip()
@@ -3714,7 +3720,7 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             jc_no, jstat_raw, jc_closed_ins_604, inflow_iso, jc_comp_ins_604,
         ])
         new_ref = {"pending_idx": p_idx_new, "has_s604": 1, "jc_no": jc_no}
-        if jc_no:
+        if jc_no and jc_no.lower() not in ("0", "-", "na", "n/a"):
             by_jcno[jc_no] = new_ref
         by_veh_dt[veh_dt_key] = new_ref
         next_sno_ref[0] += 1
@@ -4285,7 +4291,7 @@ def _process_s904_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             inflow_iso, jc_comp_val_904,
         ])
         new_ref = {"pending_idx": p_idx_904, "jc_no": jc_no, "has_s605": 0}
-        if jc_no:
+        if jc_no and jc_no.lower() not in ("0", "-", "na", "n/a"):
             by_jcno[jc_no] = new_ref
         by_veh_dt[veh_dt_key] = new_ref
         next_sno_ref[0] += 1
