@@ -8,6 +8,7 @@ from flask import Blueprint, jsonify, redirect, render_template, request, sessio
 from db import (
     CLOSED_OR_DONE_STATUS_TOKENS,
     PSF_COMPLAINT_CUTOFF_DATE,
+    get_psf_cutoff_date,
     STOCK_CUTOFF_DATE,
     clean_mobile_str,
     clean_vehicle_id,
@@ -768,7 +769,7 @@ def _compute_complaints_data(conn, from_date, to_date, branch_filter="", advisor
             continue
 
         ref_iso = normalize_date_iso(d.get("psf_date") or d.get("delivery_date") or d.get("jc_date") or d.get("created_at"))
-        if ref_iso and ref_iso < PSF_COMPLAINT_CUTOFF_DATE:
+        if ref_iso and ref_iso < get_psf_cutoff_date(conn=conn):
             continue
         if ref_iso and ref_iso > ref_end_iso:
             continue

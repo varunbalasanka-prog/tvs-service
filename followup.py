@@ -20,6 +20,7 @@ from db import (
     BRANCH_LOCATIONS,
     MASTER_TVS_MODELS,
     PSF_COMPLAINT_CUTOFF_DATE,
+    get_psf_cutoff_date,
     STOCK_CUTOFF_DATE,
     SUPER_ADMIN_WHATSAPP,
     audit_and_reverse_same_day_misuse,
@@ -7333,9 +7334,10 @@ def api_s605_analytics_report():
                 _tally_comp(sfu_by_adv, _canon_staff(cr["prev_service_advisor"], adv_canon_map), bkt)
                 _tally_comp(sfu_by_tech, _canon_staff(cr["prev_service_technician"], tech_canon_map), bkt)
 
+            psf_cutoff = get_psf_cutoff_date(conn=conn)
             for pc in conn.execute(
                 "SELECT * FROM psf_cards WHERE COALESCE(NULLIF(TRIM(psf_date), ''), TRIM(jc_date), '') >= ?",
-                (PSF_COMPLAINT_CUTOFF_DATE,),
+                (psf_cutoff,),
             ).fetchall():
                 bkt = _classify_comp_bucket(pc["status"])
                 _tally_comp(psf_by_adv, _canon_staff(pc["original_advisor"] or pc["advisor_name"], adv_canon_map), bkt)
@@ -8353,8 +8355,9 @@ def api_get_psf_cards():
         from service_schedule import get_active_message_template, render_template_placeholders
         now_dt = datetime.now()
         with db_session() as conn:
+            psf_cutoff = get_psf_cutoff_date(conn=conn)
             sql = "SELECT * FROM psf_cards WHERE COALESCE(NULLIF(TRIM(delivery_date), ''), NULLIF(TRIM(psf_date), ''), TRIM(jc_date), '') >= ?"
-            params = [PSF_COMPLAINT_CUTOFF_DATE]
+            params = [psf_cutoff]
             if status_filter and status_filter != "all":
                 sql += " AND LOWER(TRIM(status)) = ?"
                 params.append(status_filter)
@@ -8689,10 +8692,11 @@ def api_psf_sla_analytics():
     with db_session() as conn:
         adv_cmap, _ = _build_staff_canon_map(conn, "advisors")
         adv_filter_canon = _canon_staff_name(advisor_filter, adv_cmap, fallback=advisor_filter).lower() if advisor_filter else ""
+        psf_cutoff = get_psf_cutoff_date(conn=conn)
         sql = "SELECT * FROM psf_cards WHERE COALESCE(NULLIF(TRIM(delivery_date), ''), NULLIF(TRIM(psf_date), ''), TRIM(jc_date), '') >= ? AND LOWER(COALESCE(status, '')) NOT LIKE 'closed%' AND LOWER(COALESCE(status, '')) NOT LIKE '%complet%' AND LOWER(COALESCE(status, '')) NOT LIKE '%resolv%'"
         maps = _build_psf_vehicle_enrichment_maps(conn)
         rows = []
-        for r in conn.execute(sql, [PSF_COMPLAINT_CUTOFF_DATE]).fetchall():
+        for r in conn.execute(sql, [psf_cutoff]).fetchall():
             d = _enrich_psf_card_dict(dict(r), maps)
             canon_adv = _canon_staff_name(d.get("advisor_name"), adv_cmap, fallback=str(d.get("advisor_name") or "").strip())
             if canon_adv:

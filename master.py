@@ -14,6 +14,7 @@ from db import (
     DEFAULT_PD_SLABS,
     DEFAULT_ROLE_PERMISSIONS_MATRIX,
     PSF_COMPLAINT_CUTOFF_DATE,
+    get_psf_cutoff_date,
     SUPER_ADMIN_WHATSAPP,
     auto_revert_expired_temp_cce,
     db_session,
@@ -1899,9 +1900,10 @@ def admin_upload_audit_summary():
 
             s604_cnt = conn.execute("SELECT COUNT(*) AS c FROM service_vehicles WHERE COALESCE(has_s604, 0) = 1 OR sheet_type = 'S604'").fetchone()["c"]
             s605_cnt = conn.execute("SELECT COUNT(*) AS c FROM service_vehicles WHERE COALESCE(has_s605, 0) = 1 OR sheet_type = 'S605'").fetchone()["c"]
+            psf_cutoff = get_psf_cutoff_date(conn=conn)
             s702_cnt = conn.execute(
                 "SELECT COUNT(*) AS c FROM psf_cards WHERE COALESCE(NULLIF(TRIM(psf_date), ''), TRIM(jc_date), '') >= ?",
-                (PSF_COMPLAINT_CUTOFF_DATE,),
+                (psf_cutoff,),
             ).fetchone()["c"]
             cust_cnt = conn.execute("SELECT COUNT(*) AS c FROM customers").fetchone()["c"]
             total_sv = conn.execute("SELECT COUNT(*) AS c FROM service_vehicles").fetchone()["c"]
@@ -1952,9 +1954,10 @@ def api_unmapped_dms_names():
                 nm = str(r["nm"] or "").strip()
                 if re.sub(r"[^a-z0-9]+", "", nm.lower()) not in adv_known:
                     unmapped_adv[nm] = unmapped_adv.get(nm, 0) + int(r["cnt"] or 0)
+            psf_cutoff = get_psf_cutoff_date(conn=conn)
             for r in conn.execute(
                 "SELECT advisor_name AS nm, COUNT(*) AS cnt FROM psf_cards WHERE TRIM(COALESCE(advisor_name, '')) != '' AND COALESCE(NULLIF(TRIM(psf_date), ''), TRIM(jc_date), '') >= ? GROUP BY advisor_name",
-                (PSF_COMPLAINT_CUTOFF_DATE,),
+                (psf_cutoff,),
             ).fetchall():
                 nm = str(r["nm"] or "").strip()
                 if re.sub(r"[^a-z0-9]+", "", nm.lower()) not in adv_known:
@@ -2600,6 +2603,8 @@ def api_master_dealerships():
     company_tamil = str(data.get("company_name_tamil") or display_name).strip()
     address = str(data.get("address") or location_name).strip()
     official_phone = str(data.get("official_phone") or "").strip()
+    from db import normalize_date_iso
+    psf_cutoff_date = normalize_date_iso(data.get("psf_cutoff_date")) or PSF_COMPLAINT_CUTOFF_DATE
     status = str(data.get("status") or "Active").strip() or "Active"
     raw_branches = data.get("branches")
     if isinstance(raw_branches, str):
@@ -2625,13 +2630,13 @@ def api_master_dealerships():
                 UPDATE dealerships
                 SET showroom_name = ?, location_name = ?, display_name = ?,
                     company_name_tamil = ?, address = ?, official_phone = ?,
-                    branches_json = ?, status = ?, updated_at = ?
+                    branches_json = ?, psf_cutoff_date = ?, status = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
                     showroom_name, location_name, display_name,
                     company_tamil, address, official_phone,
-                    json.dumps(branches_list), status, now_str, existing["id"],
+                    json.dumps(branches_list), psf_cutoff_date, status, now_str, existing["id"],
                 ),
             )
             # Propagate updated Tamil company name / official phone / showroom name into this dealership's message templates
@@ -2653,12 +2658,12 @@ def api_master_dealerships():
                 """
                 INSERT INTO dealerships (
                     dealer_code, showroom_name, location_name, display_name,
-                    company_name_tamil, address, official_phone, branches_json, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    company_name_tamil, address, official_phone, branches_json, psf_cutoff_date, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     dc, showroom_name, location_name, display_name,
-                    company_tamil, address, official_phone, json.dumps(branches_list), status, now_str, now_str,
+                    company_tamil, address, official_phone, json.dumps(branches_list), psf_cutoff_date, status, now_str, now_str,
                 ),
             )
             # Seed clean message_templates & default pd_charge_slabs for this new dealership

@@ -15,6 +15,7 @@ from werkzeug.utils import secure_filename
 
 from db import (
     PSF_COMPLAINT_CUTOFF_DATE,
+    get_psf_cutoff_date,
     SERVICE_HOLD_WINDOW_DAYS,
     apply_dms_wrong_number_auto_heal,
     build_sv_latest_date_map,
@@ -4438,6 +4439,7 @@ def _process_s702_df(conn, df, fname_raw, batch_id, now_dt_str):
             if vkey_cr and vkey_cr not in cust_lookup:
                 cust_lookup[vkey_cr] = dict(cr)
 
+    psf_cutoff = get_psf_cutoff_date(conn=conn)
     added = dup = excl = relieved_split_count = 0
     relieved_advisors = set()
     rr_idx = 0
@@ -4453,9 +4455,9 @@ def _process_s702_df(conn, df, fname_raw, batch_id, now_dt_str):
         sv_match = sv_exact_jc_lookup.get((r_no.lower(), jc_iso)) or sv_lookup.get(r_no.lower(), {})
         del_iso = format_date_iso(parse_date_obj(sv_match.get("jc_closed_time") or sv_match.get("delivery_date") or sv_match.get("veh_out_time"))) or jc_iso
         eff_del = del_iso or jc_iso
-        if (eff_del and eff_del < PSF_COMPLAINT_CUTOFF_DATE) or not is_on_or_after_psf_cutoff(fu_iso, eff_del):
+        if (eff_del and eff_del < psf_cutoff) or not is_on_or_after_psf_cutoff(fu_iso, eff_del, cutoff_date=psf_cutoff):
             excl += 1
-            _log_rejected_record(conn, batch_id, "S702", fname_raw, r_no, "", cust_raw_702, "", eff_del or fu_iso, f"Pre-Cutoff Delivery (< {PSF_COMPLAINT_CUTOFF_DATE})")
+            _log_rejected_record(conn, batch_id, "S702", fname_raw, r_no, "", cust_raw_702, "", eff_del or fu_iso, f"Pre-Cutoff Delivery (< {psf_cutoff})")
             continue
         prob = _cell_str(row, c_prob) or "Customer Dissatisfied (S702)"
         dedup_sig = f"s702|{r_no.lower()}|{eff_del or jc_iso}"
@@ -4553,11 +4555,12 @@ def sync_psf_rework_jcs(conn):
     if not open_cards:
         return 0
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    psf_cutoff = get_psf_cutoff_date(conn=conn)
     updated = 0
     for card in open_cards:
         r_no = clean_vehicle_id(card["reg_no"]).upper()
         f_no = clean_vehicle_id(card["frame_no"]).upper()
-        min_dt = format_date_iso(parse_date_obj(card["delivery_date"] or card["jc_date"])) or PSF_COMPLAINT_CUTOFF_DATE
+        min_dt = format_date_iso(parse_date_obj(card["delivery_date"] or card["jc_date"])) or psf_cutoff
         sv = conn.execute(
             """
             SELECT jc_no, job_card_date, jc_closed_time, delivery_date, has_s605, service_type

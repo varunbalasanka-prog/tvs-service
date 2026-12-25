@@ -1532,6 +1532,7 @@ CREATE TABLE IF NOT EXISTS dealerships (
     address TEXT DEFAULT '',
     official_phone TEXT DEFAULT '',
     branches_json TEXT DEFAULT '[]',
+    psf_cutoff_date TEXT DEFAULT '2026-12-01',
     status TEXT DEFAULT 'Active',
     created_at TEXT DEFAULT (datetime('now', 'localtime')),
     updated_at TEXT DEFAULT (datetime('now', 'localtime'))
@@ -2273,6 +2274,19 @@ def _init_db_impl():
             conn.execute("ALTER TABLE portal_broadcasts ADD COLUMN target_roles TEXT DEFAULT 'all'")
 
         seed_default_role_permissions_matrix(conn)
+
+        # Ensure dealerships has psf_cutoff_date column
+        try:
+            if USE_POSTGRES:
+                has_psf_cut = conn.execute(
+                    "SELECT 1 FROM information_schema.columns WHERE table_name = 'dealerships' AND column_name = 'psf_cutoff_date'"
+                ).fetchone()
+            else:
+                has_psf_cut = "psf_cutoff_date" in {r["name"] for r in conn.execute("PRAGMA table_info(dealerships)").fetchall()}
+            if not has_psf_cut:
+                conn.execute("ALTER TABLE dealerships ADD COLUMN psf_cutoff_date TEXT DEFAULT '2026-12-01'")
+        except Exception:
+            pass
 
         # Ensure pd_charge_slabs uniqueness is per (dealer_code, vehicle_condition), not global vehicle_condition
         try:
@@ -3308,10 +3322,35 @@ def normalize_date_iso(dt_str):
     return dt.strftime("%Y-%m-%d") if dt else ""
 
 
-def is_on_or_after_psf_cutoff(psf_date_str="", jc_date_str=""):
-    """Return True only when the effective PSF/JC date is >= 2026-12-01."""
+def get_psf_cutoff_date(conn=None, dealer_code=None):
+    """Return effective PSF complaint cutoff YYYY-MM-DD for the active or requested dealership."""
+    dc = normalize_dealer_code(dealer_code or get_active_dealer_code())
+    def _run(c):
+        try:
+            row = c.execute(
+                "SELECT psf_cutoff_date FROM dealerships WHERE UPPER(TRIM(dealer_code)) = ?",
+                (dc,),
+            ).fetchone()
+            if row:
+                val = normalize_date_iso(row["psf_cutoff_date"])
+                if val:
+                    return val
+        except Exception:
+            pass
+        return PSF_COMPLAINT_CUTOFF_DATE
+
+    if conn is not None:
+        return _run(conn)
+    with raw_db_session() as own_c:
+        return _run(own_c)
+
+
+def is_on_or_after_psf_cutoff(psf_date_str="", jc_date_str="", cutoff_date=None):
+    """Return True only when the effective PSF/JC date is >= active dealership's PSF cutoff date."""
     eff = normalize_date_iso(psf_date_str) or normalize_date_iso(jc_date_str)
-    return bool(eff and eff >= PSF_COMPLAINT_CUTOFF_DATE)
+    cut = normalize_date_iso(cutoff_date) if cutoff_date else get_psf_cutoff_date()
+    cut = cut or PSF_COMPLAINT_CUTOFF_DATE
+    return bool(eff and eff >= cut)
 
 
 def extract_date_and_slot_12h(dt_str):
@@ -8080,6 +8119,7 @@ def get_all_dealerships(conn=None, active_only=True):
                 d["branches"] = json.loads(d.get("branches_json") or "[]")
             except Exception:
                 d["branches"] = []
+            d["psf_cutoff_date"] = normalize_date_iso(d.get("psf_cutoff_date")) or PSF_COMPLAINT_CUTOFF_DATE
             out.append(d)
         return out
 
@@ -8135,9 +8175,11 @@ def get_dealer_branding(conn=None, dealer_code=None):
                     {"name": "Rathinam Nagar", "lat": 10.038379, "lng": 77.486997, "radius_km": 8.0},
                     {"name": "Palanichettipatti", "lat": 9.996576, "lng": 77.464349, "radius_km": 6.0},
                 ],
+                "psf_cutoff_date": PSF_COMPLAINT_CUTOFF_DATE,
                 "status": "Active",
             }
         d = dict(row)
+        d["psf_cutoff_date"] = normalize_date_iso(d.get("psf_cutoff_date")) or PSF_COMPLAINT_CUTOFF_DATE
         try:
             raw_b = json.loads(d.get("branches_json") or "[]")
         except Exception:
