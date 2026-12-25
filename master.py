@@ -2094,6 +2094,76 @@ def api_unmapped_dms_names():
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
+@master_bp.route("/api/admin/add_unmapped_dms_staff", methods=["POST"])
+def api_add_unmapped_dms_staff():
+    """Create new Advisor or Technician Master entries directly from Unmapped DMS names."""
+    from db import get_dealer_branding
+    from security import hash_password
+
+    data = request.get_json(silent=True) or {}
+    staff_role = str(data.get("staff_role") or "").strip().lower()
+    raw_names = data.get("names")
+    if isinstance(raw_names, str):
+        names_list = [raw_names]
+    elif isinstance(raw_names, list):
+        names_list = [str(x or "").strip() for x in raw_names]
+    else:
+        single = str(data.get("name") or "").strip()
+        names_list = [single] if single else []
+
+    names_list = [ " ".join(n.split()) for n in names_list if n and n.lower() not in ("nan", "n/a", "none") ]
+    if staff_role not in ("advisor", "technician") or not names_list:
+        return jsonify({"status": "error", "message": "staff_role and at least one name are required."}), 400
+
+    init_db()
+    tbl = "advisors" if staff_role == "advisor" else "technicians"
+    added_names = []
+    skipped_names = []
+    try:
+        with db_session() as conn:
+            brand = get_dealer_branding(conn)
+            eff_brs = [str(b.get("name") or "").strip() for b in (brand.get("effective_branches") or []) if isinstance(b, dict) and b.get("name")]
+            def_branch = eff_brs[0] if eff_brs else "Main Showroom"
+            existing_norms = set()
+            for r in conn.execute(f"SELECT name FROM {tbl}").fetchall():
+                nm = str(r["name"] or "").strip()
+                if nm:
+                    existing_norms.add(nm.lower())
+                    existing_norms.add(re.sub(r"[^a-z0-9]+", "", nm.lower()))
+
+            for nm in names_list:
+                nm_norm = re.sub(r"[^a-z0-9]+", "", nm.lower())
+                if nm.lower() in existing_norms or (nm_norm and nm_norm in existing_norms):
+                    skipped_names.append(nm)
+                    continue
+                pw_plain = re.sub(r"[^a-z0-9]", "", nm.lower())[:3] or "123"
+                pw_hash = hash_password(pw_plain)
+                if tbl == "advisors":
+                    conn.execute(
+                        "INSERT INTO advisors (name, branch, mobile, official_mobile, login_id, password, status, pd_category) VALUES (?, ?, '', '', ?, ?, 'Active', 'Both')",
+                        (nm, def_branch, nm, pw_hash),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO technicians (name, branch, designation, mobile, login_id, password, status) VALUES (?, ?, 'Technician', '', ?, ?, 'Active')",
+                        (nm, def_branch, nm, pw_hash),
+                    )
+                existing_norms.add(nm.lower())
+                if nm_norm:
+                    existing_norms.add(nm_norm)
+                added_names.append(nm)
+
+        return jsonify({
+            "status": "success",
+            "added_count": len(added_names),
+            "skipped_count": len(skipped_names),
+            "added_names": added_names,
+            "message": f"Added {len(added_names)} {staff_role}(s) to Master ({len(skipped_names)} already existed).",
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
 
 @master_bp.route("/api/admin/map_dms_alias", methods=["POST"])
 def api_map_dms_alias():

@@ -2346,12 +2346,38 @@
             }
             const advOpts = (cachedUsersByRole.advisor || []).map(a => `<option value="${a.name}">${a.name}</option>`).join('');
             const techOpts = (cachedUsersByRole.technician || []).map(t => `<option value="${t.name}">${t.name}</option>`).join('');
+            window._lastUnmappedAdvisors = advs.map(u => u.name);
+            window._lastUnmappedTechs = techs.map(u => u.name);
             box.innerHTML = `
-                <b>Unmapped DMS Advisors (${advs.length}):</b><br>
-                ${advs.map(u => `<div style="margin:3px 0;">${u.name} (${u.count}) → <select id="mapAdv_${u.name.replace(/\W+/g,'_')}"><option value="">-- Select Advisor --</option>${advOpts}</select> <button type="button" class="action-btn" onclick="mapUnmappedDmsAlias('advisor','${u.name.replace(/'/g,"\\'")}','mapAdv_${u.name.replace(/\W+/g,'_')}')">Map &amp; Auto-Sync</button></div>`).join('') || 'None'}
-                <br><b>Unmapped DMS Technicians (${techs.length}):</b><br>
-                ${techs.map(u => `<div style="margin:3px 0;">${u.name} (${u.count}) → <select id="mapTech_${u.name.replace(/\W+/g,'_')}"><option value="">-- Select Tech --</option>${techOpts}</select> <button type="button" class="action-btn" onclick="mapUnmappedDmsAlias('technician','${u.name.replace(/'/g,"\\'")}','mapTech_${u.name.replace(/\W+/g,'_')}')">Map &amp; Auto-Sync</button></div>`).join('') || 'None'}
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+                    <b>Unmapped DMS Advisors (${advs.length}):</b>
+                    ${advs.length ? `<button type="button" class="action-btn" style="background:#0f766e;" onclick="addUnmappedDmsStaff('advisor', window._lastUnmappedAdvisors)">➕ Add All Advisors to Master (${advs.length})</button>` : ''}
+                </div>
+                ${advs.map(u => `<div style="margin:4px 0; display:flex; align-items:center; gap:5px; flex-wrap:wrap;"><span>${u.name} (${u.count})</span> <button type="button" class="action-btn" style="background:#047857;" onclick="addUnmappedDmsStaff('advisor',['${u.name.replace(/'/g,"\\'")}'])">➕ Add to Master</button> <span>→</span> <select id="mapAdv_${u.name.replace(/\W+/g,'_')}"><option value="">-- Select Advisor --</option>${advOpts}</select> <button type="button" class="action-btn" onclick="mapUnmappedDmsAlias('advisor','${u.name.replace(/'/g,"\\'")}','mapAdv_${u.name.replace(/\W+/g,'_')}')">Map &amp; Auto-Sync</button></div>`).join('') || 'None'}
+                <br>
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+                    <b>Unmapped DMS Technicians (${techs.length}):</b>
+                    ${techs.length ? `<button type="button" class="action-btn" style="background:#0f766e;" onclick="addUnmappedDmsStaff('technician', window._lastUnmappedTechs)">➕ Add All Technicians to Master (${techs.length})</button>` : ''}
+                </div>
+                ${techs.map(u => `<div style="margin:4px 0; display:flex; align-items:center; gap:5px; flex-wrap:wrap;"><span>${u.name} (${u.count})</span> <button type="button" class="action-btn" style="background:#047857;" onclick="addUnmappedDmsStaff('technician',['${u.name.replace(/'/g,"\\'")}'])">➕ Add to Master</button> <span>→</span> <select id="mapTech_${u.name.replace(/\W+/g,'_')}"><option value="">-- Select Tech --</option>${techOpts}</select> <button type="button" class="action-btn" onclick="mapUnmappedDmsAlias('technician','${u.name.replace(/'/g,"\\'")}','mapTech_${u.name.replace(/\W+/g,'_')}')">Map &amp; Auto-Sync</button></div>`).join('') || 'None'}
             `;
+        }
+
+        async function addUnmappedDmsStaff(staff_role, names) {
+            if (!Array.isArray(names) || !names.length) return;
+            if (names.length > 1 && !confirm(`Add all ${names.length} ${staff_role}(s) to Master?`)) return;
+            const res = await fetch('/api/admin/add_unmapped_dms_staff', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ staff_role, names })
+            });
+            const d = await res.json().catch(() => ({}));
+            alert(d.message || 'Done');
+            if (res.ok) {
+                if (staff_role === 'advisor' && typeof loadAdvisors === 'function') await loadAdvisors();
+                if (staff_role === 'technician' && typeof loadTechniciansMaster === 'function') await loadTechniciansMaster();
+                await loadUnmappedDmsNames();
+            }
         }
 
         async function mapUnmappedDmsAlias(staff_role, dms_alias, selId) {
@@ -2579,12 +2605,38 @@
             }
             const advOpts = (cachedUsersByRole.advisor || []).map(a => `<option value="${a.name}">${a.name}</option>`).join('');
             const techOpts = (cachedUsersByRole.technician || []).map(t => `<option value="${t.name}">${t.name}</option>`).join('');
+            window._lastUnmappedAdvisors = advs.map(u => u.name);
+            window._lastUnmappedTechs = techs.map(u => u.name);
             box.innerHTML = `
-                <b>Unmapped DMS Advisors (${advs.length}):</b><br>
-                ${advs.map(u => `<div style="margin:3px 0;">${u.name} (${u.count}) → <select id="mapAdv_${u.name.replace(/\W+/g,'_')}"><option value="">-- Select Advisor --</option>${advOpts}</select> <button type="button" class="action-btn" onclick="mapUnmappedDmsAlias('advisor','${u.name.replace(/'/g,"\\'")}','mapAdv_${u.name.replace(/\W+/g,'_')}')">Map &amp; Auto-Sync</button></div>`).join('') || 'None'}
-                <br><b>Unmapped DMS Technicians (${techs.length}):</b><br>
-                ${techs.map(u => `<div style="margin:3px 0;">${u.name} (${u.count}) → <select id="mapTech_${u.name.replace(/\W+/g,'_')}"><option value="">-- Select Tech --</option>${techOpts}</select> <button type="button" class="action-btn" onclick="mapUnmappedDmsAlias('technician','${u.name.replace(/'/g,"\\'")}','mapTech_${u.name.replace(/\W+/g,'_')}')">Map &amp; Auto-Sync</button></div>`).join('') || 'None'}
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+                    <b>Unmapped DMS Advisors (${advs.length}):</b>
+                    ${advs.length ? `<button type="button" class="action-btn" style="background:#0f766e;" onclick="addUnmappedDmsStaff('advisor', window._lastUnmappedAdvisors)">➕ Add All Advisors to Master (${advs.length})</button>` : ''}
+                </div>
+                ${advs.map(u => `<div style="margin:4px 0; display:flex; align-items:center; gap:5px; flex-wrap:wrap;"><span>${u.name} (${u.count})</span> <button type="button" class="action-btn" style="background:#047857;" onclick="addUnmappedDmsStaff('advisor',['${u.name.replace(/'/g,"\\'")}'])">➕ Add to Master</button> <span>→</span> <select id="mapAdv_${u.name.replace(/\W+/g,'_')}"><option value="">-- Select Advisor --</option>${advOpts}</select> <button type="button" class="action-btn" onclick="mapUnmappedDmsAlias('advisor','${u.name.replace(/'/g,"\\'")}','mapAdv_${u.name.replace(/\W+/g,'_')}')">Map &amp; Auto-Sync</button></div>`).join('') || 'None'}
+                <br>
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+                    <b>Unmapped DMS Technicians (${techs.length}):</b>
+                    ${techs.length ? `<button type="button" class="action-btn" style="background:#0f766e;" onclick="addUnmappedDmsStaff('technician', window._lastUnmappedTechs)">➕ Add All Technicians to Master (${techs.length})</button>` : ''}
+                </div>
+                ${techs.map(u => `<div style="margin:4px 0; display:flex; align-items:center; gap:5px; flex-wrap:wrap;"><span>${u.name} (${u.count})</span> <button type="button" class="action-btn" style="background:#047857;" onclick="addUnmappedDmsStaff('technician',['${u.name.replace(/'/g,"\\'")}'])">➕ Add to Master</button> <span>→</span> <select id="mapTech_${u.name.replace(/\W+/g,'_')}"><option value="">-- Select Tech --</option>${techOpts}</select> <button type="button" class="action-btn" onclick="mapUnmappedDmsAlias('technician','${u.name.replace(/'/g,"\\'")}','mapTech_${u.name.replace(/\W+/g,'_')}')">Map &amp; Auto-Sync</button></div>`).join('') || 'None'}
             `;
+        }
+
+        async function addUnmappedDmsStaff(staff_role, names) {
+            if (!Array.isArray(names) || !names.length) return;
+            if (names.length > 1 && !confirm(`Add all ${names.length} ${staff_role}(s) to Master?`)) return;
+            const res = await fetch('/api/admin/add_unmapped_dms_staff', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ staff_role, names })
+            });
+            const d = await res.json().catch(() => ({}));
+            alert(d.message || 'Done');
+            if (res.ok) {
+                if (staff_role === 'advisor' && typeof loadAdvisors === 'function') await loadAdvisors();
+                if (staff_role === 'technician' && typeof loadTechniciansMaster === 'function') await loadTechniciansMaster();
+                await loadUnmappedDmsNames();
+            }
         }
 
         async function mapUnmappedDmsAlias(staff_role, dms_alias, selId) {

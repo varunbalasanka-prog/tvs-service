@@ -832,7 +832,7 @@ CREATE TABLE IF NOT EXISTS cces (
 
 CREATE TABLE IF NOT EXISTS advisors (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
     branch TEXT DEFAULT '',
     mobile TEXT DEFAULT '',
     login_id TEXT DEFAULT '',
@@ -849,7 +849,7 @@ CREATE TABLE IF NOT EXISTS advisors (
 
 CREATE TABLE IF NOT EXISTS technicians (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
     branch TEXT DEFAULT '',
     designation TEXT DEFAULT 'Technician',
     mobile TEXT DEFAULT '',
@@ -1771,6 +1771,12 @@ def _init_db_impl():
                         "SELECT 1 FROM pg_indexes WHERE indexname = 'uq_vehicle_sales_dealer_frame'"
                     ).fetchone()
                     and conn.execute(
+                        "SELECT 1 FROM pg_indexes WHERE indexname = 'uq_advisors_dealer_name'"
+                    ).fetchone()
+                    and conn.execute(
+                        "SELECT 1 FROM pg_indexes WHERE indexname = 'uq_technicians_dealer_name'"
+                    ).fetchone()
+                    and conn.execute(
                         "SELECT 1 FROM pg_indexes WHERE indexname = 'idx_fal_event_cust'"
                     ).fetchone()
                     and conn.execute(
@@ -2320,6 +2326,8 @@ def _init_db_impl():
                     ("service_vehicles", "service_vehicles_dedup_key_key"),
                     ("psf_cards", "psf_cards_dedup_key_key"),
                     ("vehicle_sales", "vehicle_sales_frame_no_key"),
+                    ("advisors", "advisors_name_key"),
+                    ("technicians", "technicians_name_key"),
                 ):
                     if conn.execute("SELECT 1 FROM pg_constraint WHERE conname = ?", (_con,)).fetchone():
                         conn.execute(f"ALTER TABLE {_tbl} DROP CONSTRAINT IF EXISTS {_con}")
@@ -2328,6 +2336,8 @@ def _init_db_impl():
                     ("uq_service_vehicles_dealer_dedup", "CREATE UNIQUE INDEX IF NOT EXISTS uq_service_vehicles_dealer_dedup ON service_vehicles (dealer_code, dedup_key)"),
                     ("uq_psf_cards_dealer_dedup", "CREATE UNIQUE INDEX IF NOT EXISTS uq_psf_cards_dealer_dedup ON psf_cards (dealer_code, dedup_key)"),
                     ("uq_vehicle_sales_dealer_frame", "CREATE UNIQUE INDEX IF NOT EXISTS uq_vehicle_sales_dealer_frame ON vehicle_sales (dealer_code, frame_no)"),
+                    ("uq_advisors_dealer_name", "CREATE UNIQUE INDEX IF NOT EXISTS uq_advisors_dealer_name ON advisors (dealer_code, name)"),
+                    ("uq_technicians_dealer_name", "CREATE UNIQUE INDEX IF NOT EXISTS uq_technicians_dealer_name ON technicians (dealer_code, name)"),
                 ):
                     if not conn.execute("SELECT 1 FROM pg_indexes WHERE indexname = ?", (_idx_name,)).fetchone():
                         conn.execute(_idx_sql)
