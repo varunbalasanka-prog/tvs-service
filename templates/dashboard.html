@@ -712,7 +712,12 @@
                 </div>
 
                 <div class="card">
-                    <h3>Registered Technician List</h3>
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                        <h3 style="margin:0;">Registered Technician List <span id="techCountBadge" style="font-size:12px; font-weight:600; color:#475569;"></span></h3>
+                        <label style="font-size:12px; font-weight:700; color:#334155; cursor:pointer; display:flex; align-items:center; gap:5px; background:#f8fafc; border:1px solid #cbd5e1; padding:4px 10px; border-radius:6px;">
+                            <input type="checkbox" id="techShowInactiveChk" onchange="renderTechniciansTable()"> View Also Inactive List
+                        </label>
+                    </div>
                     <div style="max-height: 400px; overflow-y: auto;">
                         <table>
                             <thead>
@@ -1908,7 +1913,11 @@
         function clearTechForm() {
             document.getElementById('techOriginalName').value = '';
             document.getElementById('techName').value = '';
-            document.getElementById('techBranch').value = '';
+            const techBrEl = document.getElementById('techBranch');
+            if (techBrEl) {
+                const validOpts = Array.from(techBrEl.options || []).map(o => o.value).filter(Boolean);
+                techBrEl.value = (validOpts.length === 1) ? validOpts[0] : '';
+            }
             document.getElementById('techDesignation').value = 'Technician';
             document.getElementById('techMobile').value = '';
             document.getElementById('techLoginId').value = '';
@@ -2872,41 +2881,63 @@
             }
         }
 
+        window._cachedTechRows = [];
+        function renderTechniciansTable() {
+            const tbody = document.getElementById('techTableBody');
+            if (!tbody) return;
+            tbody.innerHTML = '';
+            const showInactive = !!document.getElementById('techShowInactiveChk')?.checked;
+            const rows = window._cachedTechRows || [];
+            let actCnt = 0, inactCnt = 0;
+            const sorted = [...rows].sort((a, b) => {
+                const aIn = String(a['Status'] || 'Active').toLowerCase() === 'inactive' ? 1 : 0;
+                const bIn = String(b['Status'] || 'Active').toLowerCase() === 'inactive' ? 1 : 0;
+                return aIn - bIn;
+            });
+            sorted.forEach(r => {
+                const name = r['Technician Name'] || r['Name'] || '';
+                if (!name) return;
+                const branch = r['Branch'] || '';
+                const designation = r['Designation'] || 'Technician';
+                const mob = r['Mobile Number'] || r['Mobile'] || '';
+                const lid = r['Login ID'] || name;
+                const pwd = r['Password'] || name.slice(0, 3);
+                const st = r['Status'] || 'Active';
+                const aliases = r['DMS Aliases'] || '';
+                const isInactive = st.toLowerCase() === 'inactive';
+                if (isInactive) inactCnt++;
+                else actCnt++;
+                if (isInactive && !showInactive) return;
+                const stColor = !isInactive ? '#047857' : '#b91c1c';
+                const stBg = !isInactive ? '#dcfce7' : '#fee2e2';
+                tbody.innerHTML += `<tr style="${isInactive ? 'background:#fff5f5; opacity:0.88;' : ''}">
+                    <td>${name}</td>
+                    <td>${branch || '-'}</td>
+                    <td>${designation}</td>
+                    <td>${mob}</td>
+                    <td>${lid}</td>
+                    <td><span style="background:${stBg}; color:${stColor}; padding:2px 8px; border-radius:10px; font-size:11px; font-weight:700;">${st}</span></td>
+                    <td>
+                        <button class="action-btn" onclick="editTechnicianMaster('${name.replace(/'/g, "\\'")}', '${branch.replace(/'/g, "\\'")}', '${designation.replace(/'/g, "\\'")}', '${mob}', '${lid.replace(/'/g, "\\'")}', '${pwd.replace(/'/g, "\\'")}', '${st}', '${aliases.replace(/'/g, "\\'")}')">Edit</button>
+                        <button class="action-btn delete-btn" onclick="deleteTechnicianMaster('${name.replace(/'/g, "\\'")}')">Delete</button>
+                    </td>
+                </tr>`;
+            });
+            const badge = document.getElementById('techCountBadge');
+            if (badge) badge.innerText = `(Active: ${actCnt} | Inactive: ${inactCnt})`;
+        }
+
         async function loadTechniciansMaster() {
             const res = await fetch('/api/technician/get');
             const data = await res.json();
-            const tbody = document.getElementById('techTableBody');
-            tbody.innerHTML = '';
             cachedUsersByRole.technician = [];
-            if (res.ok && data.data) {
-                data.data.forEach(r => {
-                    const name = r['Technician Name'] || r['Name'] || '';
-                    const branch = r['Branch'] || '';
-                    const designation = r['Designation'] || 'Technician';
-                    const mob = r['Mobile Number'] || r['Mobile'] || '';
-                    const lid = r['Login ID'] || name;
-                    const pwd = r['Password'] || name.slice(0, 3);
-                    const st = r['Status'] || 'Active';
-                    const aliases = r['DMS Aliases'] || '';
-                    const stColor = st.toLowerCase() === 'active' ? '#047857' : '#b91c1c';
-                    const stBg = st.toLowerCase() === 'active' ? '#dcfce7' : '#fee2e2';
-                    if (name) {
-                        cachedUsersByRole.technician.push({ name, login_id: lid });
-                        tbody.innerHTML += `<tr>
-                            <td>${name}</td>
-                            <td>${branch || '-'}</td>
-                            <td>${designation}</td>
-                            <td>${mob}</td>
-                            <td>${lid}</td>
-                            <td><span style="background:${stBg}; color:${stColor}; padding:2px 8px; border-radius:10px; font-size:11px; font-weight:700;">${st}</span></td>
-                            <td>
-                                <button class="action-btn" onclick="editTechnicianMaster('${name}', '${branch}', '${designation}', '${mob}', '${lid}', '${pwd}', '${st}', '${aliases.replace(/'/g, "\\'")}')">Edit</button>
-                                <button class="action-btn delete-btn" onclick="deleteTechnicianMaster('${name}')">Delete</button>
-                            </td>
-                        </tr>`;
-                    }
-                });
-            }
+            window._cachedTechRows = (res.ok && data.data) ? data.data : [];
+            window._cachedTechRows.forEach(r => {
+                const name = r['Technician Name'] || r['Name'] || '';
+                const lid = r['Login ID'] || name;
+                if (name) cachedUsersByRole.technician.push({ name, login_id: lid });
+            });
+            renderTechniciansTable();
             loadTechPendingMatches();
         }
 
@@ -2952,7 +2983,18 @@
         function editTechnicianMaster(name, branch, designation, mobile, loginId, password, status, aliases) {
             document.getElementById('techOriginalName').value = name;
             document.getElementById('techName').value = name;
-            document.getElementById('techBranch').value = branch || '';
+            const tbEl = document.getElementById('techBranch');
+            if (tbEl) {
+                const brVal = branch || '';
+                if (brVal && !Array.from(tbEl.options || []).some(o => o.value === brVal)) {
+                    const opt = document.createElement('option');
+                    opt.value = brVal;
+                    opt.textContent = brVal;
+                    tbEl.appendChild(opt);
+                }
+                const validOpts = Array.from(tbEl.options || []).map(o => o.value).filter(Boolean);
+                tbEl.value = brVal || (validOpts.length === 1 ? validOpts[0] : '');
+            }
             document.getElementById('techDesignation').value = designation || 'Technician';
             document.getElementById('techMobile').value = mobile;
             document.getElementById('techLoginId').value = loginId;

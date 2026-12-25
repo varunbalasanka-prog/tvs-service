@@ -762,47 +762,53 @@ def save_technician_master():
     target_lookup = (original_name or name).lower()
     try:
         with db_session() as conn:
+            from db import get_dealer_branding
+            _tb_brand = get_dealer_branding(conn)
+            _tb_eff = [str(b.get("name") or "").strip() for b in (_tb_brand.get("effective_branches") or []) if isinstance(b, dict) and b.get("name")]
+            _tb_def_br = _tb_eff[0] if (not _tb_brand.get("has_branches") and _tb_eff) else ""
             existing = conn.execute(
                 "SELECT id, branch FROM technicians WHERE LOWER(TRIM(name)) = ? LIMIT 1",
                 (target_lookup,),
             ).fetchone()
             if existing:
                 old_br = str(existing["branch"] or "").strip()
+                eff_branch = branch or old_br or _tb_def_br
                 conn.execute(
                     """
                     UPDATE technicians
                     SET name = ?, branch = ?, designation = ?, mobile = ?, login_id = ?, password = COALESCE(NULLIF(?, ''), password), status = ?, dms_aliases = ?
                     WHERE id = ?
                     """,
-                    (name, branch, designation, mobile, login_id, password, status, dms_aliases, existing["id"]),
+                    (name, eff_branch, designation, mobile, login_id, password, status, dms_aliases, existing["id"]),
                 )
-                if branch and (eff_from or normalize_branch_label(old_br) != normalize_branch_label(branch)):
+                if eff_branch and (eff_from or normalize_branch_label(old_br) != normalize_branch_label(eff_branch)):
                     use_from = eff_from or datetime.now().strftime("%Y-%m-%d")
                     conn.execute(
                         """
                         INSERT INTO staff_branch_history (staff_role, staff_name, branch, effective_from, effective_to, notes, created_at)
                         VALUES ('technician', ?, ?, ?, ?, 'Updated in Technician Master', ?)
                         """,
-                        (name, normalize_branch_label(branch), use_from, eff_to, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+                        (name, normalize_branch_label(eff_branch), use_from, eff_to, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
                     )
                 relinked_cnt = _relink_staff_after_master_save(conn, "technician", name, dms_aliases=dms_aliases, old_name=original_name)
                 msg = f"Technician '{name}' updated successfully!" + (f" (Auto re-mapped {relinked_cnt} DMS/history record(s))" if relinked_cnt else "")
             else:
+                eff_branch = branch or _tb_def_br
                 conn.execute(
                     """
                     INSERT INTO technicians (name, branch, designation, mobile, login_id, password, status, dms_aliases)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (name, branch, designation, mobile, login_id, password or hash_password(name[:3] if name else ""), status, dms_aliases),
+                    (name, eff_branch, designation, mobile, login_id, password or hash_password(name[:3] if name else ""), status, dms_aliases),
                 )
-                if branch:
+                if eff_branch:
                     use_from = eff_from or datetime.now().strftime("%Y-%m-%d")
                     conn.execute(
                         """
                         INSERT INTO staff_branch_history (staff_role, staff_name, branch, effective_from, effective_to, notes, created_at)
                         VALUES ('technician', ?, ?, ?, ?, 'Created in Technician Master', ?)
                         """,
-                        (name, normalize_branch_label(branch), use_from, eff_to, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+                        (name, normalize_branch_label(eff_branch), use_from, eff_to, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
                     )
                 relinked_cnt = _relink_staff_after_master_save(conn, "technician", name, dms_aliases=dms_aliases, old_name=original_name)
                 msg = f"Technician '{name}' added successfully!" + (f" (Auto re-mapped {relinked_cnt} DMS/history record(s))" if relinked_cnt else "")
