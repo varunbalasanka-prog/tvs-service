@@ -3651,6 +3651,55 @@ def _resolve_or_insert_technician(conn, raw_tech, raw_branch, source_file, exact
     return cleaned
 
 
+def _build_advisor_lookup(conn):
+    exact_map = {}
+    alnum_map = {}
+    for ar in conn.execute("SELECT name, dms_aliases FROM advisors ORDER BY id ASC").fetchall():
+        canon = re.sub(r"\s+", " ", str(ar["name"] or "").strip())
+        if not canon:
+            continue
+        exact_map[canon.lower()] = canon
+        al = re.sub(r"[^a-z0-9]+", "", canon.lower())
+        if al:
+            alnum_map.setdefault(al, canon)
+        for alias in str(ar["dms_aliases"] or "").split(","):
+            als = re.sub(r"\s+", " ", alias.strip())
+            if als:
+                exact_map[als.lower()] = canon
+                al_a = re.sub(r"[^a-z0-9]+", "", als.lower())
+                if al_a:
+                    alnum_map.setdefault(al_a, canon)
+    return exact_map, alnum_map
+
+
+def _resolve_or_insert_advisor(conn, raw_adv, raw_branch, exact_map, alnum_map, default_branch="", allow_insert=True):
+    cleaned = re.sub(r"\s+", " ", str(raw_adv or "").strip())
+    if not cleaned or cleaned.lower() in {"nan", "nat", "none", "n/a", "-", "unassigned"}:
+        return ""
+    low = cleaned.lower()
+    if low in exact_map:
+        return exact_map[low]
+    al_in = re.sub(r"[^a-z0-9]+", "", low)
+    if al_in and al_in in alnum_map:
+        return alnum_map[al_in]
+    if allow_insert:
+        try:
+            from security import hash_password
+            pw_plain = re.sub(r"[^a-z0-9]", "", low)[:3] or "123"
+            pw_hash = hash_password(pw_plain)
+            br_val = normalize_branch_label(raw_branch) or default_branch
+            conn.execute(
+                "INSERT INTO advisors (name, branch, mobile, official_mobile, login_id, password, status, pd_category) VALUES (?, ?, '', '', ?, ?, 'Active', 'Both')",
+                (cleaned, br_val, cleaned, pw_hash),
+            )
+            exact_map[low] = cleaned
+            if al_in:
+                alnum_map.setdefault(al_in, cleaned)
+        except Exception:
+            pass
+    return cleaned
+
+
 def _log_rejected_record(conn, batch_id, sheet_type, source_file, reg_no, frame_no, customer_name, jc_no, jc_date, reason):
     try:
         conn.execute(
@@ -3728,6 +3777,12 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
                 if ak and ak not in sv_adv_fallback:
                     sv_adv_fallback[ak] = anm
 
+    adv_exact_map_604, adv_alnum_map_604 = _build_advisor_lookup(conn)
+    from db import get_dealer_branding
+    _b604 = get_dealer_branding(conn)
+    _eff604 = [str(b.get("name") or "").strip() for b in (_b604.get("effective_branches") or []) if isinstance(b, dict) and b.get("name")]
+    _def_br_604 = _eff604[0] if _eff604 else ""
+
     rejected_batch = []
     cancel_jc_params = []
     dup_upd_params = []
@@ -3771,9 +3826,12 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             excl += 1
             rejected_batch.append((str(batch_id or ""), "S604", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_604 or ""), str(jc_no or ""), str(jc_iso or ""), "Missing Reg/Frame/Mobile"))
             continue
-        adv_name_604 = _cell_str(row, c_adv)
+        adv_name_604 = _resolve_or_insert_advisor(
+            conn, _cell_str(row, c_adv), _cell_str(row, c_br),
+            adv_exact_map_604, adv_alnum_map_604, default_branch=_def_br_604, allow_insert=True,
+        )
         raw_br_604 = _cell_str(row, c_br)
-        resolved_br_604 = resolve_branch_by_jc_or_staff(conn, jc_no, "advisor", adv_name_604, jc_iso, fallback_branch=raw_br_604)
+        resolved_br_604 = resolve_branch_by_jc_or_staff(conn, jc_no, "advisor", adv_name_604, jc_iso, fallback_branch=raw_br_604 or _def_br_604)
 
         veh_dt_key = f"{veh_id.lower()}|{jc_iso}"
         existing_row = None
@@ -3985,6 +4043,11 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         "SELECT id, jc_no, reg_no, frame_no, mobile_1, job_card_date, jc_status, jc_closed_time FROM service_vehicles"
     ).fetchall()
     tech_exact_map, tech_alnum_map = _build_tech_lookup(conn)
+    adv_exact_map_605, adv_alnum_map_605 = _build_advisor_lookup(conn)
+    from db import get_dealer_branding
+    _b605 = get_dealer_branding(conn)
+    _eff605 = [str(b.get("name") or "").strip() for b in (_b605.get("effective_branches") or []) if isinstance(b, dict) and b.get("name")]
+    _def_br_605 = _eff605[0] if _eff605 else ""
     by_jcno = {}
     by_jc_frame = {}
     by_veh_dt = {}
@@ -4033,6 +4096,11 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             s605_batch_del_d = s605_max_d
 
     added = updated = excl = 0
+    adv_exact_map_904, adv_alnum_map_904 = _build_advisor_lookup(conn)
+    from db import get_dealer_branding
+    _b904 = get_dealer_branding(conn)
+    _eff904 = [str(b.get("name") or "").strip() for b in (_b904.get("effective_branches") or []) if isinstance(b, dict) and b.get("name")]
+    _def_br_904 = _eff904[0] if _eff904 else "Rathinam Nagar"
     cancel_jc_params_605 = []
     rejected_batch_605 = []
     upd_params_605 = []
@@ -4073,7 +4141,10 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             rejected_batch_605.append((str(batch_id or ""), "S605", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw_605 or ""), str(jc_no or ""), str(jc_iso or ""), "Missing Reg/Frame/Mobile"))
             continue
 
-        adv_name = _cell_str(row, c_sup)
+        adv_name = _resolve_or_insert_advisor(
+            conn, _cell_str(row, c_sup), _cell_str(row, c_branch),
+            adv_exact_map_605, adv_alnum_map_605, default_branch=_def_br_605, allow_insert=True,
+        )
         tech_name = _resolve_or_insert_technician(
             conn, _cell_str(row, c_mech), _cell_str(row, c_branch), fname_raw,
             tech_exact_map, tech_alnum_map, allow_insert=True,
@@ -4302,6 +4373,11 @@ def _process_s904_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
     c_tech = _col_by_norms(df, "Technician", "Mechanic")
 
     tech_exact_map, tech_alnum_map = _build_tech_lookup(conn)
+    adv_exact_map_605, adv_alnum_map_605 = _build_advisor_lookup(conn)
+    from db import get_dealer_branding
+    _b605 = get_dealer_branding(conn)
+    _eff605 = [str(b.get("name") or "").strip() for b in (_b605.get("effective_branches") or []) if isinstance(b, dict) and b.get("name")]
+    _def_br_605 = _eff605[0] if _eff605 else ""
     existing_rows = conn.execute(
         "SELECT id, jc_no, reg_no, frame_no, mobile_1, job_card_date, COALESCE(has_s605, 0) AS has_s605 FROM service_vehicles"
     ).fetchall()
@@ -4318,6 +4394,11 @@ def _process_s904_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             by_veh_dt[f"{vid}|{jdt}"] = er_info
 
     added = updated = excl = 0
+    adv_exact_map_904, adv_alnum_map_904 = _build_advisor_lookup(conn)
+    from db import get_dealer_branding
+    _b904 = get_dealer_branding(conn)
+    _eff904 = [str(b.get("name") or "").strip() for b in (_b904.get("effective_branches") or []) if isinstance(b, dict) and b.get("name")]
+    _def_br_904 = _eff904[0] if _eff904 else "Rathinam Nagar"
     cancel_jc_params_904 = []
     rejected_batch_904 = []
     upd_s605_904 = []
@@ -4364,7 +4445,10 @@ def _process_s904_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
             rejected_batch_904.append((str(batch_id or ""), "S904", str(fname_raw or ""), str(r_no or ""), str(f_no or ""), str(cust_raw or ""), str(jc_no or ""), str(jc_iso or ""), "Missing Reg/Frame/Mobile"))
             continue
 
-        adv_name = _cell_str(row, c_adv)
+        adv_name = _resolve_or_insert_advisor(
+            conn, _cell_str(row, c_adv), "",
+            adv_exact_map_904, adv_alnum_map_904, default_branch=_def_br_904, allow_insert=True,
+        )
         tech_name = _resolve_or_insert_technician(
             conn, _cell_str(row, c_tech), "", fname_raw,
             tech_exact_map, tech_alnum_map, allow_insert=True,
@@ -4372,7 +4456,7 @@ def _process_s904_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         resolved_br = (
             resolve_branch_by_jc_or_staff(conn, jc_no, "advisor", adv_name, jc_iso, fallback_branch="")
             or resolve_staff_branch(conn, "technician", tech_name, jc_iso, fallback_branch="")
-            or "Rathinam Nagar"
+            or _def_br_904
         )
         inflow_iso = format_date_iso(parse_date_obj(jc_start_str)) or jc_iso
 
@@ -4515,6 +4599,11 @@ def _process_s702_df(conn, df, fname_raw, batch_id, now_dt_str):
     active_adv_set = {a.lower(): a for a in active_advisors}
     active_adv_norm = {re.sub(r"[^a-z0-9]+", "", a.lower()): a for a in active_advisors if re.sub(r"[^a-z0-9]+", "", a.lower())}
     tech_exact_map, tech_alnum_map = _build_tech_lookup(conn)
+    adv_exact_map_605, adv_alnum_map_605 = _build_advisor_lookup(conn)
+    from db import get_dealer_branding
+    _b605 = get_dealer_branding(conn)
+    _eff605 = [str(b.get("name") or "").strip() for b in (_b605.get("effective_branches") or []) if isinstance(b, dict) and b.get("name")]
+    _def_br_605 = _eff605[0] if _eff605 else ""
 
     sv_lookup = {}
     sv_exact_jc_lookup = {}
