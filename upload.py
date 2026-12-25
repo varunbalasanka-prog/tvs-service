@@ -2107,6 +2107,49 @@ def _process_uploaded_excel_files(files):
                     last_km = safe_get(last_km_col).split(".")[0] if last_km_col else ""
                     branch_v = safe_get(branch_col)
 
+                    # Never admit an already-expired Free Service (e.g. Sep/Oct 1st Free) from S408:
+                    # advance to the currently valid Free/Paid stage using compute_vehicle_service_plan.
+                    if incoming_ord in (1, 2, 3):
+                        _eff_sale_s408 = sale_date
+                        if not _eff_sale_s408 and service_due_date and service_due_date < today_d_up.isoformat():
+                            try:
+                                from service_schedule import get_model_schedule
+                                _, _sch_s408 = get_model_schedule(model)
+                                _steps_s408 = _sch_s408.get("free_steps") or []
+                                if incoming_ord <= len(_steps_s408):
+                                    _due_d_s408 = parse_date_obj(service_due_date)
+                                    if _due_d_s408:
+                                        _eff_sale_s408 = (_due_d_s408 - timedelta(days=int(_steps_s408[incoming_ord - 1][0]))).isoformat()
+                            except Exception:
+                                pass
+                        if _eff_sale_s408:
+                            _sv_hist_s408 = []
+                            try:
+                                _hist_rows_408 = conn.execute(
+                                    """
+                                    SELECT job_card_date, service_type, km FROM service_vehicles
+                                    WHERE COALESCE(is_pdi, 0) = 0
+                                      AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+                                      AND ((? != '' AND REPLACE(UPPER(TRIM(reg_no)), ' ', '') = ?)
+                                        OR (? != '' AND UPPER(TRIM(frame_no)) = ?))
+                                    """,
+                                    (reg_no.upper(), reg_no.upper(), frame_no.upper(), frame_no.upper()),
+                                ).fetchall()
+                                _sv_hist_s408 = [
+                                    {"jc_date": hr["job_card_date"], "service_type": hr["service_type"], "km": hr["km"]}
+                                    for hr in _hist_rows_408
+                                ]
+                            except Exception:
+                                _sv_hist_s408 = []
+                            _plan_408 = compute_vehicle_service_plan(
+                                model, _eff_sale_s408, _sv_hist_s408, today_dt=today_d_up, frame_no=frame_no
+                            )
+                            _plan_ord = parse_free_ordinal(_plan_408.get("service_type") or "")
+                            if ("paid" in str(_plan_408.get("service_type") or "").lower()) or (_plan_ord > incoming_ord):
+                                service_type = _plan_408["service_type"]
+                                service_due_date = _plan_408.get("service_due_date") or service_due_date
+                                incoming_ord = _plan_ord
+
                     # If S408 explicitly specifies 4th/5th Free Service for a frame_no, record per-frame override & update open row
                     if incoming_ord in (4, 5) and frame_no:
                         conn.execute(
