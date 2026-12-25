@@ -4052,7 +4052,11 @@ def record_per_number_call_status(
             frame_no = COALESCE(NULLIF(excluded.frame_no, ''), customer_phone_statuses.frame_no),
             call_status = excluded.call_status,
             is_wrong_number = excluded.is_wrong_number,
-            is_verified_right = CASE WHEN excluded.is_wrong_number = 1 THEN 0 ELSE MAX(customer_phone_statuses.is_verified_right, excluded.is_verified_right) END,
+            is_verified_right = CASE
+                WHEN excluded.is_wrong_number = 1 THEN 0
+                WHEN customer_phone_statuses.is_verified_right > excluded.is_verified_right THEN customer_phone_statuses.is_verified_right
+                ELSE excluded.is_verified_right
+            END,
             notes = CASE WHEN excluded.notes != '' THEN excluded.notes ELSE customer_phone_statuses.notes END,
             updated_by = excluded.updated_by,
             updated_at = excluded.updated_at
