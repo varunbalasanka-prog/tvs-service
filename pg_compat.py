@@ -505,7 +505,7 @@ class _OverflowPool:
 _OVERFLOW = _OverflowPool()
 
 
-def get_pg_connection(dsn, max_size=15):
+def get_pg_connection(dsn, max_size=6):
     dsn = _effective_dsn(dsn)
     pool = _POOL["pool"]
     if pool is None:
@@ -516,8 +516,8 @@ def get_pg_connection(dsn, max_size=15):
                     dsn,
                     min_size=0,
                     max_size=max_size,
-                    max_idle=120,
-                    max_lifetime=1800,
+                    max_idle=30,
+                    max_lifetime=300,
                     configure=_configure,
                     check=ConnectionPool.check_connection,
                     kwargs={"autocommit": False, "prepare_threshold": None, "connect_timeout": 15},
@@ -525,12 +525,26 @@ def get_pg_connection(dsn, max_size=15):
                     open=True,
                 )
                 _POOL["pool"] = pool
-    try:
-        raw = pool.getconn(timeout=3)
-    except PoolTimeout:
-        # Pool exhausted (e.g. a request that already holds a connection asks for another one).
-        # Waiting here can deadlock every worker, so open a short-lived extra connection instead.
-        raw = psycopg.connect(dsn, autocommit=False, prepare_threshold=None, connect_timeout=15)
-        _configure(raw)
-        return PgConnection(raw, _OVERFLOW)
-    return PgConnection(raw, pool)
+    for _attempt in range(3):
+        try:
+            raw = pool.getconn(timeout=4)
+            return PgConnection(raw, pool)
+        except PoolTimeout:
+            # Pool exhausted (e.g. a request that already holds a connection asks for another one).
+            # Waiting here can deadlock every worker, so open a short-lived extra connection instead.
+            try:
+                raw = psycopg.connect(dsn, autocommit=False, prepare_threshold=None, connect_timeout=15)
+                _configure(raw)
+                return PgConnection(raw, _OVERFLOW)
+            except Exception as _ce:
+                if _attempt < 2 and ("emaxconn" in str(_ce).lower() or "max client connections" in str(_ce).lower()):
+                    import time as _t
+                    _t.sleep(0.5 * (_attempt + 1))
+                    continue
+                raise
+        except Exception as _pe:
+            if _attempt < 2 and ("emaxconn" in str(_pe).lower() or "max client connections" in str(_pe).lower()):
+                import time as _t
+                _t.sleep(0.5 * (_attempt + 1))
+                continue
+            raise
