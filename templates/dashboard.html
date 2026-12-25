@@ -2053,7 +2053,16 @@
 
                     try {
                         const response = await fetch('/api/upload_smart', { method: 'POST', body: formData });
-                        const data = await response.json();
+                        let data = null;
+                        try {
+                            data = await response.json();
+                        } catch (_) {
+                            const errHint = (response.status === 502 || response.status === 503)
+                                ? `Server restarting/busy (HTTP ${response.status}) — 30 sec கழித்து retry செய்யவும்`
+                                : (response.status === 504 ? `Server timeout (HTTP 504)` : `Server response error (HTTP ${response.status})`);
+                            fileErrors.push(`${f.name}: ${errHint}`);
+                            continue;
+                        }
                         if (response.ok) {
                             okMessages.push(`${f.name}: ${data.message || 'Uploaded'}`);
                             if (Array.isArray(data.batch_ids)) {
