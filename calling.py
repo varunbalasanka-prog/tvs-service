@@ -1065,6 +1065,8 @@ def save_calling_status():
                     ok_fh, err_fh = validate_future_horizon(drop_date, "Dropping Date", max_days=35)
                     if not ok_fh:
                         return reject_with_misuse_log(err_fh, "Far-Future Date Blocked", customer_id=row_index)
+                    if type_of_request == "Pickup & Drop" and pickup_date and normalize_date_iso(drop_date) < normalize_date_iso(pickup_date):
+                        return jsonify({"status": "error", "message": "Dropping Date, Pickup Date-க்கு முந்தைய தேதியாக இருக்கக் கூடாது!"}), 400
                 if type_of_request == "Drop Only" and not sub_date:
                     return jsonify({"status": "error", "message": "Appointment Date & Time is required for Drop Only!"}), 400
             elif not sub_date:

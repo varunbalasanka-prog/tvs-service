@@ -6265,7 +6265,14 @@ def api_vehicle_history():
                     if str(cr.get(round_col) or "").strip():
                         total_followup_attempts += 1
 
-            latest_sv = matched_sv[0] if matched_sv else {}
+            def _is_periodic_sv(sv_item):
+                tl = str(sv_item.get("service_type") or "").strip().lower()
+                if any(tok in tl for tok in ("running", "rework", "re-work", "re work", "psf", "accident", "pdi")):
+                    return False
+                return True
+
+            latest_periodic_sv = next((s for s in matched_sv if _is_periodic_sv(s)), None)
+            latest_sv = latest_periodic_sv or (matched_sv[0] if matched_sv else {})
             latest_cu = matched_cu[0] if matched_cu else {}
             last_svc_date = (
                 latest_sv.get("job_card_date")

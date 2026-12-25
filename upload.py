@@ -1106,6 +1106,8 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
                 # Never mark a vehicle as Service Done from an older JC dated BEFORE its active/future Appointment
                 if has_appt and appt_dt_only and sv["jc_date"] < appt_dt_only:
                     continue
+                if has_appt and c_anchor and sv["jc_date"] < c_anchor:
+                    continue
                 is_post_due_or_fu = bool(
                     (c_anchor and sv["jc_date"] >= c_anchor)
                     or (c_up_dt and sv["jc_date"] >= c_up_dt)
