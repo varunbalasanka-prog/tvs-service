@@ -1929,6 +1929,120 @@ def admin_upload_audit_summary():
 
 
 
+@master_bp.route("/api/admin/upload_date_coverage", methods=["GET"])
+def api_upload_date_coverage():
+    """Analyze uploaded S604/S605 dates in service_vehicles and report missing months & missing working days."""
+    import calendar
+    from db import get_active_dealer_code, normalize_date_iso
+    init_db()
+    try:
+        today_dt = datetime.now().date()
+        today_iso = today_dt.strftime("%Y-%m-%d")
+        with db_session() as conn:
+            rows = conn.execute(
+                """
+                SELECT job_card_date, delivery_date, sheet_type,
+                       COALESCE(has_s604, 0) AS has_s604,
+                       COALESCE(has_s605, 0) AS has_s605
+                FROM service_vehicles
+                WHERE LOWER(COALESCE(service_type, '')) NOT LIKE '%pdi%'
+                  AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+                """
+            ).fetchall()
+
+        s604_dates = {}
+        s605_dates = {}
+        all_valid_dates = []
+        for r in rows:
+            jc_d = normalize_date_iso(r["job_card_date"])
+            del_d = normalize_date_iso(r["delivery_date"]) or jc_d
+            st = str(r["sheet_type"] or "").strip().upper()
+            is_604 = int(r["has_s604"] or 0) == 1 or st == "S604"
+            is_605 = int(r["has_s605"] or 0) == 1 or st == "S605"
+            if is_604 and jc_d and "1970" not in jc_d and jc_d <= today_iso:
+                s604_dates[jc_d] = s604_dates.get(jc_d, 0) + 1
+                all_valid_dates.append(jc_d)
+            if is_605 and del_d and "1970" not in del_d and del_d <= today_iso:
+                s605_dates[del_d] = s605_dates.get(del_d, 0) + 1
+                all_valid_dates.append(del_d)
+
+        if not all_valid_dates:
+            return jsonify({
+                "status": "success",
+                "dealer_code": get_active_dealer_code(),
+                "has_data": False,
+                "message": "No S604 / S605 records found yet for this location.",
+                "months": [],
+                "missing_s604_months": [],
+                "missing_s605_months": [],
+            })
+
+        min_iso = min(all_valid_dates)
+        start_y, start_m = int(min_iso[:4]), int(min_iso[5:7])
+        end_y, end_m = today_dt.year, today_dt.month
+
+        months_out = []
+        missing_604_months = []
+        missing_605_months = []
+        y, m = start_y, start_m
+        while (y, m) <= (end_y, end_m):
+            ym = f"{y:04d}-{m:02d}"
+            last_day = calendar.monthrange(y, m)[1]
+            if (y, m) == (end_y, end_m):
+                last_day = min(last_day, today_dt.day)
+
+            m_604_cnt = 0
+            m_605_cnt = 0
+            miss_604_days = []
+            miss_605_days = []
+            for d_num in range(1, last_day + 1):
+                dt_obj = datetime(y, m, d_num).date()
+                d_iso = dt_obj.strftime("%Y-%m-%d")
+                c4 = s604_dates.get(d_iso, 0)
+                c5 = s605_dates.get(d_iso, 0)
+                m_604_cnt += c4
+                m_605_cnt += c5
+                # Skip Sundays (weekday() == 6) when flagging missing working dates
+                if dt_obj.weekday() != 6:
+                    if c4 == 0:
+                        miss_604_days.append(f"{d_num:02d}")
+                    if c5 == 0:
+                        miss_605_days.append(f"{d_num:02d}")
+
+            if m_604_cnt == 0:
+                missing_604_months.append(ym)
+            if m_605_cnt == 0:
+                missing_605_months.append(ym)
+
+            months_out.append({
+                "month": ym,
+                "s604_count": m_604_cnt,
+                "s605_count": m_605_cnt,
+                "missing_s604_days": miss_604_days,
+                "missing_s605_days": miss_605_days,
+            })
+            m += 1
+            if m > 12:
+                m = 1
+                y += 1
+
+        months_out.reverse()
+        return jsonify({
+            "status": "success",
+            "dealer_code": get_active_dealer_code(),
+            "has_data": True,
+            "min_date": min_iso,
+            "max_date": max(all_valid_dates),
+            "total_s604": sum(s604_dates.values()),
+            "total_s605": sum(s605_dates.values()),
+            "missing_s604_months": missing_604_months,
+            "missing_s605_months": missing_605_months,
+            "months": months_out,
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
 @master_bp.route("/api/admin/unmapped_dms_names", methods=["GET"])
 def api_unmapped_dms_names():
     """Return Advisor & Technician names from S604/S605/S702 that don't match Master or dms_aliases."""

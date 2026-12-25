@@ -875,6 +875,15 @@
                     <div id="uploadAuditSummaryBody">Click Refresh Audit to inspect today's uploaded files, duplicate rejections, and live S604/S605/S702 counts.</div>
                 </div>
 
+                <!-- S604 & S605 MISSING MONTHS / DATES COVERAGE CHECKER -->
+                <div id="uploadDateCoverageCard" style="background:#fffbeb; border:1px solid #fcd34d; border-radius:8px; padding:12px; margin-bottom:14px; font-size:12px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
+                        <b style="color:#92400e;">📅 S604 &amp; S605 Missing Months / Missing Dates Checker</b>
+                        <button type="button" class="btn" style="margin-top:0; padding:4px 10px; font-size:11px; background:#b45309;" onclick="loadUploadDateCoverage()">🔍 Check Missing Months &amp; Dates</button>
+                    </div>
+                    <div id="uploadDateCoverageBody" style="color:#78350f;">எந்தெந்த மாதங்கள் / தேதிகள் S604 அல்லது S605 இன்னும் அப்லோட் ஆகாமல் உள்ளன என்பதைப் பார்க்க <b>Check Missing Months &amp; Dates</b> கிளிக் செய்யவும்.</div>
+                </div>
+
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:8px;">
                     <h3 style="margin:0; border:none; padding:0; color:#1e3a8a;">📂 Excel Upload History &amp; File-wise Rollback</h3>
                     <div style="display:flex; gap:6px; flex-wrap:wrap;">
@@ -3527,7 +3536,63 @@
                     <div><b>Today (${d.date}) Files Uploaded:</b> ${d.files_today_count || 0} | <b>Added/Merged:</b> ${d.added_today || 0} | <b>Duplicates Blocked:</b> ${d.dup_skipped_today || 0} | <b>PDI/Cancelled Rejected:</b> ${d.excluded_today || 0}</div>
                     <div style="margin-top:4px;"><b>Live SQLite Totals:</b> S604: <b>${dbc.s604 || 0}</b> | S605: <b>${dbc.s605 || 0}</b> | S702 PSF Cards: <b>${dbc.s702_psf_cards || 0}</b> | Customers: <b>${dbc.customers_total || 0}</b></div>
                 `;
+                loadUploadDateCoverage();
             } catch (e) {}
+        }
+
+        async function loadUploadDateCoverage() {
+            const box = document.getElementById('uploadDateCoverageBody');
+            if (!box) return;
+            box.innerHTML = 'Checking S604 &amp; S605 uploaded dates across all months...';
+            try {
+                const res = await fetch('/api/admin/upload_date_coverage');
+                const d = await res.json();
+                if (!res.ok) {
+                    box.innerHTML = `<span style="color:#b91c1c;">${d.message || 'Error checking coverage'}</span>`;
+                    return;
+                }
+                if (!d.has_data) {
+                    box.innerHTML = `<span style="color:#92400e;">${d.message || 'No S604 / S605 data uploaded yet for this location.'}</span>`;
+                    return;
+                }
+                const m604 = (d.missing_s604_months || []);
+                const m605 = (d.missing_s605_months || []);
+                const alertHtml = `
+                    <div style="margin-bottom:8px; padding:8px; border-radius:6px; background:#fff; border:1px solid #fde68a;">
+                        <div><b>Location:</b> ${d.dealer_code} &nbsp;|&nbsp; <b>Data Range:</b> ${d.min_date} → ${d.max_date} &nbsp;|&nbsp; <b>Total S604:</b> ${d.total_s604} &nbsp;|&nbsp; <b>Total S605:</b> ${d.total_s605}</div>
+                        <div style="margin-top:4px;">
+                            ${m604.length ? `<span style="color:#b91c1c; font-weight:700;">❌ S604 Missing Entire Month(s): ${m604.join(', ')}</span>` : `<span style="color:#047857; font-weight:700;">✅ S604: All months in range have data</span>`}
+                            &nbsp;&nbsp;|&nbsp;&nbsp;
+                            ${m605.length ? `<span style="color:#b91c1c; font-weight:700;">❌ S605 Missing Entire Month(s): ${m605.join(', ')}</span>` : `<span style="color:#047857; font-weight:700;">✅ S605: All months in range have data</span>`}
+                        </div>
+                    </div>
+                `;
+                const rowsHtml = (d.months || []).map(x => {
+                    const c4Html = x.s604_count > 0 ? `<span style="color:#047857; font-weight:700;">${x.s604_count}</span>` : `<span style="background:#fee2e2; color:#991b1b; padding:1px 6px; border-radius:4px; font-weight:700;">0 (MISSING)</span>`;
+                    const c5Html = x.s605_count > 0 ? `<span style="color:#047857; font-weight:700;">${x.s605_count}</span>` : `<span style="background:#fee2e2; color:#991b1b; padding:1px 6px; border-radius:4px; font-weight:700;">0 (MISSING)</span>`;
+                    const miss4 = x.s604_count === 0 ? '<span style="color:#b91c1c;">Entire month missing</span>' : (x.missing_s604_days.length ? x.missing_s604_days.join(', ') : '<span style="color:#047857;">All working days ✅</span>');
+                    const miss5 = x.s605_count === 0 ? '<span style="color:#b91c1c;">Entire month missing</span>' : (x.missing_s605_days.length ? x.missing_s605_days.join(', ') : '<span style="color:#047857;">All working days ✅</span>');
+                    return `
+                        <tr style="border-bottom:1px solid #fde68a;">
+                            <td style="padding:5px; font-weight:700;">${x.month}</td>
+                            <td style="padding:5px;">${c4Html}</td>
+                            <td style="padding:5px;">${c5Html}</td>
+                            <td style="padding:5px; font-size:11px;">${miss4}</td>
+                            <td style="padding:5px; font-size:11px;">${miss5}</td>
+                        </tr>
+                    `;
+                }).join('');
+                box.innerHTML = alertHtml + `
+                    <div style="max-height:220px; overflow:auto; border:1px solid #fde68a; border-radius:6px; background:#fff;">
+                        <table style="width:100%; border-collapse:collapse; font-size:11.5px;">
+                            <thead><tr style="background:#fef3c7; text-align:left;"><th style="padding:5px;">Month</th><th style="padding:5px;">S604 Rows</th><th style="padding:5px;">S605 Rows</th><th style="padding:5px;">S604 Missing Dates (Excl. Sun)</th><th style="padding:5px;">S605 Missing Dates (Excl. Sun)</th></tr></thead>
+                            <tbody>${rowsHtml}</tbody>
+                        </table>
+                    </div>
+                `;
+            } catch (e) {
+                box.innerHTML = '<span style="color:#b91c1c;">Error loading date coverage.</span>';
+            }
         }
 
         async function loadS605Analytics() {

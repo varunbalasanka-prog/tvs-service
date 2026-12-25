@@ -505,7 +505,10 @@ def api_reshuffle_allocation():
 def confirm_online_pickup_drop_booking():
     data = request.get_json() or {}
     row_index = data.get("row_index")
-    branch_val = str(data.get("branch", "")).strip() or "Rathinam Nagar"
+    from db import get_dealer_branding
+    _cpd_brand = get_dealer_branding()
+    _cpd_eff = [str(b.get("name") or "").strip() for b in (_cpd_brand.get("effective_branches") or []) if isinstance(b, dict) and b.get("name")]
+    branch_val = str(data.get("branch", "")).strip() or (_cpd_eff[0] if _cpd_eff else "Rathinam Nagar")
     req_type = str(data.get("type_of_request", "Pickup & Drop")).strip()
     is_p_only = req_type.lower() == "pickup only"
     vehicle_cond = str(data.get("vehicle_condition", "Running Condition")).strip()
@@ -1130,7 +1133,13 @@ def revised_booking_page(row_index):
             d_chg = "" if is_p_only else request.form.get("drop_charge", "").strip()
             t_chg = request.form.get("total_pd_charge", "").strip()
 
-            if selected_branch not in ["Rathinam Nagar", "Palanichettipatti"]:
+            from db import get_dealer_branding
+            _rb_brand = get_dealer_branding(conn)
+            _rb_valid_branches = [str(b.get("name") or "").strip() for b in (_rb_brand.get("effective_branches") or []) if isinstance(b, dict) and b.get("name")]
+            if not _rb_brand.get("has_branches") and _rb_valid_branches:
+                if not selected_branch or selected_branch not in _rb_valid_branches:
+                    selected_branch = _rb_valid_branches[0]
+            elif _rb_valid_branches and selected_branch not in _rb_valid_branches:
                 return render_template(
                     "revised_booking.html",
                     cust=cust_data,
@@ -1141,7 +1150,7 @@ def revised_booking_page(row_index):
                     has_prev_pickup=has_prev_pickup,
                     allow_revised_pickup=allow_revised_pickup,
                     prev_pickup_date=prev_pickup_date,
-                    error_msg="கிளையைத் (Rathinam Nagar / Palanichettipatti) தேர்ந்தெடுக்கவும்.",
+                    error_msg=f"கிளையைத் ({' / '.join(_rb_valid_branches)}) தேர்ந்தெடுக்கவும்.",
                 )
 
             p_req_time = ""
@@ -10877,7 +10886,11 @@ def api_inbound_book_appointment():
         if not row:
             return jsonify({"status": "error", "message": "Customer not found"}), 404
         r = dict(row)
-        eff_br = normalize_branch_label(branch_in or r.get("branch") or "Rathinam Nagar") or "Rathinam Nagar"
+        from db import get_dealer_branding
+        _inb_brand = get_dealer_branding(conn)
+        _inb_eff = [str(b.get("name") or "").strip() for b in (_inb_brand.get("effective_branches") or []) if isinstance(b, dict) and b.get("name")]
+        _inb_default_br = _inb_eff[0] if _inb_eff else "Rathinam Nagar"
+        eff_br = normalize_branch_label(branch_in or r.get("branch") or _inb_default_br) or _inb_default_br
         if is_pd:
             ok_sch, err_sch, code_sch = validate_pd_schedule_slots(
                 conn,
