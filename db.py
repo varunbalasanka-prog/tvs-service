@@ -8089,7 +8089,10 @@ def get_dealer_branch_locations(conn=None, dealer_code=None):
                 "maps_link": str(b.get("maps_link") or "").strip(),
             }
     if not out:
-        return dict(BRANCH_LOCATIONS)
+        if str(brand.get("dealer_code") or "").strip().upper() == DEFAULT_DEALER_CODE:
+            return dict(BRANCH_LOCATIONS)
+        fallback_nm = str(brand.get("location_name") or brand.get("showroom_name") or brand.get("dealer_code") or "Main Showroom").strip()
+        return {fallback_nm: {"name": fallback_nm, "lat": 0.0, "lng": 0.0, "maps_link": ""}}
     return out
 
 
@@ -8117,9 +8120,25 @@ def get_dealer_branding(conn=None, dealer_code=None):
             }
         d = dict(row)
         try:
-            d["branches"] = json.loads(d.get("branches_json") or "[]")
+            raw_b = json.loads(d.get("branches_json") or "[]")
         except Exception:
-            d["branches"] = []
+            raw_b = []
+        valid_b = [b for b in raw_b if isinstance(b, dict) and str(b.get("name") or "").strip()]
+        d["branches"] = valid_b
+        d["has_branches"] = len(valid_b) > 1
+        if valid_b:
+            d["effective_branches"] = valid_b
+        else:
+            _def_nm = str(d.get("location_name") or d.get("showroom_name") or dc).strip()
+            d["effective_branches"] = [{
+                "name": _def_nm,
+                "branch_type": "Main Showroom",
+                "is_main": True,
+                "address": str(d.get("address") or "").strip(),
+                "lat": 0.0,
+                "lng": 0.0,
+                "radius_km": 8.0,
+            }]
         if not d.get("display_name"):
             sn = str(d.get("showroom_name") or "").strip()
             ln = str(d.get("location_name") or "").strip()

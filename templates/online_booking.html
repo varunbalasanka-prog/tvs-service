@@ -102,16 +102,17 @@
                 </select>
             </div>
 
-            <!-- 2. Branch Selection -->
-            <div class="form-group" id="branchSelectGroup">
+            <!-- 2. Branch Selection (hidden automatically when dealership has only 1 showroom / no branches) -->
+            {% set _ob_branches = active_dealer.effective_branches if active_dealer and active_dealer.effective_branches else [{'name':'Rathinam Nagar'},{'name':'Palanichettipatti'}] %}
+            {% set _ob_has_branches = (active_dealer.has_branches if active_dealer and active_dealer.has_branches is defined else (_ob_branches|length > 1)) %}
+            <div class="form-group" id="branchSelectGroup" {% if not _ob_has_branches %}style="display:none;"{% endif %}>
                 <label>கிளையைத் தேர்ந்தெடுக்கவும் *:</label>
                 <select id="branch" name="branch" class="form-control" required onchange="onBranchChanged()">
-                    <option value="">-- கிளையைத் தேர்ந்தெடுக்கவும் --</option>
-                    {% set _ob_branches = active_dealer.branches if active_dealer and active_dealer.branches else [{'name':'Rathinam Nagar'},{'name':'Palanichettipatti'}] %}
+                    {% if _ob_has_branches %}<option value="">-- கிளையைத் தேர்ந்தெடுக்கவும் --</option>{% endif %}
                     {% for _b in _ob_branches %}
                     {% set _bn = _b.get('name', '') %}
                     {% if _bn %}
-                    <option value="{{ _bn }}" {% if cust.get('Branch') == _bn %}selected{% endif %}>{{ _bn }}{% if _bn == 'Rathinam Nagar' %} (ரத்தினம் நகர்){% elif _bn == 'Palanichettipatti' %} (பழனி செட்டிபட்டி){% endif %}</option>
+                    <option value="{{ _bn }}" {% if (not _ob_has_branches and loop.first) or cust.get('Branch') == _bn %}selected{% endif %}>{{ _bn }}{% if _bn == 'Rathinam Nagar' %} (ரத்தினம் நகர்){% elif _bn == 'Palanichettipatti' %} (பழனி செட்டிபட்டி){% endif %}</option>
                     {% endif %}
                     {% endfor %}
                 </select>
@@ -284,7 +285,8 @@
         const CLOSE_MIN = 20 * 60;
         const LEAD_MIN = 6 * 60;
 
-        const _activeDealerBranches = {{ (active_dealer.branches if active_dealer and active_dealer.branches else []) | tojson }};
+        const _activeDealerBranches = {{ (active_dealer.effective_branches if active_dealer and active_dealer.effective_branches else (active_dealer.branches if active_dealer and active_dealer.branches else [])) | tojson }};
+        const _activeDealerCode = {{ (active_dealer.dealer_code if active_dealer and active_dealer.dealer_code else 'SMM') | tojson }};
         const branchCoords = (function() {
             const m = {};
             if (Array.isArray(_activeDealerBranches)) {
@@ -292,12 +294,12 @@
                     const n = String((b && b.name) || '').trim();
                     const lat = Number(b && b.lat);
                     const lng = Number(b && b.lng);
-                    if (n && !Number.isNaN(lat) && !Number.isNaN(lng) && (lat !== 0 || lng !== 0)) {
+                    if (n && !Number.isNaN(lat) && !Number.isNaN(lng)) {
                         m[n] = { lat, lng };
                     }
                 });
             }
-            if (!Object.keys(m).length) {
+            if (!Object.keys(m).length && _activeDealerCode === 'SMM') {
                 m["Rathinam Nagar"] = { lat: 10.038379, lng: 77.486997 };
                 m["Palanichettipatti"] = { lat: 9.996576, lng: 77.464349 };
             }

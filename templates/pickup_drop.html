@@ -91,15 +91,16 @@
             <div class="step-box" id="pdStep1ConfirmBox">
                 <h3 id="pdStep1Heading">Step 1: Customer Pickup Location (View / Edit on Map) & Confirm</h3>
                 <div class="form-grid">
-                    <div class="form-group">
+                    {% set _pd_branches = active_dealer.effective_branches if active_dealer and active_dealer.effective_branches else [{'name':'Rathinam Nagar'},{'name':'Palanichettipatti'}] %}
+                    {% set _pd_has_branches = (active_dealer.has_branches if active_dealer and active_dealer.has_branches is defined else (_pd_branches|length > 1)) %}
+                    <div class="form-group" {% if not _pd_has_branches %}style="display:none;"{% endif %}>
                         <label>கிளையைத் தேர்ந்தெடுக்கவும்:</label>
                         <select id="pdBranchSelect" class="form-control">
-                            <option value="">-- கிளையைத் தேர்ந்தெடுக்கவும் --</option>
-                            {% set _pd_branches = active_dealer.branches if active_dealer and active_dealer.branches else [{'name':'Rathinam Nagar'},{'name':'Palanichettipatti'}] %}
+                            {% if _pd_has_branches %}<option value="">-- கிளையைத் தேர்ந்தெடுக்கவும் --</option>{% endif %}
                             {% for _b in _pd_branches %}
                             {% set _bn = _b.get('name', '') %}
                             {% if _bn %}
-                            <option value="{{ _bn }}">{{ _bn }}</option>
+                            <option value="{{ _bn }}" {% if not _pd_has_branches and loop.first %}selected{% endif %}>{{ _bn }}</option>
                             {% endif %}
                             {% endfor %}
                         </select>
@@ -345,26 +346,27 @@
 
         function openPdMap(targetType) {
             pdMapTarget = targetType;
-            const _dealerBranches = {{ (active_dealer.branches if active_dealer and active_dealer.branches else []) | tojson }};
+            const _dealerBranches = {{ (active_dealer.effective_branches if active_dealer and active_dealer.effective_branches else (active_dealer.branches if active_dealer and active_dealer.branches else [])) | tojson }};
+            const _activeDealerCode = {{ (active_dealer.dealer_code if active_dealer and active_dealer.dealer_code else 'SMM') | tojson }};
             const _fallbackLocs = {};
             if (Array.isArray(_dealerBranches)) {
                 _dealerBranches.forEach(b => {
                     const n = String((b && b.name) || '').trim();
                     const lat = Number(b && b.lat);
                     const lng = Number(b && b.lng);
-                    if (n && !Number.isNaN(lat) && !Number.isNaN(lng) && (lat !== 0 || lng !== 0)) {
+                    if (n && !Number.isNaN(lat) && !Number.isNaN(lng)) {
                         _fallbackLocs[n] = { lat, lng };
                     }
                 });
             }
-            if (!Object.keys(_fallbackLocs).length) {
+            if (!Object.keys(_fallbackLocs).length && _activeDealerCode === 'SMM') {
                 _fallbackLocs["Rathinam Nagar"] = { lat: 10.038379, lng: 77.486997 };
                 _fallbackLocs["Palanichettipatti"] = { lat: 9.996576, lng: 77.464349 };
             }
-            const firstBr = Object.keys(_fallbackLocs)[0] || 'Rathinam Nagar';
+            const firstBr = Object.keys(_fallbackLocs)[0] || '';
             const br = document.getElementById('pdBranchSelect').value || pdData.branch || firstBr;
             const locs = (pdData.branch_locations && Object.keys(pdData.branch_locations).length) ? pdData.branch_locations : _fallbackLocs;
-            const brCenter = locs[br] || locs[firstBr] || Object.values(locs)[0];
+            const brCenter = locs[br] || locs[firstBr] || Object.values(locs)[0] || { lat: 9.58, lng: 77.96 };
 
             const currentLink = targetType === 'drop'
                 ? (document.getElementById('pdDropLocationInput')?.value.trim() || '')

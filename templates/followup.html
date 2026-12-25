@@ -2174,7 +2174,9 @@
         let reschedDropGeo = { lat: null, lng: null, label: '' };
         let reschedChargeState = { pickupKm: 0, dropKm: 0, pickupCharge: 0, dropCharge: 0, totalCharge: 0 };
 
-        const _activeDealerBranches = {{ (active_dealer.branches if active_dealer and active_dealer.branches else []) | tojson }};
+        const _activeDealerBranches = {{ (active_dealer.effective_branches if active_dealer and active_dealer.effective_branches else (active_dealer.branches if active_dealer and active_dealer.branches else [])) | tojson }};
+        const _activeDealerCode = {{ (active_dealer.dealer_code if active_dealer and active_dealer.dealer_code else 'SMM') | tojson }};
+        const _dealerHasBranches = {{ (active_dealer.has_branches if active_dealer and active_dealer.has_branches is defined else True) | tojson }};
         const branchCoords = (function() {
             const m = {};
             if (Array.isArray(_activeDealerBranches)) {
@@ -2182,12 +2184,12 @@
                     const n = String((b && b.name) || '').trim();
                     const lat = Number(b && b.lat);
                     const lng = Number(b && b.lng);
-                    if (n && !Number.isNaN(lat) && !Number.isNaN(lng) && (lat !== 0 || lng !== 0)) {
+                    if (n && !Number.isNaN(lat) && !Number.isNaN(lng)) {
                         m[n] = { lat, lng };
                     }
                 });
             }
-            if (!Object.keys(m).length) {
+            if (!Object.keys(m).length && _activeDealerCode === 'SMM') {
                 m["Rathinam Nagar"] = { lat: 10.038379, lng: 77.486997 };
                 m["Palanichettipatti"] = { lat: 9.996576, lng: 77.464349 };
             }
@@ -2196,12 +2198,12 @@
 
         (function initDealerBranchSelectSync() {
             const customNames = Object.keys(branchCoords);
-            const isDefaultSMM = customNames.length === 2 && customNames.includes("Rathinam Nagar") && customNames.includes("Palanichettipatti");
+            const isDefaultSMM = (_activeDealerCode === 'SMM') && customNames.length === 2 && customNames.includes("Rathinam Nagar") && customNames.includes("Palanichettipatti");
             if (isDefaultSMM || !customNames.length) return;
             function syncSelect(sel) {
                 if (!sel || sel.dataset.dealerSynced === '1') return;
                 const opts = Array.from(sel.options || []);
-                const hasHardcoded = opts.some(o => o.value === 'Rathinam Nagar') && opts.some(o => o.value === 'Palanichettipatti');
+                const hasHardcoded = opts.some(o => o.value === 'Rathinam Nagar') || opts.some(o => o.value === 'Palanichettipatti');
                 if (!hasHardcoded) return;
                 const curVal = sel.value;
                 const kept = opts.filter(o => o.value !== 'Rathinam Nagar' && o.value !== 'Palanichettipatti');
@@ -2213,13 +2215,25 @@
                     opt.textContent = bn;
                     sel.appendChild(opt);
                 });
-                if (customNames.includes(curVal) || kept.some(o => o.value === curVal)) {
+                if (customNames.includes(curVal)) {
+                    sel.value = curVal;
+                } else if (!_dealerHasBranches && customNames[0]) {
+                    sel.value = customNames[0];
+                } else if (kept.some(o => o.value === curVal)) {
                     sel.value = curVal;
                 }
                 sel.dataset.dealerSynced = '1';
             }
             function syncAll() {
                 document.querySelectorAll('select').forEach(syncSelect);
+                if (!_dealerHasBranches) {
+                    const rnBtn = document.getElementById('apptBrBtn-rn');
+                    const psBtn = document.getElementById('apptBrBtn-ps');
+                    const brBar = document.getElementById('apptBranchBar');
+                    if (rnBtn) rnBtn.style.display = 'none';
+                    if (psBtn) psBtn.style.display = 'none';
+                    if (brBar) brBar.style.display = 'none';
+                }
             }
             if (document.readyState === 'loading') {
                 document.addEventListener('DOMContentLoaded', syncAll);

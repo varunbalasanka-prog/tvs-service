@@ -4423,5 +4423,37 @@
         </div>
     </div>
 <script src="/static/broadcast_popup.js?v={{ bp_ver }}"></script>
+    <script>
+        (function initDashDealerBranchSelectSync() {
+            const dCode = {{ (active_dealer.dealer_code if active_dealer and active_dealer.dealer_code else 'SMM') | tojson }};
+            const branches = {{ (active_dealer.effective_branches if active_dealer and active_dealer.effective_branches else []) | tojson }};
+            const hasBranches = {{ (active_dealer.has_branches if active_dealer and active_dealer.has_branches is defined else True) | tojson }};
+            const names = (Array.isArray(branches) ? branches.map(b => String((b && b.name) || '').trim()).filter(Boolean) : []);
+            const isDefaultSMM = (dCode === 'SMM') && names.length === 2 && names.includes('Rathinam Nagar') && names.includes('Palanichettipatti');
+            if (isDefaultSMM || !names.length) return;
+            function syncAllDashSelects() {
+                document.querySelectorAll('select').forEach(sel => {
+                    if (!sel || sel.dataset.dealerSynced === '1') return;
+                    const opts = Array.from(sel.options || []);
+                    if (!opts.some(o => o.value === 'Rathinam Nagar') && !opts.some(o => o.value === 'Palanichettipatti')) return;
+                    const curVal = sel.value;
+                    const kept = opts.filter(o => o.value !== 'Rathinam Nagar' && o.value !== 'Palanichettipatti');
+                    sel.innerHTML = '';
+                    kept.forEach(o => sel.appendChild(o));
+                    names.forEach(bn => {
+                        const opt = document.createElement('option');
+                        opt.value = bn;
+                        opt.textContent = bn;
+                        sel.appendChild(opt);
+                    });
+                    if (names.includes(curVal)) sel.value = curVal;
+                    else if (!hasBranches && names[0]) sel.value = names[0];
+                    sel.dataset.dealerSynced = '1';
+                });
+            }
+            if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', syncAllDashSelects);
+            else syncAllDashSelects();
+        })();
+    </script>
 </body>
 </html>

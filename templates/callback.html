@@ -117,7 +117,9 @@
         let customerData = {};
         let currentStage = "1st";
 
-        const _activeDealerBranches = {{ (active_dealer.branches if active_dealer and active_dealer.branches else []) | tojson }};
+        const _activeDealerBranches = {{ (active_dealer.effective_branches if active_dealer and active_dealer.effective_branches else (active_dealer.branches if active_dealer and active_dealer.branches else [])) | tojson }};
+        const _activeDealerCode = {{ (active_dealer.dealer_code if active_dealer and active_dealer.dealer_code else 'SMM') | tojson }};
+        const _dealerHasBranches = {{ (active_dealer.has_branches if active_dealer and active_dealer.has_branches is defined else True) | tojson }};
         let branchCoordsMap = (function() {
             const m = {};
             if (Array.isArray(_activeDealerBranches)) {
@@ -125,12 +127,12 @@
                     const n = String((b && b.name) || '').trim();
                     const lat = Number(b && b.lat);
                     const lng = Number(b && b.lng);
-                    if (n && !Number.isNaN(lat) && !Number.isNaN(lng) && (lat !== 0 || lng !== 0)) {
+                    if (n && !Number.isNaN(lat) && !Number.isNaN(lng)) {
                         m[n] = { lat, lng };
                     }
                 });
             }
-            if (!Object.keys(m).length) {
+            if (!Object.keys(m).length && _activeDealerCode === 'SMM') {
                 m["Rathinam Nagar"] = { lat: 10.038379, lng: 77.486997 };
                 m["Palanichettipatti"] = { lat: 9.996576, lng: 77.464349 };
             }
@@ -779,11 +781,11 @@
                         </select>
                     </div>
 
-                    <div id="cbBranchGroup" class="form-group">
+                    <div id="cbBranchGroup" class="form-group" style="${!_dealerHasBranches ? 'display:none;' : ''}">
                         <label>கிளையைத் தேர்ந்தெடுக்கவும் <span class="req-star">*</span>:</label>
                         <select id="cbBranchSelect" class="form-control" onchange="onCbBranchChanged()">
-                            <option value="">-- கிளையைத் தேர்ந்தெடுக்கவும் --</option>
-                            ${Object.keys(branchCoordsMap).map(bn => `<option value="${bn.replace(/"/g, '&quot;')}" ${existingBranch === bn ? 'selected' : ''}>${bn}</option>`).join('')}
+                            ${_dealerHasBranches ? '<option value="">-- கிளையைத் தேர்ந்தெடுக்கவும் --</option>' : ''}
+                            ${Object.keys(branchCoordsMap).map((bn, bIdx) => `<option value="${bn.replace(/"/g, '&quot;')}" ${((!_dealerHasBranches && bIdx === 0) || existingBranch === bn) ? 'selected' : ''}>${bn}</option>`).join('')}
                         </select>
                     </div>
 
