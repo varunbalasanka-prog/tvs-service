@@ -2277,12 +2277,20 @@ def _init_db_impl():
         # Ensure pd_charge_slabs uniqueness is per (dealer_code, vehicle_condition), not global vehicle_condition
         try:
             if USE_POSTGRES:
-                conn.execute("ALTER TABLE pd_charge_slabs DROP CONSTRAINT IF EXISTS pd_charge_slabs_vehicle_condition_key")
-                conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_pd_charge_slabs_dealer_cond ON pd_charge_slabs (dealer_code, vehicle_condition)")
-                conn.execute("ALTER TABLE service_vehicles DROP CONSTRAINT IF EXISTS service_vehicles_dedup_key_key")
-                conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_service_vehicles_dealer_dedup ON service_vehicles (dealer_code, dedup_key)")
-                conn.execute("ALTER TABLE psf_cards DROP CONSTRAINT IF EXISTS psf_cards_dedup_key_key")
-                conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_psf_cards_dealer_dedup ON psf_cards (dealer_code, dedup_key)")
+                for _tbl, _con in (
+                    ("pd_charge_slabs", "pd_charge_slabs_vehicle_condition_key"),
+                    ("service_vehicles", "service_vehicles_dedup_key_key"),
+                    ("psf_cards", "psf_cards_dedup_key_key"),
+                ):
+                    if conn.execute("SELECT 1 FROM pg_constraint WHERE conname = ?", (_con,)).fetchone():
+                        conn.execute(f"ALTER TABLE {_tbl} DROP CONSTRAINT IF EXISTS {_con}")
+                for _idx_name, _idx_sql in (
+                    ("uq_pd_charge_slabs_dealer_cond", "CREATE UNIQUE INDEX IF NOT EXISTS uq_pd_charge_slabs_dealer_cond ON pd_charge_slabs (dealer_code, vehicle_condition)"),
+                    ("uq_service_vehicles_dealer_dedup", "CREATE UNIQUE INDEX IF NOT EXISTS uq_service_vehicles_dealer_dedup ON service_vehicles (dealer_code, dedup_key)"),
+                    ("uq_psf_cards_dealer_dedup", "CREATE UNIQUE INDEX IF NOT EXISTS uq_psf_cards_dealer_dedup ON psf_cards (dealer_code, dedup_key)"),
+                ):
+                    if not conn.execute("SELECT 1 FROM pg_indexes WHERE indexname = ?", (_idx_name,)).fetchone():
+                        conn.execute(_idx_sql)
             else:
                 _pd_cols = {r[1] for r in conn.execute("PRAGMA table_info(pd_charge_slabs)").fetchall()}
                 if "dealer_code" not in _pd_cols:

@@ -4654,107 +4654,125 @@ def _process_smart_service_files(files):
                             if k_tk:
                                 touched_keys.add(k_tk)
 
-            with db_session() as conn:
-                max_sno_row = conn.execute("SELECT COALESCE(MAX(s_no), 0) AS mx FROM service_vehicles").fetchone()
-                next_sno_ref = [int(max_sno_row["mx"] or 0) + 1]
-                cur_batch = conn.execute(
-                    """
-                    INSERT INTO upload_batches (batch_type, filename, uploaded_by, uploader_role, uploaded_at, status)
-                    VALUES (?, ?, ?, ?, ?, 'active')
-                    """,
-                    (stype.lower(), fname_raw, actor_name, actor_role, now_dt_str),
-                )
-                batch_id = cur_batch.lastrowid
-                batch_ids.append(batch_id)
+            import time as _time
+            _file_batch_id = None
+            _totals_snap = dict(totals)
+            _pf_len_snap = len(per_file_results)
+            for _attempt in range(3):
+                try:
+                    totals.clear()
+                    totals.update(_totals_snap)
+                    del per_file_results[_pf_len_snap:]
+                    _file_batch_id = None
+                    with db_session() as conn:
+                        max_sno_row = conn.execute("SELECT COALESCE(MAX(s_no), 0) AS mx FROM service_vehicles").fetchone()
+                        next_sno_ref = [int(max_sno_row["mx"] or 0) + 1]
+                        cur_batch = conn.execute(
+                            """
+                            INSERT INTO upload_batches (batch_type, filename, uploaded_by, uploader_role, uploaded_at, status)
+                            VALUES (?, ?, ?, ?, ?, 'active')
+                            """,
+                            (stype.lower(), fname_raw, actor_name, actor_role, now_dt_str),
+                        )
+                        batch_id = cur_batch.lastrowid
+                        _file_batch_id = batch_id
 
-                if stype == "S604":
-                    added, dup, excl, merged = _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref)
-                    totals["s604_added"] += added
-                    totals["s605_updated"] += merged
-                    totals["skipped_dup"] += dup
-                    totals["excluded_pdi_cancel"] += excl
-                    tot_in = added + dup + excl + merged
-                    conn.execute(
-                        "UPDATE upload_batches SET total_input_rows = ?, added_count = ?, skipped_dup = ?, excluded_count = ? WHERE id = ?",
-                        (tot_in, added + merged, dup, excl, batch_id),
-                    )
-                    per_file_results.append({"file": fname_raw, "type": "S604", "added": added, "merged": merged, "dup": dup, "excluded": excl})
-                elif stype == "S605":
-                    added, upd, excl = _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref)
-                    totals["s605_added"] += added
-                    totals["s605_updated"] += upd
-                    totals["excluded_pdi_cancel"] += excl
-                    tot_in = added + upd + excl
-                    conn.execute(
-                        "UPDATE upload_batches SET total_input_rows = ?, added_count = ?, skipped_dup = ?, excluded_count = ? WHERE id = ?",
-                        (tot_in, added, upd, excl, batch_id),
-                    )
-                    per_file_results.append({"file": fname_raw, "type": "S605", "added": added, "updated": upd, "excluded": excl})
-                    try:
-                        refresh_amc_usage_and_sync_customers(conn, target_frames=touched_keys or None)
-                    except Exception:
-                        pass
-                elif stype == "S409":
-                    s409_res = _process_s409_amc_df(conn, df, fname_raw, batch_id, now_dt_str)
-                    totals["s409_added"] = totals.get("s409_added", 0) + s409_res["upserted"]
-                    tot_in = s409_res["total"]
-                    conn.execute(
-                        "UPDATE upload_batches SET total_input_rows = ?, added_count = ?, skipped_dup = ?, excluded_count = ? WHERE id = ?",
-                        (tot_in, s409_res["upserted"], s409_res["skipped"], 0, batch_id),
-                    )
-                    per_file_results.append({
-                        "file": fname_raw, "type": "S409 (AMC)",
-                        "added": s409_res["upserted"], "skipped": s409_res["skipped"],
-                        "customers_synced": s409_res["customers_synced"],
-                    })
-                elif stype == "S904":
-                    added, upd, excl = _process_s904_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref)
-                    totals["s904_added"] = totals.get("s904_added", 0) + added
-                    totals["s904_updated"] = totals.get("s904_updated", 0) + upd
-                    totals["excluded_pdi_cancel"] += excl
-                    tot_in = added + upd + excl
-                    conn.execute(
-                        "UPDATE upload_batches SET total_input_rows = ?, added_count = ?, skipped_dup = ?, excluded_count = ? WHERE id = ?",
-                        (tot_in, added, upd, excl, batch_id),
-                    )
-                    per_file_results.append({"file": fname_raw, "type": "S904", "added": added, "updated": upd, "excluded": excl})
-                elif stype == "V301":
-                    v3_res = _process_v301_df(conn, df, fname_raw, batch_id, now_dt_str)
-                    totals["v301_added"] = totals.get("v301_added", 0) + v3_res["added"]
-                    totals["v301_updated"] = totals.get("v301_updated", 0) + v3_res["updated"]
-                    totals["v301_own_pulled"] = totals.get("v301_own_pulled", 0) + v3_res["own_pulled"]
-                    totals["v301_ad_removed"] = totals.get("v301_ad_removed", 0) + v3_res["ad_removed"]
-                    totals["v301_rescheduled"] = totals.get("v301_rescheduled", 0) + v3_res["rescheduled_count"]
-                    totals["excluded_pdi_cancel"] += v3_res["cancelled_skipped"]
-                    tot_in = v3_res["added"] + v3_res["updated"] + v3_res["cancelled_skipped"]
-                    conn.execute(
-                        "UPDATE upload_batches SET total_input_rows = ?, added_count = ?, skipped_dup = ?, excluded_count = ? WHERE id = ?",
-                        (tot_in, v3_res["added"] + v3_res["updated"], 0, v3_res["cancelled_skipped"], batch_id),
-                    )
-                    per_file_results.append({
-                        "file": fname_raw, "type": "V301",
-                        "added": v3_res["added"], "updated": v3_res["updated"],
-                        "cancelled_skipped": v3_res["cancelled_skipped"],
-                        "own_pulled": v3_res["own_pulled"],
-                        "ad_removed": v3_res["ad_removed"],
-                        "rescheduled": v3_res["rescheduled_count"],
-                    })
-                elif stype == "S702":
-                    added, dup, excl, rel_split, rel_advs = _process_s702_df(conn, df, fname_raw, batch_id, now_dt_str)
-                    totals["s702_added"] += added
-                    totals["skipped_dup"] += dup
-                    totals["excluded_pdi_cancel"] += excl
-                    totals["relieved_psf_split"] = totals.get("relieved_psf_split", 0) + rel_split
-                    tot_in = added + dup + excl
-                    conn.execute(
-                        "UPDATE upload_batches SET total_input_rows = ?, added_count = ?, skipped_dup = ?, excluded_count = ? WHERE id = ?",
-                        (tot_in, added, dup, excl, batch_id),
-                    )
-                    per_file_results.append({
-                        "file": fname_raw, "type": "S702", "total_read": tot_in,
-                        "psf_cards_added": added, "dup": dup, "excluded": excl,
-                        "relieved_psf_split": rel_split, "relieved_advisors": rel_advs,
-                    })
+                        if stype == "S604":
+                            added, dup, excl, merged = _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref)
+                            totals["s604_added"] += added
+                            totals["s605_updated"] += merged
+                            totals["skipped_dup"] += dup
+                            totals["excluded_pdi_cancel"] += excl
+                            tot_in = added + dup + excl + merged
+                            conn.execute(
+                                "UPDATE upload_batches SET total_input_rows = ?, added_count = ?, skipped_dup = ?, excluded_count = ? WHERE id = ?",
+                                (tot_in, added + merged, dup, excl, batch_id),
+                            )
+                            per_file_results.append({"file": fname_raw, "type": "S604", "added": added, "merged": merged, "dup": dup, "excluded": excl})
+                        elif stype == "S605":
+                            added, upd, excl = _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref)
+                            totals["s605_added"] += added
+                            totals["s605_updated"] += upd
+                            totals["excluded_pdi_cancel"] += excl
+                            tot_in = added + upd + excl
+                            conn.execute(
+                                "UPDATE upload_batches SET total_input_rows = ?, added_count = ?, skipped_dup = ?, excluded_count = ? WHERE id = ?",
+                                (tot_in, added, upd, excl, batch_id),
+                            )
+                            per_file_results.append({"file": fname_raw, "type": "S605", "added": added, "updated": upd, "excluded": excl})
+                            try:
+                                refresh_amc_usage_and_sync_customers(conn, target_frames=touched_keys or None)
+                            except Exception:
+                                pass
+                        elif stype == "S409":
+                            s409_res = _process_s409_amc_df(conn, df, fname_raw, batch_id, now_dt_str)
+                            totals["s409_added"] = totals.get("s409_added", 0) + s409_res["upserted"]
+                            tot_in = s409_res["total"]
+                            conn.execute(
+                                "UPDATE upload_batches SET total_input_rows = ?, added_count = ?, skipped_dup = ?, excluded_count = ? WHERE id = ?",
+                                (tot_in, s409_res["upserted"], s409_res["skipped"], 0, batch_id),
+                            )
+                            per_file_results.append({
+                                "file": fname_raw, "type": "S409 (AMC)",
+                                "added": s409_res["upserted"], "skipped": s409_res["skipped"],
+                                "customers_synced": s409_res["customers_synced"],
+                            })
+                        elif stype == "S904":
+                            added, upd, excl = _process_s904_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref)
+                            totals["s904_added"] = totals.get("s904_added", 0) + added
+                            totals["s904_updated"] = totals.get("s904_updated", 0) + upd
+                            totals["excluded_pdi_cancel"] += excl
+                            tot_in = added + upd + excl
+                            conn.execute(
+                                "UPDATE upload_batches SET total_input_rows = ?, added_count = ?, skipped_dup = ?, excluded_count = ? WHERE id = ?",
+                                (tot_in, added, upd, excl, batch_id),
+                            )
+                            per_file_results.append({"file": fname_raw, "type": "S904", "added": added, "updated": upd, "excluded": excl})
+                        elif stype == "V301":
+                            v3_res = _process_v301_df(conn, df, fname_raw, batch_id, now_dt_str)
+                            totals["v301_added"] = totals.get("v301_added", 0) + v3_res["added"]
+                            totals["v301_updated"] = totals.get("v301_updated", 0) + v3_res["updated"]
+                            totals["v301_own_pulled"] = totals.get("v301_own_pulled", 0) + v3_res["own_pulled"]
+                            totals["v301_ad_removed"] = totals.get("v301_ad_removed", 0) + v3_res["ad_removed"]
+                            totals["v301_rescheduled"] = totals.get("v301_rescheduled", 0) + v3_res["rescheduled_count"]
+                            totals["excluded_pdi_cancel"] += v3_res["cancelled_skipped"]
+                            tot_in = v3_res["added"] + v3_res["updated"] + v3_res["cancelled_skipped"]
+                            conn.execute(
+                                "UPDATE upload_batches SET total_input_rows = ?, added_count = ?, skipped_dup = ?, excluded_count = ? WHERE id = ?",
+                                (tot_in, v3_res["added"] + v3_res["updated"], 0, v3_res["cancelled_skipped"], batch_id),
+                            )
+                            per_file_results.append({
+                                "file": fname_raw, "type": "V301",
+                                "added": v3_res["added"], "updated": v3_res["updated"],
+                                "cancelled_skipped": v3_res["cancelled_skipped"],
+                                "own_pulled": v3_res["own_pulled"],
+                                "ad_removed": v3_res["ad_removed"],
+                                "rescheduled": v3_res["rescheduled_count"],
+                            })
+                        elif stype == "S702":
+                            added, dup, excl, rel_split, rel_advs = _process_s702_df(conn, df, fname_raw, batch_id, now_dt_str)
+                            totals["s702_added"] += added
+                            totals["skipped_dup"] += dup
+                            totals["excluded_pdi_cancel"] += excl
+                            totals["relieved_psf_split"] = totals.get("relieved_psf_split", 0) + rel_split
+                            tot_in = added + dup + excl
+                            conn.execute(
+                                "UPDATE upload_batches SET total_input_rows = ?, added_count = ?, skipped_dup = ?, excluded_count = ? WHERE id = ?",
+                                (tot_in, added, dup, excl, batch_id),
+                            )
+                            per_file_results.append({
+                                "file": fname_raw, "type": "S702", "total_read": tot_in,
+                                "psf_cards_added": added, "dup": dup, "excluded": excl,
+                                "relieved_psf_split": rel_split, "relieved_advisors": rel_advs,
+                            })
+                    break
+                except Exception as _db_ex:
+                    if "deadlock detected" in str(_db_ex).lower() and _attempt < 2:
+                        _time.sleep(0.35 * (_attempt + 1))
+                        continue
+                    raise
+            if _file_batch_id is not None:
+                batch_ids.append(_file_batch_id)
         except Exception as ex:
             unmatched_files.append(fname_raw)
             file_errors.append(f"{fname_raw}: {ex}")

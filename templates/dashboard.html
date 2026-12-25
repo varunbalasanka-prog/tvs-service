@@ -1992,41 +1992,130 @@
                 return;
             }
 
-            const formData = new FormData();
-            for (let i = 0; i < fileInput.files.length; i++) {
-                formData.append('files[]', fileInput.files[i]);
-            }
-            formData.append('uploaded_by', localStorage.getItem('userName') || 'Portal User');
-            formData.append('uploader_role', localStorage.getItem('userRole') || 'admin');
+            const rawFiles = Array.from(fileInput.files);
+            const _smartRank = (name) => {
+                const u = String(name || '').toUpperCase();
+                if (u.includes('S604')) return 1;
+                if (u.includes('S605')) return 2;
+                if (u.includes('S904')) return 3;
+                if (u.includes('V301')) return 4;
+                if (u.includes('S702')) return 5;
+                return 6;
+            };
+            const files = rawFiles.sort((a, b) => {
+                const r = _smartRank(a.name) - _smartRank(b.name);
+                return r !== 0 ? r : a.name.localeCompare(b.name);
+            });
+
+            const uploadedBy = localStorage.getItem('userName') || 'Portal User';
+            const uploaderRole = localStorage.getItem('userRole') || 'admin';
+            const origLoadingHtml = loading.innerHTML;
 
             loading.style.display = "block";
             resultMsg.innerText = "";
             if (sumBox) sumBox.innerHTML = "";
 
-            try {
-                const response = await fetch('/api/upload_smart', { method: 'POST', body: formData });
-                const data = await response.json();
-                loading.style.display = "none";
+            const allBatchIds = [];
+            const s605Alerts = [];
+            const fileErrors = [];
+            const okMessages = [];
+            let lastSummary = null;
+            const aggSummary = {
+                total_input_rows: 0,
+                added_count: 0,
+                skipped_dup: 0,
+                blocked_skipped: 0,
+                excluded_count: 0,
+                sync_matched: 0,
+                sync_breakdown: { service_done: 0, sd_without_appt: 0, sd_without_fu: 0, wrong_no_fixed: 0, blacklist_serviced: 0 },
+                blacklist_reason_counts: {}
+            };
 
-                if (response.ok) {
+            try {
+                for (let idx = 0; idx < files.length; idx++) {
+                    const f = files[idx];
+                    if (files.length > 1) {
+                        loading.innerHTML = `⏳ Uploading <b>${idx + 1} / ${files.length}</b>: ${f.name}...`;
+                    }
+                    const formData = new FormData();
+                    formData.append('files[]', f);
+                    formData.append('uploaded_by', uploadedBy);
+                    formData.append('uploader_role', uploaderRole);
+
+                    try {
+                        const response = await fetch('/api/upload_smart', { method: 'POST', body: formData });
+                        const data = await response.json();
+                        if (response.ok) {
+                            okMessages.push(`${f.name}: ${data.message || 'Uploaded'}`);
+                            if (Array.isArray(data.batch_ids)) {
+                                data.batch_ids.forEach(bid => allBatchIds.push(bid));
+                            }
+                            if (data.s605_alert && data.s605_alert.message) {
+                                s605Alerts.push(data.s605_alert.message);
+                            }
+                            if (data.summary) {
+                                lastSummary = data.summary;
+                                const s = data.summary;
+                                aggSummary.total_input_rows += Number(s.total_input_rows || 0);
+                                aggSummary.added_count += Number(s.added_count || 0);
+                                aggSummary.skipped_dup += Number(s.skipped_dup || 0);
+                                aggSummary.blocked_skipped += Number(s.blocked_skipped || 0);
+                                aggSummary.excluded_count += Number(s.excluded_count || 0);
+                                aggSummary.sync_matched += Number(s.sync_matched || 0);
+                                if (s.deferred_90d_count !== undefined) {
+                                    aggSummary.deferred_90d_count = (aggSummary.deferred_90d_count || 0) + Number(s.deferred_90d_count || 0);
+                                }
+                                if (s.sync_breakdown) {
+                                    for (const k of Object.keys(aggSummary.sync_breakdown)) {
+                                        aggSummary.sync_breakdown[k] += Number(s.sync_breakdown[k] || 0);
+                                    }
+                                }
+                                if (s.blacklist_reason_counts) {
+                                    for (const [k, v] of Object.entries(s.blacklist_reason_counts)) {
+                                        aggSummary.blacklist_reason_counts[k] = (aggSummary.blacklist_reason_counts[k] || 0) + Number(v || 0);
+                                    }
+                                }
+                            }
+                        } else {
+                            fileErrors.push(`${f.name}: ${data.message || 'Upload failed'}`);
+                        }
+                    } catch (err) {
+                        fileErrors.push(`${f.name}: Network/Server error during upload`);
+                    }
+                }
+
+                loading.style.display = "none";
+                loading.innerHTML = origLoadingHtml;
+
+                if (fileErrors.length === 0) {
                     resultMsg.style.color = "green";
-                    resultMsg.innerText = data.message;
-                    if (data.summary) renderUploadSummaryCard('svcUploadSummaryBox', data.summary);
-                    if (data.batch_ids && data.batch_ids.length) {
-                        await renderRejectedRecordsSection('svcUploadSummaryBox', data.batch_ids);
-                    }
-                    if (data.s605_alert && sumBox) {
-                        sumBox.innerHTML += `<div style="margin-top:10px; background:#fef2f2; border:1px solid #fecaca; border-left:4px solid #dc2626; border-radius:8px; padding:10px; color:#7f1d1d; white-space:pre-line;"><b>🚨 S605 Alert (Admin &amp; Super Admin Notified):</b>\n${data.s605_alert.message}</div>`;
-                    }
+                    resultMsg.innerText = files.length === 1
+                        ? (okMessages[0] || "Upload completed.")
+                        : `Successfully processed ${files.length} / ${files.length} file(s).`;
+                } else if (okMessages.length > 0) {
+                    resultMsg.style.color = "#b45309";
+                    resultMsg.innerText = `Processed ${okMessages.length} / ${files.length} file(s). Errors:\n` + fileErrors.join('\n');
+                } else {
+                    resultMsg.style.color = "red";
+                    resultMsg.innerText = "Error: " + fileErrors.join('\n');
+                }
+
+                const summaryToRender = files.length === 1 ? lastSummary : (okMessages.length > 0 ? aggSummary : null);
+                if (summaryToRender) renderUploadSummaryCard('svcUploadSummaryBox', summaryToRender);
+                if (allBatchIds.length) {
+                    await renderRejectedRecordsSection('svcUploadSummaryBox', allBatchIds);
+                }
+                if (s605Alerts.length && sumBox) {
+                    sumBox.innerHTML += `<div style="margin-top:10px; background:#fef2f2; border:1px solid #fecaca; border-left:4px solid #dc2626; border-radius:8px; padding:10px; color:#7f1d1d; white-space:pre-line;"><b>🚨 S605 Alert (Admin &amp; Super Admin Notified):</b>\n${s605Alerts.join('\n---\n')}</div>`;
+                }
+                if (okMessages.length > 0) {
                     fileInput.value = "";
                     loadMiddayPendingReport();
                     if ((localStorage.getItem('userRole') || '').toLowerCase() === 'super_admin') loadUploadHistory();
-                } else {
-                    resultMsg.style.color = "red";
-                    resultMsg.innerText = "Error: " + data.message;
                 }
             } catch (err) {
                 loading.style.display = "none";
+                loading.innerHTML = origLoadingHtml;
                 resultMsg.style.color = "red";
                 resultMsg.innerText = "An error occurred during Service Vehicle upload.";
             }
