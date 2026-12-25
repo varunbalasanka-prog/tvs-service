@@ -242,7 +242,7 @@ def _compute_workshop_and_revenue(
     adv_scope_canon = _canon_staff_name(advisor_scope, adv_cmap, fallback=advisor_scope) if advisor_scope else ""
 
     drilldowns = {}
-    cats = ("ICE", "EV", "Accident Work")
+    cats = ("ICE", "EV")
 
     def _empty_stage_map():
         return {"not_started": 0, "in_process": 0, "job_completed": 0, "total": 0}
@@ -256,10 +256,11 @@ def _compute_workshop_and_revenue(
         ("Paid Service", "Paid Service (ICE)"),
         ("Running Repair / Rework", "Running Repair / Rework (ICE)"),
         ("PSF", "PSF (ICE)"),
+        ("Accident Work", "Accident Work (ICE)"),
         ("EV - Paid Service", "EV — Paid Service (iQube / Orbiter)"),
         ("EV - Running Repair / Rework", "EV — Running Repair / Rework"),
         ("EV - PSF", "EV — PSF"),
-        ("Accident Work", "Accident Work"),
+        ("EV - Accident Work", "EV — Accident Work"),
     )
     svc_summary = {
         k: {
@@ -277,11 +278,15 @@ def _compute_workshop_and_revenue(
     }
     inflow_job_types = {
         "Free Service": 0, "Paid Service": 0, "Running Repair / Rework": 0, "PSF": 0,
-        "EV": 0, "Accident Work": 0, "total": 0,
+        "EV": 0, "Accident Work": 0, "EV - Accident Work": 0, "total": 0,
     }
     accident_box = {
         "opening": 0, "today_in": 0, "not_started": 0, "in_process": 0,
         "job_completed": 0, "delivered_today": 0, "closing_total": 0,
+        "ice_opening": 0, "ev_opening": 0,
+        "ice_today_in": 0, "ev_today_in": 0,
+        "ice_delivered_today": 0, "ev_delivered_today": 0,
+        "ice_closing": 0, "ev_closing": 0,
     }
     age_cols = ("d0", "d1", "d2", "d3", "d4", "d5", "dgt5", "total")
     aging_matrix = {
@@ -319,11 +324,9 @@ def _compute_workshop_and_revenue(
 
             fuel = e["fuel"]
             jt = e["job_type"]
-            md_cat = "Accident Work" if jt == "Accident Work" else ("EV" if fuel == "EV" else "ICE")
-            if jt == "Accident Work":
-                svc_key = "Accident Work"
-            elif fuel == "EV":
-                if jt in ("Running Repair / Rework", "PSF"):
+            md_cat = "EV" if fuel == "EV" else "ICE"
+            if fuel == "EV":
+                if jt in ("Running Repair / Rework", "PSF", "Accident Work"):
                     svc_key = f"EV - {jt}"
                 else:
                     svc_key = "EV - Paid Service"
@@ -387,9 +390,11 @@ def _compute_workshop_and_revenue(
                 _append_drill(drilldowns, "svc_all_opening", row_detail)
                 _append_drill(drilldowns, f"open_{md_cat}_total", row_detail)
                 _append_drill(drilldowns, "open_all_total", row_detail)
-                if md_cat == "Accident Work":
+                if jt == "Accident Work":
                     accident_box["opening"] += 1
+                    accident_box["ev_opening" if fuel == "EV" else "ice_opening"] += 1
                     _append_drill(drilldowns, "acc_opening", row_detail)
+                    _append_drill(drilldowns, "acc_ev_opening" if fuel == "EV" else "acc_ice_opening", row_detail)
                 if is_del_today:
                     opening[md_cat]["delivered_today"] += 1
                     delivery_kpis["opening_delivered_today"] += 1
@@ -411,11 +416,18 @@ def _compute_workshop_and_revenue(
                 _append_drill(drilldowns, f"in_{md_cat}_total_in", row_detail)
                 _append_drill(drilldowns, "in_all_total_in", row_detail)
                 _append_drill(drilldowns, "in_all_total", row_detail)
-                if md_cat == "Accident Work":
-                    inflow_job_types["Accident Work"] += 1
+                if jt == "Accident Work":
                     accident_box["today_in"] += 1
+                    accident_box["ev_today_in" if fuel == "EV" else "ice_today_in"] += 1
                     _append_drill(drilldowns, "acc_today_in", row_detail)
-                    _append_drill(drilldowns, "in_jt_acc", row_detail)
+                    _append_drill(drilldowns, "acc_ev_today_in" if fuel == "EV" else "acc_ice_today_in", row_detail)
+                    if fuel == "EV":
+                        inflow_job_types["EV - Accident Work"] += 1
+                        inflow_job_types["EV"] += 1
+                        _append_drill(drilldowns, "in_jt_ev", row_detail)
+                    else:
+                        inflow_job_types["Accident Work"] += 1
+                        _append_drill(drilldowns, "in_jt_acc", row_detail)
                 elif md_cat == "EV":
                     inflow_job_types["EV"] += 1
                     _append_drill(drilldowns, "in_jt_ev", row_detail)
@@ -452,9 +464,11 @@ def _compute_workshop_and_revenue(
                 ast = advisor_stock.setdefault(adv_c, {"advisor": adv_c, "closing": 0, "job_completed": 0, "in_process": 0, "not_started": 0, "today_in": 0, "today_del": 0})
                 ast["today_del"] += 1
                 _append_drill(drilldowns, f"adv_stk_{adv_c}_today_del", row_detail)
-                if md_cat == "Accident Work":
+                if jt == "Accident Work":
                     accident_box["delivered_today"] += 1
+                    accident_box["ev_delivered_today" if fuel == "EV" else "ice_delivered_today"] += 1
                     _append_drill(drilldowns, "acc_delivered_today", row_detail)
+                    _append_drill(drilldowns, "acc_ev_delivered_today" if fuel == "EV" else "acc_ice_delivered_today", row_detail)
 
             if is_in_today:
                 ast = advisor_stock.setdefault(adv_c, {"advisor": adv_c, "closing": 0, "job_completed": 0, "in_process": 0, "not_started": 0, "today_in": 0, "today_del": 0})
@@ -476,11 +490,13 @@ def _compute_workshop_and_revenue(
                     delivery_kpis["newly_job_completed_waiting_today"] += 1
                     _append_drill(drilldowns, "today_newly_job_completed", row_detail)
 
-                if md_cat == "Accident Work":
+                if jt == "Accident Work":
                     accident_box[stage_key] += 1
                     accident_box["closing_total"] += 1
+                    accident_box["ev_closing" if fuel == "EV" else "ice_closing"] += 1
                     _append_drill(drilldowns, f"acc_{stage_key}", row_detail)
                     _append_drill(drilldowns, "acc_closing_total", row_detail)
+                    _append_drill(drilldowns, "acc_ev_closing" if fuel == "EV" else "acc_ice_closing", row_detail)
 
                 abkt = _age_bucket_7(age_days)
                 aging_matrix[stage_key][abkt] += 1
@@ -545,7 +561,7 @@ def _compute_workshop_and_revenue(
             del_iso, is_delivered = _resolve_sv_delivery_status(sr)
             fuel = _classify_fuel_type(sr["model"])
             jt = _workshop_job_bucket(sr["service_type"], fuel_type=fuel)
-            md_cat = "Accident Work" if jt == "Accident Work" else ("EV" if fuel == "EV" else "ICE")
+            md_cat = "EV" if fuel == "EV" else "ICE"
 
             row_detail = {
                 "jc_no": str(sr["jc_no"] or "-"),
@@ -621,7 +637,7 @@ def _compute_workshop_and_revenue(
                     if in_mtd:
                         _append_drill(drilldowns, "rev_mtd_count", row_detail)
 
-    # Grand totals: ICE + EV + Accident Work
+    # Grand totals: ICE + EV
     opening_grand = {k: sum(opening[c][k] for c in cats) for k in ("not_started", "in_process", "job_completed", "total", "delivered_today")}
     today_in_grand = {k: sum(today_in[c][k] for c in cats) for k in ("not_started", "in_process", "job_completed", "delivered_same_day", "total_in")}
     closing_grand = {k: sum(closing[c][k] for c in cats) for k in ("not_started", "in_process", "job_completed", "total")}
@@ -633,7 +649,7 @@ def _compute_workshop_and_revenue(
     svc_grand = {
         "key": "ALL",
         "slug": "all",
-        "label": "Grand Total (ICE + EV + Accident)",
+        "label": "Grand Total (ICE + EV)",
         "opening": sum(r["opening"] for r in svc_rows_list),
         "today_in": sum(r["today_in"] for r in svc_rows_list),
         "today_del": sum(r["today_del"] for r in svc_rows_list),

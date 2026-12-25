@@ -709,7 +709,7 @@
             if (ws) {
                 const iceIn = ((ws.today_in || {}).ICE || {}).total_in || 0;
                 const evIn = ((ws.today_in || {}).EV || {}).total_in || 0;
-                const accIn = ((ws.today_in || {})['Accident Work'] || {}).total_in || 0;
+                const accIn = ((ws.accident_box || {}).today_in) || 0;
                 const openPending = Math.max(0, (ws.opening_grand.total || 0) - (ws.opening_grand.delivered_today || 0));
                 html += `
                 <div class="kpi-tile">
@@ -799,7 +799,7 @@
                 html += `
                 <section class="exec-card">
                     <div class="card-hdr navy">
-                        <h2>🏭 Live Workshop Stock &amp; Service Type Summary (ICE + EV + Accident = Grand Total)</h2>
+                        <h2>🏭 Live Workshop Stock &amp; Service Type Summary (ICE + EV = Grand Total)</h2>
                         <span class="hdr-note">Synced Live with Workshop Stock Report · Click any number to view vehicle list</span>
                     </div>
                     <div class="card-body">
@@ -823,17 +823,17 @@
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        ${svcRows.map((r, idx) => `<tr class="${idx >= 4 ? 'row-section-break' : ''}">
+                                        ${svcRows.map((r, idx) => `<tr class="${idx === 5 ? 'row-section-break' : ''}">
                                             <td>${esc(r.label)}</td>
                                             <td>${numBtn(r.opening, `svc_${r.slug}_opening`, `${r.label} — Today Opening`)}</td>
                                             <td>${numBtn(r.today_in, `svc_${r.slug}_today_in`, `${r.label} — Today In`)}</td>
                                             <td>${numBtn(r.today_del, `svc_${r.slug}_today_del`, `${r.label} — Today Delivered`, 'ok')}</td>
                                             <td>${numBtn(r.mtd_in, `svc_${r.slug}_mtd_in`, `${r.label} — As-on Date In (MTD)`)}</td>
                                             <td>${numBtn(r.mtd_del, `svc_${r.slug}_mtd_del`, `${r.label} — As-on Date Delivered (MTD)`, 'ok')}</td>
-                                            <td>${numBtn(r.closing, `svc_${r.slug}_closing`, `${r.label} — Current Closing Stock`, r.key === 'Accident Work' ? 'warn' : '')}</td>
+                                            <td>${numBtn(r.closing, `svc_${r.slug}_closing`, `${r.label} — Current Closing Stock`, (r.key === 'Accident Work' || r.key === 'EV - Accident Work') ? 'warn' : '')}</td>
                                         </tr>`).join('')}
                                         <tr class="row-total">
-                                            <td>${esc(sg.label || 'Grand Total (ICE + EV + Accident)')}</td>
+                                            <td>${esc(sg.label || 'Grand Total (ICE + EV)')}</td>
                                             <td>${numBtn(sg.opening, 'svc_all_opening', 'Grand Total — Today Opening')}</td>
                                             <td>${numBtn(sg.today_in, 'in_all_total_in', 'Grand Total — Today In')}</td>
                                             <td>${numBtn(sg.today_del, 'del_total_today', 'Grand Total — Today Delivered', 'ok')}</td>
@@ -874,21 +874,24 @@
 
                             <div class="sub-panel amber-tint">
                                 <div class="sub-title">
-                                    <span>🚑 Accident Work Live Summary</span>
-                                    <span>Closing: ${numBtn(ab.closing_total, 'acc_closing_total', 'Accident Closing Total', 'warn')}</span>
+                                    <span>🚑 Accident Work Live Summary (ICE + EV)</span>
+                                    <span>Closing: ${numBtn(ab.closing_total, 'acc_closing_total', 'Accident Closing Total', 'warn')} <small style="font-weight:700;">(ICE: ${numBtn(ab.ice_closing || 0, 'acc_ice_closing', 'ICE Accident Closing')} · EV: ${numBtn(ab.ev_closing || 0, 'acc_ev_closing', 'EV Accident Closing')})</small></span>
                                 </div>
                                 <div class="acc-grid">
                                     <div class="acc-cell">
                                         <div class="acc-cell-lbl">Opening</div>
                                         ${numBtn(ab.opening, 'acc_opening', 'Accident Opening', 'warn')}
+                                        <div style="font-size:10px; color:#475569; margin-top:2px;">ICE:${numBtn(ab.ice_opening || 0, 'acc_ice_opening', 'ICE Accident Opening')} EV:${numBtn(ab.ev_opening || 0, 'acc_ev_opening', 'EV Accident Opening')}</div>
                                     </div>
                                     <div class="acc-cell">
                                         <div class="acc-cell-lbl">Today In</div>
                                         ${numBtn(ab.today_in, 'acc_today_in', 'Accident Today In', 'warn')}
+                                        <div style="font-size:10px; color:#475569; margin-top:2px;">ICE:${numBtn(ab.ice_today_in || 0, 'acc_ice_today_in', 'ICE Accident Today In')} EV:${numBtn(ab.ev_today_in || 0, 'acc_ev_today_in', 'EV Accident Today In')}</div>
                                     </div>
                                     <div class="acc-cell">
                                         <div class="acc-cell-lbl">Delivered Today</div>
                                         ${numBtn(ab.delivered_today, 'acc_delivered_today', 'Accident Delivered Today', 'ok')}
+                                        <div style="font-size:10px; color:#475569; margin-top:2px;">ICE:${numBtn(ab.ice_delivered_today || 0, 'acc_ice_delivered_today', 'ICE Accident Delivered')} EV:${numBtn(ab.ev_delivered_today || 0, 'acc_ev_delivered_today', 'EV Accident Delivered')}</div>
                                     </div>
                                     <div class="acc-cell">
                                         <div class="acc-cell-lbl">Not Started</div>
