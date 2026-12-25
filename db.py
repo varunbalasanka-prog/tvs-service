@@ -1429,7 +1429,7 @@ CREATE TABLE IF NOT EXISTS technician_match_queue (
 
 CREATE TABLE IF NOT EXISTS vehicle_sales (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    frame_no TEXT NOT NULL UNIQUE,
+    frame_no TEXT NOT NULL,
     engine_no TEXT DEFAULT '',
     invoice_no TEXT DEFAULT '',
     invoice_date TEXT DEFAULT '',
@@ -1766,6 +1766,9 @@ def _init_db_impl():
                     ).fetchone()
                     and conn.execute(
                         "SELECT 1 FROM pg_indexes WHERE indexname = 'uq_psf_cards_dealer_dedup'"
+                    ).fetchone()
+                    and conn.execute(
+                        "SELECT 1 FROM pg_indexes WHERE indexname = 'uq_vehicle_sales_dealer_frame'"
                     ).fetchone()
                     and conn.execute(
                         "SELECT 1 FROM pg_indexes WHERE indexname = 'idx_fal_event_cust'"
@@ -2316,6 +2319,7 @@ def _init_db_impl():
                     ("pd_charge_slabs", "pd_charge_slabs_vehicle_condition_key"),
                     ("service_vehicles", "service_vehicles_dedup_key_key"),
                     ("psf_cards", "psf_cards_dedup_key_key"),
+                    ("vehicle_sales", "vehicle_sales_frame_no_key"),
                 ):
                     if conn.execute("SELECT 1 FROM pg_constraint WHERE conname = ?", (_con,)).fetchone():
                         conn.execute(f"ALTER TABLE {_tbl} DROP CONSTRAINT IF EXISTS {_con}")
@@ -2323,6 +2327,7 @@ def _init_db_impl():
                     ("uq_pd_charge_slabs_dealer_cond", "CREATE UNIQUE INDEX IF NOT EXISTS uq_pd_charge_slabs_dealer_cond ON pd_charge_slabs (dealer_code, vehicle_condition)"),
                     ("uq_service_vehicles_dealer_dedup", "CREATE UNIQUE INDEX IF NOT EXISTS uq_service_vehicles_dealer_dedup ON service_vehicles (dealer_code, dedup_key)"),
                     ("uq_psf_cards_dealer_dedup", "CREATE UNIQUE INDEX IF NOT EXISTS uq_psf_cards_dealer_dedup ON psf_cards (dealer_code, dedup_key)"),
+                    ("uq_vehicle_sales_dealer_frame", "CREATE UNIQUE INDEX IF NOT EXISTS uq_vehicle_sales_dealer_frame ON vehicle_sales (dealer_code, frame_no)"),
                 ):
                     if not conn.execute("SELECT 1 FROM pg_indexes WHERE indexname = ?", (_idx_name,)).fetchone():
                         conn.execute(_idx_sql)

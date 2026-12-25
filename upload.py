@@ -3341,7 +3341,8 @@ def _process_v301_df(conn, df, filename_str, batch_id, now_dt_str):
 
     for _, row in df.iterrows():
         sl_raw = _cell_str(row, sl_col)
-        if "cancel" in sl_raw.lower():
+        row_cancel_probe = " ".join(_cell_str(row, c) for c in (sl_col, inv_date_col, inv_no_col, model_col) if c).lower()
+        if "cancel" in row_cancel_probe and not re.match(r"^\d+(\.0+)?$", sl_raw):
             in_cancelled_section = True
             continue
         if in_cancelled_section:
