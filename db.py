@@ -1777,6 +1777,18 @@ def _init_db_impl():
                         "SELECT 1 FROM pg_indexes WHERE indexname = 'uq_technicians_dealer_name'"
                     ).fetchone()
                     and conn.execute(
+                        "SELECT 1 FROM pg_indexes WHERE indexname = 'uq_cces_dealer_name'"
+                    ).fetchone()
+                    and conn.execute(
+                        "SELECT 1 FROM pg_indexes WHERE indexname = 'uq_admins_dealer_login'"
+                    ).fetchone()
+                    and conn.execute(
+                        "SELECT 1 FROM pg_indexes WHERE indexname = 'uq_uploaders_dealer_name'"
+                    ).fetchone()
+                    and conn.execute(
+                        "SELECT 1 FROM pg_indexes WHERE indexname = 'uq_sched_master_dealer_kw'"
+                    ).fetchone()
+                    and conn.execute(
                         "SELECT 1 FROM pg_indexes WHERE indexname = 'idx_fal_event_cust'"
                     ).fetchone()
                     and conn.execute(
@@ -2328,6 +2340,11 @@ def _init_db_impl():
                     ("vehicle_sales", "vehicle_sales_frame_no_key"),
                     ("advisors", "advisors_name_key"),
                     ("technicians", "technicians_name_key"),
+                    ("cces", "cces_name_key"),
+                    ("admins", "admins_login_id_key"),
+                    ("uploaders", "uploaders_name_key"),
+                    ("service_schedule_master", "service_schedule_master_model_keyword_key"),
+                    ("allocation_selections", "allocation_selections_scope_key_key"),
                 ):
                     if conn.execute("SELECT 1 FROM pg_constraint WHERE conname = ?", (_con,)).fetchone():
                         conn.execute(f"ALTER TABLE {_tbl} DROP CONSTRAINT IF EXISTS {_con}")
@@ -2338,6 +2355,11 @@ def _init_db_impl():
                     ("uq_vehicle_sales_dealer_frame", "CREATE UNIQUE INDEX IF NOT EXISTS uq_vehicle_sales_dealer_frame ON vehicle_sales (dealer_code, frame_no)"),
                     ("uq_advisors_dealer_name", "CREATE UNIQUE INDEX IF NOT EXISTS uq_advisors_dealer_name ON advisors (dealer_code, name)"),
                     ("uq_technicians_dealer_name", "CREATE UNIQUE INDEX IF NOT EXISTS uq_technicians_dealer_name ON technicians (dealer_code, name)"),
+                    ("uq_cces_dealer_name", "CREATE UNIQUE INDEX IF NOT EXISTS uq_cces_dealer_name ON cces (dealer_code, name)"),
+                    ("uq_admins_dealer_login", "CREATE UNIQUE INDEX IF NOT EXISTS uq_admins_dealer_login ON admins (dealer_code, login_id)"),
+                    ("uq_uploaders_dealer_name", "CREATE UNIQUE INDEX IF NOT EXISTS uq_uploaders_dealer_name ON uploaders (dealer_code, name)"),
+                    ("uq_sched_master_dealer_kw", "CREATE UNIQUE INDEX IF NOT EXISTS uq_sched_master_dealer_kw ON service_schedule_master (dealer_code, model_keyword)"),
+                    ("uq_alloc_sel_dealer_scope", "CREATE UNIQUE INDEX IF NOT EXISTS uq_alloc_sel_dealer_scope ON allocation_selections (dealer_code, scope_key)"),
                 ):
                     if not conn.execute("SELECT 1 FROM pg_indexes WHERE indexname = ?", (_idx_name,)).fetchone():
                         conn.execute(_idx_sql)

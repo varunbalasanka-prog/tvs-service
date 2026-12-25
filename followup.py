@@ -734,8 +734,11 @@ def change_customer_branch():
     new_pickup_time = str(data.get("new_pickup_time", "")).strip()
     new_drop_time = str(data.get("new_drop_time", "")).strip()
 
-    if not row_index or new_branch not in ["Rathinam Nagar", "Palanichettipatti"]:
-        return jsonify({"status": "error", "message": "சரியான கிளையைத் (Rathinam Nagar / Palanichettipatti) தேர்ந்தெடுக்கவும்."}), 400
+    from db import get_dealer_branding
+    _ub_brand = get_dealer_branding()
+    _ub_valid = [str(b.get("name") or "").strip() for b in (_ub_brand.get("effective_branches") or []) if isinstance(b, dict) and b.get("name")]
+    if not row_index or (_ub_valid and new_branch not in _ub_valid):
+        return jsonify({"status": "error", "message": f"சரியான கிளையைத் ({' / '.join(_ub_valid)}) தேர்ந்தெடுக்கவும்."}), 400
 
     init_db()
     try:
@@ -4991,8 +4994,14 @@ def api_enquiry_create():
                 "message": "Walk-in Entry-ல் இன்றைய தேதிக்கு (Today Date) Appointment போட முடியாது! நாளை அல்லது அடுத்த தேதியைத் தேர்ந்தெடுக்கவும்.",
             }), 400
     if pickup_required in ["Yes", "ஆம்"]:
-        if branch not in ["Rathinam Nagar", "Palanichettipatti"]:
-            return jsonify({"status": "error", "message": "Select Branch (Rathinam Nagar / Palanichettipatti) for Pickup & Drop!"}), 400
+        from db import get_dealer_branding
+        _pd_brand = get_dealer_branding()
+        _pd_valid = [str(b.get("name") or "").strip() for b in (_pd_brand.get("effective_branches") or []) if isinstance(b, dict) and b.get("name")]
+        if not _pd_brand.get("has_branches") and _pd_valid:
+            if not branch or branch not in _pd_valid:
+                branch = _pd_valid[0]
+        elif _pd_valid and branch not in _pd_valid:
+            return jsonify({"status": "error", "message": f"Select Branch ({' / '.join(_pd_valid)}) for Pickup & Drop!"}), 400
         if not pickup_date or not pickup_time:
             return jsonify({"status": "error", "message": "Pickup Date & Slot are required for Pickup & Drop!"}), 400
         if type_of_request == "Pickup & Drop" and (not drop_date or not drop_time):
@@ -7666,7 +7675,7 @@ def api_s605_analytics_report():
                 dc = d_iso[8:10]
                 if dc not in inflow_del_dw:
                     continue
-                eff_br = resolve_branch_by_jc_or_staff(conn, r["jc_no"], "advisor", r["advisor_name"], d_iso, fallback_branch=r["resolved_branch"] or r["branch"] or "") or "Rathinam Nagar"
+                eff_br = resolve_branch_by_jc_or_staff(conn, r["jc_no"], "advisor", r["advisor_name"], d_iso, fallback_branch=r["resolved_branch"] or r["branch"] or "") or _def_br_s605
                 if br_filter_norm and eff_br.lower() != br_filter_norm.lower():
                     continue
                 if eff_br.lower().startswith("palani"):
@@ -7685,7 +7694,7 @@ def api_s605_analytics_report():
                 del_iso = normalize_date_iso(r["jc_closed_time"] or r["delivery_date"] or r["veh_out_time"]) or jc_iso
                 adv = _canon_staff(r["advisor_name"], adv_canon_map)
                 tech = _canon_staff(r["technician_name"], tech_canon_map)
-                br_s = resolve_branch_by_jc_or_staff(conn, r["jc_no"], "advisor", r["advisor_name"], jc_iso, fallback_branch=r["resolved_branch"] or r["branch"] or "") or "Rathinam Nagar"
+                br_s = resolve_branch_by_jc_or_staff(conn, r["jc_no"], "advisor", r["advisor_name"], jc_iso, fallback_branch=r["resolved_branch"] or r["branch"] or "") or _def_br_s605
                 if br_filter_norm and br_s.lower() != br_filter_norm.lower():
                     continue
 

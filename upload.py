@@ -4858,6 +4858,88 @@ def _is_followup_sheet_df(df):
     return has_veh_or_mob and has_fu_hint
 
 
+def _check_cross_dealership_upload_guard(df, filename_str=""):
+    """Block accidentally uploading one dealership's Excel into another dealership's isolated DB."""
+    if df is None or df.empty:
+        return True, ""
+    try:
+        from db import get_active_dealer_code, get_all_dealerships, raw_db_session
+        cur_dc = get_active_dealer_code()
+        with raw_db_session() as rconn:
+            dlrs = get_all_dealerships(conn=rconn, active_only=False)
+            if len(dlrs) <= 1:
+                return True, ""
+            dlr_labels = {}
+            dlr_branches = {}
+            for d in dlrs:
+                dc = str(d.get("dealer_code") or "").strip().upper()
+                dlr_labels[dc] = str(d.get("display_name") or d.get("location_name") or dc).strip()
+                bset = set()
+                for b in (d.get("branches") or []):
+                    bn = str((b.get("name") if isinstance(b, dict) else b) or "").strip().lower()
+                    if bn and len(bn) >= 4:
+                        bset.add(bn)
+                dlr_branches[dc] = bset
+
+            cur_bset = dlr_branches.get(cur_dc, set())
+            staff_by_dc = {}
+            for tbl in ("advisors", "technicians"):
+                for sr in rconn.execute(f"SELECT COALESCE(dealer_code, 'SMM') AS dc, name FROM {tbl}").fetchall():
+                    dc = str(sr["dc"] or "SMM").strip().upper()
+                    nm = re.sub(r"[^a-z0-9]+", "", str(sr["name"] or "").strip().lower())
+                    if nm and len(nm) >= 3:
+                        staff_by_dc.setdefault(dc, set()).add(nm)
+
+        cur_staff = staff_by_dc.get(cur_dc, set())
+        sample_df = df.head(120)
+
+        # 1. Check Branch column against other dealerships' exclusive branch names
+        c_br = _col_by_norms(sample_df, "Branch", "Allocated Branch", "Location")
+        if c_br:
+            br_vals = [str(v or "").strip().lower() for v in sample_df[c_br].dropna().tolist() if str(v or "").strip()]
+            if br_vals:
+                cur_br_hits = sum(1 for v in br_vals if any(cb in v for cb in cur_bset))
+                if cur_br_hits == 0:
+                    for odc, obset in dlr_branches.items():
+                        if odc == cur_dc:
+                            continue
+                        excl_b = obset - cur_bset
+                        if not excl_b:
+                            continue
+                        hits = sum(1 for v in br_vals if any(ob in v for ob in excl_b))
+                        if hits >= 3 and hits >= len(br_vals) * 0.5:
+                            return False, f"⚠️ Wrong Dealership File! Branch column in '{filename_str}' belongs to '{dlr_labels.get(odc, odc)}', not '{dlr_labels.get(cur_dc, cur_dc)}'."
+
+        # 2. Check Advisor / Technician names against other dealerships' exclusive staff
+        staff_norms_in_file = set()
+        for cand_col in (
+            _col_by_norms(sample_df, "Supervisor", "Service Advisor", "Advisor", "Ser Advisor", "SA"),
+            _col_by_norms(sample_df, "Mechanic", "Technician", "Tech"),
+        ):
+            if cand_col:
+                for v in sample_df[cand_col].dropna().tolist():
+                    nm = re.sub(r"[^a-z0-9]+", "", str(v or "").strip().lower())
+                    if nm and len(nm) >= 3 and nm not in {"nan", "none", "unassigned"}:
+                        staff_norms_in_file.add(nm)
+
+        if len(staff_norms_in_file) >= 3:
+            cur_hits = len(staff_norms_in_file & cur_staff)
+            if cur_hits == 0:
+                best_dc, best_hits = None, 0
+                for odc, ostaff in staff_by_dc.items():
+                    if odc == cur_dc:
+                        continue
+                    excl_staff = ostaff - cur_staff
+                    hits = len(staff_norms_in_file & excl_staff)
+                    if hits > best_hits:
+                        best_dc, best_hits = odc, hits
+                if best_dc and best_hits >= 3 and best_hits >= len(staff_norms_in_file) * 0.5:
+                    return False, f"⚠️ Wrong Dealership File! Staff names in '{filename_str}' match '{dlr_labels.get(best_dc, best_dc)}', not '{dlr_labels.get(cur_dc, cur_dc)}'."
+    except Exception:
+        pass
+    return True, ""
+
+
 def _process_smart_service_files(files):
     init_db()
     now_dt_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -4890,6 +4972,12 @@ def _process_smart_service_files(files):
             if not stype:
                 unmatched_files.append(fname_raw)
                 file_errors.append(f"{fname_raw}: Unrecognized sheet headers (expected S604, S605, S702, or Follow-up)")
+                continue
+
+            _ok_dlr, _err_dlr = _check_cross_dealership_upload_guard(df, fname_raw)
+            if not _ok_dlr:
+                unmatched_files.append(fname_raw)
+                file_errors.append(_err_dlr)
                 continue
 
             if df is not None and not df.empty:
