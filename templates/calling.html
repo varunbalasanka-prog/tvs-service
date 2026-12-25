@@ -412,7 +412,7 @@
                         drop_lng: sameAsPickup ? pickupGeo.lng : dropGeo.lng
                     })
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({ message: `Server error (HTTP ${res.status})` }));
                 if (res.ok) {
                     const pKm = roundKmHalfUp(data.pickup_km);
                     const pChg = roundChargeClean(data.pickup_charge);
@@ -448,7 +448,7 @@
             try {
                 const params = new URLSearchParams({ date: dateStr, branch: br, _t: String(Date.now()) });
                 const res = await fetch(`/api/pickup_drop/booked_slots?${params.toString()}`, { cache: 'no-store' });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({ message: `Server error (HTTP ${res.status})` }));
                 if (res.ok) {
                     return {
                         pickup: data.booked_pickup_slots || [],
@@ -1756,7 +1756,7 @@
                     })
                 });
 
-                const data = await res.json();
+                const data = await res.json().catch(() => ({ message: `Server error (HTTP ${res.status})` }));
                 if (res.ok) {
                     if (data.pickup_otp) sessionPickupOtp = data.pickup_otp;
                     if (data.drop_otp) sessionDropOtp = data.drop_otp;

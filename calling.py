@@ -1035,7 +1035,7 @@ def save_calling_status():
             return reject_with_misuse_log("Remarks / Reason details are compulsory when Customer is Not Interested!", "Empty Mandatory Remarks Blocked", customer_id=row_index)
         if norm_c_status == "appointment fixed":
             from db import get_dealer_branding
-            _call_brand = get_dealer_branding(conn)
+            _call_brand = get_dealer_branding()
             _call_valid_branches = [str(b.get("name") or "").strip() for b in (_call_brand.get("effective_branches") or []) if isinstance(b, dict) and b.get("name")]
             if not _call_brand.get("has_branches") and _call_valid_branches:
                 if not selected_branch or selected_branch not in _call_valid_branches:
