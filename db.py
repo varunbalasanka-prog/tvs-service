@@ -1757,6 +1757,27 @@ def _init_db_impl():
             # Several serverless instances can cold-start at once; serialise the schema/backfill work
             # (held until this transaction commits) so they don't deadlock on the same tables.
             conn.execute("SELECT pg_advisory_xact_lock(?)", (7219041,))
+            # Fast-path: if latest schema & indexes already exist, skip redundant DDL (CREATE INDEX / ALTER TABLE)
+            # so cold-starting workers never acquire ShareLock/AccessExclusiveLock during active uploads.
+            try:
+                _pg_ready = (
+                    conn.execute(
+                        "SELECT 1 FROM information_schema.columns WHERE table_name = 'dealerships' AND column_name = 'psf_cutoff_date'"
+                    ).fetchone()
+                    and conn.execute(
+                        "SELECT 1 FROM pg_indexes WHERE indexname = 'uq_psf_cards_dealer_dedup'"
+                    ).fetchone()
+                    and conn.execute(
+                        "SELECT 1 FROM pg_indexes WHERE indexname = 'idx_fal_event_cust'"
+                    ).fetchone()
+                    and conn.execute(
+                        "SELECT 1 FROM pg_indexes WHERE indexname = 'idx_amc_adv'"
+                    ).fetchone()
+                )
+                if _pg_ready:
+                    return
+            except Exception:
+                pass
         conn.executescript(SCHEMA_SQL)
 
         pd_cols = {r["name"] for r in conn.execute("PRAGMA table_info(pickup_drop)").fetchall()}

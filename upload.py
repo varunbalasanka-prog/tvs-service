@@ -4661,7 +4661,7 @@ def _process_smart_service_files(files):
             _file_batch_id = None
             _totals_snap = dict(totals)
             _pf_len_snap = len(per_file_results)
-            for _attempt in range(3):
+            for _attempt in range(5):
                 try:
                     totals.clear()
                     totals.update(_totals_snap)
@@ -4770,8 +4770,8 @@ def _process_smart_service_files(files):
                             })
                     break
                 except Exception as _db_ex:
-                    if "deadlock detected" in str(_db_ex).lower() and _attempt < 2:
-                        _time.sleep(0.35 * (_attempt + 1))
+                    if "deadlock detected" in str(_db_ex).lower() and _attempt < 4:
+                        _time.sleep(0.5 * (_attempt + 1))
                         continue
                     raise
             if _file_batch_id is not None:
