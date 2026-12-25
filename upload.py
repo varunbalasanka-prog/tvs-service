@@ -3619,6 +3619,8 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         jtype_raw = _cell_str(row, c_jctype)
         jstat_raw = _cell_str(row, c_jcstat)
         r_no = clean_vehicle_id(_cell_str(row, c_reg))
+        if r_no.upper() in ("NEW", "UNREG", "TEMP", "FORREG", "FORREGN", "NA", "NIL"):
+            r_no = ""
         f_no = clean_vehicle_id(_cell_str(row, c_frame))
         if r_no and r_no == f_no:
             r_no = ""
@@ -3659,7 +3661,10 @@ def _process_s604_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         if jc_no and jc_no.lower() not in ("0", "-", "na", "n/a") and jc_no in by_jcno:
             cand_jc = by_jcno[jc_no]
             cand_fn_604 = clean_vehicle_id(cand_jc.get("frame_no") if isinstance(cand_jc, dict) else cand_jc["frame_no"]).lower()
-            if not f_no or not cand_fn_604 or f_no.lower() == cand_fn_604:
+            cand_rn_604 = clean_vehicle_id(cand_jc.get("reg_no") if isinstance(cand_jc, dict) else cand_jc["reg_no"]).lower()
+            fn_ok = (not f_no or not cand_fn_604 or f_no.lower() == cand_fn_604)
+            rn_ok = (not r_no or not cand_rn_604 or r_no.lower() == cand_rn_604)
+            if fn_ok and rn_ok:
                 existing_row = cand_jc
         if not existing_row and veh_dt_key in by_veh_dt:
             cand_604 = by_veh_dt[veh_dt_key]
@@ -3916,6 +3921,8 @@ def _process_s605_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
     for _, row in df.iterrows():
         jtype_raw = _cell_str(row, c_jtype)
         r_no = clean_vehicle_id(_cell_str(row, c_reg))
+        if r_no.upper() in ("NEW", "UNREG", "TEMP", "FORREG", "FORREGN", "NA", "NIL"):
+            r_no = ""
         f_no = clean_vehicle_id(_cell_str(row, c_frame))
         if r_no and r_no == f_no:
             r_no = ""
@@ -4202,6 +4209,8 @@ def _process_s904_df(conn, df, fname_raw, batch_id, now_dt_str, next_sno_ref):
         jtype_raw = _cell_str(row, c_jtype)
         jstat_raw = _cell_str(row, c_stat)
         r_no = clean_vehicle_id(_cell_str(row, c_reg))
+        if r_no.upper() in ("NEW", "UNREG", "TEMP", "FORREG", "FORREGN", "NA", "NIL"):
+            r_no = ""
         f_no = clean_vehicle_id(_cell_str(row, c_frame))
         if r_no and r_no == f_no:
             r_no = ""
