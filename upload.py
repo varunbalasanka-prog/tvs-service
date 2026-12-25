@@ -546,6 +546,17 @@ def backfill_latest_service_branch_and_reroute_unstarted(conn, target_keys=None)
 
     cust_upd_params = []
     rr_idx = 0
+    from db import DEFAULT_DEALER_CODE, get_active_dealer_code, get_dealer_branding
+    _rec_dc = get_active_dealer_code()
+    if _rec_dc != DEFAULT_DEALER_CODE:
+        _rec_brand = get_dealer_branding(conn)
+        _rec_def_br = ((_rec_brand.get("effective_branches") or [{}])[0].get("name")) or _rec_brand.get("location_name") or _rec_dc
+        if not _rec_brand.get("has_branches") and _rec_def_br:
+            conn.execute(
+                "UPDATE customers SET branch = ? WHERE TRIM(COALESCE(branch, '')) = ''",
+                (_rec_def_br,),
+            )
+        return 0
     for cr in cust_rows:
         if has_followup_started(cr):
             continue

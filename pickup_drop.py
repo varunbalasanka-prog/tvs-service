@@ -256,7 +256,9 @@ def get_pickup_drop_details():
                 p_otp_ok = str(pr.get("pickup_otp_status") or "").strip().lower() == "verified"
                 p_st_ok = str(pr.get("pickup_status") or "").strip().lower() in ("done", "picked up")
                 if p_otp_ok or p_st_ok:
-                    br_msg = normalize_branch_label(pd_info["branch"] or "Rathinam Nagar") or "Rathinam Nagar"
+                    from db import get_dealer_branding
+                    _pd_def_br = ((get_dealer_branding(conn).get("effective_branches") or [{}])[0].get("name")) or "Rathinam Nagar"
+                    br_msg = normalize_branch_label(pd_info["branch"] or _pd_def_br) or _pd_def_br
                     a_msg_g, c_msg_g = _compose_pd_messages(
                         pr,
                         cust_dict,
@@ -453,9 +455,11 @@ def update_pickup_drop_record():
             cfg = get_pd_charge_config(conn)
 
             if pd_row or confirm_booking_flag or otp_action or pickup_location or dropping_location or final_alloc_str:
+                from db import get_dealer_branding
+                _pd_def_br2 = ((get_dealer_branding(conn).get("effective_branches") or [{}])[0].get("name")) or "Rathinam Nagar"
                 active_br = normalize_branch_label(
-                    branch_val or (pd_row["branch"] if pd_row else "") or str(cust_row["branch"] or "Rathinam Nagar").strip() or "Rathinam Nagar"
-                ) or "Rathinam Nagar"
+                    branch_val or (pd_row["branch"] if pd_row else "") or str(cust_row["branch"] or _pd_def_br2).strip() or _pd_def_br2
+                ) or _pd_def_br2
                 # Strict branch validation for manual technician/drop person updates
                 if final_alloc_str or allocated_drop_person:
                     t_rows = conn.execute("SELECT name, branch FROM technicians").fetchall()

@@ -65,7 +65,10 @@ calling_bp = Blueprint("calling_bp", __name__)
 @calling_bp.route("/api/pickup_drop/calculate_charge", methods=["POST"])
 def api_calculate_pd_charge():
     data = request.get_json() or {}
-    branch = str(data.get("branch", "Rathinam Nagar")).strip()
+    from db import get_dealer_branch_locations
+    locs_map = get_dealer_branch_locations()
+    first_br_info = next(iter(locs_map.values()), BRANCH_LOCATIONS["Rathinam Nagar"])
+    branch = str(data.get("branch") or first_br_info.get("name") or "Rathinam Nagar").strip()
     vehicle_condition = str(data.get("vehicle_condition", "Running Condition")).strip()
     type_of_request = str(data.get("type_of_request", "Pickup & Drop")).strip()
     same_as_pickup = bool(data.get("same_as_pickup", True))
@@ -75,7 +78,7 @@ def api_calculate_pd_charge():
     d_lat = data.get("drop_lat")
     d_lng = data.get("drop_lng")
 
-    br_info = BRANCH_LOCATIONS.get(branch, BRANCH_LOCATIONS["Rathinam Nagar"])
+    br_info = locs_map.get(branch, first_br_info)
     br_lat, br_lng = br_info["lat"], br_info["lng"]
 
     init_db()
@@ -272,7 +275,13 @@ def public_online_booking(row_index):
             loc_sel_raw = request.form.get("location_selected", "").strip()
             loc_selected = (loc_sel_raw == "1") or bool(pickup_location)
 
-            if selected_branch not in ["Rathinam Nagar", "Palanichettipatti"]:
+            from db import get_dealer_branding
+            _ob_brand = get_dealer_branding(conn)
+            _ob_valid_branches = [str(b.get("name") or "").strip() for b in (_ob_brand.get("effective_branches") or []) if isinstance(b, dict) and b.get("name")]
+            if not _ob_brand.get("has_branches") and _ob_valid_branches:
+                if not selected_branch or selected_branch not in _ob_valid_branches:
+                    selected_branch = _ob_valid_branches[0]
+            elif _ob_valid_branches and selected_branch not in _ob_valid_branches:
                 return render_template(
                     "online_booking.html",
                     cust=cust_data,
@@ -280,7 +289,7 @@ def public_online_booking(row_index):
                     cce_mobile=cce_mobile,
                     mobiles=mobiles,
                     min_date=min_date,
-                    error_msg="கிளையைத் (Rathinam Nagar / Palanichettipatti) தேர்ந்தெடுக்கவும்.",
+                    error_msg=f"கிளையைத் ({' / '.join(_ob_valid_branches)}) தேர்ந்தெடுக்கவும்.",
                 )
 
             p_req_time = ""
@@ -1025,8 +1034,14 @@ def save_calling_status():
         if norm_c_status == "local service" and str(data.get("next_service_willing") or "Yes").strip().lower() == "no" and len(remarks) < 3:
             return reject_with_misuse_log("Remarks / Reason details are compulsory when Customer is Not Interested!", "Empty Mandatory Remarks Blocked", customer_id=row_index)
         if norm_c_status == "appointment fixed":
-            if selected_branch not in ["Rathinam Nagar", "Palanichettipatti"]:
-                return jsonify({"status": "error", "message": "கிளையைத் (Rathinam Nagar / Palanichettipatti) தேர்ந்தெடுக்கவும்."}), 400
+            from db import get_dealer_branding
+            _call_brand = get_dealer_branding(conn)
+            _call_valid_branches = [str(b.get("name") or "").strip() for b in (_call_brand.get("effective_branches") or []) if isinstance(b, dict) and b.get("name")]
+            if not _call_brand.get("has_branches") and _call_valid_branches:
+                if not selected_branch or selected_branch not in _call_valid_branches:
+                    selected_branch = _call_valid_branches[0]
+            elif _call_valid_branches and selected_branch not in _call_valid_branches:
+                return jsonify({"status": "error", "message": f"கிளையைத் ({' / '.join(_call_valid_branches)}) தேர்ந்தெடுக்கவும்."}), 400
             if pickup_required in ["Yes", "ஆம்"]:
                 if not is_valid_location_link(pickup_location):
                     return reject_with_misuse_log("CCE புக்கிங்கில் Pickup Location Link கட்டாயம்! Map மூலம் தேர்வு செய்யவும்.", "Missing Map Location Link Blocked", customer_id=row_index)

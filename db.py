@@ -5900,20 +5900,23 @@ def save_role_permissions_matrix(role_name, perms_dict, conn=None):
 
 
 def normalize_branch_label(raw_branch):
-    """Canonicalize branch names to Rathinam Nagar / Palanichettipatti when recognizable."""
+    """Canonicalize branch names to Rathinam Nagar / Palanichettipatti for SMM; preserve custom dealer branches."""
     s = str(raw_branch or "").strip()
     low = s.lower()
     if not low:
         return ""
-    if "palani" in low or "palli" in low or "pc patti" in low or "pcpatti" in low or low in ("ps", "pc", "theni - ps"):
-        return "Palanichettipatti"
-    if "rathinam" in low or low in ("theni", "rn", "theni - rn") or "main" in low or "shri murugesan" in low or "smm" in low:
-        return "Rathinam Nagar"
+    if get_active_dealer_code() == DEFAULT_DEALER_CODE:
+        if "palani" in low or "palli" in low or "pc patti" in low or "pcpatti" in low or low in ("ps", "pc", "theni - ps"):
+            return "Palanichettipatti"
+        if "rathinam" in low or low in ("theni", "rn", "theni - rn") or "main" in low or "shri murugesan" in low or "smm" in low:
+            return "Rathinam Nagar"
     return s
 
 
 def resolve_branch_from_jc_no(jc_no):
-    """Identify branch directly from DMS Job Card Number series (3xxx -> Palanichettipatti, >=10000 -> Rathinam Nagar)."""
+    """Identify branch directly from DMS Job Card Number series for SMM (3xxx -> Palanichettipatti, >=10000 -> Rathinam Nagar)."""
+    if get_active_dealer_code() != DEFAULT_DEALER_CODE:
+        return ""
     s = str(jc_no or "").strip().split(".")[0].strip()
     if s.isdigit():
         num = int(s)
