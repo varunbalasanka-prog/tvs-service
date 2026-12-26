@@ -6715,9 +6715,9 @@ def api_messages_recipients():
     """Return categorized message recipients (CCEs, Admins, Advisors, Super Admins)."""
     init_db()
     with db_session() as conn:
-        cces = [{"name": str(r["name"]).strip(), "role": "cce"} for r in conn.execute("SELECT name FROM cces ORDER BY name ASC").fetchall() if str(r["name"] or "").strip()]
+        cces = [{"name": str(r["name"]).strip(), "role": "cce"} for r in conn.execute("SELECT name FROM cces WHERE COALESCE(is_left, 0) = 0 ORDER BY name ASC").fetchall() if str(r["name"] or "").strip()]
         admins = [{"name": str(r["name"]).strip(), "role": "admin"} for r in conn.execute("SELECT name FROM admins ORDER BY name ASC").fetchall() if str(r["name"] or "").strip()]
-        advisors = [{"name": str(r["name"]).strip(), "role": "advisor"} for r in conn.execute("SELECT name FROM advisors ORDER BY name ASC").fetchall() if str(r["name"] or "").strip()]
+        advisors = [{"name": str(r["name"]).strip(), "role": "advisor"} for r in conn.execute("SELECT name FROM advisors WHERE LOWER(COALESCE(status, 'Active')) != 'inactive' ORDER BY name ASC").fetchall() if str(r["name"] or "").strip()]
         sas = [{"name": str(r["name"]).strip(), "role": "super_admin"} for r in conn.execute("SELECT name FROM super_admin ORDER BY id ASC").fetchall() if str(r["name"] or "").strip()]
     return jsonify({
         "status": "success",

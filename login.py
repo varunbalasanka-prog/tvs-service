@@ -412,7 +412,7 @@ def verify_user_login(username, password, dealer_code=""):
                 }
 
         # 4. CCE (Customer Care Executive)
-        for row in conn.execute("SELECT id, name, login_id, password, official_mobile, mobile FROM cces").fetchall():
+        for row in conn.execute("SELECT id, name, login_id, password, official_mobile, mobile FROM cces WHERE COALESCE(is_left, 0) = 0").fetchall():
             c_name = str(row["name"] or "").strip()
             c_id = str(row["login_id"] or c_name).strip()
             c_pass = str(row["password"] or "").strip()
@@ -427,7 +427,7 @@ def verify_user_login(username, password, dealer_code=""):
                 }
 
         # 5. Service Advisor
-        for row in conn.execute("SELECT id, name, login_id, password, official_mobile, mobile FROM advisors").fetchall():
+        for row in conn.execute("SELECT id, name, login_id, password, official_mobile, mobile FROM advisors WHERE LOWER(COALESCE(status, 'Active')) != 'inactive'").fetchall():
             adv_name = str(row["name"] or "").strip()
             adv_id = str(row["login_id"] or adv_name).strip()
             adv_pass = str(row["password"] or "").strip()

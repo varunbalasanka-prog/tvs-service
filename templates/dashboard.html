@@ -331,6 +331,13 @@
                             <button type="button" class="pwd-eye-btn" onclick="togglePwdEye('ccePassword', this)">👁️</button>
                         </div>
                     </div>
+                    <div class="form-group">
+                        <label>Status</label>
+                        <select id="cceStatus" class="form-control">
+                            <option value="Active">Active</option>
+                            <option value="Inactive">Inactive</option>
+                        </select>
+                    </div>
                     <button class="btn" onclick="saveCCE()">Save CCE</button>
                     <button type="button" class="btn-clear" onclick="clearCceForm()">Clear</button>
                     <div id="cceMsg"></div>
@@ -387,7 +394,12 @@
                 </div>
 
                 <div class="card">
-                    <h3>Registered CCE List</h3>
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                        <h3 style="margin:0;">Registered CCE List <span id="cceCountBadge" style="font-size:12px; color:#64748b; font-weight:600;"></span></h3>
+                        <label style="font-size:12px; font-weight:700; color:#334155; display:flex; align-items:center; gap:5px; cursor:pointer; background:#f1f5f9; padding:5px 10px; border-radius:6px; border:1px solid #cbd5e1;">
+                            <input type="checkbox" id="cceShowInactiveChk" onchange="loadCCEs()"> View Also Inactive List
+                        </label>
+                    </div>
                     <div style="max-height: 260px; overflow-y: auto;">
                         <table id="cceTable">
                             <thead>
@@ -396,6 +408,7 @@
                                     <th>Branch</th>
                                     <th>Type</th>
                                     <th>Mobile</th>
+                                    <th>Status</th>
                                     <th>Action</th>
                                 </tr>
                             </thead>
@@ -481,13 +494,25 @@
                         <label>DMS Alias Names (Comma-separated, auto re-maps S604/S605/S702)</label>
                         <input type="text" id="advisorDmsAliases" class="form-control" placeholder="e.g. KARTHICK R, K.KARTHIK">
                     </div>
+                    <div class="form-group">
+                        <label>Status</label>
+                        <select id="advisorStatus" class="form-control">
+                            <option value="Active">Active</option>
+                            <option value="Inactive">Inactive</option>
+                        </select>
+                    </div>
                     <button class="btn" onclick="saveAdvisor()">Save Service Advisor</button>
                     <button type="button" class="btn-clear" onclick="clearAdvisorForm()">Clear</button>
                     <div id="advisorMsg"></div>
                 </div>
 
                 <div class="card">
-                    <h3>Registered Service Advisor List</h3>
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                        <h3 style="margin:0;">Registered Service Advisor List <span id="advisorCountBadge" style="font-size:12px; color:#64748b; font-weight:600;"></span></h3>
+                        <label style="font-size:12px; font-weight:700; color:#334155; display:flex; align-items:center; gap:5px; cursor:pointer; background:#f1f5f9; padding:5px 10px; border-radius:6px; border:1px solid #cbd5e1;">
+                            <input type="checkbox" id="advisorShowInactiveChk" onchange="loadAdvisors()"> View Also Inactive List
+                        </label>
+                    </div>
                     <div style="max-height: 400px; overflow-y: auto;">
                         <table id="advisorTable">
                             <thead>
@@ -497,6 +522,7 @@
                                     <th>Mobile Number</th>
                                     <th>P&amp;D Category</th>
                                     <th>Login ID</th>
+                                    <th>Status</th>
                                     <th>Action</th>
                                 </tr>
                             </thead>
@@ -1899,6 +1925,7 @@
             document.getElementById('cceMobile').value = '';
             document.getElementById('cceLoginId').value = '';
             document.getElementById('ccePassword').value = '';
+            if (document.getElementById('cceStatus')) document.getElementById('cceStatus').value = 'Active';
         }
 
         function clearAdvisorForm() {
@@ -1908,6 +1935,7 @@
             document.getElementById('advisorMobile').value = '';
             document.getElementById('advisorLoginId').value = '';
             document.getElementById('advisorPassword').value = '';
+            if (document.getElementById('advisorStatus')) document.getElementById('advisorStatus').value = 'Active';
         }
 
         function clearAdminForm() {
@@ -2254,9 +2282,10 @@
             const mobile = document.getElementById('cceMobile').value.trim();
             const login_id = document.getElementById('cceLoginId').value.trim();
             const password = document.getElementById('ccePassword').value.trim();
+            const status = (document.getElementById('cceStatus') || {}).value || 'Active';
             const msgDiv = document.getElementById('cceMsg');
 
-            if (!name || !mobile) {
+            if (!name || (status !== 'Inactive' && !mobile)) {
                 msgDiv.style.color = "red";
                 msgDiv.innerText = "Please enter CCE Name and Mobile Number!";
                 return;
@@ -2266,7 +2295,7 @@
                 const res = await fetch('/api/cce/save', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ name, branch, followup_type, mobile, login_id, password })
+                    body: JSON.stringify({ name, branch, followup_type, mobile, login_id, password, status })
                 });
                 const data = await res.json();
                 if (res.ok) {
@@ -2293,6 +2322,9 @@
                     const tbody = document.getElementById('cceTableBody');
                     tbody.innerHTML = '';
                     cachedUsersByRole.cce = [];
+                    const showInactive = !!(document.getElementById('cceShowInactiveChk')?.checked);
+                    let activeCnt = 0;
+                    let inactiveCnt = 0;
                     data.data.forEach(item => {
                         const name = item['CCE Name'] || item['Name'] || '';
                         const branch = item['Branch'] || '';
@@ -2300,20 +2332,37 @@
                         const mob = item['Mobile Number'] || '';
                         const lid = item['Login ID'] || name;
                         const pwd = item['Password'] || name.slice(0, 3);
+                        const st = (item['Status'] || (item['is_left'] ? 'Inactive' : 'Active'));
+                        const isInactive = st.toLowerCase() === 'inactive';
                         if (name) {
-                            cachedUsersByRole.cce.push({ name, login_id: lid });
-                            tbody.innerHTML += `<tr>
+                            if (isInactive) inactiveCnt++; else activeCnt++;
+                            if (!isInactive) {
+                                cachedUsersByRole.cce.push({ name, login_id: lid });
+                            }
+                            if (isInactive && !showInactive) return;
+                            const badge = isInactive
+                                ? '<span style="background:#fee2e2; color:#991b1b; padding:2px 6px; border-radius:4px; font-size:11px; font-weight:700;">Inactive</span>'
+                                : '<span style="background:#dcfce7; color:#166534; padding:2px 6px; border-radius:4px; font-size:11px; font-weight:700;">Active</span>';
+                            const rowStyle = isInactive ? ' style="opacity:0.65; background:#fef2f2;"' : '';
+                            const safeName = name.replace(/'/g, "\\'");
+                            const safeBr = branch.replace(/'/g, "\\'");
+                            const safeLid = lid.replace(/'/g, "\\'");
+                            const safePwd = pwd.replace(/'/g, "\\'");
+                            tbody.innerHTML += `<tr${rowStyle}>
                                 <td>${name}</td>
                                 <td>${branch || '-'}</td>
                                 <td>${fType}</td>
                                 <td>${mob}</td>
+                                <td>${badge}</td>
                                 <td>
-                                    <button class="action-btn" onclick="editCCE('${name}', '${branch}', '${fType}', '${mob}', '${lid}', '${pwd}')">Edit</button>
-                                    <button class="action-btn delete-btn" onclick="deleteCCE('${name}')">Delete</button>
+                                    <button class="action-btn" onclick="editCCE('${safeName}', '${safeBr}', '${fType}', '${mob}', '${safeLid}', '${safePwd}', '${st}')">Edit</button>
+                                    <button class="action-btn delete-btn" onclick="deleteCCE('${safeName}')">Delete</button>
                                 </td>
                             </tr>`;
                         }
                     });
+                    const cntEl = document.getElementById('cceCountBadge');
+                    if (cntEl) cntEl.innerText = `(Active: ${activeCnt} | Inactive: ${inactiveCnt})`;
                     const srcSel = document.getElementById('shuffleSourceCce');
                     const tgtBox = document.getElementById('shuffleTargetCceBox');
                     if (srcSel) {
@@ -2418,13 +2467,14 @@
             if (res.ok) loadUnmappedDmsNames();
         }
 
-        function editCCE(name, branch, type, mobile, loginId, password) {
+        function editCCE(name, branch, type, mobile, loginId, password, status) {
             document.getElementById('cceName').value = name;
             document.getElementById('cceBranch').value = branch || '';
             document.getElementById('cceType').value = type;
             document.getElementById('cceMobile').value = mobile;
             document.getElementById('cceLoginId').value = loginId;
             document.getElementById('ccePassword').value = password;
+            if (document.getElementById('cceStatus')) document.getElementById('cceStatus').value = (status === 'Inactive') ? 'Inactive' : 'Active';
             window.scrollTo({ top: 0, behavior: 'smooth' });
         }
 
@@ -2512,9 +2562,10 @@
             const password = document.getElementById('advisorPassword').value.trim();
             const dms_aliases = (document.getElementById('advisorDmsAliases') || {}).value?.trim() || '';
             const pd_category = (document.getElementById('advisorPdCategory') || {}).value || 'Both';
+            const status = (document.getElementById('advisorStatus') || {}).value || 'Active';
             const msgDiv = document.getElementById('advisorMsg');
 
-            if (!name || !mobile) {
+            if (!name || (status !== 'Inactive' && !mobile)) {
                 msgDiv.style.color = "red";
                 msgDiv.innerText = "Please enter Advisor Name and Mobile Number!";
                 return;
@@ -2524,7 +2575,7 @@
                 const res = await fetch('/api/advisor/save', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ original_name, name, branch, branch_effective_from, branch_effective_to, mobile, login_id, password, dms_aliases, pd_category })
+                    body: JSON.stringify({ original_name, name, branch, branch_effective_from, branch_effective_to, mobile, login_id, password, dms_aliases, pd_category, status })
                 });
                 const data = await res.json();
                 if (res.ok) {
@@ -2551,6 +2602,9 @@
                     const advisorTbody = document.getElementById('advisorTableBody');
                     advisorTbody.innerHTML = '';
                     cachedUsersByRole.advisor = [];
+                    const showInactive = !!(document.getElementById('advisorShowInactiveChk')?.checked);
+                    let activeCnt = 0;
+                    let inactiveCnt = 0;
                     data.data.forEach(item => {
                         const name = item['Advisor Name'] || item['Name'] || '';
                         const branch = item['Branch'] || '';
@@ -2558,21 +2612,38 @@
                         const lid = item['Login ID'] || name;
                         const pwd = item['Password'] || name.slice(0, 3);
                         const pdCat = item['P&D Category'] || 'Both';
+                        const st = item['Status'] || 'Active';
+                        const isInactive = st.toLowerCase() === 'inactive';
                         if (name) {
-                            cachedUsersByRole.advisor.push({ name, login_id: lid });
-                            advisorTbody.innerHTML += `<tr>
+                            if (isInactive) inactiveCnt++; else activeCnt++;
+                            if (!isInactive) {
+                                cachedUsersByRole.advisor.push({ name, login_id: lid });
+                            }
+                            if (isInactive && !showInactive) return;
+                            const badge = isInactive
+                                ? '<span style="background:#fee2e2; color:#991b1b; padding:2px 6px; border-radius:4px; font-size:11px; font-weight:700;">Inactive</span>'
+                                : '<span style="background:#dcfce7; color:#166534; padding:2px 6px; border-radius:4px; font-size:11px; font-weight:700;">Active</span>';
+                            const rowStyle = isInactive ? ' style="opacity:0.65; background:#fef2f2;"' : '';
+                            const safeName = name.replace(/'/g, "\\'");
+                            const safeBr = branch.replace(/'/g, "\\'");
+                            const safeLid = lid.replace(/'/g, "\\'");
+                            const safePwd = pwd.replace(/'/g, "\\'");
+                            advisorTbody.innerHTML += `<tr${rowStyle}>
                                 <td>${name}</td>
                                 <td>${branch || '-'}</td>
                                 <td>${mob}</td>
                                 <td><span style="background:#e0f2fe; color:#0369a1; padding:2px 6px; border-radius:4px; font-size:11px; font-weight:700;">${pdCat}</span></td>
                                 <td>${lid}</td>
+                                <td>${badge}</td>
                                 <td>
-                                    <button class="action-btn" onclick="editAdvisor('${name}', '${branch}', '${mob}', '${lid}', '${pwd}', '${pdCat}')">Edit</button>
-                                    <button class="action-btn delete-btn" onclick="deleteAdvisor('${name}')">Delete</button>
+                                    <button class="action-btn" onclick="editAdvisor('${safeName}', '${safeBr}', '${mob}', '${safeLid}', '${safePwd}', '${pdCat}', '${st}')">Edit</button>
+                                    <button class="action-btn delete-btn" onclick="deleteAdvisor('${safeName}')">Delete</button>
                                 </td>
                             </tr>`;
                         }
                     });
+                    const cntEl = document.getElementById('advisorCountBadge');
+                    if (cntEl) cntEl.innerText = `(Active: ${activeCnt} | Inactive: ${inactiveCnt})`;
                     const srcSel = document.getElementById('shuffleSourceCce');
                     const tgtBox = document.getElementById('shuffleTargetCceBox');
                     if (srcSel) {
@@ -2677,7 +2748,7 @@
             if (res.ok) loadUnmappedDmsNames();
         }
 
-        function editAdvisor(name, branch, mobile, loginId, password, pdCat) {
+        function editAdvisor(name, branch, mobile, loginId, password, pdCat, status) {
             document.getElementById('advisorOriginalName').value = name;
             document.getElementById('advisorName').value = name;
             document.getElementById('advisorBranch').value = branch || '';
@@ -2685,6 +2756,7 @@
             document.getElementById('advisorLoginId').value = loginId;
             document.getElementById('advisorPassword').value = password;
             if (document.getElementById('advisorPdCategory')) document.getElementById('advisorPdCategory').value = pdCat || 'Both';
+            if (document.getElementById('advisorStatus')) document.getElementById('advisorStatus').value = (status === 'Inactive') ? 'Inactive' : 'Active';
             window.scrollTo({ top: 0, behavior: 'smooth' });
         }
 

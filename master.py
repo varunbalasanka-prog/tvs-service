@@ -58,8 +58,10 @@ def save_cce_master():
     mobile = str(data.get("official_mobile") or data.get("mobile") or "").strip()
     login_id = str(data.get("login_id", "")).strip() or name
     password = hash_password(str(data.get("password", "")).strip())
+    status_raw = str(data.get("status") or "Active").strip().lower()
+    is_left_val = 1 if status_raw in ("inactive", "left", "1", "true") else 0
 
-    if not name or not mobile:
+    if not name or (is_left_val == 0 and not mobile):
         return jsonify({"status": "error", "message": "CCE Name and Official Mobile Number are required!"}), 400
 
     init_db()
@@ -67,19 +69,22 @@ def save_cce_master():
     try:
         with db_session() as conn:
             existing = conn.execute(
-                "SELECT id, name FROM cces WHERE LOWER(TRIM(name)) = ? LIMIT 1",
+                "SELECT id, name, branch FROM cces WHERE LOWER(TRIM(name)) = ? LIMIT 1",
                 (target_lookup,),
             ).fetchone()
 
             if existing:
                 old_cce_nm = str(existing["name"] or original_name or "").strip()
+                old_br = str(existing["branch"] or "").strip()
+                if not branch and old_br:
+                    branch = old_br
                 conn.execute(
                     """
                     UPDATE cces
-                    SET name = ?, branch = ?, followup_type = ?, mobile = ?, official_mobile = ?, login_id = ?, password = COALESCE(NULLIF(?, ''), password)
+                    SET name = ?, branch = ?, followup_type = ?, mobile = ?, official_mobile = ?, login_id = ?, password = COALESCE(NULLIF(?, ''), password), is_left = ?
                     WHERE id = ?
                     """,
-                    (name, branch, followup_type, mobile, mobile, login_id, password, existing["id"]),
+                    (name, branch, followup_type, mobile, mobile, login_id, password, is_left_val, existing["id"]),
                 )
                 renamed_cnt = 0
                 if old_cce_nm and old_cce_nm.lower() != name.lower():
@@ -94,10 +99,10 @@ def save_cce_master():
             else:
                 conn.execute(
                     """
-                    INSERT INTO cces (name, branch, followup_type, mobile, official_mobile, login_id, password)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO cces (name, branch, followup_type, mobile, official_mobile, login_id, password, is_left)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (name, branch, followup_type, mobile, mobile, login_id, password or hash_password(name[:3] if name else "")),
+                    (name, branch, followup_type, mobile, mobile, login_id, password or hash_password(name[:3] if name else ""), is_left_val),
                 )
                 msg = f"CCE '{name}' added successfully!"
         return jsonify({"status": "success", "message": msg})
@@ -122,6 +127,8 @@ def get_cce_master():
                     "Personal Number": str(r["personal_mobile"] or ""),
                     "Login ID": str(r["login_id"] or r["name"] or ""),
                     "Password": "",
+                    "Status": "Inactive" if int(r["is_left"] or 0) == 1 else "Active",
+                    "is_left": bool(int(r["is_left"] or 0)),
                 }
                 for r in rows
             ]
@@ -285,8 +292,9 @@ def save_advisor_master():
     pd_category = str(data.get("pd_category") or "Both").strip() or "Both"
     if pd_category not in ("EV Only", "ICE Only", "Both"):
         pd_category = "Both"
+    status_val = "Inactive" if str(data.get("status") or "Active").strip().lower() == "inactive" else "Active"
 
-    if not name or not mobile:
+    if not name or (status_val != "Inactive" and not mobile):
         return jsonify({"status": "error", "message": "Advisor Name and Official Mobile Number are required!"}), 400
 
     init_db()
@@ -299,13 +307,15 @@ def save_advisor_master():
             ).fetchone()
             if existing:
                 old_br = str(existing["branch"] or "").strip()
+                if not branch and old_br:
+                    branch = old_br
                 conn.execute(
                     """
                     UPDATE advisors
-                    SET name = ?, branch = ?, mobile = ?, official_mobile = ?, login_id = ?, password = COALESCE(NULLIF(?, ''), password), dms_aliases = ?, pd_category = ?
+                    SET name = ?, branch = ?, mobile = ?, official_mobile = ?, login_id = ?, password = COALESCE(NULLIF(?, ''), password), dms_aliases = ?, pd_category = ?, status = ?
                     WHERE id = ?
                     """,
-                    (name, branch, mobile, mobile, login_id, password, dms_aliases, pd_category, existing["id"]),
+                    (name, branch, mobile, mobile, login_id, password, dms_aliases, pd_category, status_val, existing["id"]),
                 )
                 if branch and (eff_from or normalize_branch_label(old_br) != normalize_branch_label(branch)):
                     use_from = eff_from or datetime.now().strftime("%Y-%m-%d")
@@ -322,10 +332,10 @@ def save_advisor_master():
             else:
                 conn.execute(
                     """
-                    INSERT INTO advisors (name, branch, mobile, official_mobile, login_id, password, dms_aliases, pd_category)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO advisors (name, branch, mobile, official_mobile, login_id, password, dms_aliases, pd_category, status)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (name, branch, mobile, mobile, login_id, password or hash_password(name[:3] if name else ""), dms_aliases, pd_category),
+                    (name, branch, mobile, mobile, login_id, password or hash_password(name[:3] if name else ""), dms_aliases, pd_category, status_val),
                 )
                 if branch:
                     use_from = eff_from or datetime.now().strftime("%Y-%m-%d")
