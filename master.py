@@ -1935,6 +1935,126 @@ def admin_upload_audit_summary():
 
 
 
+@master_bp.route("/api/admin/held_without_followup_audit", methods=["GET"])
+def api_held_without_followup_audit():
+    """Analyze all 'Service Done Without Follow-up' rows and explain why any overdue vehicle is still held."""
+    from db import (
+        CLOSED_OR_DONE_STATUS_TOKENS,
+        clean_vehicle_id,
+        get_active_dealer_code,
+        is_blocked_customer_dict,
+        normalize_date_iso,
+        parse_date_obj,
+    )
+    from service_schedule import get_model_schedule
+    init_db()
+    try:
+        today = datetime.now().date()
+        with db_session() as conn:
+            cust_rows = conn.execute(
+                """
+                SELECT id, reg_no, frame_no, customer_name, model, sale_date,
+                       actual_service_date, last_service_date, service_due_date,
+                       current_status, blacklist_status, dropped_reason, contacted_status
+                FROM customers
+                ORDER BY id DESC
+                """
+            ).fetchall()
+
+            open_keys = set()
+            blocked_keys = set()
+            sd_no_fu_rows = []
+            for r in cust_rows:
+                rk = clean_vehicle_id(r["reg_no"]).lower()
+                fk = clean_vehicle_id(r["frame_no"]).lower()
+                keys = [k for k in (rk, fk) if k]
+                st_low = str(r["current_status"] or "").strip().lower()
+                if is_blocked_customer_dict({
+                    "current_status": r["current_status"],
+                    "blacklist_status": r["blacklist_status"],
+                    "dropped_reason": r["dropped_reason"],
+                    "contacted_status": r["contacted_status"],
+                }):
+                    blocked_keys.update(keys)
+                    continue
+                if not any(tok in st_low for tok in CLOSED_OR_DONE_STATUS_TOKENS):
+                    open_keys.update(keys)
+                if "without follow-up" in st_low or "without followup" in st_low:
+                    sd_no_fu_rows.append(dict(r))
+
+            sv_latest = {}
+            for sv in conn.execute(
+                "SELECT reg_no, frame_no, job_card_date, service_type, is_pdi, jc_status FROM service_vehicles WHERE COALESCE(is_pdi, 0) = 0"
+            ).fetchall():
+                if "cancel" in str(sv["jc_status"] or "").lower():
+                    continue
+                jd = parse_date_obj(sv["job_card_date"])
+                if not jd:
+                    continue
+                for k in (clean_vehicle_id(sv["reg_no"]).lower(), clean_vehicle_id(sv["frame_no"]).lower()):
+                    if k and (k not in sv_latest or jd > sv_latest[k]):
+                        sv_latest[k] = jd
+
+        seen_veh = set()
+        counts = {
+            "total_rows": len(sd_no_fu_rows),
+            "already_in_open_followup": 0,
+            "blocked": 0,
+            "eligible_now_90d_120d": 0,
+            "within_90d_120d_window": 0,
+            "no_service_date": 0,
+        }
+        eligible_samples = []
+        for r in sd_no_fu_rows:
+            rk = clean_vehicle_id(r["reg_no"]).lower()
+            fk = clean_vehicle_id(r["frame_no"]).lower()
+            vk = rk or fk
+            if not vk or vk in seen_veh:
+                continue
+            seen_veh.add(vk)
+            keys = [k for k in (rk, fk) if k]
+            if any(k in open_keys for k in keys):
+                counts["already_in_open_followup"] += 1
+                continue
+            if any(k in blocked_keys for k in keys):
+                counts["blocked"] += 1
+                continue
+            _, sched = get_model_schedule(r.get("model") or "")
+            thresh = int(sched.get("paid_days") or 120)
+            ref_d = (
+                max((sv_latest[k] for k in keys if k in sv_latest), default=None)
+                or parse_date_obj(r.get("actual_service_date"))
+                or parse_date_obj(r.get("last_service_date"))
+            )
+            if not ref_d:
+                counts["no_service_date"] += 1
+                continue
+            age = (today - ref_d).days
+            if age >= thresh:
+                counts["eligible_now_90d_120d"] += 1
+                if len(eligible_samples) < 30:
+                    eligible_samples.append({
+                        "reg_no": r.get("reg_no") or r.get("frame_no") or "-",
+                        "customer": r.get("customer_name") or "-",
+                        "model": r.get("model") or "-",
+                        "last_service": ref_d.isoformat(),
+                        "days_ago": age,
+                        "threshold": thresh,
+                    })
+            else:
+                counts["within_90d_120d_window"] += 1
+
+        return jsonify({
+            "status": "success",
+            "dealer_code": get_active_dealer_code(),
+            "unique_vehicles": len(seen_veh),
+            "counts": counts,
+            "eligible_samples": eligible_samples,
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
 @master_bp.route("/api/admin/upload_date_coverage", methods=["GET"])
 def api_upload_date_coverage():
     """Analyze uploaded S604/S605 dates in service_vehicles and report missing months & missing working days."""

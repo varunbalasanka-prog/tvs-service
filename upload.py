@@ -2582,6 +2582,12 @@ def pull_serviced_vehicles_90d_to_followup(conn=None, skip_promote=False):
     with no newer service after it, and insert into `customers` under `Paid Service`.
     """
     def _run(c):
+        from db import USE_POSTGRES
+        if USE_POSTGRES:
+            try:
+                c.execute("SET LOCAL statement_timeout = '180000'")
+            except Exception:
+                pass
         if not skip_promote:
             promote_due_90d_customers(conn=c, skip_repair=True)
         cce_list = _load_cce_list(c)
@@ -2876,8 +2882,7 @@ def pull_serviced_vehicles_90d_to_followup(conn=None, skip_promote=False):
                 open_followup_keys.add(k)
 
         if insert_90d_rows:
-            c.executemany(
-                """
+            _sql_90d_ins = """
                 INSERT INTO customers (
                     s_no, uploaded_at, customer_name, address, landmark,
                     mobile_1, mobile_2, mobile_3, mobile_4,
@@ -2885,9 +2890,9 @@ def pull_serviced_vehicles_90d_to_followup(conn=None, skip_promote=False):
                     service_due_date, last_service_date, last_service_type, last_service_km,
                     source, cce_name, cce_mobile, branch, created_at, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                insert_90d_rows,
-            )
+            """
+            for _i90 in range(0, len(insert_90d_rows), 100):
+                c.executemany(_sql_90d_ins, insert_90d_rows[_i90:_i90 + 100])
 
         log_sync_event(
             c,
@@ -2910,6 +2915,12 @@ def pull_30d_not_followup_return(conn=None, skip_promote=False):
     carrying full previous history into `previous_history_json` and `parent_customer_id`.
     """
     def _run(c):
+        from db import USE_POSTGRES
+        if USE_POSTGRES:
+            try:
+                c.execute("SET LOCAL statement_timeout = '180000'")
+            except Exception:
+                pass
         if not skip_promote:
             promote_due_90d_customers(conn=c, skip_repair=True)
         cce_list = _load_cce_list(c)
@@ -3099,8 +3110,7 @@ def pull_30d_not_followup_return(conn=None, skip_promote=False):
                 active_keys.add(fk)
 
         if insert_30d_rows:
-            c.executemany(
-                """
+            _sql_30d_ins = """
                 INSERT INTO customers (
                     s_no, parent_customer_id, uploaded_at, customer_name, address, landmark,
                     mobile_1, mobile_2, mobile_3, mobile_4,
@@ -3110,9 +3120,9 @@ def pull_30d_not_followup_return(conn=None, skip_promote=False):
                     source, cce_name, cce_mobile, branch, remarks, previous_history_json,
                     created_at, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                insert_30d_rows,
-            )
+            """
+            for _i30 in range(0, len(insert_30d_rows), 100):
+                c.executemany(_sql_30d_ins, insert_30d_rows[_i30:_i30 + 100])
 
         log_sync_event(
             c,

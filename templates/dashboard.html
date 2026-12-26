@@ -884,9 +884,13 @@
                 <div id="uploadDateCoverageCard" style="background:#fffbeb; border:1px solid #fcd34d; border-radius:8px; padding:12px; margin-bottom:14px; font-size:12px;">
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
                         <b style="color:#92400e;">📅 S604 &amp; S605 Missing Months / Missing Dates Checker</b>
-                        <button type="button" class="btn" style="margin-top:0; padding:4px 10px; font-size:11px; background:#b45309;" onclick="loadUploadDateCoverage()">🔍 Check Missing Months &amp; Dates</button>
+                        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                            <button type="button" class="btn" style="margin-top:0; padding:4px 10px; font-size:11px; background:#b45309;" onclick="loadUploadDateCoverage()">🔍 Check Missing Months &amp; Dates</button>
+                            <button type="button" class="btn" style="margin-top:0; padding:4px 10px; font-size:11px; background:#0f766e;" onclick="loadHeldWithoutFuAudit()">🔎 Audit Held (No Follow-up)</button>
+                        </div>
                     </div>
                     <div id="uploadDateCoverageBody" style="color:#78350f;">எந்தெந்த மாதங்கள் / தேதிகள் S604 அல்லது S605 இன்னும் அப்லோட் ஆகாமல் உள்ளன என்பதைப் பார்க்க <b>Check Missing Months &amp; Dates</b> கிளிக் செய்யவும்.</div>
+                    <div id="heldNoFuAuditBody" style="margin-top:8px;"></div>
                 </div>
 
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:8px;">
@@ -3707,6 +3711,36 @@
                 `;
             } catch (e) {
                 box.innerHTML = '<span style="color:#b91c1c;">Error loading date coverage.</span>';
+            }
+        }
+
+        async function loadHeldWithoutFuAudit() {
+            const box = document.getElementById('heldNoFuAuditBody');
+            if (!box) return;
+            box.innerHTML = '<span style="color:#0f766e;">Analyzing Service Done Without Follow-up vehicles...</span>';
+            try {
+                const res = await fetch('/api/admin/held_without_followup_audit');
+                const d = await res.json();
+                if (!res.ok) { box.innerHTML = `<span style="color:#b91c1c;">${d.message || 'Error'}</span>`; return; }
+                const c = d.counts || {};
+                const samp = (d.eligible_samples || []).map(x => `<tr><td><b>${x.reg_no}</b></td><td>${x.customer}</td><td>${x.model}</td><td>${x.last_service}</td><td><b>${x.days_ago}d</b> / ${x.threshold}d</td></tr>`).join('');
+                box.innerHTML = `
+                    <div style="background:#f0fdfa; border:1px solid #5eead4; border-radius:6px; padding:8px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                            <div><b>Location:</b> ${d.dealer_code} | <b>Total Held Rows:</b> ${c.total_rows || 0} (Unique Vehicles: ${d.unique_vehicles || 0})</div>
+                            ${(c.eligible_now_90d_120d || 0) > 0 ? `<button type="button" class="btn" style="margin-top:0; padding:4px 10px; font-size:11px; background:#047857;" onclick="runServiceDoneCheckup().then(()=>loadHeldWithoutFuAudit())">🚀 Pull ${c.eligible_now_90d_120d} Eligible Vehicles Now</button>` : ''}
+                        </div>
+                        <div style="margin-top:5px; display:flex; gap:10px; flex-wrap:wrap;">
+                            <span style="color:#047857;">✅ Already in Active Follow-up: <b>${c.already_in_open_followup || 0}</b></span>
+                            <span style="color:#b91c1c;">🔥 Eligible Now (90D/120D Overdue): <b>${c.eligible_now_90d_120d || 0}</b></span>
+                            <span style="color:#1e40af;">⏳ Within 90D/120D Window: <b>${c.within_90d_120d_window || 0}</b></span>
+                            <span style="color:#64748b;">🚫 Blocked/Sold: <b>${c.blocked || 0}</b></span>
+                        </div>
+                        ${samp ? `<div style="margin-top:6px; max-height:160px; overflow:auto; background:#fff; border:1px solid #cbd5e1; border-radius:4px;"><table style="width:100%; font-size:11px; border-collapse:collapse;"><thead><tr style="background:#ccfbf1; text-align:left;"><th>Reg/Frame</th><th>Customer</th><th>Model</th><th>Last Service</th><th>Age / Limit</th></tr></thead><tbody>${samp}</tbody></table></div>` : ''}
+                    </div>
+                `;
+            } catch (e) {
+                box.innerHTML = '<span style="color:#b91c1c;">Error loading held vehicles audit.</span>';
             }
         }
 
