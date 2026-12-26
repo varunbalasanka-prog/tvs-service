@@ -3864,7 +3864,7 @@
 
             const hasPendingPd = isPickupDropCustomer(cust) && (isWaitingForCceConfirmation(cust) || isWaitingForPickupCustomer(cust));
             if (!hasPendingPd && (cust.service_done_without_followup || curSt.includes('without follow-up') || curSt.includes('without followup'))) {
-                const _curYm = todayIso.slice(0, 7);
+                const _curYm = new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 7);
                 const _sdIso = _extractIsoDatePrefix(cust['Actual Service Date'] || cust.actual_service_date || cust['Last Service Date'] || cust.last_service_date || '');
                 if (_sdIso && !_sdIso.startsWith(_curYm)) return null;
                 return 'sd_without_fu';
