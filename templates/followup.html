@@ -3866,7 +3866,7 @@
             if (!hasPendingPd && (cust.service_done_without_followup || curSt.includes('without follow-up') || curSt.includes('without followup'))) {
                 const _curYm = new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 7);
                 const _sdIso = _extractIsoDatePrefix(cust['Actual Service Date'] || cust.actual_service_date || cust['Last Service Date'] || cust.last_service_date || '');
-                if (_sdIso && !_sdIso.startsWith(_curYm)) return null;
+                if (_sdIso && !_sdIso.startsWith(_curYm)) return 'sd_without_fu_archived';
                 return 'sd_without_fu';
             }
             if (!hasPendingPd && (cust.service_done_without_appointment || curSt.includes('without appointment'))) {
@@ -5130,7 +5130,7 @@
                         : 'Dropped';
                     const displaySt = (currentSt && currentSt.toLowerCase() !== 'blacklisted') ? currentSt : blFallback;
                     statusBadge = `<span style="background: #475569; color: white; padding: 4px 8px; border-radius: 4px; font-size: 11px; font-weight: bold; display: inline-block;">${displaySt}</span>`;
-                } else if (sec === 'in_followup' || sec.startsWith('dyn_')) {
+                } else if (sec === 'in_followup' || (sec || '').startsWith('dyn_')) {
                     cardClass += " followup-done";
                     statusBadge = `<span style="background: #fef08a; color: #1e293b; padding: 3px 6px; border-radius: 4px; font-size: 11px; font-weight: bold;">${currentSt}</span>`;
                 }
@@ -5400,7 +5400,7 @@
                             { label: 'Regn / Frame', val: cust.vehicle_id || 'N/A' },
                             { label: 'Model', val: (cust.model || 'N/A') + ageBadgeHtml + amcBadgeHtml },
                             { label: 'Mobile', val: mobsList.join(', ') || 'N/A' },
-                            { label: sec.startsWith('sd_') ? 'Service Date' : 'Updated Date', val: finalDateVal ? formatReadableDate(finalDateVal) : 'N/A' },
+                            { label: (sec || '').startsWith('sd_') ? 'Service Date' : 'Updated Date', val: finalDateVal ? formatReadableDate(finalDateVal) : 'N/A' },
                             { label: 'Advisor / Tech', val: [cust.prev_advisor, cust.prev_technician].filter(Boolean).join(' / ') || 'N/A' },
                             closeReasonVal ? { label: 'Reason', val: closeReasonVal, style: 'grid-column:1/-1;' } : null
                         ])}
