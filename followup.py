@@ -12349,6 +12349,10 @@ def api_reports_free_service_due_vs_done():
     step_names = {1: "1st Free", 2: "2nd Free", 3: "3rd Free", 4: "4th Free", 5: "5th Free"}
     init_db()
     with db_session() as conn:
+        from db import get_dealer_default_branch
+        _, _has_brs_fs1 = get_dealer_default_branch(conn)
+        if not _has_brs_fs1:
+            br_low = ""
         sales_rows = conn.execute(
             """
             SELECT frame_no, invoice_date, model_color, model_family,
@@ -12594,6 +12598,10 @@ def api_reports_free_service_simple_summary():
 
     init_db()
     with db_session() as conn:
+        from db import get_dealer_default_branch
+        _, _has_brs_fs2 = get_dealer_default_branch(conn)
+        if not _has_brs_fs2:
+            br_low = ""
         due_map = {i: [] for i in range(1, 6)}
         for sr in conn.execute("SELECT frame_no, invoice_date, model_color, model_family, customer_name, phone, mobile, is_ad, sub_dealer_name FROM vehicle_sales WHERE TRIM(COALESCE(invoice_date, '')) != ''").fetchall():
             if int(sr["is_ad"] or 0) == 1 or str(sr["sub_dealer_name"] or "").strip() != "":

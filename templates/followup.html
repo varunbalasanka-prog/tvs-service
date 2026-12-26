@@ -7006,7 +7006,7 @@
                 callButtonsHtml += `<div style="margin-top: 2px;">
                     <span style="font-size: 11px; color: #475569;">Mob ${i+1}: ${mob}</span> 
                     <a href="tel:${mob}" class="call-btn">Call</a> 
-                    <a href="https://wa.me/91${mob}?text=Hello%20from%20Shri%20Murugesan%20Motor%20LLP" target="_blank" class="wa-btn">WA</a>
+                    <a href="https://wa.me/91${mob}?text=Hello%20from%20{{ (active_dealer.display_name if active_dealer and active_dealer.display_name else 'TVS Service') | urlencode }}" target="_blank" class="wa-btn">WA</a>
                 </div>`;
             });
 
@@ -11140,7 +11140,7 @@
                             <thead>
                                 <tr style="background:#1e3a8a; color:#fff;">
                                     <th rowspan="2">Service</th>
-                                    <th colspan="3">Own Sale (Murugesan)</th>
+                                    <th colspan="3">Own Sale ({{ active_dealer.showroom_name if active_dealer and active_dealer.showroom_name else 'Main' }})</th>
                                     <th colspan="3">Sub-Dealer</th>
                                     <th colspan="3">Other Dealer (Prev Svc)</th>
                                     <th colspan="4">Total (Own + Sub + Other)</th>

@@ -624,7 +624,7 @@
                         <span style="background:${badgeBg}; padding:1px 6px; border-radius:4px; font-size:10px; font-weight:700;">${lbl}</span>
                         <b style="font-size:12px;">${mob}</b>
                         <a href="tel:${mob}" class="call-btn" data-cid="${rowIndex}">📞 Call</a>
-                        <a href="https://wa.me/91${mob}?text=Hello%20from%20Shri%20Murugesan%20Motor%20LLP" target="_blank" class="wa-btn">💬 WA</a>
+                        <a href="https://wa.me/91${mob}?text=Hello%20from%20{{ (active_dealer.display_name if active_dealer and active_dealer.display_name else 'TVS Service') | urlencode }}" target="_blank" class="wa-btn">💬 WA</a>
                         <button type="button" onclick="copyCbPhone('${mob}', this)" style="border:1px solid #cbd5e1; background:#fff; border-radius:4px; padding:2px 6px; cursor:pointer; font-size:11px;">📋</button>
                         ${wrongBtnHtml}
                     </div>

@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Shri Murugesan Motor LLP — போர்ட்டல் செயல்பாட்டுப் பயிற்சி கையேடு (A-to-Z SOP)</title>
+    <title>{{ active_dealer.display_name if active_dealer and active_dealer.display_name else 'TVS Service' }} — போர்ட்டல் செயல்பாட்டுப் பயிற்சி கையேடு (A-to-Z SOP)</title>
     <style>
         * { box-sizing: border-box; }
         body {
@@ -266,7 +266,7 @@
 <body>
     <div class="topbar">
         <div>
-            <h1>📖 Shri Murugesan Motor LLP — போர்ட்டல் செயல்பாட்டுப் பயிற்சி கையேடு (A-to-Z SOP)</h1>
+            <h1>📖 {{ active_dealer.display_name if active_dealer and active_dealer.display_name else 'TVS Service' }} — போர்ட்டல் செயல்பாட்டுப் பயிற்சி கையேடு (A-to-Z SOP)</h1>
             <div class="topbar-sub">புதிய மற்றும் தற்போதைய பணியாளர்களுக்கான முழுமையான தினசரி வழிகாட்டி</div>
         </div>
         <a href="/followup_dashboard" id="guideBackPortalBtn" onclick="return handleGuideBackToPortal(event)">✕ Close Guide</a>
@@ -490,7 +490,7 @@
                     <div class="mockup">
                         <div class="mockup-title"><span>UI மாதிரி: Login திரை</span><span>Screen #1</span></div>
                         <div class="ui-card">
-                            <div style="font-weight:800; color:#1e3a8a; margin-bottom:6px;">🔐 Shri Murugesan Motor LLP — Login</div>
+                            <div style="font-weight:800; color:#1e3a8a; margin-bottom:6px;">🔐 {{ active_dealer.display_name if active_dealer and active_dealer.display_name else 'TVS Service' }} — Login</div>
                             <div style="background:#f1f5f9; padding:5px 8px; border-radius:4px; margin-bottom:5px;"><span class="badge-num">1</span> Login ID: staff_id</div>
                             <div style="background:#f1f5f9; padding:5px 8px; border-radius:4px; margin-bottom:5px;">Password: ••••••••</div>
                             <div style="background:#fef3c7; padding:5px 8px; border-radius:4px; margin-bottom:8px;"><span class="badge-num">2</span> Security Code: 4829</div>

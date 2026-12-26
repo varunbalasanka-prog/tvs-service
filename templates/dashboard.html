@@ -1456,10 +1456,22 @@
                 try {
                     const mpRes = await fetch(`/api/user/my_permissions?role=${encodeURIComponent(role)}&user_name=${encodeURIComponent(savedName || '')}&_t=${Date.now()}`, { cache: 'no-store' });
                     const mpData = await mpRes.json();
-                    if (mpRes.ok && mpData.is_custom && mpData.permissions) {
-                        if (mdBtn) mdBtn.style.display = mpData.permissions.md_live_screen ? 'inline-block' : 'none';
+                    if (mpRes.ok && mpData.permissions) {
+                        const p = mpData.permissions;
+                        if (mdBtn) mdBtn.style.display = p.md_live_screen ? 'inline-block' : 'none';
                         const rb2 = document.getElementById('businessReportNavBtn');
-                        if (rb2) rb2.style.display = mpData.permissions.reports ? 'inline-block' : 'none';
+                        if (rb2) rb2.style.display = p.reports ? 'inline-block' : 'none';
+                        const fuBtn2 = document.getElementById('followupNavBtn');
+                        if (fuBtn2 && p.followup_dashboard !== undefined) fuBtn2.style.display = p.followup_dashboard ? 'inline-block' : 'none';
+                        const upBtn2 = document.getElementById('tabBtnUpload');
+                        if (upBtn2 && p.master_uploading !== undefined) upBtn2.style.display = p.master_uploading ? 'inline-block' : 'none';
+                        const showStaff = Boolean(p.staff_entry);
+                        ['tabBtnCce', 'tabBtnAdvisor', 'tabBtnAdminUser', 'tabBtnUploaderUser', 'tabBtnTech', 'tabBtnPdCharge'].forEach(id => {
+                            const el = document.getElementById(id);
+                            if (el && p.staff_entry !== undefined) el.style.display = showStaff ? 'inline-block' : 'none';
+                        });
+                        const mc2 = document.getElementById('middayPendingCard');
+                        if (mc2 && p.master_uploading !== undefined) mc2.style.display = (p.master_uploading || p.reports) ? 'block' : 'none';
                     }
                 } catch (e) {}
             }
