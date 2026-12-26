@@ -2192,8 +2192,10 @@ def get_followup_customers():
                 for k in (clean_vehicle_id(dr["reg_no"]).lower(), clean_vehicle_id(dr["frame_no"]).lower()):
                     if k:
                         recent_done_keys.add(k)
+            from db import get_active_dealer_code
+            _km_dc = get_active_dealer_code()
             km_sig_r = conn.execute("SELECT COALESCE(MAX(id), 0), COUNT(*) FROM service_vehicles WHERE TRIM(COALESCE(km, '')) != ''").fetchone()
-            km_sig = (int(km_sig_r[0] or 0), int(km_sig_r[1] or 0)) if km_sig_r else (0, 0)
+            km_sig = (_km_dc, int(km_sig_r[0] or 0), int(km_sig_r[1] or 0)) if km_sig_r else (_km_dc, 0, 0)
             if _SV_KM_HIST_CACHE["sig"] == km_sig and _SV_KM_HIST_CACHE["data"]:
                 sv_km_hist = _SV_KM_HIST_CACHE["data"]
             else:
@@ -2207,6 +2209,7 @@ def get_followup_customers():
                 _SV_KM_HIST_CACHE["data"] = sv_km_hist
             from service_schedule import estimate_km_velocity
             today_dt = datetime.now().date()
+            curr_ym = today_dt.strftime("%Y-%m")
             free_open_cutoff_iso = (today_dt + timedelta(days=7)).isoformat()
 
             filtered_data = []
@@ -2273,12 +2276,14 @@ def get_followup_customers():
                 )
                 fu_started_flag = has_followup_started(r)
                 st_low = current_status.lower()
-                is_sd_without_fu = ("service done" in st_low) and (
+                is_sd_without_fu_raw = ("service done" in st_low) and (
                     "without follow-up" in st_low
                     or "without followup" in st_low
                     or (not has_appt_flag and not fu_started_flag)
                 )
-                is_sd_without_appt = ("service done" in st_low) and (not has_appt_flag) and (not is_sd_without_fu)
+                _sd_dt_iso = normalize_date_iso(r["actual_service_date"]) or normalize_date_iso(r["last_service_date"]) or ""
+                is_sd_without_fu = bool(is_sd_without_fu_raw and _sd_dt_iso.startswith(curr_ym + "-"))
+                is_sd_without_appt = ("service done" in st_low) and (not has_appt_flag) and (not is_sd_without_fu_raw)
 
                 if role_filter != "advisor":
                     if is_sd_without_fu:
