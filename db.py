@@ -1763,7 +1763,13 @@ def _init_db_impl():
             try:
                 _pg_ready = (
                     conn.execute(
-                        "SELECT 1 FROM information_schema.columns WHERE table_name = 'dealerships' AND column_name = 'psf_cutoff_date'"
+                        "SELECT 1 FROM information_schema.columns WHERE table_name = 'dealerships' AND column_name = 'brand'"
+                    ).fetchone()
+                    and conn.execute(
+                        "SELECT 1 FROM information_schema.columns WHERE table_name = 'service_vehicles' AND column_name = 'service_bay'"
+                    ).fetchone()
+                    and conn.execute(
+                        "SELECT 1 FROM information_schema.columns WHERE table_name = 'service_vehicles' AND column_name = 'spares_net'"
                     ).fetchone()
                     and conn.execute(
                         "SELECT 1 FROM pg_indexes WHERE indexname = 'uq_psf_cards_dealer_dedup'"
