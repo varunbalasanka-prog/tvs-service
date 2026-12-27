@@ -1533,6 +1533,7 @@ CREATE TABLE IF NOT EXISTS dealerships (
     official_phone TEXT DEFAULT '',
     branches_json TEXT DEFAULT '[]',
     psf_cutoff_date TEXT DEFAULT '2026-12-01',
+    brand TEXT DEFAULT 'TVS',
     status TEXT DEFAULT 'Active',
     created_at TEXT DEFAULT (datetime('now', 'localtime')),
     updated_at TEXT DEFAULT (datetime('now', 'localtime'))
@@ -2325,16 +2326,26 @@ def _init_db_impl():
 
         seed_default_role_permissions_matrix(conn)
 
-        # Ensure dealerships has psf_cutoff_date column
+        # Ensure dealerships has psf_cutoff_date and brand columns
         try:
             if USE_POSTGRES:
                 has_psf_cut = conn.execute(
                     "SELECT 1 FROM information_schema.columns WHERE table_name = 'dealerships' AND column_name = 'psf_cutoff_date'"
                 ).fetchone()
+                has_brand_col = conn.execute(
+                    "SELECT 1 FROM information_schema.columns WHERE table_name = 'dealerships' AND column_name = 'brand'"
+                ).fetchone()
             else:
-                has_psf_cut = "psf_cutoff_date" in {r["name"] for r in conn.execute("PRAGMA table_info(dealerships)").fetchall()}
+                dlr_cols = {r["name"] for r in conn.execute("PRAGMA table_info(dealerships)").fetchall()}
+                has_psf_cut = "psf_cutoff_date" in dlr_cols
+                has_brand_col = "brand" in dlr_cols
             if not has_psf_cut:
                 conn.execute("ALTER TABLE dealerships ADD COLUMN psf_cutoff_date TEXT DEFAULT '2026-12-01'")
+            if not has_brand_col:
+                conn.execute("ALTER TABLE dealerships ADD COLUMN brand TEXT DEFAULT 'TVS'")
+            conn.execute(
+                "UPDATE dealerships SET brand = 'Yamaha' WHERE (brand IS NULL OR TRIM(brand) = '' OR brand = 'TVS') AND (UPPER(dealer_code) LIKE '%YASOTHA%' OR UPPER(dealer_code) LIKE '%YAMAHA%' OR UPPER(dealer_code) LIKE '%_YMH')"
+            )
         except Exception:
             pass
 
@@ -6103,9 +6114,70 @@ YAMAHA_MODEL_CODE_MAP = {
 }
 
 
+YAMAHA_DEFAULT_SCHEDULES = [
+    ("FASCINO", "Yamaha Fascino", "scooter", 0, 120, 3000, [[30, 1000, "First Free Service"], [150, 4000, "Second Free Service"], [270, 7000, "Third Free Service"], [390, 10000, "Fourth Free Service"]]),
+    ("RAY ZR", "Yamaha Ray ZR", "scooter", 0, 120, 3000, [[30, 1000, "First Free Service"], [150, 4000, "Second Free Service"], [270, 7000, "Third Free Service"], [390, 10000, "Fourth Free Service"]]),
+    ("AEROX", "Yamaha Aerox", "scooter", 0, 120, 3000, [[30, 1000, "First Free Service"], [150, 4000, "Second Free Service"], [270, 7000, "Third Free Service"], [390, 10000, "Fourth Free Service"]]),
+    ("FZS", "Yamaha FZS", "motorcycle", 0, 120, 3000, [[30, 1000, "First Free Service"], [150, 4000, "Second Free Service"], [270, 7000, "Third Free Service"], [390, 10000, "Fourth Free Service"]]),
+    ("FZX", "Yamaha FZX", "motorcycle", 0, 120, 3000, [[30, 1000, "First Free Service"], [150, 4000, "Second Free Service"], [270, 7000, "Third Free Service"], [390, 10000, "Fourth Free Service"]]),
+    ("FAZER", "Yamaha Fazer", "motorcycle", 0, 120, 3000, [[30, 1000, "First Free Service"], [150, 4000, "Second Free Service"], [270, 7000, "Third Free Service"], [390, 10000, "Fourth Free Service"]]),
+    ("FZ", "Yamaha FZ", "motorcycle", 0, 120, 3000, [[30, 1000, "First Free Service"], [150, 4000, "Second Free Service"], [270, 7000, "Third Free Service"], [390, 10000, "Fourth Free Service"]]),
+    ("R15", "Yamaha R15", "motorcycle", 0, 120, 4000, [[30, 1000, "First Free Service"], [150, 5000, "Second Free Service"], [270, 9000, "Third Free Service"], [390, 13000, "Fourth Free Service"]]),
+    ("MT15", "Yamaha MT-15", "motorcycle", 0, 120, 4000, [[30, 1000, "First Free Service"], [150, 5000, "Second Free Service"], [270, 9000, "Third Free Service"], [390, 13000, "Fourth Free Service"]]),
+    ("XSR", "Yamaha XSR 155", "motorcycle", 0, 120, 4000, [[30, 1000, "First Free Service"], [150, 5000, "Second Free Service"], [270, 9000, "Third Free Service"], [390, 13000, "Fourth Free Service"]]),
+    ("R2", "Yamaha R2", "motorcycle", 0, 120, 4000, [[30, 1000, "First Free Service"], [150, 5000, "Second Free Service"], [270, 9000, "Third Free Service"], [390, 13000, "Fourth Free Service"]]),
+    ("YAMAHA_DEFAULT", "Yamaha Standard", "motorcycle", 0, 120, 3000, [[30, 1000, "First Free Service"], [150, 4000, "Second Free Service"], [270, 7000, "Third Free Service"], [390, 10000, "Fourth Free Service"]]),
+]
+
+
+def seed_yamaha_schedules(dealer_code=None):
+    """Ensure Yamaha model schedules exist in service_schedule_master for the given Yamaha dealer_code."""
+    dc = normalize_dealer_code(dealer_code or get_active_dealer_code())
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with raw_db_session() as rconn:
+        # Remove leaked TVS-only default schedules from this Yamaha dealership if untouched
+        tvs_kws = (
+            "XL100", "ZEST", "JUPITER", "JUPITER 125", "NTORQ", "NTORQ 150",
+            "SPORT", "STAR CITY", "RADEON", "APACHE", "RAIDER", "RONIN",
+            "IQUBE", "ORBITER", "MOTORCYCLE_DEFAULT",
+        )
+        placeholders = ",".join("?" for _ in tvs_kws)
+        rconn.execute(
+            f"DELETE FROM service_schedule_master WHERE dealer_code = ? AND UPPER(model_keyword) IN ({placeholders})",
+            (dc, *tvs_kws),
+        )
+        existing = {
+            str(r["model_keyword"] or "").strip().upper()
+            for r in rconn.execute("SELECT model_keyword FROM service_schedule_master WHERE dealer_code = ?", (dc,)).fetchall()
+        }
+        for kw, fam, cat, ev, pdays, pkm, steps in YAMAHA_DEFAULT_SCHEDULES:
+            if kw.upper() not in existing:
+                rconn.execute(
+                    """
+                    INSERT INTO service_schedule_master (model_keyword, model_family, category, is_ev, paid_days, paid_km, free_steps_json, updated_at, dealer_code)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (kw, fam, cat, ev, pdays, pkm, json.dumps(steps), now_str, dc),
+                )
+
+
 def is_yamaha_dealer(dealer_code=None):
-    """Return True when the active (or given) dealership is a Yamaha dealership (e.g. YASOTHA_THENI)."""
-    dc = str(dealer_code or get_active_dealer_code() or "").strip().upper()
+    """Return True when the active (or given) dealership has brand='Yamaha' (with YASOTHA/YAMAHA fallback)."""
+    dc = normalize_dealer_code(dealer_code or get_active_dealer_code())
+    try:
+        with raw_db_session() as rconn:
+            row = rconn.execute(
+                "SELECT brand FROM dealerships WHERE UPPER(TRIM(dealer_code)) = ? LIMIT 1",
+                (dc,),
+            ).fetchone()
+            if row:
+                b = str(row["brand"] or "").strip().lower()
+                if b == "yamaha":
+                    return True
+                if b == "tvs":
+                    return False
+    except Exception:
+        pass
     return ("YASOTHA" in dc) or ("YAMAHA" in dc) or dc.endswith("_YMH")
 
 
@@ -6142,9 +6214,16 @@ def resolve_yamaha_model_name(raw_code, fallback_name=""):
     return c
 
 
-def get_yamaha_service_due(sale_date_str, last_service_date_str="", last_service_no=None):
-    """Compute (next_service_label, next_due_iso) using Yamaha's 4-FS (30/150/270/390d) + 120d PS schedule."""
+def get_yamaha_service_due(sale_date_str, last_service_date_str="", last_service_no=None, model_name=""):
+    """Compute (next_service_label, next_due_iso) dynamically from Schedule Master (service_schedule_master)."""
     from datetime import timedelta as _td
+    from service_schedule import get_model_schedule
+    _, sched = get_model_schedule(model_name or "YAMAHA_DEFAULT")
+    paid_days = int(sched.get("paid_days") or 120)
+    free_steps = list(sched.get("free_steps") or [])
+    if not free_steps:
+        free_steps = [(30, 1000, "First Free Service"), (150, 4000, "Second Free Service"), (270, 7000, "Third Free Service"), (390, 10000, "Fourth Free Service")]
+
     sale_dt = parse_date_obj(sale_date_str)
     last_dt = parse_date_obj(last_service_date_str)
     srv_num = 0
@@ -6156,25 +6235,21 @@ def get_yamaha_service_due(sale_date_str, last_service_date_str="", last_service
         srv_num = 0
 
     if last_dt:
-        if 1 <= srv_num <= 3 and sale_dt:
-            next_idx = srv_num + 1
-            fs_days = {1: 30, 2: 150, 3: 270, 4: 390}.get(next_idx, 390)
-            due_dt = max(sale_dt + _td(days=fs_days), last_dt + _td(days=90))
-            return (f"Free Service {next_idx}", due_dt.strftime("%Y-%m-%d"))
-        return ("Paid Service", (last_dt + _td(days=120)).strftime("%Y-%m-%d"))
+        if 1 <= srv_num < len(free_steps) and sale_dt:
+            next_idx = srv_num
+            fs_days, _, fs_lbl = free_steps[next_idx]
+            due_dt = max(sale_dt + _td(days=int(fs_days)), last_dt + _td(days=max(30, paid_days - 30)))
+            return (fs_lbl or f"Free Service {next_idx + 1}", due_dt.strftime("%Y-%m-%d"))
+        return ("Paid Service", (last_dt + _td(days=paid_days)).strftime("%Y-%m-%d"))
 
     if sale_dt:
         today = datetime.now().date()
         age = (today - sale_dt).days
-        if age <= 60:
-            return ("Free Service 1", (sale_dt + _td(days=30)).strftime("%Y-%m-%d"))
-        if age <= 180:
-            return ("Free Service 2", (sale_dt + _td(days=150)).strftime("%Y-%m-%d"))
-        if age <= 300:
-            return ("Free Service 3", (sale_dt + _td(days=270)).strftime("%Y-%m-%d"))
-        if age <= 420:
-            return ("Free Service 4", (sale_dt + _td(days=390)).strftime("%Y-%m-%d"))
-        return ("Paid Service", (sale_dt + _td(days=510)).strftime("%Y-%m-%d"))
+        for fs_days, _, fs_lbl in free_steps:
+            if age <= int(fs_days) + 30:
+                return (fs_lbl, (sale_dt + _td(days=int(fs_days))).strftime("%Y-%m-%d"))
+        last_fs_days = int(free_steps[-1][0]) if free_steps else 390
+        return ("Paid Service", (sale_dt + _td(days=last_fs_days + paid_days)).strftime("%Y-%m-%d"))
     return ("Paid Service", "")
 
 

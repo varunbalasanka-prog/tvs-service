@@ -2677,7 +2677,10 @@ def api_technician_resolve_match():
 
 @master_bp.route("/api/service_schedule_master/get", methods=["GET"])
 def api_get_service_schedule_master():
+    from db import is_yamaha_dealer, seed_yamaha_schedules
     init_db()
+    if is_yamaha_dealer():
+        seed_yamaha_schedules()
     with db_session() as conn:
         rows = conn.execute("SELECT * FROM service_schedule_master ORDER BY is_ev ASC, id ASC").fetchall()
         out = []
@@ -2750,7 +2753,44 @@ def api_save_service_schedule_master():
         invalidate_schedule_caches()
     except Exception:
         pass
-    return jsonify({"status": "success", "message": f"Service Schedule saved for '{fam}'!"})
+    # Auto-recalculate pending/follow-up customers' service_due_date for this model so Schedule Master edits apply immediately
+    synced_due = 0
+    try:
+        from datetime import timedelta as _td
+        from db import parse_date_obj
+        with db_session() as conn:
+            custs = conn.execute(
+                """
+                SELECT id, model, sale_date, actual_service_date, last_service_date, service_type, current_status
+                FROM customers
+                WHERE UPPER(COALESCE(model, '')) LIKE ?
+                  AND LOWER(COALESCE(current_status, '')) NOT LIKE '%appointment%'
+                  AND LOWER(COALESCE(current_status, '')) NOT LIKE '%dropped%'
+                """,
+                (f"%{kw}%",) if kw not in ("YAMAHA_DEFAULT", "MOTORCYCLE_DEFAULT") else ("%",),
+            ).fetchall()
+            upd = []
+            for cr in custs:
+                last_dt = parse_date_obj(cr["actual_service_date"] or cr["last_service_date"] or "")
+                sale_dt = parse_date_obj(cr["sale_date"] or "")
+                st_low = str(cr["service_type"] or "").lower()
+                new_due = ""
+                if "free" in st_low and free_steps and sale_dt:
+                    for idx_fs, st in enumerate(free_steps, 1):
+                        if str(idx_fs) in st_low or str(st[2]).lower() in st_low:
+                            new_due = (sale_dt + _td(days=int(st[0]))).strftime("%Y-%m-%d")
+                            break
+                if not new_due and last_dt:
+                    new_due = (last_dt + _td(days=paid_days)).strftime("%Y-%m-%d")
+                if new_due:
+                    upd.append((new_due, cr["id"]))
+            if upd:
+                conn.executemany("UPDATE customers SET service_due_date = ? WHERE id = ?", upd)
+                synced_due = len(upd)
+    except Exception:
+        pass
+    extra = f" Auto-updated {synced_due} customer due date(s)." if synced_due else ""
+    return jsonify({"status": "success", "message": f"Service Schedule saved for '{fam}'!{extra}"})
 
 
 @master_bp.route("/api/service_schedule_master/delete", methods=["POST"])
@@ -2936,8 +2976,9 @@ def api_master_dealerships():
     company_tamil = str(data.get("company_name_tamil") or display_name).strip()
     address = str(data.get("address") or location_name).strip()
     official_phone = str(data.get("official_phone") or "").strip()
-    from db import normalize_date_iso
+    from db import normalize_date_iso, seed_yamaha_schedules
     psf_cutoff_date = normalize_date_iso(data.get("psf_cutoff_date")) or PSF_COMPLAINT_CUTOFF_DATE
+    brand = "Yamaha" if str(data.get("brand") or "").strip().lower() == "yamaha" else "TVS"
     status = str(data.get("status") or "Active").strip() or "Active"
     raw_branches = data.get("branches")
     if isinstance(raw_branches, str):
@@ -2963,13 +3004,13 @@ def api_master_dealerships():
                 UPDATE dealerships
                 SET showroom_name = ?, location_name = ?, display_name = ?,
                     company_name_tamil = ?, address = ?, official_phone = ?,
-                    branches_json = ?, psf_cutoff_date = ?, status = ?, updated_at = ?
+                    branches_json = ?, psf_cutoff_date = ?, brand = ?, status = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
                     showroom_name, location_name, display_name,
                     company_tamil, address, official_phone,
-                    json.dumps(branches_list), psf_cutoff_date, status, now_str, existing["id"],
+                    json.dumps(branches_list), psf_cutoff_date, brand, status, now_str, existing["id"],
                 ),
             )
             # Propagate updated Tamil company name / official phone / showroom name into this dealership's message templates
@@ -2991,12 +3032,12 @@ def api_master_dealerships():
                 """
                 INSERT INTO dealerships (
                     dealer_code, showroom_name, location_name, display_name,
-                    company_name_tamil, address, official_phone, branches_json, psf_cutoff_date, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    company_name_tamil, address, official_phone, branches_json, psf_cutoff_date, brand, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     dc, showroom_name, location_name, display_name,
-                    company_tamil, address, official_phone, json.dumps(branches_list), psf_cutoff_date, status, now_str, now_str,
+                    company_tamil, address, official_phone, json.dumps(branches_list), psf_cutoff_date, brand, status, now_str, now_str,
                 ),
             )
             # Seed clean message_templates & default pd_charge_slabs for this new dealership
@@ -3025,8 +3066,10 @@ def api_master_dealerships():
                         slab["mid_max_km"], slab["mid_per_km"], slab["high_per_km"], dc,
                     ),
                 )
-            msg = f"Created Dealership '{display_name}' ({dc}) with isolated DB scope, templates & P&D charge slabs!"
+            msg = f"Created Dealership '{display_name}' ({dc}) [{brand}] with isolated DB scope, templates & P&D charge slabs!"
 
+    if brand == "Yamaha":
+        seed_yamaha_schedules(dc)
     return jsonify({"status": "success", "message": msg, "dealership": get_dealer_branding(dealer_code=dc)})
 
 

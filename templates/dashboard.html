@@ -4627,6 +4627,8 @@
             });
             const pCutEl = document.getElementById('dlrPsfCutoffInp');
             if (pCutEl) pCutEl.value = '2026-12-01';
+            const brEl = document.getElementById('dlrBrandInp');
+            if (brEl) brEl.value = 'TVS';
             window._dlrBranchRows = [];
             renderDlrBranchRows();
             const wrap = document.getElementById('dlrShowroomMapWrap');
@@ -4716,6 +4718,8 @@
             document.getElementById('dlrPhoneInp').value = x.official_phone || '';
             const pCutEl = document.getElementById('dlrPsfCutoffInp');
             if (pCutEl) pCutEl.value = x.psf_cutoff_date || '2026-12-01';
+            const brEl = document.getElementById('dlrBrandInp');
+            if (brEl) brEl.value = (x.brand === 'Yamaha' || String(x.dealer_code||'').includes('YASOTHA')) ? 'Yamaha' : 'TVS';
             window._dlrBranchRows = (x.branches || []).map(b => typeof b === 'object' ? { ...b } : { name: String(b), lat: 0, lng: 0, radius_km: 8 });
             renderDlrBranchRows();
         }
@@ -4728,6 +4732,7 @@
             const address = (document.getElementById('dlrAddressInp')?.value || '').trim();
             const official_phone = (document.getElementById('dlrPhoneInp')?.value || '').trim();
             const psf_cutoff_date = (document.getElementById('dlrPsfCutoffInp')?.value || '2026-12-01').trim();
+            const brand = (document.getElementById('dlrBrandInp')?.value || 'TVS').trim();
             const branches = (window._dlrBranchRows || []).filter(b => String(b.name || '').trim());
             const msgEl = document.getElementById('dlrSaveMsg');
             if (!dealer_code || !showroom_name || !location_name) {
@@ -4737,7 +4742,7 @@
             const res = await fetch('/api/master/dealerships', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ role: localStorage.getItem('userRole') || '', dealer_code, showroom_name, location_name, company_name_tamil, address, official_phone, psf_cutoff_date, branches })
+                body: JSON.stringify({ role: localStorage.getItem('userRole') || '', dealer_code, showroom_name, location_name, company_name_tamil, address, official_phone, psf_cutoff_date, brand, branches })
             });
             const d = await res.json().catch(() => ({}));
             if (msgEl) {
@@ -4884,6 +4889,13 @@
             </div>
             <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:8px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:10px; margin-bottom:12px;">
                 <div><label style="font-size:11px; font-weight:700;">Dealer Code *</label><input type="text" id="dlrCodeInp" class="form-control" placeholder="e.g. BLSK_VNR"></div>
+                <div>
+                    <label style="font-size:11px; font-weight:700;">Brand *</label>
+                    <select id="dlrBrandInp" class="form-control">
+                        <option value="TVS">TVS</option>
+                        <option value="Yamaha">Yamaha</option>
+                    </select>
+                </div>
                 <div><label style="font-size:11px; font-weight:700;">Showroom Name *</label><input type="text" id="dlrShowroomInp" class="form-control" placeholder="e.g. Balasanka TVS"></div>
                 <div><label style="font-size:11px; font-weight:700;">Location Name *</label><input type="text" id="dlrLocationInp" class="form-control" placeholder="e.g. Virudhunagar"></div>
                 <div>

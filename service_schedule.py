@@ -11,15 +11,14 @@ import json as _json
 import re
 import time as _time
 
-_SCHEDULE_MASTER_CACHE = {"ts": 0.0, "rows": None}
+_SCHEDULE_MASTER_CACHE = {}
 _FRAME_OVERRIDE_CACHE = {"ts": 0.0, "map": None}
 _CACHE_TTL_SECONDS = 30.0
 
 
 def invalidate_schedule_caches():
     """Clear in-memory schedule master and per-frame override caches."""
-    _SCHEDULE_MASTER_CACHE["ts"] = 0.0
-    _SCHEDULE_MASTER_CACHE["rows"] = None
+    _SCHEDULE_MASTER_CACHE.clear()
     _FRAME_OVERRIDE_CACHE["ts"] = 0.0
     _FRAME_OVERRIDE_CACHE["map"] = None
 
@@ -250,38 +249,43 @@ def get_model_schedule(raw_model):
     txt_up = re.sub(r"\s+", " ", str(raw_model or "").strip().upper())
     compact = txt_up.replace(" ", "")
     try:
+        from db import db_session, get_active_dealer_code, is_yamaha_dealer
+        dc = get_active_dealer_code()
         now_ts = _time.monotonic()
-        cached_rows = _SCHEDULE_MASTER_CACHE["rows"]
-        if cached_rows is None or (now_ts - _SCHEDULE_MASTER_CACHE["ts"]) > _CACHE_TTL_SECONDS:
-            from db import db_session
+        entry = _SCHEDULE_MASTER_CACHE.get(dc) or {"ts": 0.0, "rows": None}
+        cached_rows = entry.get("rows")
+        if cached_rows is None or (now_ts - entry.get("ts", 0.0)) > _CACHE_TTL_SECONDS:
             with db_session() as conn:
                 db_rows = conn.execute(
                     "SELECT model_keyword, model_family, category, is_ev, paid_days, paid_km, free_steps_json FROM service_schedule_master WHERE is_active = 1 ORDER BY LENGTH(model_keyword) DESC, id ASC"
                 ).fetchall()
             parsed_rows = []
+            default_row = None
             for r in db_rows:
                 kw = str(r["model_keyword"] or "").strip().upper()
-                if not kw or kw == "MOTORCYCLE_DEFAULT":
+                if not kw:
                     continue
                 steps = _json.loads(r["free_steps_json"] or "[]")
-                parsed_rows.append((
-                    kw,
-                    kw.replace(" ", ""),
-                    str(r["model_family"]),
-                    {
-                        "category": str(r["category"] or "motorcycle"),
-                        "is_ev": bool(r["is_ev"]),
-                        "paid_days": int(r["paid_days"] or 120),
-                        "paid_km": int(r["paid_km"] or 6000),
-                        "free_steps": [(int(s[0]), int(s[1]), str(s[2])) for s in steps],
-                    },
-                ))
-            _SCHEDULE_MASTER_CACHE["rows"] = parsed_rows
-            _SCHEDULE_MASTER_CACHE["ts"] = now_ts
+                sdict = {
+                    "category": str(r["category"] or "motorcycle"),
+                    "is_ev": bool(r["is_ev"]),
+                    "paid_days": int(r["paid_days"] or 120),
+                    "paid_km": int(r["paid_km"] or 6000),
+                    "free_steps": [(int(s[0]), int(s[1]), str(s[2])) for s in steps],
+                }
+                if kw in ("MOTORCYCLE_DEFAULT", "YAMAHA_DEFAULT"):
+                    default_row = (str(r["model_family"]), sdict)
+                    continue
+                parsed_rows.append((kw, kw.replace(" ", ""), str(r["model_family"]), sdict))
+            _SCHEDULE_MASTER_CACHE[dc] = {"rows": parsed_rows, "default": default_row, "ts": now_ts}
             cached_rows = parsed_rows
+        else:
+            default_row = entry.get("default")
         for kw, kw_compact, fam, sched_dict in cached_rows:
             if kw in txt_up or kw_compact in compact:
                 return fam, sched_dict
+        if is_yamaha_dealer(dc) and default_row:
+            return default_row
     except Exception:
         pass
     family = normalize_model_family(raw_model)

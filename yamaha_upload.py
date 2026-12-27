@@ -202,7 +202,7 @@ def _upsert_yamaha_sales_records(conn, records, subdealer_records=None):
                 conn.execute(f"UPDATE customers SET {', '.join(sets)} WHERE id = ?", params)
                 updated_cust += 1
         else:
-            srv_lbl, due_iso = get_yamaha_service_due(sale_dt)
+            srv_lbl, due_iso = get_yamaha_service_due(sale_dt, model_name=model)
             conn.execute(
                 """
                 INSERT INTO customers (
@@ -424,7 +424,7 @@ def _import_yamaha_jc_report(conn, fpath, info):
     for vk, info_c in cust_updates.items():
         c = cust_map.get(info_c["frame_no"]) or cust_map.get(info_c["reg_no"])
         if c:
-            nxt_lbl, nxt_due = get_yamaha_service_due(c.get("sale_date") or "", info_c["jc_iso"], info_c["srv_no"])
+            nxt_lbl, nxt_due = get_yamaha_service_due(c.get("sale_date") or "", info_c["jc_iso"], info_c["srv_no"], model_name=info_c["model"])
             if not str(c.get("actual_service_date") or "") or info_c["jc_iso"] >= str(c.get("actual_service_date") or ""):
                 conn.execute(
                     """
@@ -441,7 +441,7 @@ def _import_yamaha_jc_report(conn, fpath, info):
                     (info_c["reg_no"], info_c["mobile"], info_c["jc_iso"], info_c["srv_type"], info_c["jc_iso"], nxt_lbl, nxt_due, c["id"]),
                 )
         else:
-            nxt_lbl, nxt_due = get_yamaha_service_due("", info_c["jc_iso"], info_c["srv_no"])
+            nxt_lbl, nxt_due = get_yamaha_service_due("", info_c["jc_iso"], info_c["srv_no"], model_name=info_c["model"])
             conn.execute(
                 """
                 INSERT INTO customers (
