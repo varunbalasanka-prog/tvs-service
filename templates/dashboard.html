@@ -2148,14 +2148,46 @@
                     formData.append('uploader_role', uploaderRole);
 
                     try {
-                        const response = await fetch('/api/upload_smart', { method: 'POST', body: formData });
+                        let response = null;
                         let data = null;
-                        try {
-                            data = await response.json();
-                        } catch (_) {
-                            const errHint = (response.status === 502 || response.status === 503)
+                        const CHUNK_SIZE = 4 * 1024 * 1024;
+                        if (f.size > CHUNK_SIZE) {
+                            const totalChunks = Math.ceil(f.size / CHUNK_SIZE);
+                            const uploadId = `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+                            for (let cIdx = 0; cIdx < totalChunks; cIdx++) {
+                                const start = cIdx * CHUNK_SIZE;
+                                const end = Math.min(f.size, start + CHUNK_SIZE);
+                                loading.innerHTML = `⏳ Uploading <b>${f.name}</b>: part <b>${cIdx + 1} / ${totalChunks}</b>...`;
+                                const cForm = new FormData();
+                                cForm.append('upload_id', uploadId);
+                                cForm.append('filename', f.name);
+                                cForm.append('chunk_index', String(cIdx));
+                                cForm.append('total_chunks', String(totalChunks));
+                                cForm.append('uploaded_by', uploadedBy);
+                                cForm.append('uploader_role', uploaderRole);
+                                cForm.append('chunk', f.slice(start, end), f.name);
+                                response = await fetch('/api/upload_smart/chunk', { method: 'POST', body: cForm });
+                                try {
+                                    data = await response.json();
+                                } catch (_) {
+                                    data = null;
+                                }
+                                if (!response.ok && response.status !== 202) {
+                                    break;
+                                }
+                            }
+                        } else {
+                            response = await fetch('/api/upload_smart', { method: 'POST', body: formData });
+                            try {
+                                data = await response.json();
+                            } catch (_) {
+                                data = null;
+                            }
+                        }
+                        if (!data) {
+                            const errHint = (response && (response.status === 502 || response.status === 503))
                                 ? `Server restarting/busy (HTTP ${response.status}) — 30 sec கழித்து retry செய்யவும்`
-                                : (response.status === 504 ? `Server timeout (HTTP 504)` : `Server response error (HTTP ${response.status})`);
+                                : (response && response.status === 504 ? `Server timeout (HTTP 504)` : `Server response error (HTTP ${response ? response.status : 'unknown'})`);
                             fileErrors.push(`${f.name}: ${errHint}`);
                             continue;
                         }

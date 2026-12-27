@@ -746,6 +746,91 @@ def get_yamaha_upload_job_status(job_id):
     return jsonify(job)
 
 
+def _start_yamaha_bg_job(saved_items, dc):
+    job_id = uuid.uuid4().hex[:12]
+    with _YMH_JOBS_LOCK:
+        _YMH_UPLOAD_JOBS[job_id] = {
+            "status": "processing",
+            "job_id": job_id,
+            "progress": "Starting background import...",
+        }
+
+    def _bg_worker():
+        from app import app
+        with app.app_context():
+            try:
+                res_list, errs = _run_yamaha_files_sync(saved_items, dc, job_id=job_id)
+                if not res_list and errs:
+                    payload = {"status": "error", "message": "; ".join(errs), "errors": errs}
+                else:
+                    summary_parts = [f"{r['file']} ({r['type']}: {r['stats']})" for r in res_list]
+                    msg = f"Yamaha Smart Upload ({dc}) completed: " + " | ".join(summary_parts)
+                    if errs:
+                        msg += " | Warnings: " + "; ".join(errs)
+                    payload = {"status": "success", "message": msg, "results": res_list, "errors": errs}
+            except Exception as exc:
+                payload = {"status": "error", "message": str(exc)}
+            with _YMH_JOBS_LOCK:
+                _YMH_UPLOAD_JOBS[job_id] = payload
+
+    threading.Thread(target=_bg_worker, daemon=True).start()
+    return jsonify({
+        "status": "processing",
+        "job_id": job_id,
+        "progress": "File uploaded! Processing in background...",
+    }), 202
+
+
+def handle_upload_smart_chunk():
+    """Receive 4MB file chunks to bypass proxy HTTP 413 limits, then launch background import."""
+    from flask import request
+    from db import is_yamaha_dealer
+    from upload import _unique_upload_path
+
+    init_db()
+    chunk_file = request.files.get("chunk")
+    if not chunk_file:
+        return jsonify({"status": "error", "message": "Missing chunk data"}), 400
+    upload_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(request.form.get("upload_id") or ""))
+    filename = os.path.basename(str(request.form.get("filename") or "upload.xlsx").strip())
+    chunk_index = int(request.form.get("chunk_index") or 0)
+    total_chunks = int(request.form.get("total_chunks") or 1)
+    if not upload_id:
+        return jsonify({"status": "error", "message": "Missing upload_id"}), 400
+
+    base_tmp = _unique_upload_path(filename)
+    tmp_dir = os.path.dirname(base_tmp)
+    try:
+        os.remove(base_tmp)
+    except Exception:
+        pass
+    part_path = os.path.join(tmp_dir, f"chunk_{upload_id}.part")
+    mode = "wb" if chunk_index == 0 else "ab"
+    with open(part_path, mode) as out_f:
+        out_f.write(chunk_file.read())
+
+    if chunk_index < total_chunks - 1:
+        return jsonify({"status": "chunk_ok", "chunk_index": chunk_index, "total_chunks": total_chunks})
+
+    final_path = _unique_upload_path(filename)
+    os.replace(part_path, final_path)
+
+    if is_yamaha_dealer():
+        return _start_yamaha_bg_job([(filename, final_path)], get_active_dealer_code())
+
+    # Fallback if a TVS dealer ever uploads a >4MB file via chunking
+    from werkzeug.datastructures import FileStorage
+    with open(final_path, "rb") as fh:
+        fs = FileStorage(stream=fh, filename=filename)
+        from upload import _process_smart_service_files
+        resp = _process_smart_service_files([fs])
+    try:
+        os.remove(final_path)
+    except Exception:
+        pass
+    return resp
+
+
 def process_yamaha_smart_files(files):
     """Process Yamaha DMS Excel/ZIP files (async background job for >3 MB files to avoid HTTP timeouts)."""
     init_db()

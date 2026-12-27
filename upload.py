@@ -5516,6 +5516,15 @@ def upload_smart_job_status(job_id):
     return get_yamaha_upload_job_status(job_id)
 
 
+@upload_bp.route("/api/upload_smart/chunk", methods=["POST"])
+def upload_smart_chunk():
+    from yamaha_upload import handle_upload_smart_chunk
+    try:
+        return handle_upload_smart_chunk()
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
 @upload_bp.route("/api/upload_service_vehicles", methods=["POST"])
 def upload_service_vehicles():
     files = request.files.getlist("files[]")
