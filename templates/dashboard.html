@@ -2163,46 +2163,66 @@
                                 });
                             }
                             const ab = await f.arrayBuffer();
-                            const wb = XLSX.read(ab, { type: 'array', raw: false });
+                            const wb = XLSX.read(ab, { type: 'array', raw: true, cellStyles: false, cellHTML: false, cellNF: false });
                             const ws = wb.Sheets[wb.SheetNames[0]];
-                            const rows = XLSX.utils.sheet_to_json(ws, { defval: '' });
-                            const firstKeys = rows.length ? Object.keys(rows[0]).map(k => k.trim().toLowerCase()) : [];
-                            if (firstKeys.includes('job card no') && firstKeys.includes('item type') && firstKeys.includes('mechanic name')) {
-                                loading.innerHTML = `⏳ Grouping ${rows.length} rows by Job Card...`;
+                            const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' });
+                            const hdr = (aoa[0] || []).map(h => String(h || '').trim());
+                            const hdrLow = hdr.map(h => h.toLowerCase());
+                            const idxOf = name => hdrLow.indexOf(name.toLowerCase());
+                            const iJc = idxOf('Job Card No');
+                            const iItemType = idxOf('Item Type');
+                            const iMech = idxOf('Mechanic Name');
+                            if (iJc >= 0 && iItemType >= 0 && iMech >= 0) {
+                                loading.innerHTML = `⏳ Grouping ${Math.max(0, aoa.length - 1)} rows by Job Card...`;
+                                const iInvNo = idxOf('Invoice No'), iInvDt = idxOf('Invoice Date'), iJcDt = idxOf('Job Card Date');
+                                const iAdv = idxOf('Supervisor Name'), iBay = idxOf('Service Bay'), iReg = idxOf('Registration No');
+                                const iFrm = idxOf('Chassis No'), iMc = idxOf('Model Code'), iMn = idxOf('Model Name');
+                                const iCn = idxOf('Customer Name'), iMob = idxOf('Party Mobile No'), iSrv = idxOf('Service Type');
+                                const iKm = idxOf('Meter Reading'), iPn = idxOf('Product Name'), iDesc = idxOf('Description');
+                                const iQty = idxOf('Qty'), iTax = idxOf('Taxable Amt'), iNet = idxOf('Net Amt'), iIss = idxOf('Issue Type');
+                                const val = (r, idx) => (idx >= 0 && idx < r.length && r[idx] !== null && r[idx] !== undefined) ? String(r[idx]).trim() : '';
+                                const excelDt = v => {
+                                    if (typeof v === 'number' && v > 20000 && v < 80000) {
+                                        const d = new Date(Math.round((v - 25569) * 86400 * 1000));
+                                        return isNaN(d.getTime()) ? String(v) : d.toISOString().slice(0, 10);
+                                    }
+                                    return String(v || '').trim();
+                                };
                                 const grouped = {};
                                 const num = v => { const n = parseFloat(String(v || '0').replace(/,/g, '')); return isNaN(n) ? 0 : Math.round(n * 100) / 100; };
-                                for (const r of rows) {
-                                    const jcNo = String(r['Job Card No'] || '').trim();
+                                for (let ri = 1; ri < aoa.length; ri++) {
+                                    const r = aoa[ri];
+                                    const jcNo = val(r, iJc);
                                     if (!jcNo) continue;
                                     let g = grouped[jcNo];
                                     if (!g) {
                                         g = grouped[jcNo] = {
                                             jc_no: jcNo,
-                                            inv_no: String(r['Invoice No'] || '').trim(),
-                                            inv_dt: String(r['Invoice Date'] || '').trim(),
-                                            jc_dt: String(r['Job Card Date'] || '').trim(),
-                                            adv: String(r['Supervisor Name'] || '').trim(),
-                                            tech: String(r['Mechanic Name'] || '').trim(),
-                                            bay: String(r['Service Bay'] || '').trim(),
-                                            reg_no: String(r['Registration No'] || '').trim(),
-                                            frame_no: String(r['Chassis No'] || '').trim(),
-                                            model_code: String(r['Model Code'] || '').trim(),
-                                            model_name: String(r['Model Name'] || '').trim(),
-                                            cname: String(r['Customer Name'] || '').trim(),
-                                            mob: String(r['Party Mobile No'] || '').trim(),
-                                            srv_type: String(r['Service Type'] || '').trim(),
-                                            km: String(r['Meter Reading'] || '').trim(),
+                                            inv_no: val(r, iInvNo),
+                                            inv_dt: excelDt(iInvDt >= 0 ? r[iInvDt] : ''),
+                                            jc_dt: excelDt(iJcDt >= 0 ? r[iJcDt] : ''),
+                                            adv: val(r, iAdv),
+                                            tech: val(r, iMech),
+                                            bay: val(r, iBay),
+                                            reg_no: val(r, iReg),
+                                            frame_no: val(r, iFrm),
+                                            model_code: val(r, iMc),
+                                            model_name: val(r, iMn),
+                                            cname: val(r, iCn),
+                                            mob: val(r, iMob),
+                                            srv_type: val(r, iSrv),
+                                            km: val(r, iKm),
                                             sp_tax: 0, sp_net: 0, lb_tax: 0, lb_net: 0,
                                             spares: [], labour: []
                                         };
                                     }
-                                    const itype = String(r['Item Type'] || '').trim().toUpperCase();
+                                    const itype = val(r, iItemType).toUpperCase();
                                     const entry = {
-                                        n: String(r['Product Name'] || r['Description'] || '').trim(),
-                                        q: num(r['Qty'] || 1),
-                                        t: num(r['Taxable Amt']),
-                                        g: num(r['Net Amt']),
-                                        i: String(r['Issue Type'] || '').trim()
+                                        n: val(r, iPn) || val(r, iDesc),
+                                        q: num(val(r, iQty) || 1),
+                                        t: num(val(r, iTax)),
+                                        g: num(val(r, iNet)),
+                                        i: val(r, iIss)
                                     };
                                     if (itype === 'ITEMS') {
                                         g.sp_tax += entry.t; g.sp_net += entry.g; g.spares.push(entry);
@@ -2211,7 +2231,7 @@
                                     }
                                 }
                                 const jcList = Object.values(grouped);
-                                const BATCH = 400;
+                                const BATCH = 200;
                                 let totUpd = 0, totIns = 0;
                                 for (let bi = 0; bi < jcList.length; bi += BATCH) {
                                     const slice = jcList.slice(bi, bi + BATCH);
@@ -2303,7 +2323,8 @@
                             fileErrors.push(`${f.name}: ${data.message || 'Upload failed'}`);
                         }
                     } catch (err) {
-                        fileErrors.push(`${f.name}: Network/Server error during upload`);
+                        const errDet = (err && err.message) ? err.message : 'Network/Server error during upload';
+                        fileErrors.push(`${f.name}: ${errDet}`);
                     }
                 }
 
