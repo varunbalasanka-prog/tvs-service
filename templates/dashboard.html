@@ -1231,6 +1231,49 @@
                 </div>
             </div>
         </div>
+
+        <div id="yamahaBayMappingSection" class="master-grid" style="display:none; margin-top:16px;">
+            <div class="card">
+                <h3>🔧 Yamaha Service Bay → Branch Mapping</h3>
+                <p style="font-size:12px; color:#475569; margin-top:0;">யசோதா மோட்டார்ஸுக்கு மட்டும்: குறிப்பிட்ட Service Bay (எ.கா. <b>BAY5 → Palanichettipatti</b>) எந்தத் தேதியிலிருந்து எந்தத் தேதி வரை எந்த பிரான்ச் என்பதை இங்கே செட் செய்யலாம்.</p>
+                <input type="hidden" id="ybhEditId" value="">
+                <div class="form-group">
+                    <label>Service Bay</label>
+                    <input type="text" id="ybhBay" class="form-control" list="ybhBayOptions" placeholder="BAY5">
+                    <datalist id="ybhBayOptions">
+                        <option value="BAY1"></option>
+                        <option value="BAY2"></option>
+                        <option value="BAY3"></option>
+                        <option value="BAY4"></option>
+                        <option value="BAY5"></option>
+                    </datalist>
+                </div>
+                <div class="form-group">
+                    <label>Assigned Branch</label>
+                    <input type="text" id="ybhBranch" class="form-control" list="ybhBranchOptions" placeholder="Palanichettipatti">
+                    <datalist id="ybhBranchOptions">
+                        <option value="Theni"></option>
+                        <option value="Palanichettipatti"></option>
+                    </datalist>
+                </div>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                    <div class="form-group"><label>Effective From</label><input type="date" id="ybhFrom" class="form-control"></div>
+                    <div class="form-group"><label>Effective To (blank = Ongoing)</label><input type="date" id="ybhTo" class="form-control"></div>
+                </div>
+                <button type="button" class="btn" onclick="saveYamahaBayRule()">Save Bay Rule</button>
+                <button type="button" class="btn-clear" onclick="document.getElementById('ybhEditId').value=''; document.getElementById('ybhBay').value=''; document.getElementById('ybhBranch').value=''; document.getElementById('ybhFrom').value=''; document.getElementById('ybhTo').value='';">Clear</button>
+                <div id="ybhMsg" style="margin-top:8px; font-weight:bold; font-size:12px;"></div>
+            </div>
+            <div class="card">
+                <h3>Service Bay → Branch Rules</h3>
+                <div style="max-height:380px; overflow:auto;">
+                    <table>
+                        <thead><tr><th>Bay</th><th>Branch</th><th>From</th><th>To</th><th>Action</th></tr></thead>
+                        <tbody id="ybhTbody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
     </div>
 
     <!-- 11. BLACKLISTED RE-ENTRY AUDIT TAB -->
@@ -3947,6 +3990,79 @@
                         <button class="action-btn delete-btn" onclick="deleteStaffBranchHistory(${r.id})">Delete</button>
                     </td>
                 </tr>`).join('') : '<tr><td colspan="6">No branch assignments yet.</td></tr>';
+
+            const baySec = document.getElementById('yamahaBayMappingSection');
+            if (baySec) {
+                baySec.style.display = data.is_yamaha ? 'grid' : 'none';
+                if (data.is_yamaha) {
+                    const dl = document.getElementById('ybhBranchOptions');
+                    if (dl && Array.isArray(window.DEALER_BRANCHES)) {
+                        const opts = Array.from(new Set(['Theni', 'Palanichettipatti', ...window.DEALER_BRANCHES.map(b => b.name || b).filter(Boolean)]));
+                        dl.innerHTML = opts.map(b => `<option value="${b}"></option>`).join('');
+                    }
+                    loadYamahaBayRules();
+                }
+            }
+        }
+        async function loadYamahaBayRules() {
+            const tbody = document.getElementById('ybhTbody');
+            if (!tbody) return;
+            const res = await fetch('/api/staff_branch_history/get?staff_role=service_bay');
+            const data = await res.json();
+            const rows = data.data || [];
+            tbody.innerHTML = rows.length ? rows.map(r => `
+                <tr>
+                    <td><b>${r.staff_name}</b></td><td>${r.branch}</td>
+                    <td>${r.effective_from}</td><td>${r.effective_to || 'Ongoing'}</td>
+                    <td>
+                        <button class="action-btn" onclick="editYamahaBayRule(${r.id}, '${(r.staff_name||'').replace(/'/g, "\\'")}', '${(r.branch||'').replace(/'/g, "\\'")}', '${r.effective_from||''}', '${r.effective_to||''}')">Edit</button>
+                        <button class="action-btn delete-btn" onclick="deleteYamahaBayRule(${r.id})">Delete</button>
+                    </td>
+                </tr>`).join('') : '<tr><td colspan="5">No Service Bay branch rules yet (all default to Main Showroom).</td></tr>';
+        }
+        function editYamahaBayRule(id, bay, branch, fromDt, toDt) {
+            document.getElementById('ybhEditId').value = id || '';
+            document.getElementById('ybhBay').value = bay || '';
+            document.getElementById('ybhBranch').value = branch || '';
+            document.getElementById('ybhFrom').value = fromDt || '';
+            document.getElementById('ybhTo').value = toDt || '';
+            document.getElementById('yamahaBayMappingSection')?.scrollIntoView({ behavior: 'smooth' });
+        }
+        async function saveYamahaBayRule() {
+            const msg = document.getElementById('ybhMsg');
+            const res = await fetch('/api/staff_branch_history/save', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    id: document.getElementById('ybhEditId')?.value || '',
+                    staff_role: 'service_bay',
+                    staff_name: (document.getElementById('ybhBay')?.value || '').trim().toUpperCase(),
+                    branch: (document.getElementById('ybhBranch')?.value || '').trim(),
+                    effective_from: document.getElementById('ybhFrom')?.value || '',
+                    effective_to: document.getElementById('ybhTo')?.value || ''
+                })
+            });
+            const data = await res.json();
+            if (msg) {
+                msg.style.color = res.ok ? 'green' : 'red';
+                msg.innerText = data.message || '';
+            }
+            if (res.ok) {
+                document.getElementById('ybhEditId').value = '';
+                document.getElementById('ybhBay').value = '';
+                document.getElementById('ybhBranch').value = '';
+                document.getElementById('ybhFrom').value = '';
+                document.getElementById('ybhTo').value = '';
+                loadYamahaBayRules();
+            }
+        }
+        async function deleteYamahaBayRule(id) {
+            await fetch('/api/staff_branch_history/delete', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id })
+            });
+            loadYamahaBayRules();
         }
         function editStaffBranchHistory(id, role, name, branch, fromDt, toDt) {
             document.getElementById('sbhEditId').value = id || '';

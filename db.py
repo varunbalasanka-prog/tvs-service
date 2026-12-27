@@ -2052,6 +2052,7 @@ def _init_db_impl():
             ("bill_items_json", "TEXT DEFAULT ''"),
             ("invoice_no", "TEXT DEFAULT ''"),
             ("invoice_date", "TEXT DEFAULT ''"),
+            ("service_bay", "TEXT DEFAULT ''"),
         ]:
             if col_name not in sv_cols:
                 conn.execute(f"ALTER TABLE service_vehicles ADD COLUMN {col_name} {col_def}")
@@ -6175,6 +6176,57 @@ def get_yamaha_service_due(sale_date_str, last_service_date_str="", last_service
             return ("Free Service 4", (sale_dt + _td(days=390)).strftime("%Y-%m-%d"))
         return ("Paid Service", (sale_dt + _td(days=510)).strftime("%Y-%m-%d"))
     return ("Paid Service", "")
+
+
+def resolve_yamaha_bay_branch(conn, service_bay, target_date_str="", fallback_branch="Theni"):
+    """Resolve Yamaha branch (e.g. BAY5 -> Palanichettipatti from 2027-01-01) using staff_branch_history ('service_bay')."""
+    bay = str(service_bay or "").strip().upper()
+    if not bay or bay in ("NAN", "NONE", "NULL"):
+        return fallback_branch
+    tgt = normalize_date_iso(target_date_str) or ""
+    rows = conn.execute(
+        """
+        SELECT branch, effective_from, effective_to
+        FROM staff_branch_history
+        WHERE LOWER(TRIM(staff_role)) = 'service_bay'
+          AND UPPER(TRIM(staff_name)) = ?
+        ORDER BY effective_from DESC, id DESC
+        """,
+        (bay,),
+    ).fetchall()
+    for r in rows:
+        br = str(r["branch"] or "").strip()
+        eff_from = normalize_date_iso(r["effective_from"]) or str(r["effective_from"] or "").strip()
+        eff_to = normalize_date_iso(r["effective_to"]) or str(r["effective_to"] or "").strip()
+        if not br:
+            continue
+        if tgt:
+            if eff_from and tgt < eff_from:
+                continue
+            if eff_to and tgt > eff_to:
+                continue
+        return br
+    return fallback_branch
+
+
+def reapply_yamaha_bay_branch_rules(conn, fallback_branch="Theni"):
+    """Re-apply Yamaha Service Bay -> Branch rules to existing service_vehicles rows."""
+    rows = conn.execute(
+        """
+        SELECT id, service_bay, job_card_date, delivery_date, branch, resolved_branch
+        FROM service_vehicles
+        WHERE TRIM(COALESCE(service_bay, '')) != ''
+        """
+    ).fetchall()
+    upd = []
+    for r in rows:
+        dt_ref = str(r["delivery_date"] or r["job_card_date"] or "").strip()
+        new_br = resolve_yamaha_bay_branch(conn, r["service_bay"], dt_ref, fallback_branch=fallback_branch)
+        if new_br != str(r["branch"] or "") or new_br != str(r["resolved_branch"] or ""):
+            upd.append((new_br, new_br, r["id"]))
+    if upd:
+        conn.executemany("UPDATE service_vehicles SET branch = ?, resolved_branch = ? WHERE id = ?", upd)
+    return {"sv_updated": len(upd)}
 
 
 _STAFF_BRANCH_GLOBAL = {"key": None, "ts": 0.0, "data": None}

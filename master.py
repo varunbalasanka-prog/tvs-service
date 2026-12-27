@@ -1812,6 +1812,7 @@ def delete_super_admin():
 
 @master_bp.route("/api/staff_branch_history/get", methods=["GET"])
 def get_staff_branch_history():
+    from db import is_yamaha_dealer
     init_db()
     staff_role = str(request.args.get("staff_role") or "").strip().lower()
     staff_name = str(request.args.get("staff_name") or "").strip()
@@ -1822,12 +1823,14 @@ def get_staff_branch_history():
             if staff_role:
                 sql += " AND LOWER(TRIM(staff_role)) = ?"
                 params.append(staff_role)
+            else:
+                sql += " AND LOWER(TRIM(COALESCE(staff_role, ''))) != 'service_bay'"
             if staff_name:
                 sql += " AND LOWER(TRIM(staff_name)) = ?"
                 params.append(staff_name.lower())
             sql += " ORDER BY effective_from DESC, id DESC"
             rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
-        return jsonify({"status": "success", "data": rows})
+        return jsonify({"status": "success", "data": rows, "is_yamaha": is_yamaha_dealer()})
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
 
@@ -1870,9 +1873,15 @@ def save_staff_branch_history():
                     (staff_role, staff_name, branch, effective_from, effective_to, notes, now_str),
                 )
                 msg = f"Saved branch assignment: {staff_name} -> {branch} (from {effective_from})."
-            reapp = reapply_branch_tenure_for_staff(conn, staff_role, staff_name)
-            if reapp.get("sv_updated") or reapp.get("cust_updated"):
-                msg += f" Synced {reapp['sv_updated']} service record(s) & {reapp['cust_updated']} active follow-up(s)."
+            if staff_role == "service_bay":
+                from db import reapply_yamaha_bay_branch_rules
+                reapp = reapply_yamaha_bay_branch_rules(conn)
+                if reapp.get("sv_updated"):
+                    msg += f" Updated {reapp['sv_updated']} existing service record(s)."
+            else:
+                reapp = reapply_branch_tenure_for_staff(conn, staff_role, staff_name)
+                if reapp.get("sv_updated") or reapp.get("cust_updated"):
+                    msg += f" Synced {reapp['sv_updated']} service record(s) & {reapp['cust_updated']} active follow-up(s)."
         return jsonify({"status": "success", "message": msg})
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
@@ -1888,7 +1897,11 @@ def delete_staff_branch_history():
     init_db()
     try:
         with db_session() as conn:
+            row = conn.execute("SELECT staff_role FROM staff_branch_history WHERE id = ?", (rec_id,)).fetchone()
             conn.execute("DELETE FROM staff_branch_history WHERE id = ?", (rec_id,))
+            if row and str(row["staff_role"] or "").strip().lower() == "service_bay":
+                from db import reapply_yamaha_bay_branch_rules
+                reapply_yamaha_bay_branch_rules(conn)
         return jsonify({"status": "success", "message": "Branch history entry deleted!"})
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500

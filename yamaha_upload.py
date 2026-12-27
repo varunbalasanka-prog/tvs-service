@@ -16,6 +16,7 @@ from db import (
     init_db,
     clean_mobile_str as normalize_mobile_number,
     parse_date_obj,
+    resolve_yamaha_bay_branch,
     resolve_yamaha_model_name,
 )
 
@@ -462,7 +463,7 @@ def _import_yamaha_delivery_details(conn, fpath, info):
     use_cols = [
         "Invoice No", "Invoice Date", "Job Card No", "Job Card Date",
         "Chassis No", "Registration No", "Customer Name", "Party Mobile No",
-        "Model Code", "Model Name", "Supervisor Name", "Mechanic Name",
+        "Model Code", "Model Name", "Service Bay", "Supervisor Name", "Mechanic Name",
         "Service No", "Service Type", "Meter Reading", "Item Type",
         "Product Name", "Description", "Issue Type", "Qty", "Taxable Amt", "Net Amt",
     ]
@@ -486,6 +487,10 @@ def _import_yamaha_delivery_details(conn, fpath, info):
         jc_iso = _to_iso_date(first.get("Job Card Date"))
         adv = _canon_staff_upper(first.get("Supervisor Name"))
         tech = _canon_staff_upper(first.get("Mechanic Name"))
+        bay = str(first.get("Service Bay") or "").strip().upper()
+        if bay in ("NAN", "NONE", "NULL"):
+            bay = ""
+        br = resolve_yamaha_bay_branch(conn, bay, del_iso or jc_iso, fallback_branch="Theni")
         if adv:
             adv_set.add(adv)
         if tech:
@@ -516,7 +521,7 @@ def _import_yamaha_delivery_details(conn, fpath, info):
         if sv_id:
             tot_bill = round(sp_net + lb_net, 2)
             upd_rows.append((
-                del_iso, del_dt_disp, del_dt_disp, inv_no, del_iso,
+                del_iso, del_dt_disp, del_dt_disp, inv_no, del_iso, bay, br, br,
                 adv or "", tech or "", round(sp_tax, 2), round(sp_net, 2),
                 round(lb_tax, 2), round(lb_net, 2), round(sp_net, 2), round(lb_net, 2), tot_bill, bill_json, sv_id,
             ))
@@ -530,7 +535,7 @@ def _import_yamaha_delivery_details(conn, fpath, info):
             km = str(first.get("Meter Reading") or "").replace(".0", "").strip()
             tot_bill = round(sp_net + lb_net, 2)
             ins_rows.append((
-                now_str, reg_no, frame_no, model, cname, mob, mob, "Theni", "Theni",
+                now_str, reg_no, frame_no, model, cname, mob, mob, br, br, bay,
                 jc_s, jc_iso, jc_iso, del_iso, del_dt_disp, del_dt_disp, inv_no, del_iso,
                 adv, tech, srv_type, km, "Closed", 1, 1,
                 round(sp_tax, 2), round(sp_net, 2), round(lb_tax, 2), round(lb_net, 2),
@@ -546,6 +551,9 @@ def _import_yamaha_delivery_details(conn, fpath, info):
                 veh_out_time = ?,
                 invoice_no = ?,
                 invoice_date = ?,
+                service_bay = COALESCE(NULLIF(?, ''), service_bay),
+                branch = ?,
+                resolved_branch = ?,
                 advisor_name = COALESCE(NULLIF(?, ''), advisor_name),
                 technician_name = COALESCE(NULLIF(?, ''), technician_name),
                 jc_status = 'Closed',
@@ -567,13 +575,13 @@ def _import_yamaha_delivery_details(conn, fpath, info):
             """
             INSERT INTO service_vehicles (
                 uploaded_at, reg_no, frame_no, model, customer_name, mobile, mobile_1,
-                branch, resolved_branch, jc_no, job_card_date, inflow_date, delivery_date,
+                branch, resolved_branch, service_bay, jc_no, job_card_date, inflow_date, delivery_date,
                 jc_closed_time, veh_out_time, invoice_no, invoice_date, advisor_name,
                 technician_name, service_type, km, jc_status, has_s604, has_s605,
                 spares_taxable, spares_net, labour_taxable, labour_net,
                 invoiced_parts, invoiced_labour, total_bill, bill_items_json,
                 sheet_type, source, dedup_key
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'YMH_JC', ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'YMH_JC', ?, ?)
             """,
             ins_rows,
         )
