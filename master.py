@@ -3040,3 +3040,36 @@ def api_master_switch_dealership():
         "dealer_branding": brand,
         "message": f"Switched active dealership to {brand.get('display_name') or dc}!",
     })
+
+
+@master_bp.route("/api/master/dealerships/delete", methods=["POST"])
+def api_master_delete_dealership():
+    from db import DEFAULT_DEALER_CODE, get_active_dealer_code, normalize_dealer_code, raw_db_session
+    ok, err_resp = _check_super_admin_role()
+    if not ok:
+        return err_resp
+    data = request.get_json(silent=True) or {}
+    dc = normalize_dealer_code(data.get("dealer_code") or "")
+    if not dc:
+        return jsonify({"status": "error", "message": "Dealer Code is required!"}), 400
+    if dc == DEFAULT_DEALER_CODE:
+        return jsonify({"status": "error", "message": "Default dealership cannot be deleted!"}), 400
+    if dc == get_active_dealer_code():
+        return jsonify({"status": "error", "message": "Cannot delete currently active dealership! Switch to another location first."}), 400
+
+    init_db()
+    with raw_db_session() as rconn:
+        row = rconn.execute("SELECT id, dealer_code, display_name FROM dealerships WHERE UPPER(TRIM(dealer_code)) = ?", (dc,)).fetchone()
+        if not row:
+            return jsonify({"status": "error", "message": f"Dealership '{dc}' not found!"}), 404
+        for tbl in ("customers", "service_vehicles", "vehicle_sales"):
+            cnt = int((rconn.execute(f"SELECT COUNT(*) AS c FROM {tbl} WHERE dealer_code = ?", (dc,)).fetchone() or {"c": 0})["c"] or 0)
+            if cnt > 0:
+                return jsonify({"status": "error", "message": f"Cannot delete '{dc}': it already has {cnt} records in {tbl}."}), 400
+        for child_tbl in ("message_templates", "pd_charge_slabs", "cces", "advisors", "technicians", "admins", "uploaders"):
+            try:
+                rconn.execute(f"DELETE FROM {child_tbl} WHERE dealer_code = ?", (dc,))
+            except Exception:
+                pass
+        rconn.execute("DELETE FROM dealerships WHERE UPPER(TRIM(dealer_code)) = ?", (dc,))
+    return jsonify({"status": "success", "message": f"Deleted empty dealership '{dc}'!"})

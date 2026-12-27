@@ -4464,6 +4464,7 @@
                     <td style="padding:7px; display:flex; gap:5px; flex-wrap:wrap;">
                         <button type="button" onclick="editDealershipRow(${idx})" style="background:#2563eb; color:#fff; border:none; border-radius:4px; padding:4px 8px; font-size:11px; cursor:pointer;">✏️ Edit</button>
                         ${isAct ? '<span style="background:#047857; color:#fff; border-radius:4px; padding:4px 8px; font-size:11px; font-weight:700;">Active</span>' : `<button type="button" onclick="switchActiveDealership('${x.dealer_code}')" style="background:#0f766e; color:#fff; border:none; border-radius:4px; padding:4px 8px; font-size:11px; cursor:pointer;">Enter Location →</button>`}
+                        ${(!isAct && x.dealer_code !== 'SMM_THENI') ? `<button type="button" onclick="deleteDealershipRow('${x.dealer_code}')" style="background:#dc2626; color:#fff; border:none; border-radius:4px; padding:4px 8px; font-size:11px; cursor:pointer;">🗑️ Delete</button>` : ''}
                     </td>
                 </tr>`;
             }).join('');
@@ -4631,6 +4632,18 @@
                 resetDealershipMasterForm();
                 loadDealershipMasterList();
             }
+        }
+
+        async function deleteDealershipRow(dealer_code) {
+            if (!confirm(`Delete dealership '${dealer_code}'? (Only empty dealerships with no customer/vehicle data can be deleted.)`)) return;
+            const res = await fetch('/api/master/dealerships/delete', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ dealer_code })
+            });
+            const d = await res.json().catch(() => ({}));
+            alert(d.message || 'Done');
+            if (res.ok) loadDealershipMasterList();
         }
 
         function openDashSecurityCodeModal() {

@@ -4951,6 +4951,10 @@ def _check_cross_dealership_upload_guard(df, filename_str=""):
 
 
 def _process_smart_service_files(files):
+    from db import is_yamaha_dealer
+    if is_yamaha_dealer():
+        from yamaha_upload import process_yamaha_smart_files
+        return process_yamaha_smart_files(files)
     init_db()
     now_dt_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     actor_name = str(request.form.get("actor_name") or "Uploader").strip()

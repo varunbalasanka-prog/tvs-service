@@ -2045,6 +2045,13 @@ def _init_db_impl():
             ("has_s604", "INTEGER DEFAULT 0"),
             ("has_s605", "INTEGER DEFAULT 0"),
             ("job_completed_at", "TEXT DEFAULT ''"),
+            ("spares_taxable", "REAL DEFAULT 0"),
+            ("spares_net", "REAL DEFAULT 0"),
+            ("labour_taxable", "REAL DEFAULT 0"),
+            ("labour_net", "REAL DEFAULT 0"),
+            ("bill_items_json", "TEXT DEFAULT ''"),
+            ("invoice_no", "TEXT DEFAULT ''"),
+            ("invoice_date", "TEXT DEFAULT ''"),
         ]:
             if col_name not in sv_cols:
                 conn.execute(f"ALTER TABLE service_vehicles ADD COLUMN {col_name} {col_def}")
@@ -6063,6 +6070,111 @@ def resolve_branch_by_jc_or_staff(conn, jc_no, staff_role, staff_name, target_da
     if jc_br:
         return jc_br
     return resolve_staff_branch(conn, staff_role, staff_name, target_date_str, fallback_branch=fallback_branch)
+
+
+YAMAHA_MODEL_CODE_MAP = {
+    "BGPK": "FASCINO DRUM STD NEW", "DG59": "FASCINO DRUM STD NEW",
+    "BGPL": "FASCINO DISC DLX NEW", "DG58": "FASCINO DISC DLX NEW",
+    "BGPJ": "FASCINO DISC SPL TFT NEW", "DG57": "FASCINO DISC SPL TFT NEW",
+    "BKXE": "RAY ZR DRUM", "BKXP": "RAY ZR DRUM",
+    "BKXD": "RAY ZR DISC STD/DLX", "BKXN": "RAY ZR DISC STD/DLX",
+    "BKXF": "RAYZR SR WHITE/BLACK", "BKXR": "RAYZR SR WHITE/BLACK",
+    "BKXM": "RAYZR SR TFT BLACK/MAT TITAN",
+    "BLV7": "AEROX", "BLV8": "AEROX S",
+    "D734": "FZ-FI", "D704": "FZ-FI",
+    "D735": "FZ RAVE", "D705": "FZ RAVE",
+    "D001": "FZ BLUE FLEX",
+    "BJEC": "FZS V4 STD NEW", "BXP3": "FZS V4 STD NEW",
+    "BST3": "FZS V4 DLX HYBRID",
+    "D531": "FZX STD NEW", "D521": "FZX DLX HYBRID",
+    "DD41": "XSR 155-RED", "DD42": "XSR 155-SILVER",
+    "DD43": "XSR 155-GREEN/BLACK", "DD44": "XSR 155 BLUE",
+    "DM44": "R15 S", "BOT5": "R15 S",
+    "DM45": "R15V4 STD", "DM4A": "R15V4 STD",
+    "DM4B": "R15 V4 MONSTER MOTO GP",
+    "DM46": "R15 QSS V4", "D6K1": "R15 QSS V4",
+    "DM43": "R15 M SILVER TB", "DM49": "R15 M SILVER TB",
+    "BPDT": "R15M SILVER W/D GRAPHICS",
+    "BTA1": "R2 STD BLACK/GREY-RED", "D921": "R2M QSS SILVER",
+    "BXU5": "MT15 STD", "BXUD": "MT15 STD",
+    "BXUB": "MT15 MONSTER MOTO GP",
+    "BXU3": "MT15 DLX NEW TFT", "BXUC": "MT15 DLX NEW TFT",
+}
+
+
+def is_yamaha_dealer(dealer_code=None):
+    """Return True when the active (or given) dealership is a Yamaha dealership (e.g. YASOTHA_THENI)."""
+    dc = str(dealer_code or get_active_dealer_code() or "").strip().upper()
+    return ("YASOTHA" in dc) or ("YAMAHA" in dc) or dc.endswith("_YMH")
+
+
+def resolve_yamaha_model_name(raw_code, fallback_name=""):
+    """Map Yamaha DMS 4-6 char model code (e.g. BGPF00, BKX500) to human-readable model name."""
+    fb = str(fallback_name or "").strip()
+    if fb:
+        return fb
+    c = str(raw_code or "").strip().upper()
+    if not c:
+        return ""
+    if c in YAMAHA_MODEL_CODE_MAP:
+        return YAMAHA_MODEL_CODE_MAP[c]
+    if len(c) >= 4 and c[:4] in YAMAHA_MODEL_CODE_MAP:
+        return YAMAHA_MODEL_CODE_MAP[c[:4]]
+    if c.startswith(("BGP", "DG5")):
+        return "YAMAHA FASCINO"
+    if c.startswith("BKX"):
+        return "YAMAHA RAY ZR"
+    if c.startswith("BLV"):
+        return "YAMAHA AEROX"
+    if c.startswith(("BFJ", "BFH", "D73", "D70", "D00", "BJE", "BXP", "BST")):
+        return "YAMAHA FZ"
+    if c.startswith(("D53", "D52")):
+        return "YAMAHA FZX"
+    if c.startswith("DD4"):
+        return "YAMAHA XSR 155"
+    if c.startswith(("DM4", "BPD", "BPL", "BOT")):
+        return "YAMAHA R15"
+    if c.startswith("BXU"):
+        return "YAMAHA MT15"
+    if c.startswith(("BTA", "D92")):
+        return "YAMAHA R2"
+    return c
+
+
+def get_yamaha_service_due(sale_date_str, last_service_date_str="", last_service_no=None):
+    """Compute (next_service_label, next_due_iso) using Yamaha's 4-FS (30/150/270/390d) + 120d PS schedule."""
+    from datetime import timedelta as _td
+    sale_dt = parse_date_obj(sale_date_str)
+    last_dt = parse_date_obj(last_service_date_str)
+    srv_num = 0
+    try:
+        s_clean = "".join(ch for ch in str(last_service_no or "") if ch.isdigit())
+        if s_clean:
+            srv_num = int(s_clean)
+    except Exception:
+        srv_num = 0
+
+    if last_dt:
+        if 1 <= srv_num <= 3 and sale_dt:
+            next_idx = srv_num + 1
+            fs_days = {1: 30, 2: 150, 3: 270, 4: 390}.get(next_idx, 390)
+            due_dt = max(sale_dt + _td(days=fs_days), last_dt + _td(days=90))
+            return (f"Free Service {next_idx}", due_dt.strftime("%Y-%m-%d"))
+        return ("Paid Service", (last_dt + _td(days=120)).strftime("%Y-%m-%d"))
+
+    if sale_dt:
+        today = datetime.now().date()
+        age = (today - sale_dt).days
+        if age <= 60:
+            return ("Free Service 1", (sale_dt + _td(days=30)).strftime("%Y-%m-%d"))
+        if age <= 180:
+            return ("Free Service 2", (sale_dt + _td(days=150)).strftime("%Y-%m-%d"))
+        if age <= 300:
+            return ("Free Service 3", (sale_dt + _td(days=270)).strftime("%Y-%m-%d"))
+        if age <= 420:
+            return ("Free Service 4", (sale_dt + _td(days=390)).strftime("%Y-%m-%d"))
+        return ("Paid Service", (sale_dt + _td(days=510)).strftime("%Y-%m-%d"))
+    return ("Paid Service", "")
 
 
 _STAFF_BRANCH_GLOBAL = {"key": None, "ts": 0.0, "data": None}

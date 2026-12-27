@@ -1,0 +1,692 @@
+"""Isolated Yamaha (Yasotha Motors) Smart Upload parsers & DB sync."""
+
+import json
+import os
+import re
+from datetime import datetime
+
+import pandas as pd
+from flask import jsonify
+
+from db import (
+    clean_vehicle_id,
+    db_session,
+    get_active_dealer_code,
+    get_yamaha_service_due,
+    init_db,
+    clean_mobile_str as normalize_mobile_number,
+    parse_date_obj,
+    resolve_yamaha_model_name,
+)
+
+
+def _to_iso_date(val):
+    dt = parse_date_obj(val)
+    return dt.strftime("%Y-%m-%d") if dt else ""
+
+
+def _extract_datetime_or_date(raw_val):
+    """Return (iso_date, display_dt_str) keeping HH:MM only if time is present in raw_val."""
+    s = str(raw_val or "").strip()
+    if not s or s.lower() in ("nan", "nat", "none", "null"):
+        return "", ""
+    iso_d = _to_iso_date(s)
+    if not iso_d:
+        return "", ""
+    m_time = re.search(r"\b(\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?)\b", s, flags=re.IGNORECASE)
+    if m_time:
+        t_part = m_time.group(1).strip()
+        if t_part not in ("00:00", "00:00:00"):
+            return iso_d, f"{iso_d} {t_part}"
+    return iso_d, iso_d
+
+
+def _safe_float(val):
+    try:
+        if val is None or (isinstance(val, float) and pd.isna(val)):
+            return 0.0
+        s = str(val).replace(",", "").strip()
+        if not s or s.lower() in ("nan", "none", "null"):
+            return 0.0
+        return round(float(s), 2)
+    except Exception:
+        return 0.0
+
+
+def _canon_staff_upper(val):
+    s = " ".join(str(val or "").strip().split())
+    if not s or s.lower() in ("nan", "none", "null"):
+        return ""
+    return s.upper()
+
+
+def _detect_yamaha_file(fpath):
+    """Return (file_type, info_dict) or (None, {'error': reason})."""
+    try:
+        xl = pd.ExcelFile(fpath)
+    except Exception as e:
+        return None, {"error": f"Unable to read Excel file: {e}"}
+
+    sheets = [str(s).strip() for s in xl.sheet_names]
+    sheets_low = {s.lower(): s for s in sheets}
+
+    # Cross-brand guard: reject TVS DMS files
+    try:
+        df_peek = pd.read_excel(fpath, sheet_name=sheets[0], nrows=12, header=None, dtype=str)
+        flat_txt = " | ".join(
+            str(v).strip().lower()
+            for row in df_peek.values.tolist()
+            for v in row
+            if pd.notna(v) and str(v).strip()
+        )
+        if any(k in flat_txt for k in ("tvs motor", "s604", "s605", "s408", "s702", "s904", "v301", "job card no & date", "frame no.")):
+            if "yasotha" not in flat_txt and "yamaha" not in flat_txt and "jc/14840" not in flat_txt:
+                return None, {"error": "TVS DMS file cannot be uploaded to a Yamaha dealership!"}
+    except Exception:
+        pass
+
+    if "invoices" in sheets_low and "customer details" in sheets_low:
+        return "YMH_SALE_2026", {"sheets_low": sheets_low}
+
+    df0 = pd.read_excel(fpath, sheet_name=sheets[0], nrows=5, dtype=str)
+    cols_low = {str(c).strip().lower(): str(c) for c in df0.columns}
+
+    if "invoice no" in cols_low and "job card no" in cols_low and "item type" in cols_low and "mechanic name" in cols_low:
+        return "YMH_DELIVERY_DETAILS", {"sheet": sheets[0]}
+
+    if "job card no" in cols_low and "job card date" in cols_low and "supervisor name" in cols_low and "status" in cols_low:
+        return "YMH_JC_REPORT", {"sheet": sheets[0]}
+
+    if "amc no" in cols_low and "amc expiry date" in cols_low and "chassis no" in cols_low:
+        return "YMH_AMC", {"sheet": sheets[0]}
+
+    if "invoice no" in cols_low and "first customer rating" in cols_low and "whatsapp mobile number" in cols_low:
+        return "YMH_NPS", {"sheet": sheets[0]}
+
+    if "chassis no" in cols_low and "retail from" in cols_low and "retail to" in cols_low:
+        return "YMH_SALE_2024_2025", {"sheet": sheets[0], "has_header": True}
+
+    # Check headerless 2025 RTR24 sales file (30 cols, col 0 starts with ME1, col 5 in Main/YBC)
+    if len(df0.columns) >= 27:
+        first_col = str(df0.columns[0] or "").strip().upper()
+        col5_val = str(df0.columns[5] or "").strip() if len(df0.columns) > 5 else ""
+        if first_col.startswith("ME1") or col5_val in ("Main", "YBC"):
+            return "YMH_SALE_2024_2025", {"sheet": sheets[0], "has_header": False}
+
+    return None, {"error": "Unrecognized Yamaha Excel format!"}
+
+
+def _ensure_yamaha_staff(conn, advisor_names, tech_names, branch="Theni"):
+    """Auto-insert missing Yamaha Supervisors (as Advisors) and Mechanics (as Technicians)."""
+    existing_adv = {
+        str(r["name"] or "").strip().upper()
+        for r in conn.execute("SELECT name FROM advisors").fetchall()
+        if str(r["name"] or "").strip()
+    }
+    for adv in sorted(advisor_names):
+        if adv and adv not in existing_adv:
+            conn.execute(
+                "INSERT INTO advisors (name, branch, mobile, official_mobile, login_id, password, status) VALUES (?, ?, '', '', ?, '', 'Active')",
+                (adv, branch, adv),
+            )
+            existing_adv.add(adv)
+
+    existing_tech = {
+        str(r["name"] or "").strip().upper()
+        for r in conn.execute("SELECT name FROM technicians").fetchall()
+        if str(r["name"] or "").strip()
+    }
+    for tech in sorted(tech_names):
+        if tech and tech not in existing_tech:
+            conn.execute(
+                "INSERT INTO technicians (name, branch, mobile, login_id, password, status) VALUES (?, ?, '', ?, '', 'Active')",
+                (tech, branch, tech),
+            )
+            existing_tech.add(tech)
+
+
+def _upsert_yamaha_sales_records(conn, records, subdealer_records=None):
+    """Upsert direct showroom sales into vehicle_sales & customers; sync sub-dealer sale dates only for service-visited bikes."""
+    added_vs = 0
+    added_cust = 0
+    updated_cust = 0
+
+    existing_vs = {
+        clean_vehicle_id(r["frame_no"]).upper(): r["id"]
+        for r in conn.execute("SELECT id, frame_no FROM vehicle_sales WHERE TRIM(COALESCE(frame_no, '')) != ''").fetchall()
+    }
+    existing_cust = {}
+    for r in conn.execute("SELECT id, reg_no, frame_no, sale_date, mobile_1 FROM customers").fetchall():
+        fn = clean_vehicle_id(r["frame_no"]).upper()
+        rn = clean_vehicle_id(r["reg_no"]).upper()
+        if fn:
+            existing_cust[fn] = dict(r)
+        if rn:
+            existing_cust[rn] = dict(r)
+
+    for rec in records:
+        fn = clean_vehicle_id(rec["frame_no"]).upper()
+        rn = clean_vehicle_id(rec.get("reg_no") or "").upper()
+        if not fn:
+            continue
+        sale_dt = rec.get("sale_date") or ""
+        model = rec.get("model") or ""
+        cname = rec.get("customer_name") or ""
+        mob = rec.get("mobile") or ""
+        inv_no = rec.get("invoice_no") or ""
+        br = rec.get("branch") or "Theni"
+
+        if fn not in existing_vs:
+            conn.execute(
+                """
+                INSERT INTO vehicle_sales (frame_no, model_family, customer_name, phone, mobile, invoice_date, invoice_no)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (fn, model, cname, mob, mob, sale_dt, inv_no),
+            )
+            existing_vs[fn] = 1
+            added_vs += 1
+
+        cust = existing_cust.get(fn) or (existing_cust.get(rn) if rn else None)
+        if cust:
+            sets, params = [], []
+            if sale_dt and not str(cust.get("sale_date") or "").strip():
+                sets.append("sale_date = ?")
+                params.append(sale_dt)
+            if mob and not str(cust.get("mobile_1") or "").strip():
+                sets.append("mobile_1 = ?")
+                params.append(mob)
+            if sets:
+                params.append(cust["id"])
+                conn.execute(f"UPDATE customers SET {', '.join(sets)} WHERE id = ?", params)
+                updated_cust += 1
+        else:
+            srv_lbl, due_iso = get_yamaha_service_due(sale_dt)
+            conn.execute(
+                """
+                INSERT INTO customers (
+                    reg_no, frame_no, model, customer_name, mobile_1,
+                    branch, sale_date, service_type, service_due_date, current_status, source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Follow-up Not Started', 'YMH_SALE')
+                """,
+                (rn, fn, model, cname, mob, br, sale_dt, srv_lbl, due_iso),
+            )
+            added_cust += 1
+
+    # Sync sale_date/model ONLY for sub-dealer bikes that actually visited Yasotha Motors for service
+    sub_synced = 0
+    for srec in (subdealer_records or []):
+        fn = clean_vehicle_id(srec["frame_no"]).upper()
+        if not fn:
+            continue
+        cust = existing_cust.get(fn)
+        if cust and srec.get("sale_date") and not str(cust.get("sale_date") or "").strip():
+            conn.execute(
+                "UPDATE customers SET sale_date = ?, model = COALESCE(NULLIF(model, ''), ?) WHERE id = ?",
+                (srec["sale_date"], srec.get("model") or "", cust["id"]),
+            )
+            sub_synced += 1
+
+    return {"sales_added": added_vs, "customers_added": added_cust, "customers_updated": updated_cust, "subdealer_service_synced": sub_synced}
+
+
+def _import_yamaha_sale_2026(conn, fpath, info):
+    sh_map = info["sheets_low"]
+    df_inv = pd.read_excel(fpath, sheet_name=sh_map["invoices"], dtype=str)
+    df_cust = pd.read_excel(fpath, sheet_name=sh_map["customer details"], dtype=str)
+
+    cust_by_inv = {}
+    for _, cr in df_cust.iterrows():
+        ino = str(cr.get("Invoice Number") or "").strip()
+        if not ino:
+            continue
+        mob = normalize_mobile_number(cr.get("Mobile Number") or cr.get("Telephone Number") or "")
+        cust_by_inv[ino] = {
+            "mobile": mob,
+            "name": str(cr.get("Customer Name") or "").strip(),
+        }
+
+    records = []
+    for _, r in df_inv.iterrows():
+        ino = str(r.get("Invoice Number") or "").strip()
+        net_nm = str(r.get("Network Name") or "").strip().upper()
+        if not ino or (net_nm and "YASOTHA" not in net_nm):
+            continue
+        fn = clean_vehicle_id(r.get("Chassis Number") or "").upper()
+        if not fn:
+            continue
+        cinfo = cust_by_inv.get(ino, {})
+        sale_dt = _to_iso_date(r.get("Retail Date") or r.get("Invoice Date") or "")
+        model = resolve_yamaha_model_name(r.get("Model Code"), r.get("Model Name"))
+        records.append({
+            "frame_no": fn,
+            "reg_no": "",
+            "model": model,
+            "customer_name": str(r.get("Customer Name") or cinfo.get("name") or "").strip(),
+            "mobile": cinfo.get("mobile") or "",
+            "sale_date": sale_dt,
+            "invoice_no": ino,
+            "branch": "Theni",
+        })
+    return _upsert_yamaha_sales_records(conn, records)
+
+
+def _import_yamaha_sale_2024_2025(conn, fpath, info):
+    if info.get("has_header"):
+        df = pd.read_excel(fpath, sheet_name=info["sheet"], dtype=str)
+    else:
+        df = pd.read_excel(fpath, sheet_name=info["sheet"], header=None, dtype=str)
+        col_names = [
+            "Chassis No", "Actual Engine No", "Model", "Color", "Retail Date", "Retail From", "Retail To",
+            "Institution Name", "Institution City", "Customer ID", "Customer Name", "Gender", "Inv. No", "Inv. Date",
+            "DOB", "Age", "DOM", "Address 1", "Address 2", "Address 3", "City", "Mobile No", "STD Code",
+            "Telephone No", "Email Address", "Registration No", "Owner Manual No", "Protection Plus Applied",
+            "Protection Plus Number", "Institution Type",
+        ]
+        df.columns = col_names[: len(df.columns)]
+
+    direct_records = []
+    subdealer_records = []
+    for _, r in df.iterrows():
+        fn = clean_vehicle_id(r.get("Chassis No") or "").upper()
+        if not fn:
+            continue
+        rf = str(r.get("Retail From") or "").strip().lower()
+        rt = str(r.get("Retail To") or "").strip().lower()
+        sale_dt = _to_iso_date(r.get("Retail Date") or r.get("Inv. Date") or "")
+        model = resolve_yamaha_model_name(r.get("Model"), "")
+        rec = {
+            "frame_no": fn,
+            "reg_no": clean_vehicle_id(r.get("Registration No") or "").upper(),
+            "model": model,
+            "customer_name": str(r.get("Customer Name") or "").strip(),
+            "mobile": normalize_mobile_number(r.get("Mobile No") or r.get("Telephone No") or ""),
+            "sale_date": sale_dt,
+            "invoice_no": str(r.get("Inv. No") or "").strip(),
+            "branch": "Theni",
+        }
+        if rf == "main" and rt in ("customer", "test ride", ""):
+            direct_records.append(rec)
+        else:
+            subdealer_records.append(rec)
+    return _upsert_yamaha_sales_records(conn, direct_records, subdealer_records=subdealer_records)
+
+
+def _import_yamaha_jc_report(conn, fpath, info):
+    df = pd.read_excel(fpath, sheet_name=info["sheet"], dtype=str)
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    existing_sv = {
+        str(r["dedup_key"]): dict(r)
+        for r in conn.execute("SELECT id, dedup_key, delivery_date, technician_name, jc_status FROM service_vehicles WHERE dedup_key LIKE 'YMH_JC:%'").fetchall()
+    }
+    adv_set = set()
+    ins_rows, upd_rows = [], []
+    cust_updates = {}
+
+    for _, r in df.iterrows():
+        jc_no = str(r.get("Job Card No") or "").strip()
+        if not jc_no:
+            continue
+        jc_iso = _to_iso_date(r.get("Job Card Date") or "")
+        jc_time = str(r.get("Job Card Time") or "").strip()
+        in_time = f"{jc_iso} {jc_time}".strip() if (jc_iso and jc_time and jc_time.lower() != "nan") else jc_iso
+
+        raw_status = str(r.get("Status") or "").strip().lower()
+        srv_type = str(r.get("Service Type") or "").strip()
+        srv_no = str(r.get("Service No") or "").strip()
+        is_pdi = 1 if ("pdi" in raw_status or srv_type.lower() == "pdi") else 0
+
+        if "cancel" in raw_status:
+            jc_status, has_604, has_605, del_iso = "Cancelled", 1, 0, ""
+        elif "invoice" in raw_status or "closed" in raw_status:
+            jc_status, has_604, has_605, del_iso = "Closed", 1, 1, jc_iso
+        else:
+            jc_status, has_604, has_605, del_iso = "Open", 1, 0, ""
+
+        adv = _canon_staff_upper(r.get("Supervisor Name") or r.get("Service Advisor Name"))
+        if adv:
+            adv_set.add(adv)
+
+        reg_no = clean_vehicle_id(r.get("Registration No") or "").upper()
+        frame_no = clean_vehicle_id(r.get("Chassis No") or "").upper()
+        model = resolve_yamaha_model_name(r.get("Model Code"), r.get("Model Name"))
+        cname = str(r.get("Customer Name") or "").strip()
+        mob = normalize_mobile_number(r.get("Customer Mobile No.") or "")
+        km = str(r.get("Meter Reading") or "").replace(".0", "").strip()
+        if km.lower() == "nan":
+            km = ""
+
+        dkey = f"YMH_JC:{jc_no}"
+        prev = existing_sv.get(dkey)
+        if prev:
+            # Preserve richer delivery_date from Delivery Details if already present
+            eff_del = prev.get("delivery_date") or del_iso
+            upd_rows.append((
+                reg_no, frame_no, model, cname, mob, mob, "Theni", "Theni",
+                jc_no, jc_iso, jc_iso, in_time, eff_del, adv, srv_type, km,
+                jc_status, is_pdi, has_604, max(has_605, 1 if eff_del else 0), prev["id"],
+            ))
+        else:
+            ins_rows.append((
+                now_str, reg_no, frame_no, model, cname, mob, mob, "Theni", "Theni",
+                jc_no, jc_iso, jc_iso, in_time, del_iso, adv, srv_type, km,
+                jc_status, is_pdi, has_604, has_605, "YMH_JC", dkey,
+            ))
+
+        if jc_status == "Closed" and not is_pdi and (frame_no or reg_no):
+            vk = frame_no or reg_no
+            prev_c = cust_updates.get(vk)
+            if not prev_c or jc_iso >= prev_c["jc_iso"]:
+                cust_updates[vk] = {
+                    "reg_no": reg_no, "frame_no": frame_no, "model": model,
+                    "customer_name": cname, "mobile": mob, "jc_iso": jc_iso,
+                    "srv_type": srv_type, "srv_no": srv_no, "adv": adv,
+                }
+
+    if upd_rows:
+        conn.executemany(
+            """
+            UPDATE service_vehicles
+            SET reg_no=?, frame_no=?, model=?, customer_name=?, mobile=?, mobile_1=?,
+                branch=?, resolved_branch=?, jc_no=?, job_card_date=?, inflow_date=?,
+                veh_in_time=?, delivery_date=?, advisor_name=?, service_type=?, km=?,
+                jc_status=?, is_pdi=?, has_s604=?, has_s605=?
+            WHERE id=?
+            """,
+            upd_rows,
+        )
+    if ins_rows:
+        conn.executemany(
+            """
+            INSERT INTO service_vehicles (
+                uploaded_at, reg_no, frame_no, model, customer_name, mobile, mobile_1,
+                branch, resolved_branch, jc_no, job_card_date, inflow_date, veh_in_time,
+                delivery_date, advisor_name, service_type, km, jc_status, is_pdi,
+                has_s604, has_s605, sheet_type, source, dedup_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'YMH_JC', ?, ?)
+            """,
+            [r[:-2] + (r[-2], r[-1]) for r in ins_rows],
+        )
+
+    _ensure_yamaha_staff(conn, adv_set, set())
+
+    # Sync latest closed visit to customers table with Yamaha 4-FS + 120d PS rules
+    cust_map = {}
+    for cr in conn.execute("SELECT id, reg_no, frame_no, sale_date, actual_service_date, mobile_1 FROM customers").fetchall():
+        fn = clean_vehicle_id(cr["frame_no"]).upper()
+        rn = clean_vehicle_id(cr["reg_no"]).upper()
+        if fn:
+            cust_map[fn] = dict(cr)
+        if rn:
+            cust_map[rn] = dict(cr)
+
+    for vk, info_c in cust_updates.items():
+        c = cust_map.get(info_c["frame_no"]) or cust_map.get(info_c["reg_no"])
+        if c:
+            nxt_lbl, nxt_due = get_yamaha_service_due(c.get("sale_date") or "", info_c["jc_iso"], info_c["srv_no"])
+            if not str(c.get("actual_service_date") or "") or info_c["jc_iso"] >= str(c.get("actual_service_date") or ""):
+                conn.execute(
+                    """
+                    UPDATE customers
+                    SET reg_no = COALESCE(NULLIF(?, ''), reg_no),
+                        mobile_1 = COALESCE(NULLIF(mobile_1, ''), ?),
+                        last_service_date = ?,
+                        last_service_type = ?,
+                        actual_service_date = ?,
+                        service_type = ?,
+                        service_due_date = ?
+                    WHERE id = ?
+                    """,
+                    (info_c["reg_no"], info_c["mobile"], info_c["jc_iso"], info_c["srv_type"], info_c["jc_iso"], nxt_lbl, nxt_due, c["id"]),
+                )
+        else:
+            nxt_lbl, nxt_due = get_yamaha_service_due("", info_c["jc_iso"], info_c["srv_no"])
+            conn.execute(
+                """
+                INSERT INTO customers (
+                    reg_no, frame_no, model, customer_name, mobile_1,
+                    branch, last_service_date, last_service_type, actual_service_date,
+                    service_type, service_due_date, current_status, source
+                ) VALUES (?, ?, ?, ?, ?, 'Theni', ?, ?, ?, ?, ?, 'Service Done Without Follow-up', 'YMH_JC')
+                """,
+                (
+                    info_c["reg_no"], info_c["frame_no"], info_c["model"], info_c["customer_name"],
+                    info_c["mobile"], info_c["jc_iso"], info_c["srv_type"], info_c["jc_iso"], nxt_lbl, nxt_due,
+                ),
+            )
+
+    return {"jc_inserted": len(ins_rows), "jc_updated": len(upd_rows), "customers_synced": len(cust_updates)}
+
+
+def _import_yamaha_delivery_details(conn, fpath, info):
+    use_cols = [
+        "Invoice No", "Invoice Date", "Job Card No", "Job Card Date",
+        "Chassis No", "Registration No", "Customer Name", "Party Mobile No",
+        "Model Code", "Model Name", "Supervisor Name", "Mechanic Name",
+        "Service No", "Service Type", "Meter Reading", "Item Type",
+        "Product Name", "Description", "Issue Type", "Qty", "Taxable Amt", "Net Amt",
+    ]
+    df = pd.read_excel(fpath, sheet_name=info["sheet"], usecols=lambda c: c in use_cols, dtype=str)
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    existing_sv = {
+        str(r["dedup_key"]): r["id"]
+        for r in conn.execute("SELECT id, dedup_key FROM service_vehicles WHERE dedup_key LIKE 'YMH_JC:%'").fetchall()
+    }
+    adv_set, tech_set = set(), set()
+    upd_rows, ins_rows = [], []
+
+    for jc_no, grp in df.groupby("Job Card No", sort=False):
+        jc_s = str(jc_no or "").strip()
+        if not jc_s:
+            continue
+        first = grp.iloc[0]
+        inv_no = str(first.get("Invoice No") or "").strip()
+        del_iso, del_dt_disp = _extract_datetime_or_date(first.get("Invoice Date"))
+        jc_iso = _to_iso_date(first.get("Job Card Date"))
+        adv = _canon_staff_upper(first.get("Supervisor Name"))
+        tech = _canon_staff_upper(first.get("Mechanic Name"))
+        if adv:
+            adv_set.add(adv)
+        if tech:
+            tech_set.add(tech)
+
+        spares_list, labour_list = [], []
+        sp_tax = sp_net = lb_tax = lb_net = 0.0
+        for _, row in grp.iterrows():
+            itype = str(row.get("Item Type") or "").strip().upper()
+            pname = str(row.get("Product Name") or row.get("Description") or "").strip()
+            qty = _safe_float(row.get("Qty") or 1)
+            tax_amt = _safe_float(row.get("Taxable Amt"))
+            net_amt = _safe_float(row.get("Net Amt"))
+            iss = str(row.get("Issue Type") or "").strip()
+            entry = {"n": pname, "q": qty, "t": tax_amt, "g": net_amt, "i": iss}
+            if itype == "ITEMS":
+                sp_tax += tax_amt
+                sp_net += net_amt
+                spares_list.append(entry)
+            else:
+                lb_tax += tax_amt
+                lb_net += net_amt
+                labour_list.append(entry)
+
+        bill_json = json.dumps({"spares": spares_list, "labour": labour_list}, separators=(",", ":"))
+        dkey = f"YMH_JC:{jc_s}"
+        sv_id = existing_sv.get(dkey)
+        if sv_id:
+            tot_bill = round(sp_net + lb_net, 2)
+            upd_rows.append((
+                del_iso, del_dt_disp, del_dt_disp, inv_no, del_iso,
+                adv or "", tech or "", round(sp_tax, 2), round(sp_net, 2),
+                round(lb_tax, 2), round(lb_net, 2), round(sp_net, 2), round(lb_net, 2), tot_bill, bill_json, sv_id,
+            ))
+        else:
+            reg_no = clean_vehicle_id(first.get("Registration No") or "").upper()
+            frame_no = clean_vehicle_id(first.get("Chassis No") or "").upper()
+            model = resolve_yamaha_model_name(first.get("Model Code"), first.get("Model Name"))
+            cname = str(first.get("Customer Name") or "").strip()
+            mob = normalize_mobile_number(first.get("Party Mobile No") or "")
+            srv_type = str(first.get("Service Type") or "").strip()
+            km = str(first.get("Meter Reading") or "").replace(".0", "").strip()
+            tot_bill = round(sp_net + lb_net, 2)
+            ins_rows.append((
+                now_str, reg_no, frame_no, model, cname, mob, mob, "Theni", "Theni",
+                jc_s, jc_iso, jc_iso, del_iso, del_dt_disp, del_dt_disp, inv_no, del_iso,
+                adv, tech, srv_type, km, "Closed", 1, 1,
+                round(sp_tax, 2), round(sp_net, 2), round(lb_tax, 2), round(lb_net, 2),
+                round(sp_net, 2), round(lb_net, 2), tot_bill, bill_json, "YMH_DELIVERY", dkey,
+            ))
+
+    if upd_rows:
+        conn.executemany(
+            """
+            UPDATE service_vehicles
+            SET delivery_date = COALESCE(NULLIF(?, ''), delivery_date),
+                jc_closed_time = ?,
+                veh_out_time = ?,
+                invoice_no = ?,
+                invoice_date = ?,
+                advisor_name = COALESCE(NULLIF(?, ''), advisor_name),
+                technician_name = COALESCE(NULLIF(?, ''), technician_name),
+                jc_status = 'Closed',
+                has_s605 = 1,
+                spares_taxable = ?,
+                spares_net = ?,
+                labour_taxable = ?,
+                labour_net = ?,
+                invoiced_parts = ?,
+                invoiced_labour = ?,
+                total_bill = ?,
+                bill_items_json = ?
+            WHERE id = ?
+            """,
+            upd_rows,
+        )
+    if ins_rows:
+        conn.executemany(
+            """
+            INSERT INTO service_vehicles (
+                uploaded_at, reg_no, frame_no, model, customer_name, mobile, mobile_1,
+                branch, resolved_branch, jc_no, job_card_date, inflow_date, delivery_date,
+                jc_closed_time, veh_out_time, invoice_no, invoice_date, advisor_name,
+                technician_name, service_type, km, jc_status, has_s604, has_s605,
+                spares_taxable, spares_net, labour_taxable, labour_net,
+                invoiced_parts, invoiced_labour, total_bill, bill_items_json,
+                sheet_type, source, dedup_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'YMH_JC', ?, ?)
+            """,
+            ins_rows,
+        )
+
+    _ensure_yamaha_staff(conn, adv_set, tech_set)
+    return {"delivery_updated": len(upd_rows), "delivery_inserted": len(ins_rows), "mechanics_synced": len(tech_set)}
+
+
+def _import_yamaha_amc(conn, fpath, info):
+    df = pd.read_excel(fpath, sheet_name=info["sheet"], dtype=str)
+    cust_by_frame = {
+        clean_vehicle_id(r["frame_no"]).upper(): r["id"]
+        for r in conn.execute("SELECT id, frame_no FROM customers WHERE TRIM(COALESCE(frame_no, '')) != ''").fetchall()
+    }
+    updated = 0
+    for _, r in df.iterrows():
+        fn = clean_vehicle_id(r.get("Chassis No") or "").upper()
+        if not fn or fn not in cust_by_frame:
+            continue
+        sale_iso = _to_iso_date(r.get("AMC Sale Date") or r.get("AMC Validity From Date") or "")
+        exp_iso = _to_iso_date(r.get("AMC Expiry Date") or "")
+        mob = normalize_mobile_number(r.get("Owner Mobile No.") or "")
+        conn.execute(
+            """
+            UPDATE customers
+            SET amc_joining_date = COALESCE(NULLIF(?, ''), amc_joining_date),
+                amc_valid_till = ?,
+                amc_pending = '1',
+                mobile_1 = COALESCE(NULLIF(mobile_1, ''), ?)
+            WHERE id = ?
+            """,
+            (sale_iso, exp_iso, mob, cust_by_frame[fn]),
+        )
+        updated += 1
+    return {"amc_updated": updated}
+
+
+def _import_yamaha_nps(conn, fpath, info):
+    df = pd.read_excel(fpath, sheet_name=info["sheet"], dtype=str)
+    sv_by_inv = {
+        str(r["invoice_no"]).strip().upper(): r["id"]
+        for r in conn.execute("SELECT id, invoice_no FROM service_vehicles WHERE TRIM(COALESCE(invoice_no, '')) != ''").fetchall()
+    }
+    updated = 0
+    for _, r in df.iterrows():
+        ino = str(r.get("Invoice No") or "").strip().upper()
+        sv_id = sv_by_inv.get(ino)
+        if not sv_id:
+            continue
+        rating = str(r.get("Revised Customer Rating") or r.get("First Customer Rating") or "").strip()
+        if rating.lower() in ("nan", "none"):
+            rating = ""
+        psf_dt = _to_iso_date(r.get("Latest Customer Response Time") or r.get("Invoice Date") or "")
+        rem = str(r.get("Customer Remarks") or r.get("Dealer Followup Remarks") or "").strip()
+        if rem.lower() in ("nan", "none"):
+            rem = ""
+        st = "Completed" if rating else str(r.get("Status") or "").strip()
+        conn.execute(
+            "UPDATE service_vehicles SET psf_rating = ?, psf_status = ?, psf_date = ?, psf_remarks = ? WHERE id = ?",
+            (rating, st, psf_dt, rem, sv_id),
+        )
+        updated += 1
+    return {"nps_updated": updated}
+
+
+def process_yamaha_smart_files(files):
+    """Process one or more Yamaha DMS Excel files for the active Yamaha dealership."""
+    init_db()
+    per_file_results = []
+    file_errors = []
+    from upload import _unique_upload_path
+
+    for f in files:
+        fname_raw = f.filename
+        fpath = _unique_upload_path(fname_raw)
+        f.save(fpath)
+        try:
+            ftype, info = _detect_yamaha_file(fpath)
+            if not ftype:
+                file_errors.append(f"{fname_raw}: {info.get('error', 'Unrecognized format')}")
+                continue
+
+            with db_session() as conn:
+                if ftype == "YMH_SALE_2026":
+                    stats = _import_yamaha_sale_2026(conn, fpath, info)
+                elif ftype == "YMH_SALE_2024_2025":
+                    stats = _import_yamaha_sale_2024_2025(conn, fpath, info)
+                elif ftype == "YMH_JC_REPORT":
+                    stats = _import_yamaha_jc_report(conn, fpath, info)
+                elif ftype == "YMH_DELIVERY_DETAILS":
+                    stats = _import_yamaha_delivery_details(conn, fpath, info)
+                elif ftype == "YMH_AMC":
+                    stats = _import_yamaha_amc(conn, fpath, info)
+                elif ftype == "YMH_NPS":
+                    stats = _import_yamaha_nps(conn, fpath, info)
+                else:
+                    stats = {}
+
+            per_file_results.append({"file": fname_raw, "type": ftype, "stats": stats})
+        except Exception as e:
+            file_errors.append(f"{fname_raw}: {e}")
+        finally:
+            try:
+                if os.path.exists(fpath):
+                    os.remove(fpath)
+            except Exception:
+                pass
+
+    if not per_file_results and file_errors:
+        return jsonify({"status": "error", "message": "; ".join(file_errors), "errors": file_errors}), 400
+
+    summary_parts = [f"{r['file']} ({r['type']}: {r['stats']})" for r in per_file_results]
+    msg = f"Yamaha Smart Upload ({get_active_dealer_code()}) completed: " + " | ".join(summary_parts)
+    if file_errors:
+        msg += " | Warnings: " + "; ".join(file_errors)
+    return jsonify({"status": "success", "message": msg, "results": per_file_results, "errors": file_errors})
