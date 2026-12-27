@@ -5510,6 +5510,12 @@ def upload_smart():
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
+@upload_bp.route("/api/upload_smart/status/<job_id>", methods=["GET"])
+def upload_smart_job_status(job_id):
+    from yamaha_upload import get_yamaha_upload_job_status
+    return get_yamaha_upload_job_status(job_id)
+
+
 @upload_bp.route("/api/upload_service_vehicles", methods=["POST"])
 def upload_service_vehicles():
     files = request.files.getlist("files[]")

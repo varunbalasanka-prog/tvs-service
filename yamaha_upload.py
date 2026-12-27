@@ -3,8 +3,12 @@
 import json
 import os
 import re
+import threading
+import uuid
+import zipfile
 from datetime import datetime
 
+import openpyxl
 import pandas as pd
 from flask import jsonify
 
@@ -460,16 +464,64 @@ def _import_yamaha_jc_report(conn, fpath, info):
 
 
 def _import_yamaha_delivery_details(conn, fpath, info):
-    use_cols = [
-        "Invoice No", "Invoice Date", "Job Card No", "Job Card Date",
-        "Chassis No", "Registration No", "Customer Name", "Party Mobile No",
-        "Model Code", "Model Name", "Service Bay", "Supervisor Name", "Mechanic Name",
-        "Service No", "Service Type", "Meter Reading", "Item Type",
-        "Product Name", "Description", "Issue Type", "Qty", "Taxable Amt", "Net Amt",
-    ]
-    df = pd.read_excel(fpath, sheet_name=info["sheet"], usecols=lambda c: c in use_cols, dtype=str)
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    """Stream-parse large Yamaha Delivery Details Excel (read_only=True) & batch-write 1 row per JC."""
+    wb = openpyxl.load_workbook(fpath, read_only=True, data_only=True)
+    ws = wb[info["sheet"]] if info.get("sheet") in wb.sheetnames else wb.active
+    rows_iter = ws.iter_rows(values_only=True)
+    header_row = next(rows_iter, None)
+    if not header_row:
+        wb.close()
+        return {"delivery_updated": 0, "delivery_inserted": 0, "mechanics_synced": 0}
 
+    col_idx = {str(h).strip(): idx for idx, h in enumerate(header_row) if h is not None}
+    def _g(row, col_name):
+        idx = col_idx.get(col_name)
+        return row[idx] if idx is not None and idx < len(row) else None
+
+    grouped = {}
+    for row in rows_iter:
+        jc_s = str(_g(row, "Job Card No") or "").strip()
+        if not jc_s:
+            continue
+        g = grouped.get(jc_s)
+        if g is None:
+            g = {
+                "inv_no": str(_g(row, "Invoice No") or "").strip(),
+                "inv_dt": _g(row, "Invoice Date"),
+                "jc_dt": _g(row, "Job Card Date"),
+                "adv": _canon_staff_upper(_g(row, "Supervisor Name")),
+                "tech": _canon_staff_upper(_g(row, "Mechanic Name")),
+                "bay": str(_g(row, "Service Bay") or "").strip().upper(),
+                "reg_no": clean_vehicle_id(_g(row, "Registration No") or "").upper(),
+                "frame_no": clean_vehicle_id(_g(row, "Chassis No") or "").upper(),
+                "model_code": _g(row, "Model Code"),
+                "model_name": _g(row, "Model Name"),
+                "cname": str(_g(row, "Customer Name") or "").strip(),
+                "mob": normalize_mobile_number(_g(row, "Party Mobile No") or ""),
+                "srv_type": str(_g(row, "Service Type") or "").strip(),
+                "km": str(_g(row, "Meter Reading") or "").replace(".0", "").strip(),
+                "sp_tax": 0.0, "sp_net": 0.0, "lb_tax": 0.0, "lb_net": 0.0,
+                "spares": [], "labour": [],
+            }
+            grouped[jc_s] = g
+        itype = str(_g(row, "Item Type") or "").strip().upper()
+        pname = str(_g(row, "Product Name") or _g(row, "Description") or "").strip()
+        qty = _safe_float(_g(row, "Qty") or 1)
+        tax_amt = _safe_float(_g(row, "Taxable Amt"))
+        net_amt = _safe_float(_g(row, "Net Amt"))
+        iss = str(_g(row, "Issue Type") or "").strip()
+        entry = {"n": pname, "q": qty, "t": tax_amt, "g": net_amt, "i": iss}
+        if itype == "ITEMS":
+            g["sp_tax"] += tax_amt
+            g["sp_net"] += net_amt
+            g["spares"].append(entry)
+        else:
+            g["lb_tax"] += tax_amt
+            g["lb_net"] += net_amt
+            g["labour"].append(entry)
+    wb.close()
+
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     existing_sv = {
         str(r["dedup_key"]): r["id"]
         for r in conn.execute("SELECT id, dedup_key FROM service_vehicles WHERE dedup_key LIKE 'YMH_JC:%'").fetchall()
@@ -477,114 +529,78 @@ def _import_yamaha_delivery_details(conn, fpath, info):
     adv_set, tech_set = set(), set()
     upd_rows, ins_rows = [], []
 
-    for jc_no, grp in df.groupby("Job Card No", sort=False):
-        jc_s = str(jc_no or "").strip()
-        if not jc_s:
-            continue
-        first = grp.iloc[0]
-        inv_no = str(first.get("Invoice No") or "").strip()
-        del_iso, del_dt_disp = _extract_datetime_or_date(first.get("Invoice Date"))
-        jc_iso = _to_iso_date(first.get("Job Card Date"))
-        adv = _canon_staff_upper(first.get("Supervisor Name"))
-        tech = _canon_staff_upper(first.get("Mechanic Name"))
-        bay = str(first.get("Service Bay") or "").strip().upper()
-        if bay in ("NAN", "NONE", "NULL"):
-            bay = ""
+    for jc_s, g in grouped.items():
+        inv_no = g["inv_no"]
+        del_iso, del_dt_disp = _extract_datetime_or_date(g["inv_dt"])
+        jc_iso = _to_iso_date(g["jc_dt"])
+        adv = g["adv"]
+        tech = g["tech"]
+        bay = "" if g["bay"] in ("NAN", "NONE", "NULL") else g["bay"]
         br = resolve_yamaha_bay_branch(conn, bay, del_iso or jc_iso, fallback_branch="Theni")
         if adv:
             adv_set.add(adv)
         if tech:
             tech_set.add(tech)
 
-        spares_list, labour_list = [], []
-        sp_tax = sp_net = lb_tax = lb_net = 0.0
-        for _, row in grp.iterrows():
-            itype = str(row.get("Item Type") or "").strip().upper()
-            pname = str(row.get("Product Name") or row.get("Description") or "").strip()
-            qty = _safe_float(row.get("Qty") or 1)
-            tax_amt = _safe_float(row.get("Taxable Amt"))
-            net_amt = _safe_float(row.get("Net Amt"))
-            iss = str(row.get("Issue Type") or "").strip()
-            entry = {"n": pname, "q": qty, "t": tax_amt, "g": net_amt, "i": iss}
-            if itype == "ITEMS":
-                sp_tax += tax_amt
-                sp_net += net_amt
-                spares_list.append(entry)
-            else:
-                lb_tax += tax_amt
-                lb_net += net_amt
-                labour_list.append(entry)
-
-        bill_json = json.dumps({"spares": spares_list, "labour": labour_list}, separators=(",", ":"))
+        sp_tax, sp_net = round(g["sp_tax"], 2), round(g["sp_net"], 2)
+        lb_tax, lb_net = round(g["lb_tax"], 2), round(g["lb_net"], 2)
+        tot_bill = round(sp_net + lb_net, 2)
+        bill_json = json.dumps({"spares": g["spares"], "labour": g["labour"]}, separators=(",", ":"))
         dkey = f"YMH_JC:{jc_s}"
         sv_id = existing_sv.get(dkey)
         if sv_id:
-            tot_bill = round(sp_net + lb_net, 2)
             upd_rows.append((
                 del_iso, del_dt_disp, del_dt_disp, inv_no, del_iso, bay, br, br,
-                adv or "", tech or "", round(sp_tax, 2), round(sp_net, 2),
-                round(lb_tax, 2), round(lb_net, 2), round(sp_net, 2), round(lb_net, 2), tot_bill, bill_json, sv_id,
+                adv or "", tech or "", sp_tax, sp_net, lb_tax, lb_net, sp_net, lb_net, tot_bill, bill_json, sv_id,
             ))
         else:
-            reg_no = clean_vehicle_id(first.get("Registration No") or "").upper()
-            frame_no = clean_vehicle_id(first.get("Chassis No") or "").upper()
-            model = resolve_yamaha_model_name(first.get("Model Code"), first.get("Model Name"))
-            cname = str(first.get("Customer Name") or "").strip()
-            mob = normalize_mobile_number(first.get("Party Mobile No") or "")
-            srv_type = str(first.get("Service Type") or "").strip()
-            km = str(first.get("Meter Reading") or "").replace(".0", "").strip()
-            tot_bill = round(sp_net + lb_net, 2)
+            model = resolve_yamaha_model_name(g["model_code"], g["model_name"])
             ins_rows.append((
-                now_str, reg_no, frame_no, model, cname, mob, mob, br, br, bay,
+                now_str, g["reg_no"], g["frame_no"], model, g["cname"], g["mob"], g["mob"], br, br, bay,
                 jc_s, jc_iso, jc_iso, del_iso, del_dt_disp, del_dt_disp, inv_no, del_iso,
-                adv, tech, srv_type, km, "Closed", 1, 1,
-                round(sp_tax, 2), round(sp_net, 2), round(lb_tax, 2), round(lb_net, 2),
-                round(sp_net, 2), round(lb_net, 2), tot_bill, bill_json, "YMH_DELIVERY", dkey,
+                adv, tech, g["srv_type"], g["km"], "Closed", 1, 1,
+                sp_tax, sp_net, lb_tax, lb_net, sp_net, lb_net, tot_bill, bill_json, "YMH_DELIVERY", dkey,
             ))
 
-    if upd_rows:
-        conn.executemany(
-            """
-            UPDATE service_vehicles
-            SET delivery_date = COALESCE(NULLIF(?, ''), delivery_date),
-                jc_closed_time = ?,
-                veh_out_time = ?,
-                invoice_no = ?,
-                invoice_date = ?,
-                service_bay = COALESCE(NULLIF(?, ''), service_bay),
-                branch = ?,
-                resolved_branch = ?,
-                advisor_name = COALESCE(NULLIF(?, ''), advisor_name),
-                technician_name = COALESCE(NULLIF(?, ''), technician_name),
-                jc_status = 'Closed',
-                has_s605 = 1,
-                spares_taxable = ?,
-                spares_net = ?,
-                labour_taxable = ?,
-                labour_net = ?,
-                invoiced_parts = ?,
-                invoiced_labour = ?,
-                total_bill = ?,
-                bill_items_json = ?
-            WHERE id = ?
-            """,
-            upd_rows,
-        )
-    if ins_rows:
-        conn.executemany(
-            """
-            INSERT INTO service_vehicles (
-                uploaded_at, reg_no, frame_no, model, customer_name, mobile, mobile_1,
-                branch, resolved_branch, service_bay, jc_no, job_card_date, inflow_date, delivery_date,
-                jc_closed_time, veh_out_time, invoice_no, invoice_date, advisor_name,
-                technician_name, service_type, km, jc_status, has_s604, has_s605,
-                spares_taxable, spares_net, labour_taxable, labour_net,
-                invoiced_parts, invoiced_labour, total_bill, bill_items_json,
-                sheet_type, source, dedup_key
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'YMH_JC', ?, ?)
-            """,
-            ins_rows,
-        )
+    upd_sql = """
+        UPDATE service_vehicles
+        SET delivery_date = COALESCE(NULLIF(?, ''), delivery_date),
+            jc_closed_time = ?,
+            veh_out_time = ?,
+            invoice_no = ?,
+            invoice_date = ?,
+            service_bay = COALESCE(NULLIF(?, ''), service_bay),
+            branch = ?,
+            resolved_branch = ?,
+            advisor_name = COALESCE(NULLIF(?, ''), advisor_name),
+            technician_name = COALESCE(NULLIF(?, ''), technician_name),
+            jc_status = 'Closed',
+            has_s605 = 1,
+            spares_taxable = ?,
+            spares_net = ?,
+            labour_taxable = ?,
+            labour_net = ?,
+            invoiced_parts = ?,
+            invoiced_labour = ?,
+            total_bill = ?,
+            bill_items_json = ?
+        WHERE id = ?
+    """
+    ins_sql = """
+        INSERT INTO service_vehicles (
+            uploaded_at, reg_no, frame_no, model, customer_name, mobile, mobile_1,
+            branch, resolved_branch, service_bay, jc_no, job_card_date, inflow_date, delivery_date,
+            jc_closed_time, veh_out_time, invoice_no, invoice_date, advisor_name,
+            technician_name, service_type, km, jc_status, has_s604, has_s605,
+            spares_taxable, spares_net, labour_taxable, labour_net,
+            invoiced_parts, invoiced_labour, total_bill, bill_items_json,
+            sheet_type, source, dedup_key
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'YMH_JC', ?, ?)
+    """
+    for i in range(0, len(upd_rows), 500):
+        conn.executemany(upd_sql, upd_rows[i:i + 500])
+    for i in range(0, len(ins_rows), 500):
+        conn.executemany(ins_sql, ins_rows[i:i + 500])
 
     _ensure_yamaha_staff(conn, adv_set, tech_set)
     return {"delivery_updated": len(upd_rows), "delivery_inserted": len(ins_rows), "mechanics_synced": len(tech_set)}
@@ -647,17 +663,47 @@ def _import_yamaha_nps(conn, fpath, info):
     return {"nps_updated": updated}
 
 
-def process_yamaha_smart_files(files):
-    """Process one or more Yamaha DMS Excel files for the active Yamaha dealership."""
-    init_db()
+_YMH_UPLOAD_JOBS = {}
+_YMH_JOBS_LOCK = threading.Lock()
+
+
+def _expand_zip_paths(saved_items):
+    """Extract .xlsx/.xls files if any uploaded file is a .zip archive."""
+    out = []
+    for fname_raw, fpath in saved_items:
+        if fname_raw.lower().endswith(".zip"):
+            try:
+                with zipfile.ZipFile(fpath, "r") as zf:
+                    for zinfo in zf.infolist():
+                        if zinfo.is_dir():
+                            continue
+                        zname = os.path.basename(zinfo.filename)
+                        if zname.lower().endswith((".xlsx", ".xls")):
+                            ext_path = f"{fpath}__{uuid.uuid4().hex[:6]}_{zname}"
+                            with zf.open(zinfo) as src, open(ext_path, "wb") as dst:
+                                dst.write(src.read())
+                            out.append((zname, ext_path))
+            finally:
+                try:
+                    os.remove(fpath)
+                except Exception:
+                    pass
+        else:
+            out.append((fname_raw, fpath))
+    return out
+
+
+def _run_yamaha_files_sync(saved_items, dealer_code, job_id=None):
+    from flask import g
+    g.active_dealer_code = dealer_code
     per_file_results = []
     file_errors = []
-    from upload import _unique_upload_path
-
-    for f in files:
-        fname_raw = f.filename
-        fpath = _unique_upload_path(fname_raw)
-        f.save(fpath)
+    expanded = _expand_zip_paths(saved_items)
+    for idx, (fname_raw, fpath) in enumerate(expanded, 1):
+        if job_id:
+            with _YMH_JOBS_LOCK:
+                if job_id in _YMH_UPLOAD_JOBS:
+                    _YMH_UPLOAD_JOBS[job_id]["progress"] = f"Processing {fname_raw} ({idx}/{len(expanded)})..."
         try:
             ftype, info = _detect_yamaha_file(fpath)
             if not ftype:
@@ -689,12 +735,75 @@ def process_yamaha_smart_files(files):
                     os.remove(fpath)
             except Exception:
                 pass
+    return per_file_results, file_errors
 
+
+def get_yamaha_upload_job_status(job_id):
+    with _YMH_JOBS_LOCK:
+        job = dict(_YMH_UPLOAD_JOBS.get(job_id) or {})
+    if not job:
+        return jsonify({"status": "error", "message": "Upload job not found!"}), 404
+    return jsonify(job)
+
+
+def process_yamaha_smart_files(files):
+    """Process Yamaha DMS Excel/ZIP files (async background job for >3 MB files to avoid HTTP timeouts)."""
+    init_db()
+    from upload import _unique_upload_path
+
+    dc = get_active_dealer_code()
+    saved_items = []
+    total_bytes = 0
+    for f in files:
+        fname_raw = f.filename
+        fpath = _unique_upload_path(fname_raw)
+        f.save(fpath)
+        try:
+            total_bytes += os.path.getsize(fpath)
+        except Exception:
+            pass
+        saved_items.append((fname_raw, fpath))
+
+    if total_bytes > 3 * 1024 * 1024:
+        job_id = uuid.uuid4().hex[:12]
+        with _YMH_JOBS_LOCK:
+            _YMH_UPLOAD_JOBS[job_id] = {
+                "status": "processing",
+                "job_id": job_id,
+                "progress": "Starting background import...",
+            }
+
+        def _bg_worker():
+            from app import app
+            with app.app_context():
+                try:
+                    res_list, errs = _run_yamaha_files_sync(saved_items, dc, job_id=job_id)
+                    if not res_list and errs:
+                        payload = {"status": "error", "message": "; ".join(errs), "errors": errs}
+                    else:
+                        summary_parts = [f"{r['file']} ({r['type']}: {r['stats']})" for r in res_list]
+                        msg = f"Yamaha Smart Upload ({dc}) completed: " + " | ".join(summary_parts)
+                        if errs:
+                            msg += " | Warnings: " + "; ".join(errs)
+                        payload = {"status": "success", "message": msg, "results": res_list, "errors": errs}
+                except Exception as exc:
+                    payload = {"status": "error", "message": str(exc)}
+                with _YMH_JOBS_LOCK:
+                    _YMH_UPLOAD_JOBS[job_id] = payload
+
+        threading.Thread(target=_bg_worker, daemon=True).start()
+        return jsonify({
+            "status": "processing",
+            "job_id": job_id,
+            "progress": "File uploaded! Processing in background...",
+        }), 202
+
+    per_file_results, file_errors = _run_yamaha_files_sync(saved_items, dc)
     if not per_file_results and file_errors:
         return jsonify({"status": "error", "message": "; ".join(file_errors), "errors": file_errors}), 400
 
     summary_parts = [f"{r['file']} ({r['type']}: {r['stats']})" for r in per_file_results]
-    msg = f"Yamaha Smart Upload ({get_active_dealer_code()}) completed: " + " | ".join(summary_parts)
+    msg = f"Yamaha Smart Upload ({dc}) completed: " + " | ".join(summary_parts)
     if file_errors:
         msg += " | Warnings: " + "; ".join(file_errors)
     return jsonify({"status": "success", "message": msg, "results": per_file_results, "errors": file_errors})

@@ -2159,7 +2159,26 @@
                             fileErrors.push(`${f.name}: ${errHint}`);
                             continue;
                         }
-                        if (response.ok) {
+                        if ((response.status === 202 || data.status === 'processing') && data.job_id) {
+                            while (true) {
+                                msgDiv.style.color = "#0369a1";
+                                msgDiv.innerText = `⏳ ${f.name}: ${data.progress || 'Processing in background...'}`;
+                                await new Promise(r => setTimeout(r, 2500));
+                                const pollRes = await fetch(`/api/upload_smart/status/${encodeURIComponent(data.job_id)}`);
+                                const pollData = await pollRes.json().catch(() => ({}));
+                                if (pollData.status === 'processing') {
+                                    data = pollData;
+                                    continue;
+                                }
+                                data = pollData;
+                                if (pollRes.ok && pollData.status === 'success') {
+                                    okMessages.push(`${f.name}: ${pollData.message || 'Uploaded'}`);
+                                } else {
+                                    fileErrors.push(`${f.name}: ${pollData.message || 'Background upload failed'}`);
+                                }
+                                break;
+                            }
+                        } else if (response.ok) {
                             okMessages.push(`${f.name}: ${data.message || 'Uploaded'}`);
                             if (Array.isArray(data.batch_ids)) {
                                 data.batch_ids.forEach(bid => allBatchIds.push(bid));
