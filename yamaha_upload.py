@@ -746,6 +746,129 @@ def get_yamaha_upload_job_status(job_id):
     return jsonify(job)
 
 
+def import_yamaha_delivery_batch(items):
+    """Stateless batch importer for pre-grouped Yamaha Delivery Details JCs (Vercel 4.5MB safe)."""
+    from db import is_yamaha_dealer
+    init_db()
+    if not is_yamaha_dealer():
+        return jsonify({"status": "error", "message": "Yamaha Delivery batch is only for Yamaha dealerships!"}), 400
+    if not isinstance(items, list) or not items:
+        return jsonify({"status": "success", "delivery_updated": 0, "delivery_inserted": 0, "mechanics_synced": 0})
+
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with db_session() as conn:
+        dkeys = [f"YMH_JC:{str(it.get('jc_no') or '').strip()}" for it in items if str(it.get("jc_no") or "").strip()]
+        existing_sv = {}
+        for i in range(0, len(dkeys), 400):
+            chunk_k = dkeys[i:i + 400]
+            ph = ",".join("?" for _ in chunk_k)
+            for r in conn.execute(f"SELECT id, dedup_key FROM service_vehicles WHERE dedup_key IN ({ph})", chunk_k).fetchall():
+                existing_sv[str(r["dedup_key"])] = r["id"]
+
+        adv_set, tech_set = set(), set()
+        upd_rows, ins_rows = [], []
+
+        for g in items:
+            jc_s = str(g.get("jc_no") or "").strip()
+            if not jc_s:
+                continue
+            inv_no = str(g.get("inv_no") or "").strip()
+            del_iso, del_dt_disp = _extract_datetime_or_date(g.get("inv_dt"))
+            jc_iso = _to_iso_date(g.get("jc_dt"))
+            adv = _canon_staff_upper(g.get("adv"))
+            tech = _canon_staff_upper(g.get("tech"))
+            bay = str(g.get("bay") or "").strip().upper()
+            if bay in ("NAN", "NONE", "NULL"):
+                bay = ""
+            br = resolve_yamaha_bay_branch(conn, bay, del_iso or jc_iso, fallback_branch="Theni")
+            if adv:
+                adv_set.add(adv)
+            if tech:
+                tech_set.add(tech)
+
+            sp_tax = round(_safe_float(g.get("sp_tax")), 2)
+            sp_net = round(_safe_float(g.get("sp_net")), 2)
+            lb_tax = round(_safe_float(g.get("lb_tax")), 2)
+            lb_net = round(_safe_float(g.get("lb_net")), 2)
+            tot_bill = round(sp_net + lb_net, 2)
+            bill_json = json.dumps(
+                {"spares": g.get("spares") or [], "labour": g.get("labour") or []},
+                separators=(",", ":"),
+            )
+            dkey = f"YMH_JC:{jc_s}"
+            sv_id = existing_sv.get(dkey)
+            if sv_id:
+                upd_rows.append((
+                    del_iso, del_dt_disp, del_dt_disp, inv_no, del_iso, bay, br, br,
+                    adv or "", tech or "", sp_tax, sp_net, lb_tax, lb_net, sp_net, lb_net, tot_bill, bill_json, sv_id,
+                ))
+            else:
+                reg_no = clean_vehicle_id(g.get("reg_no") or "").upper()
+                frame_no = clean_vehicle_id(g.get("frame_no") or "").upper()
+                model = resolve_yamaha_model_name(g.get("model_code"), g.get("model_name"))
+                cname = str(g.get("cname") or "").strip()
+                mob = normalize_mobile_number(g.get("mob") or "")
+                srv_type = str(g.get("srv_type") or "").strip()
+                km = str(g.get("km") or "").replace(".0", "").strip()
+                ins_rows.append((
+                    now_str, reg_no, frame_no, model, cname, mob, mob, br, br, bay,
+                    jc_s, jc_iso, jc_iso, del_iso, del_dt_disp, del_dt_disp, inv_no, del_iso,
+                    adv, tech, srv_type, km, "Closed", 1, 1,
+                    sp_tax, sp_net, lb_tax, lb_net, sp_net, lb_net, tot_bill, bill_json, "YMH_DELIVERY", dkey,
+                ))
+
+        if upd_rows:
+            conn.executemany(
+                """
+                UPDATE service_vehicles
+                SET delivery_date = COALESCE(NULLIF(?, ''), delivery_date),
+                    jc_closed_time = ?,
+                    veh_out_time = ?,
+                    invoice_no = ?,
+                    invoice_date = ?,
+                    service_bay = COALESCE(NULLIF(?, ''), service_bay),
+                    branch = ?,
+                    resolved_branch = ?,
+                    advisor_name = COALESCE(NULLIF(?, ''), advisor_name),
+                    technician_name = COALESCE(NULLIF(?, ''), technician_name),
+                    jc_status = 'Closed',
+                    has_s605 = 1,
+                    spares_taxable = ?,
+                    spares_net = ?,
+                    labour_taxable = ?,
+                    labour_net = ?,
+                    invoiced_parts = ?,
+                    invoiced_labour = ?,
+                    total_bill = ?,
+                    bill_items_json = ?
+                WHERE id = ?
+                """,
+                upd_rows,
+            )
+        if ins_rows:
+            conn.executemany(
+                """
+                INSERT INTO service_vehicles (
+                    uploaded_at, reg_no, frame_no, model, customer_name, mobile, mobile_1,
+                    branch, resolved_branch, service_bay, jc_no, job_card_date, inflow_date, delivery_date,
+                    jc_closed_time, veh_out_time, invoice_no, invoice_date, advisor_name,
+                    technician_name, service_type, km, jc_status, has_s604, has_s605,
+                    spares_taxable, spares_net, labour_taxable, labour_net,
+                    invoiced_parts, invoiced_labour, total_bill, bill_items_json,
+                    sheet_type, source, dedup_key
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'YMH_JC', ?, ?)
+                """,
+                ins_rows,
+            )
+        _ensure_yamaha_staff(conn, adv_set, tech_set)
+    return jsonify({
+        "status": "success",
+        "delivery_updated": len(upd_rows),
+        "delivery_inserted": len(ins_rows),
+        "mechanics_synced": len(tech_set),
+    })
+
+
 def _start_yamaha_bg_job(saved_items, dc):
     job_id = uuid.uuid4().hex[:12]
     with _YMH_JOBS_LOCK:

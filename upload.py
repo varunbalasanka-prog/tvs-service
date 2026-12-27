@@ -5525,6 +5525,16 @@ def upload_smart_chunk():
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
+@upload_bp.route("/api/yamaha/import_delivery_batch", methods=["POST"])
+def api_yamaha_import_delivery_batch():
+    from yamaha_upload import import_yamaha_delivery_batch
+    data = request.get_json(silent=True) or {}
+    try:
+        return import_yamaha_delivery_batch(data.get("items") or [])
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
 @upload_bp.route("/api/upload_service_vehicles", methods=["POST"])
 def upload_service_vehicles():
     files = request.files.getlist("files[]")

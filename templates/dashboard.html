@@ -2150,31 +2150,90 @@
                     try {
                         let response = null;
                         let data = null;
-                        const CHUNK_SIZE = 4 * 1024 * 1024;
-                        if (f.size > CHUNK_SIZE) {
-                            const totalChunks = Math.ceil(f.size / CHUNK_SIZE);
-                            const uploadId = `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-                            for (let cIdx = 0; cIdx < totalChunks; cIdx++) {
-                                const start = cIdx * CHUNK_SIZE;
-                                const end = Math.min(f.size, start + CHUNK_SIZE);
-                                loading.innerHTML = `⏳ Uploading <b>${f.name}</b>: part <b>${cIdx + 1} / ${totalChunks}</b>...`;
-                                const cForm = new FormData();
-                                cForm.append('upload_id', uploadId);
-                                cForm.append('filename', f.name);
-                                cForm.append('chunk_index', String(cIdx));
-                                cForm.append('total_chunks', String(totalChunks));
-                                cForm.append('uploaded_by', uploadedBy);
-                                cForm.append('uploader_role', uploaderRole);
-                                cForm.append('chunk', f.slice(start, end), f.name);
-                                response = await fetch('/api/upload_smart/chunk', { method: 'POST', body: cForm });
-                                try {
-                                    data = await response.json();
-                                } catch (_) {
-                                    data = null;
+                        const VERCEL_SAFE_BYTES = 3.5 * 1024 * 1024;
+                        if (f.size > VERCEL_SAFE_BYTES && /\.(xlsx|xls)$/i.test(f.name)) {
+                            loading.innerHTML = `⏳ Reading large Excel <b>${f.name}</b> (${(f.size/1048576).toFixed(1)} MB) in browser...`;
+                            if (!window.XLSX) {
+                                await new Promise((resolve, reject) => {
+                                    const sc = document.createElement('script');
+                                    sc.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+                                    sc.onload = resolve;
+                                    sc.onerror = () => reject(new Error('Failed to load Excel parser library'));
+                                    document.head.appendChild(sc);
+                                });
+                            }
+                            const ab = await f.arrayBuffer();
+                            const wb = XLSX.read(ab, { type: 'array', raw: false });
+                            const ws = wb.Sheets[wb.SheetNames[0]];
+                            const rows = XLSX.utils.sheet_to_json(ws, { defval: '' });
+                            const firstKeys = rows.length ? Object.keys(rows[0]).map(k => k.trim().toLowerCase()) : [];
+                            if (firstKeys.includes('job card no') && firstKeys.includes('item type') && firstKeys.includes('mechanic name')) {
+                                loading.innerHTML = `⏳ Grouping ${rows.length} rows by Job Card...`;
+                                const grouped = {};
+                                const num = v => { const n = parseFloat(String(v || '0').replace(/,/g, '')); return isNaN(n) ? 0 : Math.round(n * 100) / 100; };
+                                for (const r of rows) {
+                                    const jcNo = String(r['Job Card No'] || '').trim();
+                                    if (!jcNo) continue;
+                                    let g = grouped[jcNo];
+                                    if (!g) {
+                                        g = grouped[jcNo] = {
+                                            jc_no: jcNo,
+                                            inv_no: String(r['Invoice No'] || '').trim(),
+                                            inv_dt: String(r['Invoice Date'] || '').trim(),
+                                            jc_dt: String(r['Job Card Date'] || '').trim(),
+                                            adv: String(r['Supervisor Name'] || '').trim(),
+                                            tech: String(r['Mechanic Name'] || '').trim(),
+                                            bay: String(r['Service Bay'] || '').trim(),
+                                            reg_no: String(r['Registration No'] || '').trim(),
+                                            frame_no: String(r['Chassis No'] || '').trim(),
+                                            model_code: String(r['Model Code'] || '').trim(),
+                                            model_name: String(r['Model Name'] || '').trim(),
+                                            cname: String(r['Customer Name'] || '').trim(),
+                                            mob: String(r['Party Mobile No'] || '').trim(),
+                                            srv_type: String(r['Service Type'] || '').trim(),
+                                            km: String(r['Meter Reading'] || '').trim(),
+                                            sp_tax: 0, sp_net: 0, lb_tax: 0, lb_net: 0,
+                                            spares: [], labour: []
+                                        };
+                                    }
+                                    const itype = String(r['Item Type'] || '').trim().toUpperCase();
+                                    const entry = {
+                                        n: String(r['Product Name'] || r['Description'] || '').trim(),
+                                        q: num(r['Qty'] || 1),
+                                        t: num(r['Taxable Amt']),
+                                        g: num(r['Net Amt']),
+                                        i: String(r['Issue Type'] || '').trim()
+                                    };
+                                    if (itype === 'ITEMS') {
+                                        g.sp_tax += entry.t; g.sp_net += entry.g; g.spares.push(entry);
+                                    } else {
+                                        g.lb_tax += entry.t; g.lb_net += entry.g; g.labour.push(entry);
+                                    }
                                 }
-                                if (!response.ok && response.status !== 202) {
-                                    break;
+                                const jcList = Object.values(grouped);
+                                const BATCH = 400;
+                                let totUpd = 0, totIns = 0;
+                                for (let bi = 0; bi < jcList.length; bi += BATCH) {
+                                    const slice = jcList.slice(bi, bi + BATCH);
+                                    const doneCnt = Math.min(bi + BATCH, jcList.length);
+                                    loading.innerHTML = `⏳ Saving Delivery Details: <b>${doneCnt} / ${jcList.length}</b> Job Cards...`;
+                                    const bRes = await fetch('/api/yamaha/import_delivery_batch', {
+                                        method: 'POST',
+                                        headers: { 'Content-Type': 'application/json' },
+                                        body: JSON.stringify({ items: slice })
+                                    });
+                                    const bData = await bRes.json().catch(() => ({}));
+                                    if (!bRes.ok) {
+                                        throw new Error(bData.message || `HTTP ${bRes.status}`);
+                                    }
+                                    totUpd += Number(bData.delivery_updated || 0);
+                                    totIns += Number(bData.delivery_inserted || 0);
                                 }
+                                response = { ok: true, status: 200 };
+                                data = { status: 'success', message: `Delivery Details synced! (${jcList.length} Job Cards: ${totUpd} updated, ${totIns} inserted)` };
+                            } else {
+                                fileErrors.push(`${f.name}: Large file (>3.5 MB) is not Delivery Details format.`);
+                                continue;
                             }
                         } else {
                             response = await fetch('/api/upload_smart', { method: 'POST', body: formData });
@@ -2193,8 +2252,7 @@
                         }
                         if ((response.status === 202 || data.status === 'processing') && data.job_id) {
                             while (true) {
-                                msgDiv.style.color = "#0369a1";
-                                msgDiv.innerText = `⏳ ${f.name}: ${data.progress || 'Processing in background...'}`;
+                                loading.innerHTML = `⏳ ${f.name}: ${data.progress || 'Processing in background...'}`;
                                 await new Promise(r => setTimeout(r, 2500));
                                 const pollRes = await fetch(`/api/upload_smart/status/${encodeURIComponent(data.job_id)}`);
                                 const pollData = await pollRes.json().catch(() => ({}));
