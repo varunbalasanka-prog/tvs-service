@@ -474,7 +474,7 @@ _POOL_LOCK = threading.Lock()
 def _configure(conn):
     _configure_adapters(conn)
     schema = os.environ.get("TVS_DB_SCHEMA", "").strip()
-    sql = "SET TIME ZONE 'Asia/Kolkata'"
+    sql = "SET TIME ZONE 'Asia/Kolkata'; SET idle_in_transaction_session_timeout = '15000'; SET statement_timeout = '25000'"
     if schema:
         if not re.fullmatch(r"[a-z_][a-z0-9_]*", schema):
             raise ValueError("invalid TVS_DB_SCHEMA")

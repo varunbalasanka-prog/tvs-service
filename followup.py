@@ -4720,7 +4720,30 @@ def _search_existing_records(conn, reg_no="", mobile="", frame_no="", q=""):
             break
 
     sv_matches = []
-    for sv in conn.execute("SELECT * FROM service_vehicles ORDER BY job_card_date DESC, id DESC").fetchall():
+    _sv_conds, _sv_params = [], []
+    for _tok in (reg_q, frm_q, raw_q_veh):
+        _t_up = str(_tok or "").strip().upper()
+        if _t_up and len(_t_up) >= 4:
+            _sv_conds.append("UPPER(REPLACE(COALESCE(reg_no, ''), ' ', '')) LIKE ?")
+            _sv_params.append(f"%{_t_up}%")
+            _sv_conds.append("UPPER(REPLACE(COALESCE(frame_no, ''), ' ', '')) LIKE ?")
+            _sv_params.append(f"%{_t_up}%")
+    for _mt in (mob_q, raw_q_mob):
+        _m_s = str(_mt or "").strip()
+        if _m_s and len(_m_s) >= 7:
+            _sv_conds.append("COALESCE(mobile, '') LIKE ? OR COALESCE(mobile_1, '') LIKE ? OR COALESCE(mobile_2, '') LIKE ?")
+            _sv_params.extend([f"%{_m_s}%", f"%{_m_s}%", f"%{_m_s}%"])
+    if _sv_conds:
+        _sv_sql = (
+            "SELECT id, customer_name, reg_no, frame_no, model, mobile, mobile_1, mobile_2, "
+            "branch, job_card_date, service_type, km, source FROM service_vehicles WHERE ("
+            + " OR ".join(_sv_conds)
+            + ") ORDER BY job_card_date DESC, id DESC LIMIT 50"
+        )
+        _sv_cand = conn.execute(_sv_sql, _sv_params).fetchall()
+    else:
+        _sv_cand = []
+    for sv in _sv_cand:
         if not _matches_row(sv["reg_no"], sv["frame_no"], [sv["mobile"], sv["mobile_1"], sv["mobile_2"]]):
             continue
         sv_matches.append({
@@ -6080,9 +6103,23 @@ def api_vehicle_history():
             if not reg_q and not frm_q and not mobs_q:
                 return jsonify({"status": "error", "message": "Provide Vehicle Regn No, Frame No, Mobile, or Customer ID."}), 400
 
-            sv_all = conn.execute(
-                "SELECT * FROM service_vehicles ORDER BY job_card_date DESC, id DESC"
-            ).fetchall()
+            _vh_conds, _vh_params = [], []
+            if reg_q:
+                _vh_conds.append("UPPER(REPLACE(COALESCE(reg_no, ''), ' ', '')) = ?")
+                _vh_params.append(reg_q.upper())
+            if frm_q:
+                _vh_conds.append("UPPER(REPLACE(COALESCE(frame_no, ''), ' ', '')) = ?")
+                _vh_params.append(frm_q.upper())
+            for _mq in mobs_q:
+                _vh_conds.append("COALESCE(mobile, '') LIKE ? OR COALESCE(mobile_1, '') LIKE ? OR COALESCE(mobile_2, '') LIKE ?")
+                _vh_params.extend([f"%{_mq}%", f"%{_mq}%", f"%{_mq}%"])
+            if _vh_conds:
+                sv_all = conn.execute(
+                    "SELECT * FROM service_vehicles WHERE (" + " OR ".join(_vh_conds) + ") ORDER BY job_card_date DESC, id DESC LIMIT 100",
+                    _vh_params,
+                ).fetchall()
+            else:
+                sv_all = []
             matched_sv = []
             for sv in sv_all:
                 sr = clean_vehicle_id(sv["reg_no"])
@@ -6171,7 +6208,26 @@ def api_vehicle_history():
                     if sf and not frm_q:
                         frm_q = sf
 
-            cu_all = conn.execute("SELECT * FROM customers ORDER BY id DESC").fetchall()
+            _cu_conds, _cu_params = [], []
+            if cid and str(cid).isdigit():
+                _cu_conds.append("id = ?")
+                _cu_params.append(int(cid))
+            if reg_q:
+                _cu_conds.append("UPPER(REPLACE(COALESCE(reg_no, ''), ' ', '')) = ?")
+                _cu_params.append(reg_q.upper())
+            if frm_q:
+                _cu_conds.append("UPPER(REPLACE(COALESCE(frame_no, ''), ' ', '')) = ?")
+                _cu_params.append(frm_q.upper())
+            for _mq in mobs_q:
+                _cu_conds.append("COALESCE(mobile_1, '') LIKE ? OR COALESCE(mobile_2, '') LIKE ? OR COALESCE(mobile_3, '') LIKE ? OR COALESCE(mobile_4, '') LIKE ?")
+                _cu_params.extend([f"%{_mq}%", f"%{_mq}%", f"%{_mq}%", f"%{_mq}%"])
+            if _cu_conds:
+                cu_all = conn.execute(
+                    "SELECT * FROM customers WHERE (" + " OR ".join(_cu_conds) + ") ORDER BY id DESC LIMIT 50",
+                    _cu_params,
+                ).fetchall()
+            else:
+                cu_all = []
             matched_cu = []
             for cr in cu_all:
                 cr_reg = clean_vehicle_id(cr["reg_no"])
