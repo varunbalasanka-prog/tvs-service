@@ -7066,7 +7066,8 @@ def api_s605_analytics_report():
     role_req = str(request.args.get("role") or "").strip().lower()
     staff_filter = str(request.args.get("staff_name") or "").strip().lower()
     time_slot = str(request.args.get("time_slot") or "all").strip().lower()
-    cache_key = (from_date, to_date, branch_filter, role_req, staff_filter, time_slot)
+    from db import get_active_dealer_code
+    cache_key = (get_active_dealer_code(), from_date, to_date, branch_filter, role_req, staff_filter, time_slot)
     import time as _t_cache
     now_mono = _t_cache.monotonic()
     cached_ent = _S605_ANALYTICS_CACHE.get(cache_key)

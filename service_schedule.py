@@ -12,15 +12,14 @@ import re
 import time as _time
 
 _SCHEDULE_MASTER_CACHE = {}
-_FRAME_OVERRIDE_CACHE = {"ts": 0.0, "map": None}
+_FRAME_OVERRIDE_CACHE = {}
 _CACHE_TTL_SECONDS = 30.0
 
 
 def invalidate_schedule_caches():
     """Clear in-memory schedule master and per-frame override caches."""
     _SCHEDULE_MASTER_CACHE.clear()
-    _FRAME_OVERRIDE_CACHE["ts"] = 0.0
-    _FRAME_OVERRIDE_CACHE["map"] = None
+    _FRAME_OVERRIDE_CACHE.clear()
 
 # Palanichettipatti (625534 / Palanichettipatti-side <= 6 km South-West villages)
 # Note: Rathinam Nagar / Theni-side localities (Annanji, Bommayagoundanpatti, Aranmanaipudur,
@@ -394,15 +393,16 @@ def get_frame_free_override(frame_no):
     if not fno:
         return None
     try:
+        from db import db_session, get_active_dealer_code
+        dc = get_active_dealer_code()
         now_ts = _time.monotonic()
-        cached_map = _FRAME_OVERRIDE_CACHE["map"]
-        if cached_map is None or (now_ts - _FRAME_OVERRIDE_CACHE["ts"]) > _CACHE_TTL_SECONDS:
-            from db import db_session
+        ent = _FRAME_OVERRIDE_CACHE.get(dc) or {"ts": 0.0, "map": None}
+        cached_map = ent.get("map")
+        if cached_map is None or (now_ts - ent.get("ts", 0.0)) > _CACHE_TTL_SECONDS:
             with db_session() as conn:
                 rows = conn.execute("SELECT * FROM vehicle_free_service_overrides").fetchall()
             cached_map = {str(r["frame_no"] or "").strip().upper(): dict(r) for r in rows if r["frame_no"]}
-            _FRAME_OVERRIDE_CACHE["map"] = cached_map
-            _FRAME_OVERRIDE_CACHE["ts"] = now_ts
+            _FRAME_OVERRIDE_CACHE[dc] = {"map": cached_map, "ts": now_ts}
         return cached_map.get(fno)
     except Exception:
         return None

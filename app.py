@@ -529,6 +529,32 @@ def api_public_ping_db():
                     out['sv_by_dealer'] = [{'dealer': r['dealer_code'], 'count': int(r['c'])} for r in ym]
                 except Exception as _ye:
                     out['sv_dealer_err'] = str(_ye)[:160]
+                staff_counts = {}
+                for _stbl in ('cces', 'advisors', 'technicians', 'admins', 'uploaders'):
+                    try:
+                        _sr = conn.execute(f"SELECT dealer_code, COUNT(*) AS c FROM {_stbl} GROUP BY dealer_code ORDER BY dealer_code").fetchall()
+                        staff_counts[_stbl] = [{'dealer': r['dealer_code'], 'count': int(r['c'])} for r in _sr]
+                    except Exception as _se:
+                        staff_counts[_stbl] = str(_se)[:80]
+                out['staff_by_dealer'] = staff_counts
+                try:
+                    ov = conn.execute(
+                        "SELECT COUNT(*) AS c FROM cces a JOIN cces b ON LOWER(TRIM(a.name)) = LOWER(TRIM(b.name)) "
+                        "WHERE a.dealer_code = 'SMM' AND b.dealer_code = 'BMPL_SVKS'"
+                    ).fetchone()
+                    out['cce_smm_svks_overlap'] = int(ov['c'] if ov else 0)
+                    ov_adv = conn.execute(
+                        "SELECT COUNT(*) AS c FROM advisors a JOIN advisors b ON LOWER(TRIM(a.name)) = LOWER(TRIM(b.name)) "
+                        "WHERE a.dealer_code = 'SMM' AND b.dealer_code = 'BMPL_SVKS'"
+                    ).fetchone()
+                    out['adv_smm_svks_overlap'] = int(ov_adv['c'] if ov_adv else 0)
+                    ov_tech = conn.execute(
+                        "SELECT COUNT(*) AS c FROM technicians a JOIN technicians b ON LOWER(TRIM(a.name)) = LOWER(TRIM(b.name)) "
+                        "WHERE a.dealer_code = 'SMM' AND b.dealer_code = 'BMPL_SVKS'"
+                    ).fetchone()
+                    out['tech_smm_svks_overlap'] = int(ov_tech['c'] if ov_tech else 0)
+                except Exception as _oe:
+                    out['overlap_err'] = str(_oe)[:160]
         out['total_ms'] = round((_t.monotonic() - t0) * 1000, 1)
         out['ok'] = True
     except Exception as e:
