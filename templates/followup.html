@@ -13496,10 +13496,45 @@
                 })
             });
             const d = await res.json();
-            alert(d.message || 'Done');
             if (res.ok) {
                 document.getElementById('inboundApptModal').style.display = 'none';
                 loadCustomersForSource('', document.getElementById('cceSelect')?.value || '', true);
+                if (d.pickup_otp || d.customer_message) {
+                    const msgTxt = d.customer_message || `Your Pickup OTP is ${d.pickup_otp}`;
+                    const mobClean = String(d.customer_mobile || '').replace(/\D/g, '').slice(-10);
+                    const waUrl = mobClean ? `https://wa.me/91${mobClean}?text=${encodeURIComponent(msgTxt)}` : `https://wa.me/?text=${encodeURIComponent(msgTxt)}`;
+                    let m = document.getElementById('inboundOtpPopupModal');
+                    if (!m) {
+                        m = document.createElement('div');
+                        m.id = 'inboundOtpPopupModal';
+                        m.style.cssText = 'position:fixed; inset:0; background:rgba(15,23,42,0.65); z-index:99999; display:flex; align-items:center; justify-content:center; padding:16px;';
+                        document.body.appendChild(m);
+                    }
+                    m.innerHTML = `
+                        <div style="background:#fff; width:100%; max-width:480px; border-radius:12px; padding:18px; box-shadow:0 20px 50px rgba(0,0,0,0.3);">
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                                <h3 style="margin:0; font-size:15px; color:#0f766e;">✅ Inbound P&amp;D Appointment &amp; OTP Ready</h3>
+                                <button type="button" onclick="document.getElementById('inboundOtpPopupModal').style.display='none'" style="border:none; background:none; font-size:20px; cursor:pointer;">&times;</button>
+                            </div>
+                            <div style="font-size:12.5px; color:#334155; margin-bottom:8px;">${d.message || ''}</div>
+                            <div style="background:#f0fdf4; border:1px solid #86efac; border-radius:8px; padding:10px; text-align:center; margin-bottom:10px;">
+                                <div style="font-size:11px; color:#166534; font-weight:700;">PICKUP OTP</div>
+                                <div style="font-size:24px; font-weight:900; letter-spacing:4px; color:#14532d;">${d.pickup_otp || '-'}</div>
+                                ${d.drop_otp ? `<div style="font-size:11px; color:#475569; margin-top:4px;">Drop OTP (saved internally): <b>${d.drop_otp}</b></div>` : ''}
+                            </div>
+                            <textarea readonly style="width:100%; height:95px; font-size:11.5px; padding:8px; border:1px solid #cbd5e1; border-radius:6px; box-sizing:border-box;">${msgTxt}</textarea>
+                            <div style="display:flex; gap:8px; margin-top:10px; justify-content:flex-end; flex-wrap:wrap;">
+                                <button type="button" onclick="navigator.clipboard && navigator.clipboard.writeText(this.closest('div').previousElementSibling.value); alert('OTP Message copied!');" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; font-weight:700; cursor:pointer;">📋 Copy Message</button>
+                                <a href="${waUrl}" target="_blank" style="background:#16a34a; color:#fff; border-radius:6px; padding:7px 14px; font-weight:700; text-decoration:none;">💬 Send WhatsApp OTP</a>
+                                <button type="button" onclick="document.getElementById('inboundOtpPopupModal').style.display='none'" style="background:#e2e8f0; color:#0f172a; border:none; border-radius:6px; padding:7px 12px; font-weight:700; cursor:pointer;">Close</button>
+                            </div>
+                        </div>`;
+                    m.style.display = 'flex';
+                } else {
+                    alert(d.message || 'Done');
+                }
+            } else {
+                alert(d.message || 'Error');
             }
         }
 

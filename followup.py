@@ -5221,6 +5221,13 @@ def api_enquiry_create():
                     "drop_status": "Pending",
                     "allow_revised": "Yes",
                 }, allow_external_geo=True)
+                try:
+                    _saved_pd_new = get_existing_pickup_row(conn, new_cust_row)
+                    _new_deliv_msgs = compose_pickup_otp_messages(_saved_pd_new, cust_row=dict(new_cust_row), otp_code=generated_p_otp) if _saved_pd_new else {}
+                except Exception:
+                    _new_deliv_msgs = {}
+            else:
+                _new_deliv_msgs = {}
 
             log_followup_transition(
                 conn,
@@ -5247,6 +5254,10 @@ def api_enquiry_create():
             "pickup_otp": generated_p_otp,
             "drop_otp": generated_d_otp,
             "allocated_technician": assigned_tech,
+            "customer_message": _new_deliv_msgs.get("customer_message", ""),
+            "advisor_message": _new_deliv_msgs.get("advisor_message", ""),
+            "customer_delivery_message": _new_deliv_msgs.get("customer_delivery_message", ""),
+            "dropping_person_message": _new_deliv_msgs.get("dropping_person_message", ""),
             "message": f"New {enquiry_source} enquiry saved (#{new_cid}, CCE: {assigned_cce})!",
         })
     except Exception as e:
@@ -11173,6 +11184,15 @@ def api_inbound_book_appointment():
                 "drop_status": "Pending",
                 "allow_revised": "Yes",
             }, allow_external_geo=True)
+            try:
+                _saved_pd_inb = get_existing_pickup_row(conn, updated_cust_inb)
+                _inb_deliv_msgs = compose_pickup_otp_messages(_saved_pd_inb, cust_row=dict(updated_cust_inb), otp_code=p_otp_i) if _saved_pd_inb else {}
+            except Exception:
+                _inb_deliv_msgs = {}
+        else:
+            p_otp_i = ""
+            d_otp_i = ""
+            _inb_deliv_msgs = {}
         if auto_transferred and is_cross_cce:
             _reassign_active_cycle_logs_on_transfer(conn, int(cid), old_cce, canon_target)
         log_cust_inb = dict(r)
@@ -11206,6 +11226,14 @@ def api_inbound_book_appointment():
         "auto_transferred": auto_transferred,
         "transfer_requested": bool(is_cross_cce and not auto_transferred),
         "pickup_created": is_pd,
+        "pickup_otp": p_otp_i,
+        "drop_otp": d_otp_i,
+        "customer_name": str(r.get("customer_name") or "").strip(),
+        "customer_mobile": str(confirmed_pickup_phone or r.get("mobile_1") or "").strip(),
+        "customer_message": _inb_deliv_msgs.get("customer_message", ""),
+        "advisor_message": _inb_deliv_msgs.get("advisor_message", ""),
+        "customer_delivery_message": _inb_deliv_msgs.get("customer_delivery_message", ""),
+        "dropping_person_message": _inb_deliv_msgs.get("dropping_person_message", ""),
     })
 
 
@@ -14809,6 +14837,73 @@ def api_save_amc_master():
     with db_session() as conn:
         saved = upsert_amc_service_master(conn, model_name, cutoff_months, within_srv, above_srv, actor_name=actor_name)
     return jsonify({"status": "success", "message": f"{model_name} AMC Master சேமிக்கப்பட்டது!", "data": saved})
+
+
+@followup_bp.route("/api/followup/overdue_appt_audit", methods=["GET"])
+def api_followup_overdue_appt_audit():
+    """Return all currently Overdue / Missed appointments grouped by date (highlighting Sundays)."""
+    init_db()
+    today_iso = datetime.now().date().isoformat()
+    with db_session() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, reg_no, frame_no, customer_name, mobile_1, model, branch,
+                   cce_name, appointment_date, current_status, remarks, source
+            FROM customers
+            WHERE (LOWER(COALESCE(current_status, '')) LIKE '%appointment%'
+                   OR LOWER(COALESCE(current_status, '')) LIKE '%reschedul%'
+                   OR LOWER(COALESCE(current_status, '')) LIKE '%re-entry%')
+              AND LOWER(COALESCE(current_status, '')) NOT LIKE '%service done%'
+              AND LOWER(COALESCE(current_status, '')) NOT LIKE '%dropped%'
+              AND LOWER(COALESCE(current_status, '')) NOT LIKE '%cancel%'
+            ORDER BY appointment_date ASC, id ASC
+            """
+        ).fetchall()
+    overdue = []
+    by_date = {}
+    sunday_cnt = 0
+    for r in rows:
+        ad_iso = normalize_date_iso(r["appointment_date"] or "") or ""
+        if ad_iso and ad_iso >= today_iso:
+            continue
+        is_sun = is_sunday_date(ad_iso) if ad_iso else False
+        if is_sun:
+            sunday_cnt += 1
+        dkey = f"{ad_iso or 'No Date'}{' (SUNDAY)' if is_sun else ''}"
+        by_date[dkey] = by_date.get(dkey, 0) + 1
+        overdue.append({
+            "id": r["id"],
+            "reg_no": str(r["reg_no"] or "").strip(),
+            "customer_name": str(r["customer_name"] or "").strip(),
+            "mobile": str(r["mobile_1"] or "").strip(),
+            "branch": str(r["branch"] or "").strip(),
+            "cce_name": str(r["cce_name"] or "").strip(),
+            "appointment_date": str(r["appointment_date"] or "").strip(),
+            "is_sunday": is_sun,
+            "current_status": str(r["current_status"] or "").strip(),
+            "source": str(r["source"] or "").strip(),
+            "remarks": str(r["remarks"] or "").strip(),
+        })
+    fmt = str(request.args.get("format") or "json").strip().lower()
+    if fmt == "html":
+        tr_html = "".join(
+            f"<tr style='background:{'#fef3c7' if x['is_sunday'] else '#fff'};'>"
+            f"<td>{x['reg_no']}</td><td>{x['customer_name']}</td><td>{x['mobile']}</td>"
+            f"<td>{x['branch']}</td><td><b>{x['cce_name']}</b></td>"
+            f"<td><b>{x['appointment_date']}</b>{' <span style=\"color:#b45309;\">(SUNDAY)</span>' if x['is_sunday'] else ''}</td>"
+            f"<td>{x['current_status']}</td><td>{x['remarks']}</td></tr>"
+            for x in overdue
+        ) or "<tr><td colspan='8' style='text-align:center; padding:16px;'>Overdue / Missed Appointments ஏதும் இல்லை.</td></tr>"
+        bd_html = " | ".join(f"<b>{k}</b>: {v}" for k, v in sorted(by_date.items()))
+        return (
+            "<!doctype html><html><head><meta charset='utf-8'><title>Overdue / Missed Appointments Audit</title>"
+            "<style>body{font-family:sans-serif;padding:16px;background:#f8fafc;}table{width:100%;border-collapse:collapse;font-size:12px;background:#fff;}th,td{border:1px solid #cbd5e1;padding:6px;}th{background:#b45309;color:#fff;}</style></head><body>"
+            f"<h2>Overdue / Missed Appointments Audit (Before {today_iso})</h2>"
+            f"<p>Total Overdue: <b>{len(overdue)}</b> | Sunday Appointments: <b>{sunday_cnt}</b><br>By Date: {bd_html or '-'}</p>"
+            "<table><thead><tr><th>Reg No</th><th>Customer</th><th>Mobile</th><th>Branch</th><th>CCE</th><th>Appointment Date</th><th>Status</th><th>Remarks</th></tr></thead>"
+            f"<tbody>{tr_html}</tbody></table></body></html>"
+        )
+    return jsonify({"status": "success", "total": len(overdue), "sunday_count": sunday_cnt, "by_date": by_date, "rows": overdue})
 
 
 @followup_bp.route("/api/amc/expired_discount_audit", methods=["GET"])

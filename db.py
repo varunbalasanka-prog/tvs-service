@@ -4711,7 +4711,9 @@ def validate_pd_schedule_slots(
     is_d_only = req_t.lower() == "drop only"
     is_pd = bool(pickup_required)
 
-    # 1) Global Sunday Block
+    # 1) Global Sunday Block (ALL Appointments + Pickup & Drop)
+    if appt_date and is_sunday_date(appt_date):
+        return False, "ஞாயிற்றுக்கிழமைகளில் விடுமுறை — அப்பாயின்ட்மென்ட் பதிவு செய்ய முடியாது (Sundays Closed).", 400
     if is_pd:
         if not is_d_only and pickup_date and is_sunday_date(pickup_date):
             return False, "ஞாயிற்றுக்கிழமைகளில் பிக்கப் வசதி கிடையாது (Sundays Blocked for Pickup & Drop).", 400
