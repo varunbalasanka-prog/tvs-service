@@ -87,9 +87,10 @@ _BP_ASSET_VER = _compute_bp_asset_ver()
 
 @app.context_processor
 def inject_static_versions():
-    from db import get_all_dealerships, get_dealer_branding, init_db
+    from db import USE_POSTGRES, get_all_dealerships, get_dealer_branding, init_db
     try:
-        init_db()
+        if not USE_POSTGRES:
+            init_db()
         active_dlr = get_dealer_branding()
         dlr_list = get_all_dealerships(active_only=True) if str(session.get('user_role') or '').lower() == 'super_admin' else []
     except Exception:
@@ -534,8 +535,9 @@ def index():
     redir = get_authenticated_home_redirect()
     if redir is not None:
         return redir
-    from db import init_db, get_all_dealerships
-    init_db()
+    from db import USE_POSTGRES, init_db, get_all_dealerships
+    if not USE_POSTGRES:
+        init_db()
     dealerships = get_all_dealerships(active_only=True)
     return render_template('login.html', dealerships=dealerships)
 

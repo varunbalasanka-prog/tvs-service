@@ -1756,30 +1756,24 @@ def _init_db_impl():
     ensure_sql_data_dir()
     with raw_db_session() as conn:
         if USE_POSTGRES:
-            # Fast-path: check base schema & new columns WITHOUT locking first so /login never hangs on cold start.
+            # Fast-path: check base schema & new columns in ONE single round-trip with NO lock!
             try:
-                _new_cols_ok = (
-                    conn.execute(
-                        "SELECT 1 FROM information_schema.columns WHERE table_name = 'dealerships' AND column_name = 'brand'"
-                    ).fetchone()
-                    and conn.execute(
-                        "SELECT 1 FROM information_schema.columns WHERE table_name = 'service_vehicles' AND column_name = 'service_bay'"
-                    ).fetchone()
-                    and conn.execute(
-                        "SELECT 1 FROM information_schema.columns WHERE table_name = 'service_vehicles' AND column_name = 'spares_net'"
-                    ).fetchone()
-                )
-                _base_pg_ready = (
-                    conn.execute(
-                        "SELECT 1 FROM information_schema.columns WHERE table_name = 'dealerships' AND column_name = 'psf_cutoff_date'"
-                    ).fetchone()
-                    and conn.execute(
-                        "SELECT 1 FROM pg_indexes WHERE indexname = 'uq_psf_cards_dealer_dedup'"
-                    ).fetchone()
-                    and conn.execute(
-                        "SELECT 1 FROM pg_indexes WHERE indexname = 'idx_amc_adv'"
-                    ).fetchone()
-                )
+                _row_chk = conn.execute(
+                    """
+                    SELECT
+                        (SELECT COUNT(*) FROM information_schema.columns
+                         WHERE table_name = 'dealerships' AND column_name IN ('psf_cutoff_date', 'brand')) AS dlr_ok,
+                        (SELECT COUNT(*) FROM information_schema.columns
+                         WHERE table_name = 'service_vehicles' AND column_name IN ('service_bay', 'spares_net')) AS sv_ok,
+                        (SELECT COUNT(*) FROM pg_indexes
+                         WHERE indexname IN ('uq_psf_cards_dealer_dedup', 'idx_amc_adv')) AS idx_ok
+                    """
+                ).fetchone()
+                _dlr_ok = int(_row_chk["dlr_ok"] or 0)
+                _sv_ok = int(_row_chk["sv_ok"] or 0)
+                _idx_ok = int(_row_chk["idx_ok"] or 0)
+                _base_pg_ready = (_dlr_ok >= 1 and _idx_ok >= 2)
+                _new_cols_ok = (_dlr_ok >= 2 and _sv_ok >= 2)
                 if _base_pg_ready and _new_cols_ok:
                     return False
                 if _base_pg_ready:
@@ -8457,8 +8451,27 @@ def audit_and_reverse_same_day_misuse(conn, apply_fix=False):
     }
 
 
+_ALL_DEALERS_CACHE = {}
+_BRANDING_CACHE = {}
+
+
+def invalidate_dealership_caches():
+    _ALL_DEALERS_CACHE.clear()
+    _BRANDING_CACHE.clear()
+    _YAMAHA_DEALER_CACHE.clear()
+    _PSF_CUTOFF_CACHE.clear()
+
+
 def get_all_dealerships(conn=None, active_only=True):
-    """Return all configured dealerships from global dealerships table."""
+    """Return all configured dealerships from global dealerships table (cached 60s)."""
+    import time as _t
+    ckey = bool(active_only)
+    now_ts = _t.monotonic()
+    if conn is None:
+        ent = _ALL_DEALERS_CACHE.get(ckey)
+        if ent and (now_ts - ent[1]) < 60.0:
+            return ent[0]
+
     def _run(c):
         sql = "SELECT * FROM dealerships"
         if active_only:
@@ -8476,9 +8489,12 @@ def get_all_dealerships(conn=None, active_only=True):
         return out
 
     if conn is not None:
-        return _run(conn)
-    with raw_db_session() as own_c:
-        return _run(own_c)
+        res = _run(conn)
+    else:
+        with raw_db_session() as own_c:
+            res = _run(own_c)
+    _ALL_DEALERS_CACHE[ckey] = (res, now_ts)
+    return res
 
 
 def get_dealer_branch_locations(conn=None, dealer_code=None):
@@ -8508,8 +8524,15 @@ def get_dealer_branch_locations(conn=None, dealer_code=None):
 
 
 def get_dealer_branding(conn=None, dealer_code=None):
-    """Return branding, address, and branch metadata for the active or requested dealer_code."""
+    """Return branding, address, and branch metadata for the active or requested dealer_code (cached 60s)."""
+    import time as _t
     dc = normalize_dealer_code(dealer_code or get_active_dealer_code())
+    now_ts = _t.monotonic()
+    if conn is None:
+        ent = _BRANDING_CACHE.get(dc)
+        if ent and (now_ts - ent[1]) < 60.0:
+            return ent[0]
+
     def _run(c):
         row = c.execute("SELECT * FROM dealerships WHERE UPPER(TRIM(dealer_code)) = ?", (dc,)).fetchone()
         if not row and dc != DEFAULT_DEALER_CODE:
@@ -8559,9 +8582,12 @@ def get_dealer_branding(conn=None, dealer_code=None):
         return d
 
     if conn is not None:
-        return _run(conn)
-    with raw_db_session() as own_c:
-        return _run(own_c)
+        res = _run(conn)
+    else:
+        with raw_db_session() as own_c:
+            res = _run(own_c)
+    _BRANDING_CACHE[dc] = (res, now_ts)
+    return res
 
 
 if __name__ == "__main__":

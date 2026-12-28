@@ -3070,8 +3070,8 @@ def api_master_dealerships():
 
     if brand == "Yamaha":
         seed_yamaha_schedules(dc)
-    from db import invalidate_yamaha_dealer_cache
-    invalidate_yamaha_dealer_cache()
+    from db import invalidate_dealership_caches
+    invalidate_dealership_caches()
     return jsonify({"status": "success", "message": msg, "dealership": get_dealer_branding(dealer_code=dc)})
 
 
@@ -3130,6 +3130,6 @@ def api_master_delete_dealership():
             except Exception:
                 pass
         rconn.execute("DELETE FROM dealerships WHERE UPPER(TRIM(dealer_code)) = ?", (dc,))
-    from db import invalidate_yamaha_dealer_cache
-    invalidate_yamaha_dealer_cache()
+    from db import invalidate_dealership_caches
+    invalidate_dealership_caches()
     return jsonify({"status": "success", "message": f"Deleted empty dealership '{dc}'!"})

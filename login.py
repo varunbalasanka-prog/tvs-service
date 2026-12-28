@@ -454,14 +454,18 @@ def login_page():
             return redir
     except Exception:
         pass
-    init_db()
+    from db import USE_POSTGRES
+    if not USE_POSTGRES:
+        init_db()
     dealerships = get_all_dealerships(active_only=True)
     return render_template("login.html", dealerships=dealerships)
 
 
 @login_bp.route("/api/dealerships/public", methods=["GET"])
 def api_public_dealerships():
-    init_db()
+    from db import USE_POSTGRES
+    if not USE_POSTGRES:
+        init_db()
     dlrs = get_all_dealerships(active_only=True)
     return jsonify({
         "status": "success",
