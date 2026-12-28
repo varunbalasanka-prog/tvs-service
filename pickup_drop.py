@@ -514,14 +514,26 @@ def update_pickup_drop_record():
                     pd_updates["dropping_location"] = active_d_loc
 
                 if full_resched_str:
+                    ex_req_t = str((pd_row["type_of_request"] if pd_row else "") or "Pickup & Drop").strip()
+                    d_resched_dt = str(data.get("drop_reschedule_date") or "").strip()
+                    d_resched_slot = str(data.get("drop_reschedule_slot") or "").strip()
+                    d_full_str = ""
+                    if ex_req_t.lower() != "pickup only":
+                        if d_resched_dt and d_resched_slot:
+                            d_full_str = f"{d_resched_dt} {d_resched_slot}".strip()
+                        elif pd_row and str(pd_row["drop_req_time"] or "").strip():
+                            d_ex_d, d_ex_s = extract_date_and_slot_12h(str(pd_row["drop_req_time"] or ""))
+                            d_resched_dt, d_resched_slot = d_ex_d, d_ex_s
                     with pd_slot_transaction(conn):
                         ok_sch, err_sch, code_sch = validate_pd_schedule_slots(
                             conn,
                             branch=active_br,
                             pickup_date=reschedule_dt,
                             pickup_time=reschedule_slot,
+                            drop_date=d_resched_dt,
+                            drop_time=d_resched_slot,
                             pickup_required=True,
-                            type_of_request="Pickup Only",
+                            type_of_request=ex_req_t,
                             exclude_customer_id=cust_row["id"],
                         )
                         if not ok_sch:
@@ -537,6 +549,13 @@ def update_pickup_drop_record():
                             pd_updates["resched_1_pickup_status"] = "Pending"
                         pd_updates["pickup_req_time"] = full_resched_str
                         pd_updates["pickup_commitment_time"] = p_comm
+                        if d_full_str:
+                            pd_updates["drop_req_time"] = d_full_str
+                            pd_updates["drop_commitment_time"] = format_commitment_window(d_full_str)
+                        conn.execute(
+                            "UPDATE customers SET appointment_date = ? WHERE id = ?",
+                            (full_resched_str, cust_row["id"]),
+                        )
                         pd_id, pd_saved = sync_pickup_drop_row(conn, cust_row, pd_updates, pd_charge_config=cfg, allow_external_geo=False)
                 else:
                     # Sync locations / charges first

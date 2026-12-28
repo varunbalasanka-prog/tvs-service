@@ -4834,7 +4834,7 @@
             if (s2) s2.value = '12:00';
             if (s3) s3.value = '14:00';
             onDlrSunModeChange();
-            ['dlrPolWeekOpen','dlrPolWeekClose','dlrPolPdAvail','dlrPolSameDayPd','dlrPolLeadHrs','dlrPolMultiBr','dlrPolHoldDays','dlrPolFreeAlertDays','dlrPolCceLimit','dlrPolExpiryDays','dlrPolPsfSla','dlrPolOwnerWa','dlrPolAmcMonths'].forEach(id => {
+            ['dlrPolWeekOpen','dlrPolWeekClose','dlrPolPdAvail','dlrPolSameDayPd','dlrPolLeadHrs','dlrPolMultiBr','dlrPolMopedHold','dlrPolOtherHold','dlrPolFreeAlertDays','dlrPolCceLimit','dlrPolExpiryDays','dlrPolPsfSla','dlrPolOwnerWa','dlrPolAmcMonths'].forEach(id => {
                 const el = document.getElementById(id);
                 if (el) el.value = '';
             });
@@ -4948,7 +4948,8 @@
             setV('dlrPolSameDayPd', pol.same_day_pd_allowed ? '1' : '0');
             setV('dlrPolLeadHrs', pol.pd_min_lead_hours || 4);
             setV('dlrPolMultiBr', pol.has_multiple_branches === false ? '0' : '1');
-            setV('dlrPolHoldDays', pol.paid_hold_days || 90);
+            setV('dlrPolMopedHold', pol.moped_hold_days || 90);
+            setV('dlrPolOtherHold', pol.other_hold_days || 120);
             setV('dlrPolFreeAlertDays', pol.free_service_alert_days || 7);
             setV('dlrPolCceLimit', pol.default_cce_card_limit || 2);
             setV('dlrPolExpiryDays', pol.booking_link_expiry_days || 7);
@@ -5029,7 +5030,8 @@
                 same_day_pd_allowed: gv('dlrPolSameDayPd') === '1',
                 pd_min_lead_hours: Number(gv('dlrPolLeadHrs') || 4),
                 has_multiple_branches: gv('dlrPolMultiBr') === '1',
-                paid_hold_days: Number(gv('dlrPolHoldDays') || 90),
+                moped_hold_days: Number(gv('dlrPolMopedHold') || 90),
+                other_hold_days: Number(gv('dlrPolOtherHold') || 120),
                 free_service_alert_days: Number(gv('dlrPolFreeAlertDays') || 7),
                 default_cce_card_limit: Number(gv('dlrPolCceLimit') || 2),
                 booking_link_expiry_days: Number(gv('dlrPolExpiryDays') || 7),
@@ -5263,7 +5265,8 @@
                         <div><label style="font-size:10.5px; font-weight:700;">Same-Day P&amp;D Allowed? *</label><select id="dlrPolSameDayPd" class="form-control"><option value="">-- Select --</option><option value="0">No (கிடையாது)</option><option value="1">Yes (உண்டு)</option></select></div>
                         <div><label style="font-size:10.5px; font-weight:700;">Multiple Branches? *</label><select id="dlrPolMultiBr" class="form-control"><option value="">-- Select --</option><option value="1">Yes (உண்டு)</option><option value="0">No (Single Showroom)</option></select></div>
                         <div><label style="font-size:10.5px; font-weight:700;">P&amp;D Lead Time (Hrs)</label><input type="number" id="dlrPolLeadHrs" class="form-control" min="1" max="48" placeholder="4"></div>
-                        <div><label style="font-size:10.5px; font-weight:700;">Paid Hold Days</label><input type="number" id="dlrPolHoldDays" class="form-control" min="15" max="365" placeholder="90"></div>
+                        <div><label style="font-size:10.5px; font-weight:700;">Moped Hold Days (XL100)</label><input type="number" id="dlrPolMopedHold" class="form-control" min="15" max="365" placeholder="90"></div>
+                        <div><label style="font-size:10.5px; font-weight:700;">Other Hold Days (MC/Scooter/EV)</label><input type="number" id="dlrPolOtherHold" class="form-control" min="15" max="365" placeholder="120"></div>
                         <div><label style="font-size:10.5px; font-weight:700;">1st Free Alert Days</label><input type="number" id="dlrPolFreeAlertDays" class="form-control" min="1" max="45" placeholder="7"></div>
                         <div><label style="font-size:10.5px; font-weight:700;">Default CCE Card Limit</label><input type="number" id="dlrPolCceLimit" class="form-control" min="1" max="50" placeholder="2"></div>
                         <div><label style="font-size:10.5px; font-weight:700;">Booking Link Expiry (Days)</label><input type="number" id="dlrPolExpiryDays" class="form-control" min="1" max="90" placeholder="7"></div>

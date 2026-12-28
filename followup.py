@@ -991,6 +991,29 @@ def save_pickup_drop_allocation_status():
                 if str(updated_total_charge).strip() != "":
                     pd_updates["total_pd_charge"] = float(updated_total_charge)
                 if reschedule_dt:
+                    p_d_v, p_s_v = extract_date_and_slot_12h(reschedule_dt)
+                    drop_resched_dt = str(data.get("drop_reschedule_dt") or "").strip()
+                    ex_req_t = str((pd_row["type_of_request"] if pd_row else "") or "Pickup & Drop").strip()
+                    if drop_resched_dt:
+                        d_d_v, d_s_v = extract_date_and_slot_12h(drop_resched_dt)
+                    elif ex_req_t.lower() != "pickup only" and pd_row and str(pd_row["drop_req_time"] or "").strip():
+                        d_d_v, d_s_v = extract_date_and_slot_12h(str(pd_row["drop_req_time"] or ""))
+                    else:
+                        d_d_v, d_s_v = "", ""
+                    eff_br_v = normalize_branch_label(str((pd_row["branch"] if pd_row else "") or cust_row["branch"] or "").strip())
+                    ok_sch, err_sch, code_sch = validate_pd_schedule_slots(
+                        conn,
+                        branch=eff_br_v,
+                        pickup_date=p_d_v,
+                        pickup_time=p_s_v,
+                        drop_date=d_d_v,
+                        drop_time=d_s_v,
+                        pickup_required=True,
+                        type_of_request=ex_req_t,
+                        exclude_customer_id=cust_row["id"],
+                    )
+                    if not ok_sch:
+                        return jsonify({"status": "error", "message": err_sch}), code_sch
                     p_comm = format_commitment_window(reschedule_dt)
                     if has_r1:
                         pd_updates["resched_2_pickup_date"] = reschedule_dt
@@ -1002,18 +1025,13 @@ def save_pickup_drop_allocation_status():
                         pd_updates["resched_1_pickup_status"] = "Pending"
                     pd_updates["pickup_req_time"] = reschedule_dt
                     pd_updates["pickup_commitment_time"] = p_comm
-                    drop_resched_dt = str(data.get("drop_reschedule_dt") or "").strip()
                     if drop_resched_dt:
-                        p_dt_obj = parse_dt_flexible(reschedule_dt)
-                        d_dt_obj = parse_dt_flexible(drop_resched_dt)
-                        earliest_drop = compute_earliest_drop_dt(p_dt_obj)
-                        if p_dt_obj and d_dt_obj and earliest_drop and d_dt_obj < earliest_drop:
-                            return jsonify({
-                                "status": "error",
-                                "message": f"Dropping date/time must be at or after {earliest_drop.strftime('%Y-%m-%d')} {format_time_12h(earliest_drop)}!",
-                            }), 400
                         pd_updates["drop_req_time"] = drop_resched_dt
                         pd_updates["drop_commitment_time"] = format_commitment_window(drop_resched_dt)
+                    conn.execute(
+                        "UPDATE customers SET appointment_date = ? WHERE id = ?",
+                        (reschedule_dt, cust_row["id"]),
+                    )
                 if pickup_status:
                     pd_updates["pickup_status"] = pickup_status
                 if drop_status:
@@ -11085,16 +11103,35 @@ def api_inbound_book_appointment():
         st_low = str(r.get("current_status") or "").lower()
         if "service done" in st_low:
             return jsonify({"status": "error", "message": "இந்த வாகனம் ஏற்கனவே சர்வீஸ் முடிந்துள்ளது (Service Done). புதிய அப்பாயின்ட்மென்ட் பதிவு செய்ய முடியாது!"}), 400
-        from db import find_recent_service_jc_for_customer, get_dealer_policy
-        _pol_inb = get_dealer_policy(conn=conn)
-        _hold_d_inb = int(_pol_inb.get("paid_hold_days") or 90)
+        from db import find_recent_service_jc_for_customer, get_dealer_model_hold_days
+        _hold_d_inb = get_dealer_model_hold_days(r.get("model") or "", conn=conn)
         _cutoff_inb = (datetime.now().date() - timedelta(days=_hold_d_inb)).isoformat()
         _recent_jc = find_recent_service_jc_for_customer(conn, r, min_date_iso=_cutoff_inb)
-        if _recent_jc:
+        _confirmed_recent = bool(data.get("confirm_recent_service"))
+        if _recent_jc and not _confirmed_recent:
+            _next_due_est = ""
+            try:
+                _rj_d = parse_date_obj(_recent_jc["jc_date"])
+                if _rj_d:
+                    _next_due_est = (_rj_d + timedelta(days=_hold_d_inb)).isoformat()
+            except Exception:
+                pass
             return jsonify({
-                "status": "error",
-                "message": f"இந்த வாகனம் சமீபத்தில் ({_recent_jc['jc_date']}) {_recent_jc['service_type']} (JC #{_recent_jc['jc_no']}) சர்வீஸ் முடிந்துள்ளது! புதிய அப்பாயின்ட்மென்ட் பதிவு செய்ய முடியாது.",
-            }), 400
+                "status": "confirm_required",
+                "require_confirm": True,
+                "recent_jc": _recent_jc,
+                "hold_days": _hold_d_inb,
+                "next_due_date": _next_due_est,
+                "message": (
+                    f"⚠️ இந்த வண்டி {_recent_jc['jc_date']} அன்று ({_recent_jc['service_type']} — JC #{_recent_jc['jc_no']}, "
+                    f"KM: {_recent_jc.get('km') or '-'}) சர்வீஸ் பார்த்துள்ளது ({_hold_d_inb}-நாள் வரம்பிற்குள் உள்ளது).\n\n"
+                    f"இது High-KM / Rework / Valid Early Visit-ஆ என ஒருமுறை உறுதிப்படுத்தவும்.\n"
+                    f"OK = அப்பாயின்ட்மென்ட் பதியவும் | Cancel = நிறுத்திவிட்டு அடுத்த Due Date ({_next_due_est or '-'}) அன்று ஃபாலோ-அப் வரட்டும்."
+                ),
+            }), 409
+        if _recent_jc and _confirmed_recent:
+            remarks_note_extra = f"[Confirmed Early Visit after {_recent_jc['service_type']} {_recent_jc['jc_date']} JC #{_recent_jc['jc_no']}]"
+            remarks = f"{remarks} | {remarks_note_extra}".strip(" |") if remarks else remarks_note_extra
         if "appointment" in st_low or "reschedule" in st_low or "re-entry" in st_low:
             return jsonify({"status": "error", "message": f"Appointment already exists under {r.get('cce_name')}!"}), 400
         sib = find_sibling_customer_with_active_appointment(conn, r.get("reg_no", ""), r.get("frame_no", ""), exclude_customer_id=int(cid))
@@ -14908,6 +14945,95 @@ def api_save_amc_master():
     with db_session() as conn:
         saved = upsert_amc_service_master(conn, model_name, cutoff_months, within_srv, above_srv, actor_name=actor_name)
     return jsonify({"status": "success", "message": f"{model_name} AMC Master சேமிக்கப்பட்டது!", "data": saved})
+
+
+@followup_bp.route("/api/followup/reminders", methods=["GET"])
+def api_followup_reminders():
+    """Return live CCE/Admin action reminders: (1) Next-morning auto-reversed S604, (2) 3h+ missed appointments, (3) past-due dropping without Drop OTP."""
+    init_db()
+    now_dt = datetime.now()
+    today_iso = now_dt.date().isoformat()
+    sess_role = str(session.get("user_role") or "").strip().lower()
+    sess_name = str(session.get("user_name") or "").strip()
+    is_cce = sess_role == "cce"
+    is_sun_today = is_sunday_date(today_iso)
+
+    with db_session() as conn:
+        # 1. Trigger lightweight next-morning Awaiting S604 reversal (only reversed rows with no S604)
+        # 2. Fetch 3h+ missed appointments (skip Sundays & Awaiting S604 & closed)
+        sql_ap = """
+            SELECT id, reg_no, customer_name, cce_name, branch, appointment_date,
+                   resched_1_date, resched_2_date, reentry_due_date, current_status, remarks
+            FROM customers
+            WHERE (LOWER(COALESCE(current_status, '')) LIKE '%appointment%'
+                   OR LOWER(COALESCE(current_status, '')) LIKE '%reschedul%'
+                   OR LOWER(COALESCE(current_status, '')) LIKE '%re-entry%')
+              AND LOWER(COALESCE(current_status, '')) NOT LIKE '%service done%'
+              AND LOWER(COALESCE(current_status, '')) NOT LIKE '%awaiting s604%'
+              AND LOWER(COALESCE(current_status, '')) NOT LIKE '%dropped%'
+              AND LOWER(COALESCE(current_status, '')) NOT LIKE '%cancel%'
+        """
+        params_ap = []
+        if is_cce and sess_name:
+            sql_ap += " AND LOWER(TRIM(cce_name)) = LOWER(TRIM(?))"
+            params_ap.append(sess_name)
+        missed_3h = []
+        reversed_s604_notes = []
+        for r in conn.execute(sql_ap, params_ap).fetchall():
+            rem_s = str(r["remarks"] or "")
+            if "S604-ல் வரவில்லை" in rem_s and today_iso in rem_s:
+                reversed_s604_notes.append({
+                    "id": r["id"],
+                    "reg_no": str(r["reg_no"] or "").strip(),
+                    "customer_name": str(r["customer_name"] or "").strip(),
+                    "cce_name": str(r["cce_name"] or "").strip(),
+                    "status": str(r["current_status"] or "").strip(),
+                })
+            ad_raw = str(r["resched_2_date"] or r["resched_1_date"] or r["reentry_due_date"] or r["appointment_date"] or "").strip()
+            ad_dt = parse_dt_flexible(ad_raw)
+            if not ad_dt:
+                continue
+            if is_sunday_date(ad_dt.date().isoformat()):
+                continue
+            if (now_dt - ad_dt).total_seconds() >= 3 * 3600:
+                missed_3h.append({
+                    "id": r["id"],
+                    "reg_no": str(r["reg_no"] or "").strip(),
+                    "customer_name": str(r["customer_name"] or "").strip(),
+                    "cce_name": str(r["cce_name"] or "").strip(),
+                    "appointment_date": ad_raw,
+                    "hours_overdue": round((now_dt - ad_dt).total_seconds() / 3600.0, 1),
+                    "current_status": str(r["current_status"] or "").strip(),
+                })
+
+        # 3. Past-due Dropping pending (Drop OTP not completed)
+        pd_sql = """
+            SELECT id, customer_id, reg_no, customer_name, branch, drop_req_time, drop_status, pickup_status, type_of_request
+            FROM pickup_drop
+            WHERE COALESCE(booking_confirmation_status, '') != 'Cancelled'
+              AND LOWER(COALESCE(type_of_request, 'pickup & drop')) != 'pickup only'
+              AND LOWER(COALESCE(pickup_status, '')) LIKE '%done%'
+              AND LOWER(COALESCE(drop_status, '')) NOT IN ('done', 'completed', 'delivered', 'cancelled', 'dropped / cancelled')
+        """
+        overdue_drops = []
+        for pr in conn.execute(pd_sql).fetchall():
+            d_iso = normalize_date_iso(pr["drop_req_time"] or "") or ""
+            if d_iso and d_iso < today_iso:
+                overdue_drops.append({
+                    "pd_id": pr["id"],
+                    "customer_id": pr["customer_id"],
+                    "reg_no": str(pr["reg_no"] or "").strip(),
+                    "customer_name": str(pr["customer_name"] or "").strip(),
+                    "branch": str(pr["branch"] or "").strip(),
+                    "drop_req_time": str(pr["drop_req_time"] or "").strip(),
+                })
+    return jsonify({
+        "status": "success",
+        "is_sunday_today": is_sun_today,
+        "missed_3h": missed_3h,
+        "reversed_s604": reversed_s604_notes,
+        "overdue_drops": overdue_drops,
+    })
 
 
 @followup_bp.route("/api/followup/overdue_appt_audit", methods=["GET", "POST"])

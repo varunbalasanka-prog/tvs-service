@@ -3174,7 +3174,7 @@ ALL_TIME_SLOTS = [
     "11:00 AM", "11:30 AM", "12:00 PM", "12:30 PM", "01:00 PM",
     "01:30 PM", "02:00 PM", "02:30 PM", "03:00 PM", "03:30 PM",
     "04:00 PM", "04:30 PM", "05:00 PM", "05:30 PM", "06:00 PM",
-    "06:30 PM", "07:00 PM", "07:30 PM", "08:00 PM",
+    "06:30 PM", "07:00 PM",
 ]
 
 
@@ -5883,11 +5883,9 @@ def is_customer_within_90d_hold(cust_row, sv_latest_map=None, today_date=None, h
         return (False, None, None)
     hold_days = SERVICE_HOLD_WINDOW_DAYS
     try:
-        from service_schedule import get_model_schedule
-        _, m_sched = get_model_schedule(d.get("model") or d.get("Model") or "")
-        hold_days = int(m_sched.get("paid_days") or SERVICE_HOLD_WINDOW_DAYS)
+        hold_days = get_dealer_model_hold_days(d.get("model") or d.get("Model") or "")
     except Exception:
-        hold_days = SERVICE_HOLD_WINDOW_DAYS
+        hold_days = 120
     days_since = (today_d - eff_dt).days
     due_d = parse_date_obj(d.get("service_due_date") or d.get("Service Due Date"))
     svc_low_h = str(d.get("service_type") or d.get("Service Type") or "").lower()
@@ -8096,7 +8094,7 @@ def run_auto_portal_cleanup(conn, skip_full_backfill=False):
     rev_cols = """
         id, reg_no, frame_no, current_status, updated_at, actual_service_date,
         resched_2_date, resched_1_date, reentry_due_date, appointment_date,
-        cb3_date, cb3_actual, cb2_date, cb2_actual, cb1_date, cb1_actual
+        cb3_date, cb3_actual, cb2_date, cb2_actual, cb1_date, cb1_actual, f1_date, remarks
     """
     awaiting_rows = conn.execute(
         f"""
@@ -8167,20 +8165,24 @@ def run_auto_portal_cleanup(conn, skip_full_backfill=False):
     reversed_awaiting = 0
     reversed_manual_sd = 0
 
-    # 3. Auto-reverse expired 'Appointment Done - Awaiting S604' (> 3 days without S604/S605)
+    # 3. Auto-reverse expired 'Appointment Done - Awaiting S604' NEXT MORNING (marked_dt < today_d) if no S604/S605
     awaiting_upd_params = []
     for ar in awaiting_rows:
         rd = dict(ar)
         m = re.search(r"(\d{4}-\d{2}-\d{2})", str(rd.get("current_status") or ""))
         marked_dt = parse_date_obj(m.group(1)) if m else parse_date_obj(rd.get("updated_at"))
-        if marked_dt and (today_d - marked_dt).days > 3 and not _has_sv_near(rd, marked_dt):
+        if marked_dt and marked_dt < today_d and not _has_sv_near(rd, marked_dt):
             prev_st = _restore_previous_followup_status(rd)
-            awaiting_upd_params.append((prev_st, now_str, rd["id"]))
+            _old_rem = str(rd.get("remarks") or "").strip()
+            _rev_note = f"[S604-ல் வரவில்லை — {today_d.isoformat()} Auto-Reversed: வண்டி சர்வீஸ்க்கு வரவில்லை, உடனே Re-Follow-up செய்யவும்!]"
+            _new_rem = (_rev_note if not _old_rem else (f"{_old_rem} | {_rev_note}" if _rev_note not in _old_rem else _old_rem))
+            awaiting_upd_params.append((prev_st, _new_rem, now_str, rd["id"]))
     if awaiting_upd_params:
         conn.executemany(
             """
             UPDATE customers
             SET current_status = ?,
+                remarks = ?,
                 appointment_status = CASE WHEN TRIM(COALESCE(appointment_date, '')) != '' THEN 'Pending' ELSE appointment_status END,
                 resched_1_status = CASE WHEN TRIM(COALESCE(resched_1_date, '')) != '' THEN 'Pending' ELSE resched_1_status END,
                 reentry_status = CASE WHEN TRIM(COALESCE(reentry_due_date, '')) != '' THEN 'Pending' ELSE reentry_status END,
@@ -8631,7 +8633,8 @@ DEFAULT_DEALER_POLICY = {
     "same_day_pd_allowed": False,
     "pd_min_lead_hours": 4,
     "has_multiple_branches": True,
-    "paid_hold_days": 90,
+    "moped_hold_days": 90,
+    "other_hold_days": 120,
     "free_service_alert_days": 7,
     "default_cce_card_limit": 2,
     "booking_link_expiry_days": 7,
@@ -8660,7 +8663,8 @@ def parse_dealer_policy_json(raw_json):
             pol[bk] = bool(val)
     for ik, mn, mx in (
         ("pd_min_lead_hours", 1, 48),
-        ("paid_hold_days", 15, 365),
+        ("moped_hold_days", 15, 365),
+        ("other_hold_days", 15, 365),
         ("free_service_alert_days", 1, 45),
         ("default_cce_card_limit", 1, 50),
         ("booking_link_expiry_days", 1, 90),
@@ -8679,6 +8683,22 @@ def get_dealer_policy(conn=None, dealer_code=None):
     return parse_dealer_policy_json(b.get("policy") or b.get("policy_json") or "{}")
 
 
+def get_dealer_model_hold_days(model_name, conn=None, dealer_code=None):
+    """Return per-dealership hold days: Moped -> moped_hold_days (default 90), Motorcycle/Scooter/EV -> other_hold_days (default 120)."""
+    pol = get_dealer_policy(conn=conn, dealer_code=dealer_code)
+    mlow = str(model_name or "").strip().lower()
+    is_moped = any(k in mlow for k in ("xl100", "xl 100", "xl-100", "moped", "heavy duty", "super xl"))
+    if not is_moped:
+        try:
+            from service_schedule import get_model_schedule
+            _, ms = get_model_schedule(model_name or "")
+            if str(ms.get("category") or "").strip().lower() == "moped":
+                is_moped = True
+        except Exception:
+            pass
+    return int(pol.get("moped_hold_days") or 90) if is_moped else int(pol.get("other_hold_days") or 120)
+
+
 def find_recent_service_jc_for_customer(conn, cust_row, min_date_iso=""):
     """Check if customer already has a non-PDI, non-cancelled Free/Paid Service JC in service_vehicles."""
     if not cust_row:
@@ -8690,7 +8710,7 @@ def find_recent_service_jc_for_customer(conn, cust_row, min_date_iso=""):
         return None
     rows = conn.execute(
         """
-        SELECT jc_no, job_card_date, service_type, jc_status, advisor_name, branch, resolved_branch
+        SELECT jc_no, job_card_date, service_type, jc_status, advisor_name, branch, resolved_branch, km
         FROM service_vehicles
         WHERE COALESCE(is_pdi, 0) = 0
           AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
@@ -8717,6 +8737,7 @@ def find_recent_service_jc_for_customer(conn, cust_row, min_date_iso=""):
                 "jc_status": str(svr["jc_status"] or "").strip(),
                 "advisor_name": str(svr["advisor_name"] or "").strip(),
                 "branch": str(svr["resolved_branch"] or svr["branch"] or "").strip(),
+                "km": str(svr["km"] or "").strip(),
             }
     return None
 

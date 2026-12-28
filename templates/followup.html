@@ -2275,8 +2275,7 @@
             "12:00 PM", "12:30 PM", "01:00 PM", "01:30 PM",
             "02:00 PM", "02:30 PM", "03:00 PM", "03:30 PM",
             "04:00 PM", "04:30 PM", "05:00 PM", "05:30 PM",
-            "06:00 PM", "06:30 PM", "07:00 PM", "07:30 PM",
-            "08:00 PM"
+            "06:00 PM", "06:30 PM", "07:00 PM"
         ];
 
         function _slot12hMinutes(lbl) {
@@ -4534,10 +4533,11 @@
 
                 if (sec === 'appointment') {
                     const apptIso = _extractIsoDatePrefix(c['2nd Reschedule Date'] || c['1st Reschedule Date'] || c['Appointment Date'] || '');
+                    const isAwaitingS604 = String(c.current_status || '').toLowerCase().includes('awaiting s604');
                     if (apptIso === todayIso) apptTodayCount += 1;
                     else if (apptIso === tomIso) apptTomorrowCount += 1;
-                    else if (!apptIso || apptIso < todayIso) apptOverdueCount += 1;
-                    else apptUpcomingCount += 1;
+                    else if (!isAwaitingS604 && (!apptIso || apptIso < todayIso)) apptOverdueCount += 1;
+                    else if (!isAwaitingS604) apptUpcomingCount += 1;
                     const br = (c.branch || '').toLowerCase();
                     if (br === 'rathinam nagar') apptRnCount += 1;
                     if (br === 'palanichettipatti') apptPsCount += 1;
@@ -13507,10 +13507,7 @@
             } else if (curRoleInb === 'admin' || curRoleInb === 'uploader') {
                 bookingCceVal = '';
             }
-            const res = await fetch('/api/followup/inbound_book_appointment', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
+            const _inbPayload = {
                     customer_id: cid,
                     appointment_date: dt,
                     booking_cce_name: bookingCceVal,
@@ -13525,9 +13522,23 @@
                     drop_time: dSlot,
                     pickup_location: pLoc,
                     dropping_location: dLoc || pLoc
-                })
+                };
+            let res = await fetch('/api/followup/inbound_book_appointment', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(_inbPayload)
             });
-            const d = await res.json();
+            let d = await res.json();
+            if (res.status === 409 && d && d.require_confirm) {
+                if (!confirm(d.message || 'இந்த வாகனம் சமீபத்தில் சர்வீஸ் முடித்துள்ளது. தொடர வேண்டுமா?')) return;
+                _inbPayload.confirm_recent_service = true;
+                res = await fetch('/api/followup/inbound_book_appointment', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(_inbPayload)
+                });
+                d = await res.json();
+            }
             if (res.ok) {
                 document.getElementById('inboundApptModal').style.display = 'none';
                 loadCustomersForSource('', document.getElementById('cceSelect')?.value || '', true);
@@ -15294,6 +15305,27 @@
                 if (btn) { btn.disabled = false; btn.innerText = '🧹 Auto-Heal Stuck S604'; }
             }
         }
+        (function loadLiveRemindersBanner() {
+            fetch('/api/followup/reminders', { cache: 'no-store' })
+                .then(r => r.ok ? r.json() : null)
+                .then(d => {
+                    if (!d || d.status !== 'success') return;
+                    const m3 = Array.isArray(d.missed_3h) ? d.missed_3h : [];
+                    const rs = Array.isArray(d.reversed_s604) ? d.reversed_s604 : [];
+                    const od = Array.isArray(d.overdue_drops) ? d.overdue_drops : [];
+                    if (!m3.length && !rs.length && !od.length) return;
+                    const parts = [];
+                    if (rs.length) parts.push(`↩️ <b>S604-ல் வராமல் Re-open ஆனவை: ${rs.length}</b> (${rs.slice(0,3).map(x=>x.reg_no).join(', ')})`);
+                    if (m3.length) parts.push(`⏰ <b>3 மணிநேரம் தாண்டிய Appointment Pending: ${m3.length}</b> <button type="button" onclick="selectAppointmentSubFilter('overdue')" style="background:#dc2626;color:#fff;border:none;border-radius:4px;padding:2px 7px;font-size:11px;cursor:pointer;font-weight:700;">Open Overdue</button>`);
+                    if (od.length) parts.push(`🚚 <b>Drop OTP முடியாத பழைய Dropping: ${od.length}</b> <button type="button" onclick="selectPdStageSubFilter('overdue_dropping')" style="background:#b45309;color:#fff;border:none;border-radius:4px;padding:2px 7px;font-size:11px;cursor:pointer;font-weight:700;">Open Overdue Drops</button>`);
+                    const bar = document.createElement('div');
+                    bar.id = 'liveRemindersBanner';
+                    bar.style.cssText = 'position:fixed; bottom:10px; left:14px; z-index:9997; max-width:680px; background:#fef2f2; color:#991b1b; border:2px solid #dc2626; border-radius:10px; padding:8px 12px; font-size:11.5px; box-shadow:0 6px 20px rgba(0,0,0,0.18); display:flex; flex-direction:column; gap:4px;';
+                    bar.innerHTML = `<div style="display:flex; justify-content:space-between; align-items:center;"><b>🚨 உடனடி நடவடிக்கை தேவை (Action Reminders)</b><button type="button" onclick="this.parentElement.parentElement.remove()" style="border:none;background:none;color:#991b1b;font-weight:800;cursor:pointer;">✕</button></div>` + parts.map(p => `<div>${p}</div>`).join('');
+                    document.body.appendChild(bar);
+                })
+                .catch(() => {});
+        })();
         (function initViewOnlyMode() {
             if (window.IS_VIEW_ONLY) {
                 document.body.classList.add('view-only-mode');
