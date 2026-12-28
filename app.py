@@ -505,6 +505,13 @@ def api_public_ping_db():
                         "FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2"
                     ).fetchall()
                     out['pg_activity'] = [{'state': r['st'], 'wait': r['wt'], 'count': int(r['c'])} for r in rows]
+                    act_rows = conn.execute(
+                        "SELECT ROUND(EXTRACT(EPOCH FROM (now() - query_start))::numeric, 1) AS secs, "
+                        "COALESCE(wait_event_type, '') AS wt, LEFT(REGEXP_REPLACE(query, '\\s+', ' ', 'g'), 140) AS q "
+                        "FROM pg_stat_activity WHERE datname = current_database() AND state = 'active' "
+                        "AND pid <> pg_backend_pid() ORDER BY query_start ASC LIMIT 8"
+                    ).fetchall()
+                    out['top_active'] = [{'secs': float(r['secs'] or 0), 'wait': r['wt'], 'q': r['q']} for r in act_rows]
                 except Exception as _pe:
                     out['pg_activity_err'] = str(_pe)[:160]
                 try:
