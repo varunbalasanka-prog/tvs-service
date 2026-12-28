@@ -479,6 +479,56 @@ def get_authenticated_home_redirect():
     return redirect('/followup_dashboard')
 
 
+@app.route('/api/public/ping_db')
+def api_public_ping_db():
+    import time as _t
+    out = {'ok': False}
+    t0 = _t.monotonic()
+    try:
+        from db import USE_POSTGRES, raw_db_session
+        out['use_postgres'] = bool(USE_POSTGRES)
+        with raw_db_session() as conn:
+            t1 = _t.monotonic()
+            out['connect_ms'] = round((t1 - t0) * 1000, 1)
+            conn.execute('SELECT 1').fetchone()
+            t2 = _t.monotonic()
+            out['select1_ms'] = round((t2 - t1) * 1000, 1)
+            dc = conn.execute('SELECT COUNT(*) AS c FROM dealerships').fetchone()
+            out['dealerships_count'] = int(dc['c'] if dc else 0)
+            t3 = _t.monotonic()
+            out['dealerships_ms'] = round((t3 - t2) * 1000, 1)
+            if USE_POSTGRES:
+                try:
+                    rows = conn.execute(
+                        "SELECT COALESCE(state, 'unknown') AS st, COALESCE(wait_event_type, '') AS wt, COUNT(*) AS c "
+                        "FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2"
+                    ).fetchall()
+                    out['pg_activity'] = [{'state': r['st'], 'wait': r['wt'], 'count': int(r['c'])} for r in rows]
+                except Exception as _pe:
+                    out['pg_activity_err'] = str(_pe)[:160]
+                try:
+                    cols = conn.execute(
+                        "SELECT column_name FROM information_schema.columns WHERE table_name = 'service_vehicles' "
+                        "AND column_name IN ('service_bay', 'spares_net', 'bill_items_json')"
+                    ).fetchall()
+                    out['sv_new_cols'] = [r['column_name'] for r in cols]
+                except Exception as _ce:
+                    out['sv_cols_err'] = str(_ce)[:160]
+                try:
+                    ym = conn.execute(
+                        "SELECT dealer_code, COUNT(*) AS c FROM service_vehicles GROUP BY dealer_code"
+                    ).fetchall()
+                    out['sv_by_dealer'] = [{'dealer': r['dealer_code'], 'count': int(r['c'])} for r in ym]
+                except Exception as _ye:
+                    out['sv_dealer_err'] = str(_ye)[:160]
+        out['total_ms'] = round((_t.monotonic() - t0) * 1000, 1)
+        out['ok'] = True
+    except Exception as e:
+        out['error'] = f'{type(e).__name__}: {str(e)[:400]}'
+        out['total_ms'] = round((_t.monotonic() - t0) * 1000, 1)
+    return jsonify(out)
+
+
 @app.route('/')
 def index():
     redir = get_authenticated_home_redirect()
