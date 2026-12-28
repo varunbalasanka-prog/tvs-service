@@ -792,6 +792,11 @@
                 <button type="button" class="pd-tab-btn active" id="apptBrBtn-all" onclick="selectAppointmentBranchFilter('')">All Branches</button>
                 <button type="button" class="pd-tab-btn" id="apptBrBtn-rn" onclick="selectAppointmentBranchFilter('Rathinam Nagar')">Rathinam Nagar (<span id="bar-cnt-rn">0</span>)</button>
                 <button type="button" class="pd-tab-btn" id="apptBrBtn-ps" onclick="selectAppointmentBranchFilter('Palanichettipatti')">Palanichettipatti (<span id="bar-cnt-ps">0</span>)</button>
+                <span style="flex:1;"></span>
+                <a href="/api/followup/overdue_appt_audit?format=html" target="_blank" class="top-btn" style="background:#b45309; color:#fff; font-size:11.5px; padding:5px 10px; text-decoration:none; border-radius:6px; font-weight:700;" title="Open full diagnosis report for all Overdue / Awaiting S604 cards">🔍 Overdue S604 Audit</a>
+                {% if not is_view_only %}
+                <button type="button" id="btnAutoHealOverdueS604" onclick="runAutoHealOverdueS604()" style="background:#15803d; color:#fff; border:none; border-radius:6px; padding:5px 10px; font-size:11.5px; font-weight:700; cursor:pointer;" title="Auto-close stuck Awaiting S604 / pre-follow-up serviced cards">🧹 Auto-Heal Stuck S604</button>
+                {% endif %}
             </div>
 
             <!-- PICKUP & DROP TOOLBAR -->
@@ -5486,7 +5491,7 @@
                             { label: 'Date of Sale', val: cust.sale_date ? formatReadableDate(cust.sale_date) : 'N/A' },
                             { label: 'Mobile(s)', val: renderCardMobilesHtml(cust), style: 'grid-column:1/-1;' }
                         ])}
-                        <div class="card-actions-bar">
+                        <div class="card-actions-bar" onclick="event.stopPropagation();">
                             ${histBtnHtml}${transferBtnHtml}${transferReqBtnHtml}${firstMsgBtnHtml}${superAdminOverrideBtn}
                         </div>
                     `;
@@ -15270,6 +15275,25 @@
     </div>
 <script src="/static/broadcast_popup.js?v={{ bp_ver }}"></script>
     <script>
+        async function runAutoHealOverdueS604() {
+            if (!confirm('S604/S605 Free/Paid Service ஏற்கனவே முடிந்த Overdue / Awaiting S604 கார்டுகளை Auto-Heal செய்யவா? (Running Repair மட்டும் உள்ள வண்டிகள் மாற்றப்படாது.)')) return;
+            const btn = document.getElementById('btnAutoHealOverdueS604');
+            if (btn) { btn.disabled = true; btn.innerText = '⏳ Healing...'; }
+            try {
+                const res = await fetch('/api/followup/overdue_appt_audit?auto_clean=1', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auto_clean: true }) });
+                const d = await res.json().catch(() => ({}));
+                if (res.ok) {
+                    const summary = Object.entries(d.diagnosis_counts || {}).map(([k, v]) => `• ${k}: ${v}`).join('\n');
+                    alert(`✅ Auto-Healed: ${d.auto_healed || 0} / Total Checked: ${d.total || 0}\n\n${summary || ''}`);
+                    if (typeof loadCustomerData === 'function') await loadCustomerData();
+                    else window.location.reload();
+                } else {
+                    alert(d.message || 'Auto-Heal failed');
+                }
+            } finally {
+                if (btn) { btn.disabled = false; btn.innerText = '🧹 Auto-Heal Stuck S604'; }
+            }
+        }
         (function initViewOnlyMode() {
             if (window.IS_VIEW_ONLY) {
                 document.body.classList.add('view-only-mode');

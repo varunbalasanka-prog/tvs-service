@@ -403,6 +403,37 @@ def verify_user_login(username, password, dealer_code=""):
                     "redirect_url": "/followup_dashboard",
                 }
 
+        # 2b. Cross-location Admin / MD fallback: allow login from ANY dealer dropdown
+        # ONLY if the admin account explicitly has 'ALL' or target_dc in allowed_dealers_json.
+        with raw_db_session() as rconn_adm:
+            for row in rconn_adm.execute(
+                "SELECT id, dealer_code, name, login_id, password, permissions_json, official_mobile, mobile, access_mode, allowed_dealers_json FROM admins"
+            ).fetchall():
+                _rk = row.keys() if hasattr(row, "keys") else []
+                _row_dc = str(row["dealer_code"] or "").strip().upper() if "dealer_code" in _rk else ""
+                if _row_dc == target_dc:
+                    continue
+                _a_allowed = parse_allowed_dealers(row["allowed_dealers_json"] if "allowed_dealers_json" in _rk else '["ALL"]')
+                if not is_dealer_allowed(target_dc, _a_allowed):
+                    continue
+                a_name = str(row["name"] or "").strip()
+                a_id = str(row["login_id"] or a_name).strip()
+                a_pass = str(row["password"] or "").strip()
+                if (uname_low == a_id.lower() or (a_name and uname_low == a_name.lower())) and _verify_and_upgrade_password(rconn_adm, "admins", row["id"], a_pass, pass_str):
+                    _a_mode = str(row["access_mode"] or "editable").strip().lower() if "access_mode" in _rk else "editable"
+                    return {
+                        "role": "admin",
+                        "name": a_name or a_id,
+                        "login_id": a_id,
+                        "dealer_code": target_dc,
+                        "official_mobile": str(row["official_mobile"] or row["mobile"] or "").strip(),
+                        "permissions": parse_permissions_list(row["permissions_json"]),
+                        "access_mode": "view_only" if _a_mode == "view_only" else "editable",
+                        "allowed_dealers": _a_allowed,
+                        "role_permissions": role_matrix.get("admin", {}),
+                        "redirect_url": "/md_dashboard" if _a_mode == "view_only" else "/followup_dashboard",
+                    }
+
         # 3. Uploader
         for row in conn.execute(
             "SELECT id, name, login_id, password, official_mobile, mobile, allow_followup_dashboard, cce_scope_json FROM uploaders"

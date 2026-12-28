@@ -199,8 +199,12 @@ def get_allocation_summary():
                 "started_or_done": 0,
                 "unassigned": 0,
                 "misallocated_count": 0,
+                "foreign_cce_count": 0,
+                "foreign_cce_rows": 0,
             }
 
+            known_cce_keys = set(cce_type_map.keys())
+            foreign_cce_names = set()
             for cr in cust_rows:
                 cce_nm = str(cr["cce_name"] or "").strip()
                 serv_cat = get_service_category(cr["service_type"])
@@ -210,10 +214,15 @@ def get_allocation_summary():
                     totals["unassigned"] += 1
                     continue
 
+                if cce_nm.lower() not in known_cce_keys:
+                    totals["foreign_cce_rows"] += 1
+                    foreign_cce_names.add(cce_nm)
+
                 if cce_nm not in stats_by_cce:
                     stats_by_cce[cce_nm] = {
                         "name": cce_nm,
                         "followup_type": cce_type_map.get(cce_nm.lower(), "Unknown"),
+                        "is_foreign": cce_nm.lower() not in known_cce_keys,
                         "mobile": "",
                         "branch": "",
                         "free_unstarted": 0,
@@ -246,10 +255,89 @@ def get_allocation_summary():
                             rec["misallocated"] += 1
                             totals["misallocated_count"] += 1
 
+        totals["foreign_cce_count"] = len(foreign_cce_names)
         return jsonify({
             "status": "success",
             "totals": totals,
+            "foreign_cce_names": sorted(foreign_cce_names),
             "cce_breakdown": list(stats_by_cce.values()),
+        })
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@allocation_bp.route("/api/allocation/fix_unknown_cces", methods=["POST"])
+def fix_unknown_cross_dealer_cces():
+    """Clear or reassign customers in the active dealership pointing to Unknown / other-dealer CCE names."""
+    try:
+        init_db()
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with db_session() as conn:
+            cce_rows = conn.execute(
+                "SELECT name, branch, followup_type, COALESCE(NULLIF(TRIM(official_mobile), ''), mobile) AS eff_mob FROM cces WHERE COALESCE(is_left, 0) = 0 ORDER BY id ASC"
+            ).fetchall()
+            all_master_names = {
+                str(r["name"] or "").strip().lower()
+                for r in conn.execute("SELECT name FROM cces").fetchall()
+                if str(r["name"] or "").strip()
+            }
+            active_cces = [
+                {
+                    "name": str(r["name"] or "").strip(),
+                    "branch": normalize_branch_label(r["branch"] or ""),
+                    "type": str(r["followup_type"] or "").strip(),
+                    "mobile": str(r["eff_mob"] or "").strip(),
+                }
+                for r in cce_rows
+                if str(r["name"] or "").strip()
+            ]
+            cust_rows = conn.execute(
+                "SELECT id, branch, service_type, cce_name FROM customers WHERE TRIM(COALESCE(cce_name, '')) != ''"
+            ).fetchall()
+            reassigned = 0
+            cleared = 0
+            fixed_names = set()
+            upd_params = []
+            for idx, r in enumerate(cust_rows):
+                cn = str(r["cce_name"] or "").strip()
+                if cn.lower() in all_master_names:
+                    continue
+                fixed_names.add(cn)
+                serv_cat = get_service_category(r["service_type"] or "Paid Service")
+                # Only auto-reassign if THIS dealership actually has a matching active CCE for this exact category!
+                matching = [
+                    c for c in active_cces
+                    if (
+                        c["type"].strip().lower() in ("all", "both", "all service", "all services")
+                        or (serv_cat == "Free Service" and "free" in c["type"].lower() and "paid" not in c["type"].lower())
+                        or (serv_cat == "Paid Service" and ("paid" in c["type"].lower() or not c["type"].strip()))
+                    )
+                ]
+                if matching:
+                    chosen = matching[idx % len(matching)]
+                    upd_params.append((chosen["name"], chosen["mobile"], now_str, r["id"]))
+                    reassigned += 1
+                else:
+                    upd_params.append(("", "", now_str, r["id"]))
+                    cleared += 1
+            if upd_params:
+                conn.executemany(
+                    "UPDATE customers SET cce_name = ?, cce_mobile = ?, updated_at = ? WHERE id = ?",
+                    upd_params,
+                )
+                log_sync_event(
+                    conn,
+                    action_type="fix_unknown_cces",
+                    summary=f"Fixed {len(upd_params)} Unknown/cross-dealer CCE row(s): reassigned={reassigned}, cleared={cleared}",
+                    details={"fixed_names": sorted(fixed_names), "reassigned": reassigned, "cleared": cleared},
+                )
+        return jsonify({
+            "status": "success",
+            "fixed_total": len(upd_params),
+            "reassigned": reassigned,
+            "cleared": cleared,
+            "fixed_names": sorted(fixed_names),
+            "message": f"✅ {len(upd_params)} Unknown / Cross-dealer CCE வண்டிகள் சரிசெய்யப்பட்டன! (Reassigned: {reassigned}, Cleared/Unassigned: {cleared})",
         })
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500

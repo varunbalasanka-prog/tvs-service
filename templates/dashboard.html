@@ -2714,10 +2714,15 @@
                     return;
                 }
                 const t = data.totals || {};
-                totEl.innerHTML = `Total Customers: <b>${t.total_customers || 0}</b> | Free Unstarted: <b>${t.unstarted_free || 0}</b> | Paid Unstarted: <b>${t.unstarted_paid || 0}</b> | Misallocated: <b style="color:${t.misallocated_count > 0 ? '#b91c1c' : '#047857'};">${t.misallocated_count || 0}</b>`;
+                const fc = Number(t.foreign_cce_rows || 0);
+                const fcNames = (data.foreign_cce_names || []).join(', ');
+                const fixBtn = fc > 0
+                    ? ` <button type="button" onclick="fixUnknownCcesNow()" style="margin-left:8px; background:#dc2626; color:#fff; border:none; border-radius:5px; padding:3px 9px; font-size:11px; font-weight:700; cursor:pointer;">🧹 Clear / Fix Unknown CCEs (${fc})</button><div style="margin-top:4px; background:#fef2f2; border:1px solid #fca5a5; color:#991b1b; padding:4px 8px; border-radius:5px; font-size:11px;">⚠️ <b>Other-location / Unknown CCE(s) found here:</b> ${fcNames} (${fc} rows)</div>`
+                    : '';
+                totEl.innerHTML = `Total Customers: <b>${t.total_customers || 0}</b> | Free Unstarted: <b>${t.unstarted_free || 0}</b> | Paid Unstarted: <b>${t.unstarted_paid || 0}</b> | Misallocated: <b style="color:${t.misallocated_count > 0 ? '#b91c1c' : '#047857'};">${t.misallocated_count || 0}</b> | Unknown/Foreign: <b style="color:${fc > 0 ? '#dc2626' : '#047857'};">${fc}</b>${fixBtn}`;
                 bodyEl.innerHTML = (data.cce_breakdown || []).map(r => `
-                    <tr>
-                        <td><b>${r.name}</b></td>
+                    <tr style="${r.is_foreign ? 'background:#fef2f2; color:#991b1b;' : ''}">
+                        <td><b>${r.name}</b>${r.is_foreign ? ' <span style="font-size:10px; background:#dc2626; color:#fff; padding:1px 4px; border-radius:3px;">Foreign</span>' : ''}</td>
                         <td>${r.followup_type}</td>
                         <td>${r.free_unstarted}</td>
                         <td>${r.paid_unstarted}</td>
@@ -2728,6 +2733,14 @@
             } catch (e) {
                 totEl.innerText = 'Error loading allocation summary.';
             }
+        }
+
+        async function fixUnknownCcesNow() {
+            if (!confirm('இந்த ஷோரூமில் இல்லாத (Unknown / மற்ற லொகேஷன்) CCE பெயர்களில் உள்ள வண்டிகளை இந்த ஷோரூம் CCE-க்கு மாற்ற / Unassign செய்யவா? (Free/Paid பொருந்தும் CCE இருந்தால் Auto-Reassign ஆகும்; இல்லையெனில் Unassigned ஆகும்.)')) return;
+            const res = await fetch('/api/allocation/fix_unknown_cces', { method: 'POST' });
+            const d = await res.json().catch(() => ({}));
+            alert(d.message || 'Done');
+            if (res.ok) loadAllocationSummary();
         }
 
         async function runAllocation() {
