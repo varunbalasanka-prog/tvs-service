@@ -473,13 +473,16 @@ _POOL_LOCK = threading.Lock()
 
 def _configure(conn):
     _configure_adapters(conn)
-    conn.execute("SET TIME ZONE 'Asia/Kolkata'")
     schema = os.environ.get("TVS_DB_SCHEMA", "").strip()
+    sql = "SET TIME ZONE 'Asia/Kolkata'"
     if schema:
         if not re.fullmatch(r"[a-z_][a-z0-9_]*", schema):
             raise ValueError("invalid TVS_DB_SCHEMA")
-        conn.execute(f"SET search_path TO {schema}")
-    conn.commit()
+        sql = f"{sql}; SET search_path TO {schema}"
+    was_autocommit = conn.autocommit
+    conn.execute(sql)
+    if not was_autocommit:
+        conn.commit()
 
 
 def _effective_dsn(dsn):
@@ -505,8 +508,44 @@ class _OverflowPool:
 _OVERFLOW = _OverflowPool()
 
 
+def _is_emaxconn(exc):
+    msg = str(exc).lower()
+    return "emaxconn" in msg or "max client connections" in msg
+
+
+def _connect_direct(dsn):
+    """Open a short-lived connection that closes immediately on conn.close() (ideal for serverless + port 6543)."""
+    for attempt in range(5):
+        try:
+            raw = psycopg.connect(dsn, autocommit=True, prepare_threshold=None, connect_timeout=8)
+            try:
+                _configure(raw)
+                raw.autocommit = False
+                return PgConnection(raw, _OVERFLOW)
+            except Exception:
+                try:
+                    raw.close()
+                except Exception:
+                    pass
+                raise
+        except Exception as exc:
+            if attempt < 4 and _is_emaxconn(exc):
+                import random as _r
+                import time as _t
+                _t.sleep(0.2 * (attempt + 1) + _r.uniform(0.0, 0.2))
+                continue
+            raise
+
+
 def get_pg_connection(dsn, max_size=3):
     dsn = _effective_dsn(dsn)
+    # On Vercel serverless, frozen Lambda containers keep pooled TCP sockets open on Supavisor (port 6543)
+    # because background reaper threads cannot run while frozen, exhausting Supavisor's 200-client limit.
+    # Use short-lived direct connections to Supavisor transaction mode so conn.close() frees the slot at once.
+    use_pool = os.environ.get("TVS_PG_USE_POOL", "0" if os.environ.get("VERCEL") else "1").strip().lower() not in ("0", "false", "no")
+    if not use_pool:
+        return _connect_direct(dsn)
+
     pool = _POOL["pool"]
     if pool is None:
         with _POOL_LOCK:
@@ -531,19 +570,10 @@ def get_pg_connection(dsn, max_size=3):
         except PoolTimeout:
             # Pool exhausted (e.g. a request that already holds a connection asks for another one).
             # Waiting here can deadlock every worker, so open a short-lived extra connection instead.
-            try:
-                raw = psycopg.connect(dsn, autocommit=False, prepare_threshold=None, connect_timeout=15)
-                _configure(raw)
-                return PgConnection(raw, _OVERFLOW)
-            except Exception as _ce:
-                if _attempt < 2 and ("emaxconn" in str(_ce).lower() or "max client connections" in str(_ce).lower()):
-                    import time as _t
-                    _t.sleep(0.5 * (_attempt + 1))
-                    continue
-                raise
+            return _connect_direct(dsn)
         except Exception as _pe:
-            if _attempt < 2 and ("emaxconn" in str(_pe).lower() or "max client connections" in str(_pe).lower()):
+            if _attempt < 2 and _is_emaxconn(_pe):
                 import time as _t
-                _t.sleep(0.5 * (_attempt + 1))
+                _t.sleep(0.25 * (_attempt + 1))
                 continue
             raise

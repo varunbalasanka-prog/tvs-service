@@ -3419,9 +3419,19 @@ def normalize_date_iso(dt_str):
     return dt.strftime("%Y-%m-%d") if dt else ""
 
 
+_PSF_CUTOFF_CACHE = {}
+
+
 def get_psf_cutoff_date(conn=None, dealer_code=None):
-    """Return effective PSF complaint cutoff YYYY-MM-DD for the active or requested dealership."""
+    """Return effective PSF complaint cutoff YYYY-MM-DD for the active or requested dealership (cached 60s)."""
+    import time as _t
     dc = normalize_dealer_code(dealer_code or get_active_dealer_code())
+    now_ts = _t.monotonic()
+    if conn is None:
+        ent = _PSF_CUTOFF_CACHE.get(dc)
+        if ent and (now_ts - ent[1]) < 60.0:
+            return ent[0]
+
     def _run(c):
         try:
             row = c.execute(
@@ -3437,9 +3447,12 @@ def get_psf_cutoff_date(conn=None, dealer_code=None):
         return PSF_COMPLAINT_CUTOFF_DATE
 
     if conn is not None:
-        return _run(conn)
-    with raw_db_session() as own_c:
-        return _run(own_c)
+        res = _run(conn)
+    else:
+        with raw_db_session() as own_c:
+            res = _run(own_c)
+    _PSF_CUTOFF_CACHE[dc] = (res, now_ts)
+    return res
 
 
 def is_on_or_after_psf_cutoff(psf_date_str="", jc_date_str="", cutoff_date=None):
