@@ -25,7 +25,9 @@ from db import (
     get_or_rotate_security_code,
     get_role_permissions_matrix,
     init_db,
+    is_dealer_allowed,
     normalize_dealer_code,
+    parse_allowed_dealers,
     parse_permissions_list,
     raw_db_session,
     set_portal_setting,
@@ -355,16 +357,22 @@ def verify_user_login(username, password, dealer_code=""):
             sa_id = str(row["login_id"] or DEFAULT_SA_ID).strip()
             sa_pw = str(row["password"] or "").strip()
             if uname_low in {sa_id.lower(), sa_name.lower()} and _verify_and_upgrade_password(rconn, "super_admin", row["id"], sa_pw, pass_str):
+                _sa_keys = row.keys() if hasattr(row, "keys") else []
+                _sa_mode = str(row["access_mode"] or "editable").strip().lower() if "access_mode" in _sa_keys else "editable"
+                _sa_allowed = parse_allowed_dealers(row["allowed_dealers_json"] if "allowed_dealers_json" in _sa_keys else '["ALL"]')
+                _sa_dc = target_dc if is_dealer_allowed(target_dc, _sa_allowed) else _sa_allowed[0]
                 return {
                     "role": "super_admin",
                     "name": sa_name,
                     "login_id": sa_id,
-                    "dealer_code": target_dc,
+                    "dealer_code": _sa_dc,
                     "category": str(row["category"] or "Owner").strip(),
                     "official_mobile": str(row["official_mobile"] or "").strip(),
                     "permissions": parse_permissions_list(row["permissions_json"]) or ["all"],
+                    "access_mode": "view_only" if _sa_mode == "view_only" else "editable",
+                    "allowed_dealers": _sa_allowed,
                     "role_permissions": {"all": True},
-                    "redirect_url": "/dashboard",
+                    "redirect_url": "/md_dashboard" if _sa_mode == "view_only" else "/dashboard",
                 }
 
     # 2..5 Role users strictly scoped to target_dc via TenantScopedConnection
@@ -372,17 +380,25 @@ def verify_user_login(username, password, dealer_code=""):
         role_matrix = get_role_permissions_matrix(conn)
 
         # 2. Admin
-        for row in conn.execute("SELECT id, name, login_id, password, permissions_json, official_mobile, mobile FROM admins").fetchall():
+        for row in conn.execute("SELECT id, name, login_id, password, permissions_json, official_mobile, mobile, access_mode, allowed_dealers_json FROM admins").fetchall():
             a_name = str(row["name"] or "").strip()
             a_id = str(row["login_id"] or a_name).strip()
             a_pass = str(row["password"] or "").strip()
             if (uname_low == a_id.lower() or (a_name and uname_low == a_name.lower())) and _verify_and_upgrade_password(conn, "admins", row["id"], a_pass, pass_str):
+                _a_keys = row.keys() if hasattr(row, "keys") else []
+                _a_mode = str(row["access_mode"] or "editable").strip().lower() if "access_mode" in _a_keys else "editable"
+                _a_allowed = parse_allowed_dealers(row["allowed_dealers_json"] if "allowed_dealers_json" in _a_keys else '["ALL"]')
+                if not is_dealer_allowed(target_dc, _a_allowed):
+                    continue
                 return {
                     "role": "admin",
                     "name": a_name or a_id,
                     "login_id": a_id,
+                    "dealer_code": target_dc,
                     "official_mobile": str(row["official_mobile"] or row["mobile"] or "").strip(),
                     "permissions": parse_permissions_list(row["permissions_json"]),
+                    "access_mode": "view_only" if _a_mode == "view_only" else "editable",
+                    "allowed_dealers": _a_allowed,
                     "role_permissions": role_matrix.get("admin", {}),
                     "redirect_url": "/followup_dashboard",
                 }
@@ -579,6 +595,8 @@ def api_login():
         session["user_name"] = prof.get("name") or user["name"]
         session["login_id"] = user["login_id"]
         session["allow_followup_dashboard"] = bool(user.get("allow_followup_dashboard"))
+        session["access_mode"] = str(user.get("access_mode") or "editable").strip().lower()
+        session["allowed_dealers"] = parse_allowed_dealers(user.get("allowed_dealers") or ["ALL"])
         session["session_id"] = session_id
         dlr_brand = get_dealer_branding(dealer_code=dealer_code)
 
@@ -592,6 +610,8 @@ def api_login():
             "login_id": user["login_id"],
             "category": user.get("category", ""),
             "permissions": user.get("permissions") or prof.get("permissions") or [],
+            "access_mode": session["access_mode"],
+            "allowed_dealers": session["allowed_dealers"],
             "allow_followup_dashboard": bool(user.get("allow_followup_dashboard")),
             "cce_scope": user.get("cce_scope", []),
             "session_id": session_id,

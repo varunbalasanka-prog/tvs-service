@@ -780,6 +780,8 @@ CREATE TABLE IF NOT EXISTS super_admin (
     marital_status TEXT DEFAULT '',
     photo_url TEXT DEFAULT '',
     profile_updated_at TEXT DEFAULT '',
+    access_mode TEXT DEFAULT 'editable',
+    allowed_dealers_json TEXT DEFAULT '["ALL"]',
     updated_at TEXT DEFAULT ''
 );
 
@@ -795,7 +797,9 @@ CREATE TABLE IF NOT EXISTS admins (
     email TEXT DEFAULT '',
     marital_status TEXT DEFAULT '',
     photo_url TEXT DEFAULT '',
-    profile_updated_at TEXT DEFAULT ''
+    profile_updated_at TEXT DEFAULT '',
+    access_mode TEXT DEFAULT 'editable',
+    allowed_dealers_json TEXT DEFAULT '["ALL"]'
 );
 
 CREATE TABLE IF NOT EXISTS uploaders (
@@ -1539,6 +1543,7 @@ CREATE TABLE IF NOT EXISTS dealerships (
     sunday_appt_end TEXT DEFAULT '12:00',
     sunday_workshop_end TEXT DEFAULT '14:00',
     sunday_pd_allowed INTEGER DEFAULT 0,
+    policy_json TEXT DEFAULT '{}',
     status TEXT DEFAULT 'Active',
     created_at TEXT DEFAULT (datetime('now', 'localtime')),
     updated_at TEXT DEFAULT (datetime('now', 'localtime'))
@@ -1767,7 +1772,9 @@ def _init_db_impl():
                     """
                     SELECT
                         (SELECT COUNT(*) FROM information_schema.columns
-                         WHERE table_name = 'dealerships' AND column_name IN ('psf_cutoff_date', 'brand', 'sunday_working_mode')) AS dlr_ok,
+                         WHERE table_name = 'dealerships' AND column_name IN ('psf_cutoff_date', 'brand', 'sunday_working_mode', 'policy_json')) AS dlr_ok,
+                        (SELECT COUNT(*) FROM information_schema.columns
+                         WHERE table_name = 'admins' AND column_name IN ('access_mode', 'allowed_dealers_json')) AS adm_ok,
                         (SELECT COUNT(*) FROM information_schema.columns
                          WHERE table_name = 'service_vehicles' AND column_name IN ('service_bay', 'spares_net')) AS sv_ok,
                         (SELECT COUNT(*) FROM pg_indexes
@@ -1775,10 +1782,11 @@ def _init_db_impl():
                     """
                 ).fetchone()
                 _dlr_ok = int(_row_chk["dlr_ok"] or 0)
+                _adm_ok = int(_row_chk["adm_ok"] or 0)
                 _sv_ok = int(_row_chk["sv_ok"] or 0)
                 _idx_ok = int(_row_chk["idx_ok"] or 0)
                 _base_pg_ready = (_dlr_ok >= 1 and _idx_ok >= 2)
-                _new_cols_ok = (_dlr_ok >= 3 and _sv_ok >= 2)
+                _new_cols_ok = (_dlr_ok >= 4 and _adm_ok >= 2 and _sv_ok >= 2)
                 if _base_pg_ready and _new_cols_ok:
                     return False
                 if _base_pg_ready:
@@ -1795,6 +1803,11 @@ def _init_db_impl():
                             "ALTER TABLE dealerships ADD COLUMN IF NOT EXISTS sunday_appt_end TEXT DEFAULT '12:00'",
                             "ALTER TABLE dealerships ADD COLUMN IF NOT EXISTS sunday_workshop_end TEXT DEFAULT '14:00'",
                             "ALTER TABLE dealerships ADD COLUMN IF NOT EXISTS sunday_pd_allowed INTEGER DEFAULT 0",
+                            "ALTER TABLE dealerships ADD COLUMN IF NOT EXISTS policy_json TEXT DEFAULT '{}'",
+                            "ALTER TABLE admins ADD COLUMN IF NOT EXISTS access_mode TEXT DEFAULT 'editable'",
+                            "ALTER TABLE admins ADD COLUMN IF NOT EXISTS allowed_dealers_json TEXT DEFAULT '[\"ALL\"]'",
+                            "ALTER TABLE super_admin ADD COLUMN IF NOT EXISTS access_mode TEXT DEFAULT 'editable'",
+                            "ALTER TABLE super_admin ADD COLUMN IF NOT EXISTS allowed_dealers_json TEXT DEFAULT '[\"ALL\"]'",
                             "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS service_bay TEXT DEFAULT ''",
                             "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS spares_taxable REAL DEFAULT 0",
                             "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS spares_net REAL DEFAULT 0",
@@ -2363,11 +2376,22 @@ def _init_db_impl():
                 ("sunday_appt_end", "TEXT DEFAULT '12:00'"),
                 ("sunday_workshop_end", "TEXT DEFAULT '14:00'"),
                 ("sunday_pd_allowed", "INTEGER DEFAULT 0"),
+                ("policy_json", "TEXT DEFAULT '{}'"),
             ):
                 if USE_POSTGRES:
                     conn.execute(f"ALTER TABLE dealerships ADD COLUMN IF NOT EXISTS {_sc} {_sdef}")
                 elif _sc not in dlr_cols:
                     conn.execute(f"ALTER TABLE dealerships ADD COLUMN {_sc} {_sdef}")
+            for _atbl in ("admins", "super_admin"):
+                _acols = set() if USE_POSTGRES else {r["name"] for r in conn.execute(f"PRAGMA table_info({_atbl})").fetchall()}
+                for _ac, _adef in (
+                    ("access_mode", "TEXT DEFAULT 'editable'"),
+                    ("allowed_dealers_json", "TEXT DEFAULT '[\"ALL\"]'"),
+                ):
+                    if USE_POSTGRES:
+                        conn.execute(f"ALTER TABLE {_atbl} ADD COLUMN IF NOT EXISTS {_ac} {_adef}")
+                    elif _ac not in _acols:
+                        conn.execute(f"ALTER TABLE {_atbl} ADD COLUMN {_ac} {_adef}")
             conn.execute(
                 "UPDATE dealerships SET brand = 'Yamaha' WHERE (brand IS NULL OR TRIM(brand) = '' OR brand = 'TVS') AND (UPPER(dealer_code) LIKE '%YASOTHA%' OR UPPER(dealer_code) LIKE '%YAMAHA%' OR UPPER(dealer_code) LIKE '%_YMH')"
             )
@@ -4800,7 +4824,12 @@ def validate_pd_schedule_slots(
     is_d_only = req_t.lower() == "drop only"
     is_pd = bool(pickup_required)
 
-    # 1) Dynamic Per-Dealership Sunday Policy (from Dealership Master)
+    # 1) Dynamic Per-Dealership Sunday Policy & Showroom Policy (from Dealership Master)
+    dlr_pol = get_dealer_policy(conn=conn)
+    if is_pd and not dlr_pol.get("pd_service_available", True):
+        return False, "இந்த ஷோரூமில் பிக்கப் & டிராப் (Pickup & Drop) வசதி இல்லை. சர்வீஸ் அப்பாயின்ட்மென்ட் மட்டும் பதிவு செய்யவும்.", 400
+    if is_pd and not allow_same_day_pd and dlr_pol.get("same_day_pd_allowed", False):
+        allow_same_day_pd = True
     sun_pol = get_dealer_sunday_policy(conn=conn)
     sun_mode = sun_pol["mode"]
     sun_pd_ok = sun_pol["pd_allowed"]
@@ -7520,6 +7549,12 @@ def set_portal_setting(conn, key, value, actor=""):
 
 def get_booking_link_expiry_days(conn):
     try:
+        pol = get_dealer_policy(conn=conn)
+        if pol.get("booking_link_expiry_days"):
+            return max(1, min(90, int(pol["booking_link_expiry_days"])))
+    except Exception:
+        pass
+    try:
         d = int(get_portal_setting(conn, "booking_link_expiry_days", "7"))
         return max(1, min(90, d))
     except Exception:
@@ -8560,6 +8595,132 @@ _ALL_DEALERS_CACHE = {}
 _BRANDING_CACHE = {}
 
 
+def parse_allowed_dealers(raw):
+    if raw is None:
+        return ["ALL"]
+    if isinstance(raw, list):
+        vals = [str(x or "").strip().upper() for x in raw if str(x or "").strip()]
+    else:
+        s = str(raw or "").strip()
+        if not s:
+            return ["ALL"]
+        if s.startswith("["):
+            try:
+                arr = json.loads(s)
+                vals = [str(x or "").strip().upper() for x in arr if str(x or "").strip()]
+            except Exception:
+                vals = []
+        else:
+            vals = [x.strip().upper() for x in s.split(",") if x.strip()]
+    if not vals or "ALL" in vals:
+        return ["ALL"]
+    return sorted(set(vals))
+
+
+def is_dealer_allowed(dealer_code, allowed_dealers):
+    allowed = parse_allowed_dealers(allowed_dealers)
+    if "ALL" in allowed:
+        return True
+    return normalize_dealer_code(dealer_code) in set(allowed)
+
+
+DEFAULT_DEALER_POLICY = {
+    "weekday_open": "08:00",
+    "weekday_close": "20:00",
+    "pd_service_available": True,
+    "same_day_pd_allowed": False,
+    "pd_min_lead_hours": 4,
+    "has_multiple_branches": True,
+    "paid_hold_days": 90,
+    "free_service_alert_days": 7,
+    "default_cce_card_limit": 2,
+    "booking_link_expiry_days": 7,
+    "psf_sla_hours": 72,
+    "owner_whatsapp": SUPER_ADMIN_WHATSAPP,
+    "amc_cutoff_months": 7,
+}
+
+
+def parse_dealer_policy_json(raw_json):
+    pol = dict(DEFAULT_DEALER_POLICY)
+    try:
+        parsed = json.loads(raw_json) if isinstance(raw_json, str) else (raw_json if isinstance(raw_json, dict) else {})
+    except Exception:
+        parsed = {}
+    if isinstance(parsed, dict):
+        for k, v in parsed.items():
+            if v is None or v == "":
+                continue
+            pol[k] = v
+    for bk in ("pd_service_available", "same_day_pd_allowed", "has_multiple_branches"):
+        val = pol.get(bk)
+        if isinstance(val, str):
+            pol[bk] = val.strip().lower() in ("1", "true", "yes")
+        else:
+            pol[bk] = bool(val)
+    for ik, mn, mx in (
+        ("pd_min_lead_hours", 1, 48),
+        ("paid_hold_days", 15, 365),
+        ("free_service_alert_days", 1, 45),
+        ("default_cce_card_limit", 1, 50),
+        ("booking_link_expiry_days", 1, 90),
+        ("psf_sla_hours", 12, 336),
+        ("amc_cutoff_months", 1, 24),
+    ):
+        try:
+            pol[ik] = max(mn, min(mx, int(pol.get(ik) or DEFAULT_DEALER_POLICY[ik])))
+        except Exception:
+            pol[ik] = DEFAULT_DEALER_POLICY[ik]
+    return pol
+
+
+def get_dealer_policy(conn=None, dealer_code=None):
+    b = get_dealer_branding(conn=conn, dealer_code=dealer_code)
+    return parse_dealer_policy_json(b.get("policy") or b.get("policy_json") or "{}")
+
+
+def find_recent_service_jc_for_customer(conn, cust_row, min_date_iso=""):
+    """Check if customer already has a non-PDI, non-cancelled Free/Paid Service JC in service_vehicles."""
+    if not cust_row:
+        return None
+    d = dict(cust_row) if not isinstance(cust_row, dict) else cust_row
+    rk = clean_vehicle_id(d.get("reg_no")).upper()
+    fk = clean_vehicle_id(d.get("frame_no")).upper()
+    if not rk and not fk:
+        return None
+    rows = conn.execute(
+        """
+        SELECT jc_no, job_card_date, service_type, jc_status, advisor_name, branch, resolved_branch
+        FROM service_vehicles
+        WHERE COALESCE(is_pdi, 0) = 0
+          AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+          AND ((? != '' AND REPLACE(UPPER(TRIM(COALESCE(reg_no, ''))), ' ', '') = ?)
+            OR (? != '' AND REPLACE(UPPER(TRIM(COALESCE(frame_no, ''))), ' ', '') = ?))
+        ORDER BY job_card_date DESC, id DESC
+        LIMIT 15
+        """,
+        (rk, rk, fk, fk),
+    ).fetchall()
+    min_dt = parse_date_obj(min_date_iso) if min_date_iso else None
+    for svr in rows:
+        jd = parse_date_obj(svr["job_card_date"])
+        if not jd:
+            continue
+        if min_dt and jd < min_dt:
+            continue
+        cls_i = classify_service_vehicle_entry(svr["service_type"])
+        if cls_i.get("affects_last_service"):
+            return {
+                "jc_no": str(svr["jc_no"] or "").strip(),
+                "jc_date": format_date_iso(jd),
+                "service_type": cls_i.get("label") or str(svr["service_type"] or "").strip(),
+                "jc_status": str(svr["jc_status"] or "").strip(),
+                "advisor_name": str(svr["advisor_name"] or "").strip(),
+                "branch": str(svr["resolved_branch"] or svr["branch"] or "").strip(),
+            }
+    return None
+
+
 def invalidate_dealership_caches():
     _ALL_DEALERS_CACHE.clear()
     _BRANDING_CACHE.clear()
@@ -8596,6 +8757,8 @@ def get_all_dealerships(conn=None, active_only=True):
             d["sunday_appt_end"] = str(d.get("sunday_appt_end") or "12:00").strip()[:5]
             d["sunday_workshop_end"] = str(d.get("sunday_workshop_end") or "14:00").strip()[:5]
             d["sunday_pd_allowed"] = 1 if int(d.get("sunday_pd_allowed") or 0) else 0
+            d["policy"] = parse_dealer_policy_json(d.get("policy_json") or "{}")
+            d["policy_configured"] = bool(str(d.get("policy_json") or "").strip() not in ("", "{}"))
             out.append(d)
         return out
 
@@ -8667,6 +8830,8 @@ def get_dealer_branding(conn=None, dealer_code=None):
                 "sunday_appt_end": "12:00",
                 "sunday_workshop_end": "14:00",
                 "sunday_pd_allowed": 0,
+                "policy": dict(DEFAULT_DEALER_POLICY),
+                "policy_configured": False,
                 "status": "Active",
             }
         d = dict(row)
@@ -8677,6 +8842,8 @@ def get_dealer_branding(conn=None, dealer_code=None):
         d["sunday_appt_end"] = str(d.get("sunday_appt_end") or "12:00").strip()[:5]
         d["sunday_workshop_end"] = str(d.get("sunday_workshop_end") or "14:00").strip()[:5]
         d["sunday_pd_allowed"] = 1 if int(d.get("sunday_pd_allowed") or 0) else 0
+        d["policy"] = parse_dealer_policy_json(d.get("policy_json") or "{}")
+        d["policy_configured"] = bool(str(d.get("policy_json") or "").strip() not in ("", "{}"))
         try:
             raw_b = json.loads(d.get("branches_json") or "[]")
         except Exception:

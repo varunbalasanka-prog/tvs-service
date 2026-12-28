@@ -3499,6 +3499,61 @@ def service_done():
             if remarks:
                 final_rem = f"{existing_rem}, {remarks}" if existing_rem and existing_rem.lower() != "nan" else remarks
 
+            # Auto-verify against S604/S605 service_vehicles before leaving card in 'Awaiting S604'
+            from db import find_recent_service_jc_for_customer
+            _f1_iso = normalize_date_iso(cust_row["f1_date"] or "")
+            _due_iso = normalize_date_iso(cust_row["service_due_date"] or "")
+            _lsd_iso = normalize_date_iso(cust_row["last_service_date"] or "")
+            _min_chk = ""
+            if _lsd_iso:
+                _min_chk = _lsd_iso
+            elif _f1_iso:
+                _min_chk = _f1_iso
+            elif _due_iso:
+                _d_obj = parse_date_obj(_due_iso)
+                _min_chk = format_date_iso(_d_obj - timedelta(days=90)) if _d_obj else ""
+            _sv_hit = find_recent_service_jc_for_customer(conn, cust_row, min_date_iso=_min_chk)
+            if _sv_hit:
+                _jc_dt = _sv_hit["jc_date"]
+                _came_before_fu = (not _f1_iso) or (_jc_dt < _f1_iso)
+                _tgt_st = "Service Done Without Follow-up" if _came_before_fu else "Service Done"
+                _upd_sv = {
+                    "current_status": _tgt_st,
+                    "actual_service_date": _jc_dt,
+                    "last_service_date": _jc_dt,
+                    "last_service_type": _sv_hit["service_type"],
+                    "remarks": final_rem,
+                    "updated_at": now_str,
+                }
+                if _came_before_fu:
+                    for _bk in (
+                        "f1_date", "f1_status", "f2_due", "f2_actual", "f2_status",
+                        "f3_due", "f3_actual", "f3_status", "cb1_date", "cb1_actual", "cb1_status",
+                        "cb2_date", "cb2_actual", "cb2_status", "cb3_date", "cb3_actual", "cb3_status",
+                        "appointment_date", "appointment_through", "appointment_status",
+                        "resched_1_date", "resched_1_status", "resched_2_date",
+                        "reentry_due_date", "reentry_status",
+                    ):
+                        _upd_sv[_bk] = ""
+                elif is_reentry:
+                    _upd_sv["reentry_status"] = "Service Done"
+                elif str(cust_row["resched_1_date"] or "").strip():
+                    _upd_sv["resched_1_status"] = "Service Done"
+                else:
+                    _upd_sv["appointment_status"] = "Service Done"
+                _set_sv = ", ".join(f"{k} = ?" for k in _upd_sv.keys())
+                conn.execute(f"UPDATE customers SET {_set_sv} WHERE id = ?", list(_upd_sv.values()) + [cust_row["id"]])
+                log_followup_transition(
+                    conn, cust_row, action_type="service_done_auto_verified", actor_role="cce",
+                    updates_applied=_upd_sv,
+                    notes=f"Auto-closed via {_sv_hit['service_type']} JC #{_sv_hit['jc_no']} ({_jc_dt})",
+                )
+                return jsonify({
+                    "status": "success",
+                    "auto_closed": True,
+                    "message": f"✅ S604/S605 JC #{_sv_hit['jc_no']} ({_jc_dt}, {_sv_hit['service_type']}) ஏற்கனவே உள்ளது — '{_tgt_st}' என மாற்றப்பட்டது!",
+                })
+
             updates = {
                 "current_status": f"Appointment Done - Awaiting S604 ({actual_date})",
                 "remarks": final_rem,
@@ -11028,6 +11083,18 @@ def api_inbound_book_appointment():
                     return jsonify({"status": "error", "message": err_sch}), code_sch
 
         st_low = str(r.get("current_status") or "").lower()
+        if "service done" in st_low:
+            return jsonify({"status": "error", "message": "இந்த வாகனம் ஏற்கனவே சர்வீஸ் முடிந்துள்ளது (Service Done). புதிய அப்பாயின்ட்மென்ட் பதிவு செய்ய முடியாது!"}), 400
+        from db import find_recent_service_jc_for_customer, get_dealer_policy
+        _pol_inb = get_dealer_policy(conn=conn)
+        _hold_d_inb = int(_pol_inb.get("paid_hold_days") or 90)
+        _cutoff_inb = (datetime.now().date() - timedelta(days=_hold_d_inb)).isoformat()
+        _recent_jc = find_recent_service_jc_for_customer(conn, r, min_date_iso=_cutoff_inb)
+        if _recent_jc:
+            return jsonify({
+                "status": "error",
+                "message": f"இந்த வாகனம் சமீபத்தில் ({_recent_jc['jc_date']}) {_recent_jc['service_type']} (JC #{_recent_jc['jc_no']}) சர்வீஸ் முடிந்துள்ளது! புதிய அப்பாயின்ட்மென்ட் பதிவு செய்ய முடியாது.",
+            }), 400
         if "appointment" in st_low or "reschedule" in st_low or "re-entry" in st_low:
             return jsonify({"status": "error", "message": f"Appointment already exists under {r.get('cce_name')}!"}), 400
         sib = find_sibling_customer_with_active_appointment(conn, r.get("reg_no", ""), r.get("frame_no", ""), exclude_customer_id=int(cid))
@@ -14843,71 +14910,182 @@ def api_save_amc_master():
     return jsonify({"status": "success", "message": f"{model_name} AMC Master சேமிக்கப்பட்டது!", "data": saved})
 
 
-@followup_bp.route("/api/followup/overdue_appt_audit", methods=["GET"])
+@followup_bp.route("/api/followup/overdue_appt_audit", methods=["GET", "POST"])
 def api_followup_overdue_appt_audit():
-    """Return all currently Overdue / Missed appointments grouped by date (highlighting Sundays)."""
+    """Return all currently Overdue / Missed appointments with S604/Running-Repair diagnosis and optional auto-clean."""
+    from db import classify_service_vehicle_entry
     init_db()
     today_iso = datetime.now().date().isoformat()
+    auto_clean = str(request.args.get("auto_clean") or (request.get_json(silent=True) or {}).get("auto_clean") or "").strip().lower() in ("1", "true", "yes")
+    is_vo = str(session.get("access_mode") or "").strip().lower() == "view_only"
+    cleaned_count = 0
     with db_session() as conn:
         rows = conn.execute(
             """
             SELECT id, reg_no, frame_no, customer_name, mobile_1, model, branch,
-                   cce_name, appointment_date, current_status, remarks, source
+                   cce_name, appointment_date, current_status, remarks, source,
+                   last_service_date, actual_service_date, service_due_date, f1_date,
+                   resched_1_date, resched_2_date, reentry_due_date, service_type
             FROM customers
             WHERE (LOWER(COALESCE(current_status, '')) LIKE '%appointment%'
                    OR LOWER(COALESCE(current_status, '')) LIKE '%reschedul%'
-                   OR LOWER(COALESCE(current_status, '')) LIKE '%re-entry%')
+                   OR LOWER(COALESCE(current_status, '')) LIKE '%re-entry%'
+                   OR LOWER(COALESCE(current_status, '')) LIKE '%awaiting s604%')
               AND LOWER(COALESCE(current_status, '')) NOT LIKE '%service done%'
               AND LOWER(COALESCE(current_status, '')) NOT LIKE '%dropped%'
               AND LOWER(COALESCE(current_status, '')) NOT LIKE '%cancel%'
             ORDER BY appointment_date ASC, id ASC
             """
         ).fetchall()
-    overdue = []
-    by_date = {}
-    sunday_cnt = 0
-    for r in rows:
-        ad_iso = normalize_date_iso(r["appointment_date"] or "") or ""
-        if ad_iso and ad_iso >= today_iso:
-            continue
-        is_sun = is_sunday_date(ad_iso) if ad_iso else False
-        if is_sun:
-            sunday_cnt += 1
-        dkey = f"{ad_iso or 'No Date'}{' (SUNDAY)' if is_sun else ''}"
-        by_date[dkey] = by_date.get(dkey, 0) + 1
-        overdue.append({
-            "id": r["id"],
-            "reg_no": str(r["reg_no"] or "").strip(),
-            "customer_name": str(r["customer_name"] or "").strip(),
-            "mobile": str(r["mobile_1"] or "").strip(),
-            "branch": str(r["branch"] or "").strip(),
-            "cce_name": str(r["cce_name"] or "").strip(),
-            "appointment_date": str(r["appointment_date"] or "").strip(),
-            "is_sunday": is_sun,
-            "current_status": str(r["current_status"] or "").strip(),
-            "source": str(r["source"] or "").strip(),
-            "remarks": str(r["remarks"] or "").strip(),
-        })
+        rks = sorted({clean_vehicle_id(r["reg_no"]).upper() for r in rows if clean_vehicle_id(r["reg_no"])})
+        fks = sorted({clean_vehicle_id(r["frame_no"]).upper() for r in rows if clean_vehicle_id(r["frame_no"])})
+        sv_map = {}
+        for idx_k in range(0, len(rks), 200):
+            ch = rks[idx_k:idx_k + 200]
+            ph = ",".join("?" for _ in ch)
+            for svr in conn.execute(
+                f"SELECT reg_no, frame_no, jc_no, job_card_date, service_type, jc_status FROM service_vehicles "
+                f"WHERE COALESCE(is_pdi, 0) = 0 AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%' "
+                f"AND REPLACE(UPPER(TRIM(COALESCE(reg_no, ''))), ' ', '') IN ({ph}) ORDER BY job_card_date DESC",
+                ch,
+            ).fetchall():
+                k = clean_vehicle_id(svr["reg_no"]).upper()
+                if k:
+                    sv_map.setdefault(k, []).append(dict(svr))
+        for idx_k in range(0, len(fks), 200):
+            ch = fks[idx_k:idx_k + 200]
+            ph = ",".join("?" for _ in ch)
+            for svr in conn.execute(
+                f"SELECT reg_no, frame_no, jc_no, job_card_date, service_type, jc_status FROM service_vehicles "
+                f"WHERE COALESCE(is_pdi, 0) = 0 AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%' "
+                f"AND REPLACE(UPPER(TRIM(COALESCE(frame_no, ''))), ' ', '') IN ({ph}) ORDER BY job_card_date DESC",
+                ch,
+            ).fetchall():
+                k = clean_vehicle_id(svr["frame_no"]).upper()
+                if k:
+                    sv_map.setdefault(k, []).append(dict(svr))
+
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        overdue = []
+        by_date = {}
+        sunday_cnt = 0
+        diag_counts = {}
+        for r in rows:
+            ad_iso = normalize_date_iso(r["resched_2_date"] or r["resched_1_date"] or r["reentry_due_date"] or r["appointment_date"] or "") or ""
+            st_low = str(r["current_status"] or "").lower()
+            is_await = "awaiting s604" in st_low
+            if ad_iso and ad_iso >= today_iso and not is_await:
+                continue
+            is_sun = is_sunday_date(ad_iso) if ad_iso else False
+            if is_sun:
+                sunday_cnt += 1
+            rk = clean_vehicle_id(r["reg_no"]).upper()
+            fk = clean_vehicle_id(r["frame_no"]).upper()
+            sv_hits = (sv_map.get(rk, []) if rk else []) + (sv_map.get(fk, []) if fk else [])
+            sv_hits = sorted({(h.get("jc_no"), h.get("job_card_date")): h for h in sv_hits}.values(), key=lambda x: str(x.get("job_card_date") or ""), reverse=True)
+            lat_sv = sv_hits[0] if sv_hits else {}
+            lat_jc_iso = normalize_date_iso(lat_sv.get("job_card_date") or "") or ""
+            lat_jc_cls = classify_service_vehicle_entry(lat_sv.get("service_type") or "") if lat_sv else {}
+            lat_is_real = bool(lat_jc_cls.get("affects_last_service"))
+            f1_iso = normalize_date_iso(r["f1_date"] or "") or ""
+            lsd_iso = normalize_date_iso(r["last_service_date"] or "") or ""
+            sdd_iso = normalize_date_iso(r["service_due_date"] or "") or ""
+
+            # Determine exact diagnosis
+            diag = "Missed / No S604 Found"
+            can_heal_st = ""
+            if lat_jc_iso and lat_is_real and (not sdd_iso or lat_jc_iso >= (parse_date_obj(sdd_iso) - timedelta(days=90)).isoformat()):
+                if (not f1_iso) or (lat_jc_iso < f1_iso) or (ad_iso and lat_jc_iso < ad_iso and (not f1_iso or lat_jc_iso <= f1_iso)):
+                    diag = "Service Done BEFORE Follow-up/Appt -> Move to Service Done Without Follow-up"
+                    can_heal_st = "Service Done Without Follow-up"
+                elif is_await or (ad_iso and lat_jc_iso <= ad_iso):
+                    diag = "Early / Matching S604 Stuck in Awaiting/Overdue -> Move to Service Done"
+                    can_heal_st = "Service Done"
+            elif lat_jc_iso and not lat_is_real and ((not f1_iso or lat_jc_iso >= f1_iso) or (not ad_iso or lat_jc_iso >= ad_iso)):
+                diag = f"Only {lat_jc_cls.get('label') or lat_sv.get('service_type')} Found (Paid/Free Service Still Pending)"
+            elif is_await:
+                diag = "Awaiting S604 (No Free/Paid JC in DB yet)"
+            elif is_sun:
+                diag = "Sunday Appointment Overdue"
+
+            if auto_clean and can_heal_st and not is_vo and str(session.get("user_role") or "").lower() in ("super_admin", "admin"):
+                _u = {
+                    "current_status": can_heal_st,
+                    "actual_service_date": lat_jc_iso,
+                    "last_service_date": lat_jc_iso,
+                    "last_service_type": lat_jc_cls.get("label") or str(lat_sv.get("service_type") or ""),
+                    "updated_at": now_str,
+                }
+                if can_heal_st == "Service Done Without Follow-up":
+                    for _bk in (
+                        "f1_date", "f1_status", "f2_due", "f2_actual", "f2_status",
+                        "f3_due", "f3_actual", "f3_status", "cb1_date", "cb1_actual", "cb1_status",
+                        "cb2_date", "cb2_actual", "cb2_status", "cb3_date", "cb3_actual", "cb3_status",
+                        "appointment_date", "appointment_through", "appointment_status",
+                        "resched_1_date", "resched_1_status", "resched_2_date",
+                        "reentry_due_date", "reentry_status",
+                    ):
+                        _u[_bk] = ""
+                else:
+                    _u["appointment_status"] = "Service Done"
+                conn.execute(
+                    f"UPDATE customers SET {', '.join(k + ' = ?' for k in _u.keys())} WHERE id = ?",
+                    list(_u.values()) + [r["id"]],
+                )
+                cleaned_count += 1
+                diag = f"AUTO-HEALED -> {can_heal_st}"
+
+            diag_counts[diag] = diag_counts.get(diag, 0) + 1
+            dkey = f"{ad_iso or 'No Date'}{' (SUNDAY)' if is_sun else ''}"
+            by_date[dkey] = by_date.get(dkey, 0) + 1
+            overdue.append({
+                "id": r["id"],
+                "reg_no": str(r["reg_no"] or "").strip(),
+                "customer_name": str(r["customer_name"] or "").strip(),
+                "mobile": str(r["mobile_1"] or "").strip(),
+                "branch": str(r["branch"] or "").strip(),
+                "cce_name": str(r["cce_name"] or "").strip(),
+                "service_type": str(r["service_type"] or "").strip(),
+                "service_due_date": sdd_iso,
+                "f1_date": f1_iso,
+                "last_service_date": lsd_iso,
+                "appointment_date": ad_iso,
+                "is_sunday": is_sun,
+                "current_status": str(r["current_status"] or "").strip(),
+                "latest_jc_no": str(lat_sv.get("jc_no") or "").strip(),
+                "latest_jc_date": lat_jc_iso,
+                "latest_jc_type": str(lat_jc_cls.get("label") or lat_sv.get("service_type") or "").strip(),
+                "diagnosis": diag,
+                "source": str(r["source"] or "").strip(),
+                "remarks": str(r["remarks"] or "").strip(),
+            })
     fmt = str(request.args.get("format") or "json").strip().lower()
     if fmt == "html":
         tr_html = "".join(
-            f"<tr style='background:{'#fef3c7' if x['is_sunday'] else '#fff'};'>"
-            f"<td>{x['reg_no']}</td><td>{x['customer_name']}</td><td>{x['mobile']}</td>"
-            f"<td>{x['branch']}</td><td><b>{x['cce_name']}</b></td>"
-            f"<td><b>{x['appointment_date']}</b>{' <span style=\"color:#b45309;\">(SUNDAY)</span>' if x['is_sunday'] else ''}</td>"
-            f"<td>{x['current_status']}</td><td>{x['remarks']}</td></tr>"
+            f"<tr style='background:{'#dcfce7' if 'AUTO-HEALED' in x['diagnosis'] else ('#fee2e2' if 'Service Done' in x['diagnosis'] else ('#fef3c7' if x['is_sunday'] else '#fff'))};'>"
+            f"<td>{x['reg_no']}<br><small>{x['customer_name']}</small></td>"
+            f"<td>{x['cce_name']}<br><small>{x['branch']}</small></td>"
+            f"<td>{x['service_type']}<br><small>Due: {x['service_due_date'] or '-'}</small></td>"
+            f"<td>{x['f1_date'] or '-'}</td>"
+            f"<td><b>{x['appointment_date'] or '-'}</b>{' (SUN)' if x['is_sunday'] else ''}</td>"
+            f"<td>{x['last_service_date'] or '-'}</td>"
+            f"<td>{x['latest_jc_no'] or '-'}<br><small>{x['latest_jc_date'] or '-'} ({x['latest_jc_type'] or '-'})</small></td>"
+            f"<td>{x['current_status']}</td>"
+            f"<td><b>{x['diagnosis']}</b></td></tr>"
             for x in overdue
-        ) or "<tr><td colspan='8' style='text-align:center; padding:16px;'>Overdue / Missed Appointments ஏதும் இல்லை.</td></tr>"
-        bd_html = " | ".join(f"<b>{k}</b>: {v}" for k, v in sorted(by_date.items()))
+        ) or "<tr><td colspan='9' style='text-align:center; padding:16px;'>Overdue / Missed Appointments ஏதும் இல்லை.</td></tr>"
+        diag_html = "<br>".join(f"• <b>{k}</b>: {v}" for k, v in sorted(diag_counts.items(), key=lambda i: -i[1]))
+        clean_btn = "" if is_vo else "<a href='?format=html&auto_clean=1' onclick=\"return confirm('S604 உள்ள Stuck/Overdue கார்டுகளை மட்டும் Auto-Heal செய்யவா?');\" style='display:inline-block;margin:8px 0;background:#15803d;color:#fff;padding:7px 14px;border-radius:6px;text-decoration:none;font-weight:700;'>🧹 Auto-Heal Stuck S604 Cards Now</a>"
         return (
             "<!doctype html><html><head><meta charset='utf-8'><title>Overdue / Missed Appointments Audit</title>"
-            "<style>body{font-family:sans-serif;padding:16px;background:#f8fafc;}table{width:100%;border-collapse:collapse;font-size:12px;background:#fff;}th,td{border:1px solid #cbd5e1;padding:6px;}th{background:#b45309;color:#fff;}</style></head><body>"
-            f"<h2>Overdue / Missed Appointments Audit (Before {today_iso})</h2>"
-            f"<p>Total Overdue: <b>{len(overdue)}</b> | Sunday Appointments: <b>{sunday_cnt}</b><br>By Date: {bd_html or '-'}</p>"
-            "<table><thead><tr><th>Reg No</th><th>Customer</th><th>Mobile</th><th>Branch</th><th>CCE</th><th>Appointment Date</th><th>Status</th><th>Remarks</th></tr></thead>"
+            "<style>body{font-family:sans-serif;padding:16px;background:#f8fafc;}table{width:100%;border-collapse:collapse;font-size:11.5px;background:#fff;}th,td{border:1px solid #cbd5e1;padding:6px;vertical-align:top;}th{background:#b45309;color:#fff;}</style></head><body>"
+            f"<h2>Overdue / Missed &amp; Awaiting S604 Audit (Before {today_iso})</h2>"
+            f"<p>Total: <b>{len(overdue)}</b> | Sunday: <b>{sunday_cnt}</b> | Auto-Healed: <b>{cleaned_count}</b><br>{diag_html or '-'}</p>"
+            f"{clean_btn}"
+            "<table><thead><tr><th>Reg / Customer</th><th>CCE / Branch</th><th>Type / Due</th><th>F1 Start</th><th>Appt Date</th><th>Last Svc</th><th>Latest S604 JC</th><th>Current Status</th><th>Diagnosis</th></tr></thead>"
             f"<tbody>{tr_html}</tbody></table></body></html>"
         )
-    return jsonify({"status": "success", "total": len(overdue), "sunday_count": sunday_cnt, "by_date": by_date, "rows": overdue})
+    return jsonify({"status": "success", "total": len(overdue), "sunday_count": sunday_cnt, "auto_healed": cleaned_count, "by_date": by_date, "diagnosis_counts": diag_counts, "rows": overdue})
 
 
 @followup_bp.route("/api/amc/expired_discount_audit", methods=["GET"])

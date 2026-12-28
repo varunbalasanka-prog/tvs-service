@@ -416,6 +416,10 @@ def save_admin_user():
     password = hash_password(str(data.get("password", "")).strip())
     perms_list = parse_permissions_list(data.get("permissions", []))
     perms_json = json.dumps(perms_list)
+    access_mode = "view_only" if str(data.get("access_mode") or "").strip().lower() == "view_only" else "editable"
+    from db import parse_allowed_dealers
+    allowed_dealers = parse_allowed_dealers(data.get("allowed_dealers"))
+    allowed_dealers_json = json.dumps(allowed_dealers)
 
     if not name or not mobile or not login_id:
         return jsonify({"status": "error", "message": "Admin Name, Mobile, Login ID, and Password are required!"}), 400
@@ -432,23 +436,24 @@ def save_admin_user():
                 conn.execute(
                     """
                     UPDATE admins
-                    SET name = ?, mobile = ?, login_id = ?, password = COALESCE(NULLIF(?, ''), password), permissions_json = ?
+                    SET name = ?, mobile = ?, login_id = ?, password = COALESCE(NULLIF(?, ''), password),
+                        permissions_json = ?, access_mode = ?, allowed_dealers_json = ?
                     WHERE id = ?
                     """,
-                    (name, mobile, login_id, password, perms_json, existing["id"]),
+                    (name, mobile, login_id, password, perms_json, access_mode, allowed_dealers_json, existing["id"]),
                 )
-                msg = f"Admin '{name}' updated successfully!"
+                msg = f"Admin '{name}' updated successfully! ({'View Only' if access_mode == 'view_only' else 'Editable'})"
             else:
                 if not password:
                     return jsonify({"status": "error", "message": "Password is required for a new account!"}), 400
                 conn.execute(
                     """
-                    INSERT INTO admins (name, mobile, login_id, password, permissions_json)
-                    VALUES (?, ?, ?, ?, ?)
+                    INSERT INTO admins (name, mobile, login_id, password, permissions_json, access_mode, allowed_dealers_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (name, mobile, login_id, password, perms_json),
+                    (name, mobile, login_id, password, perms_json, access_mode, allowed_dealers_json),
                 )
-                msg = f"Admin '{name}' added successfully!"
+                msg = f"Admin '{name}' added successfully! ({'View Only' if access_mode == 'view_only' else 'Editable'})"
         return jsonify({"status": "success", "message": msg})
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
@@ -459,6 +464,7 @@ def save_admin_user():
 def get_admin_users():
     init_db()
     try:
+        from db import parse_allowed_dealers
         with db_session() as conn:
             rows = conn.execute("SELECT * FROM admins ORDER BY id ASC").fetchall()
             records = [
@@ -468,6 +474,8 @@ def get_admin_users():
                     "Login ID": str(r["login_id"] or ""),
                     "Password": "",
                     "permissions": parse_permissions_list(r["permissions_json"]) if "permissions_json" in r.keys() else [],
+                    "access_mode": str(r["access_mode"] or "editable").strip().lower() if "access_mode" in r.keys() else "editable",
+                    "allowed_dealers": parse_allowed_dealers(r["allowed_dealers_json"]) if "allowed_dealers_json" in r.keys() else ["ALL"],
                 }
                 for r in rows
             ]
@@ -2990,6 +2998,11 @@ def api_master_dealerships():
     sunday_pd_allowed = 1 if str(data.get("sunday_pd_allowed")).strip().lower() in ("1", "true", "yes") else 0
     if sunday_working_mode == "closed":
         sunday_pd_allowed = 0
+    from db import parse_dealer_policy_json
+    raw_policy = data.get("policy")
+    is_new_check_json = json.dumps(raw_policy) if isinstance(raw_policy, dict) else "{}"
+    policy_clean = parse_dealer_policy_json(is_new_check_json)
+    policy_json_str = json.dumps(policy_clean)
     status = str(data.get("status") or "Active").strip() or "Active"
     raw_branches = data.get("branches")
     if isinstance(raw_branches, str):
@@ -3017,7 +3030,7 @@ def api_master_dealerships():
                     company_name_tamil = ?, address = ?, official_phone = ?,
                     branches_json = ?, psf_cutoff_date = ?, brand = ?,
                     sunday_working_mode = ?, sunday_appt_start = ?, sunday_appt_end = ?,
-                    sunday_workshop_end = ?, sunday_pd_allowed = ?, status = ?, updated_at = ?
+                    sunday_workshop_end = ?, sunday_pd_allowed = ?, policy_json = ?, status = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -3025,7 +3038,7 @@ def api_master_dealerships():
                     company_tamil, address, official_phone,
                     json.dumps(branches_list), psf_cutoff_date, brand,
                     sunday_working_mode, sunday_appt_start, sunday_appt_end,
-                    sunday_workshop_end, sunday_pd_allowed, status, now_str, existing["id"],
+                    sunday_workshop_end, sunday_pd_allowed, policy_json_str, status, now_str, existing["id"],
                 ),
             )
             # Propagate updated Tamil company name / official phone / showroom name into this dealership's message templates
@@ -3049,14 +3062,14 @@ def api_master_dealerships():
                     dealer_code, showroom_name, location_name, display_name,
                     company_name_tamil, address, official_phone, branches_json, psf_cutoff_date, brand,
                     sunday_working_mode, sunday_appt_start, sunday_appt_end, sunday_workshop_end, sunday_pd_allowed,
-                    status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    policy_json, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     dc, showroom_name, location_name, display_name,
                     company_tamil, address, official_phone, json.dumps(branches_list), psf_cutoff_date, brand,
                     sunday_working_mode, sunday_appt_start, sunday_appt_end, sunday_workshop_end, sunday_pd_allowed,
-                    status, now_str, now_str,
+                    policy_json_str, status, now_str, now_str,
                 ),
             )
             # Seed clean message_templates & default pd_charge_slabs for this new dealership
@@ -3097,12 +3110,15 @@ def api_master_dealerships():
 @master_bp.route("/api/master/switch_dealership", methods=["POST"])
 def api_master_switch_dealership():
     from flask import g, session
-    from db import get_dealer_branding, normalize_dealer_code, raw_db_session
-    ok, err_resp = _check_super_admin_role()
-    if not ok:
-        return err_resp
+    from db import get_dealer_branding, is_dealer_allowed, normalize_dealer_code, parse_allowed_dealers, raw_db_session
+    sess_role = str(session.get("user_role") or "").strip().lower()
+    allowed_dlrs = parse_allowed_dealers(session.get("allowed_dealers"))
+    if sess_role not in ("super_admin", "admin"):
+        return jsonify({"status": "error", "message": "Only Admin / Super Admin can switch dealerships."}), 403
     data = request.get_json(silent=True) or {}
     dc = normalize_dealer_code(data.get("dealer_code") or "")
+    if not is_dealer_allowed(dc, allowed_dlrs):
+        return jsonify({"status": "error", "message": f"Access denied for location '{dc}'."}), 403
     init_db()
     with raw_db_session() as rconn:
         row = rconn.execute("SELECT dealer_code FROM dealerships WHERE UPPER(TRIM(dealer_code)) = ?", (dc,)).fetchone()

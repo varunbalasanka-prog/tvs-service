@@ -6,6 +6,7 @@
     <title>{{ active_dealer.display_name }} - Followup Dashboard</title>
     <script>
         window.ACTIVE_DEALER = {{ active_dealer | tojson }};
+        window.IS_VIEW_ONLY = {{ (1 if is_view_only else 0) | tojson }};
         window.ACTIVE_SUNDAY_POLICY = {
             mode: {{ (active_dealer.sunday_working_mode if active_dealer and active_dealer.sunday_working_mode else 'half_day') | tojson }},
             appt_start: {{ (active_dealer.sunday_appt_start if active_dealer and active_dealer.sunday_appt_start else '09:00') | tojson }},
@@ -22,6 +23,15 @@
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
         body { background-color: #eef2f6; padding: 0; color: #1e293b; }
         .app-shell { display: flex; width: 100%; height: 100vh; min-height: 620px; background: #ffffff; overflow: hidden; }
+        body.view-only-mode button[onclick*="save"],
+        body.view-only-mode button[onclick*="Save"],
+        body.view-only-mode button[onclick*="delete"],
+        body.view-only-mode button[onclick*="Delete"],
+        body.view-only-mode button[onclick*="Override"],
+        body.view-only-mode button[onclick*="Transfer"],
+        body.view-only-mode button[onclick*="adminPsfCloseDecision"],
+        body.view-only-mode #psfActSaveBtn { display: none !important; }
+        .vo-banner { position: fixed; bottom: 10px; right: 14px; z-index: 9998; background: #1e293b; color: #f8fafc; border: 2px solid #f59e0b; padding: 6px 12px; border-radius: 999px; font-size: 11.5px; font-weight: 800; box-shadow: 0 4px 12px rgba(0,0,0,0.25); }
 
         /* LEFT SIDEBAR - MILD BLUE & GRAY THEME */
         .sidebar { width: 288px; min-width: 288px; height: 100%; background: #e8f0f8; color: #1e293b; border-right: 1px solid #cbd5e1; display: flex; flex-direction: column; justify-content: flex-start; padding: 12px; overflow-y: auto; }
@@ -10285,8 +10295,9 @@
                             { label: 'Technician', val: c.technician_name || '<span style="color:#b91c1c;">Not Mapped</span>' },
                             { label: 'Model', val: c.model || '-' },
                             { label: 'Branch', val: c.branch || '-' },
-                            { label: 'Delivery Date', val: c.delivery_date || c.jc_date || '-' },
-                            { label: 'PSF Date', val: c.psf_date || '-' }
+                            { label: 'Service In Date', val: c.jc_date || '-' },
+                            { label: 'Delivery Date', val: c.delivery_date || '-' },
+                            { label: 'PSF Follow-up Date', val: c.psf_date || '-' }
                         ])}
                         ${buildDissatisfiedContactActions(mobs, c.customer_name, `${c.reg_no || ''} ${c.model || ''}`.trim(), c.advisor_name)}
                         ${jcBadge}
@@ -13702,7 +13713,7 @@
             document.getElementById('psfActType').value = '';
             document.getElementById('psfActDynamicBox').innerHTML = '';
             document.getElementById('psfActMsg').innerText = '';
-            document.getElementById('psfActHeaderInfo').innerHTML = `<b>${card.reg_no} — ${card.customer_name}</b> | Mobile: <a href="tel:${card.mobile || ''}">${card.mobile || '-'}</a><br><b>Advisor:</b> ${card.advisor_name || '-'} | <b>Technician:</b> ${card.technician_name || '-'} | <b>PSF Rating:</b> ${card.rating || '-'} ★<br>Complaint: <span style="color:#991b1b;">${card.complaint_text || '-'}</span>`;
+            document.getElementById('psfActHeaderInfo').innerHTML = `<b>${card.reg_no} — ${card.customer_name}</b> | Mobile: <a href="tel:${card.mobile || ''}">${card.mobile || '-'}</a><br><b>Advisor:</b> ${card.advisor_name || '-'} | <b>Technician:</b> ${card.technician_name || '-'} | <b>PSF Rating:</b> ${card.rating || '-'} ★<br><b>Service In:</b> ${card.jc_date || '-'} | <b>Delivery:</b> ${card.delivery_date || '-'} | <b>PSF Date:</b> ${card.psf_date || '-'}<br>Complaint: <span style="color:#991b1b;">${card.complaint_text || '-'}</span>`;
             document.getElementById('psfActionModal').style.display = 'flex';
         }
         function onPsfActionTypeChange() {
@@ -15258,5 +15269,16 @@
         </div>
     </div>
 <script src="/static/broadcast_popup.js?v={{ bp_ver }}"></script>
+    <script>
+        (function initViewOnlyMode() {
+            if (window.IS_VIEW_ONLY) {
+                document.body.classList.add('view-only-mode');
+                const b = document.createElement('div');
+                b.className = 'vo-banner';
+                b.innerText = '👁️ View-Only Mode (MD / Read-Only) — Edit/Save Disabled';
+                document.body.appendChild(b);
+            }
+        })();
+    </script>
 </body>
 </html>

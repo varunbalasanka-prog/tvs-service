@@ -91,6 +91,11 @@
     </style>
 </head>
 <body>
+    {% if is_view_only %}
+    <div style="background:#1e293b; color:#fef3c7; border-bottom:2px solid #f59e0b; padding:7px 14px; font-size:12px; font-weight:700; text-align:center;">
+        👁️ View-Only Mode (MD / Read-Only) — நீங்கள் அனைத்து விவரங்களையும் பார்க்கலாம், டவுன்லோட் செய்யலாம், உங்கள் பாஸ்வேர்ட் மாற்றலாம். Save / Edit / Delete முடக்கப்பட்டுள்ளது.
+    </div>
+    {% endif %}
     <div class="container">
         <div class="letter-head">
             <div class="header-left">
@@ -558,6 +563,25 @@
                             <button type="button" class="pwd-eye-btn" onclick="togglePwdEye('adminUserPassword', this)">👁️</button>
                         </div>
                     </div>
+                    <div class="form-group" style="background:#fff7ed; border:1px solid #fdba74; border-radius:6px; padding:8px; margin-bottom:10px;">
+                        <label style="margin-bottom:6px; color:#9a3412;">👁️ Access Mode &amp; Allowed Locations (MD / Admin Rights):</label>
+                        <div style="margin-bottom:8px;">
+                            <label style="font-size:11.5px; font-weight:700;">Access Mode *</label>
+                            <select id="adminAccessMode" class="form-control">
+                                <option value="editable">Editable (முழு அணுகல் — Edit / Save Allowed)</option>
+                                <option value="view_only">View Only / Read-Only (MD — பார்க்க, Download &amp; Own Password Change மட்டும்)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label style="font-size:11.5px; font-weight:700; display:block; margin-bottom:4px;">Allowed Locations *</label>
+                            <div id="adminAllowedDealersBox" style="display:flex; gap:8px; flex-wrap:wrap; font-size:12px;">
+                                <label style="font-weight:700; display:flex; align-items:center; gap:4px; margin:0;"><input type="checkbox" class="adm-dlr-chk" value="ALL" checked onchange="if(this.checked){document.querySelectorAll('.adm-dlr-chk').forEach(x=>{if(x.value!=='ALL')x.checked=false;});}"> All Locations</label>
+                                {% for d in all_dealerships %}
+                                <label style="font-weight:normal; display:flex; align-items:center; gap:4px; margin:0;"><input type="checkbox" class="adm-dlr-chk" value="{{ d.dealer_code }}" onchange="if(this.checked){const a=document.querySelector('.adm-dlr-chk[value=ALL]'); if(a)a.checked=false;}"> {{ d.display_name }} ({{ d.dealer_code }})</label>
+                                {% endfor %}
+                            </div>
+                        </div>
+                    </div>
                     <div class="form-group" style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:8px;">
                         <label style="margin-bottom:6px; color:#1e3a8a;">Rights &amp; Permissions:</label>
                         <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; font-size:12px;">
@@ -589,6 +613,7 @@
                                     <th>Admin Name</th>
                                     <th>Mobile</th>
                                     <th>Login ID</th>
+                                    <th>Mode / Locations</th>
                                     <th>Assigned Rights</th>
                                     <th>Action</th>
                                 </tr>
@@ -1987,6 +2012,9 @@
             document.getElementById('adminUserMobile').value = '';
             document.getElementById('adminUserLoginId').value = '';
             document.getElementById('adminUserPassword').value = '';
+            const mEl = document.getElementById('adminAccessMode');
+            if (mEl) mEl.value = 'editable';
+            document.querySelectorAll('.adm-dlr-chk').forEach(c => { c.checked = (c.value === 'ALL'); });
         }
 
         function clearUploaderForm() {
@@ -2955,12 +2983,15 @@
             const login_id = document.getElementById('adminUserLoginId').value.trim();
             const password = document.getElementById('adminUserPassword').value.trim();
             const permissions = Array.from(document.querySelectorAll('.adm-perm-chk:checked')).map(c => c.value);
+            const access_mode = (document.getElementById('adminAccessMode')?.value || 'editable').trim();
+            const allowed_dealers = Array.from(document.querySelectorAll('.adm-dlr-chk:checked')).map(c => c.value);
+            if (!allowed_dealers.length) allowed_dealers.push('ALL');
             const msgDiv = document.getElementById('adminUserMsg');
 
             const res = await fetch('/api/admin_user/save', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ original_login_id, name, mobile, login_id, password, permissions })
+                body: JSON.stringify({ original_login_id, name, mobile, login_id, password, permissions, access_mode, allowed_dealers })
             });
             const data = await res.json();
             msgDiv.style.color = res.ok ? "green" : "red";
@@ -2987,15 +3018,22 @@
                     const pwd = r['Password'] || '';
                     const perms = r.permissions || [];
                     const permStr = JSON.stringify(perms).replace(/"/g, '&quot;');
+                    const am = r.access_mode === 'view_only' ? 'view_only' : 'editable';
+                    const ad = Array.isArray(r.allowed_dealers) && r.allowed_dealers.length ? r.allowed_dealers : ['ALL'];
+                    const adStr = JSON.stringify(ad).replace(/"/g, '&quot;');
+                    const modeBadge = am === 'view_only'
+                        ? '<span style="background:#fef3c7;color:#92400e;border:1px solid #f59e0b;padding:1px 6px;border-radius:4px;font-size:10.5px;font-weight:700;">👁️ View Only</span>'
+                        : '<span style="background:#dcfce7;color:#166534;padding:1px 6px;border-radius:4px;font-size:10.5px;font-weight:700;">✏️ Editable</span>';
                     if (name || lid) {
                         cachedUsersByRole.admin.push({ name: name || lid, login_id: lid });
                         tbody.innerHTML += `<tr>
                             <td>${name}</td>
                             <td>${mob}</td>
                             <td>${lid}</td>
+                            <td>${modeBadge}<br><small style="color:#475569;">${ad.join(', ')}</small></td>
                             <td><small>${perms.length ? perms.join(', ') : 'Standard Only'}</small></td>
                             <td>
-                                <button class="action-btn" onclick="editAdminUser('${name}', '${mob}', '${lid}', '${pwd}', ${permStr})">Edit</button>
+                                <button class="action-btn" onclick="editAdminUser('${name}', '${mob}', '${lid}', '${pwd}', ${permStr}, '${am}', ${adStr})">Edit</button>
                                 <button class="action-btn delete-btn" onclick="deleteAdminUser('${lid}', '${name}')">Delete</button>
                             </td>
                         </tr>`;
@@ -3003,7 +3041,7 @@
                 });
             }        }
 
-        function editAdminUser(name, mobile, loginId, password, perms) {
+        function editAdminUser(name, mobile, loginId, password, perms, accessMode, allowedDealers) {
             document.getElementById('adminOriginalLoginId').value = loginId;
             document.getElementById('adminUserName').value = name;
             document.getElementById('adminUserMobile').value = mobile;
@@ -3012,6 +3050,12 @@
             const pArr = Array.isArray(perms) ? perms : [];
             document.querySelectorAll('.adm-perm-chk').forEach(c => {
                 c.checked = pArr.includes(c.value);
+            });
+            const mEl = document.getElementById('adminAccessMode');
+            if (mEl) mEl.value = (accessMode === 'view_only') ? 'view_only' : 'editable';
+            const adArr = Array.isArray(allowedDealers) && allowedDealers.length ? allowedDealers : ['ALL'];
+            document.querySelectorAll('.adm-dlr-chk').forEach(c => {
+                c.checked = adArr.includes('ALL') ? (c.value === 'ALL') : adArr.includes(c.value);
             });
             window.scrollTo({ top: 0, behavior: 'smooth' });
         }
@@ -4777,6 +4821,10 @@
             if (s2) s2.value = '12:00';
             if (s3) s3.value = '14:00';
             onDlrSunModeChange();
+            ['dlrPolWeekOpen','dlrPolWeekClose','dlrPolPdAvail','dlrPolSameDayPd','dlrPolLeadHrs','dlrPolMultiBr','dlrPolHoldDays','dlrPolFreeAlertDays','dlrPolCceLimit','dlrPolExpiryDays','dlrPolPsfSla','dlrPolOwnerWa','dlrPolAmcMonths'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.value = '';
+            });
             window._dlrBranchRows = [];
             renderDlrBranchRows();
             const wrap = document.getElementById('dlrShowroomMapWrap');
@@ -4879,6 +4927,21 @@
             const spEl = document.getElementById('dlrSunPdAllowedInp');
             if (spEl) spEl.value = Number(x.sunday_pd_allowed) ? '1' : '0';
             onDlrSunModeChange();
+            const pol = (x.policy && typeof x.policy === 'object') ? x.policy : {};
+            const setV = (id, v) => { const el = document.getElementById(id); if (el) el.value = (v !== undefined && v !== null) ? String(v) : ''; };
+            setV('dlrPolWeekOpen', pol.weekday_open || '08:00');
+            setV('dlrPolWeekClose', pol.weekday_close || '20:00');
+            setV('dlrPolPdAvail', pol.pd_service_available === false ? '0' : '1');
+            setV('dlrPolSameDayPd', pol.same_day_pd_allowed ? '1' : '0');
+            setV('dlrPolLeadHrs', pol.pd_min_lead_hours || 4);
+            setV('dlrPolMultiBr', pol.has_multiple_branches === false ? '0' : '1');
+            setV('dlrPolHoldDays', pol.paid_hold_days || 90);
+            setV('dlrPolFreeAlertDays', pol.free_service_alert_days || 7);
+            setV('dlrPolCceLimit', pol.default_cce_card_limit || 2);
+            setV('dlrPolExpiryDays', pol.booking_link_expiry_days || 7);
+            setV('dlrPolPsfSla', pol.psf_sla_hours || 72);
+            setV('dlrPolOwnerWa', pol.owner_whatsapp || '');
+            setV('dlrPolAmcMonths', pol.amc_cutoff_months || 7);
             window._dlrBranchRows = (x.branches || []).map(b => typeof b === 'object' ? { ...b } : { name: String(b), lat: 0, lng: 0, radius_km: 8 });
             renderDlrBranchRows();
         }
@@ -4932,6 +4995,35 @@
                 if (msgEl) { msgEl.style.color = '#b91c1c'; msgEl.innerText = 'Sunday Pickup & Drop Allowed? (Yes / No) கட்டாயம் தேர்ந்தெடுக்கவும்!'; }
                 return;
             }
+            const gv = (id) => (document.getElementById(id)?.value || '').trim();
+            const polChecks = [
+                ['dlrPolWeekOpen', 'Mon–Sat Open Time'],
+                ['dlrPolWeekClose', 'Mon–Sat Close Time'],
+                ['dlrPolPdAvail', 'Pickup & Drop Available? (Yes/No)'],
+                ['dlrPolSameDayPd', 'Same-Day Pickup & Drop Allowed? (Yes/No)'],
+                ['dlrPolMultiBr', 'Has Multiple Branches? (Yes/No)'],
+            ];
+            for (const [id, lbl] of polChecks) {
+                if (gv(id) === '') {
+                    if (msgEl) { msgEl.style.color = '#b91c1c'; msgEl.innerText = `${lbl} கட்டாயம் நிரப்பவும்!`; }
+                    return;
+                }
+            }
+            const policy = {
+                weekday_open: gv('dlrPolWeekOpen'),
+                weekday_close: gv('dlrPolWeekClose'),
+                pd_service_available: gv('dlrPolPdAvail') === '1',
+                same_day_pd_allowed: gv('dlrPolSameDayPd') === '1',
+                pd_min_lead_hours: Number(gv('dlrPolLeadHrs') || 4),
+                has_multiple_branches: gv('dlrPolMultiBr') === '1',
+                paid_hold_days: Number(gv('dlrPolHoldDays') || 90),
+                free_service_alert_days: Number(gv('dlrPolFreeAlertDays') || 7),
+                default_cce_card_limit: Number(gv('dlrPolCceLimit') || 2),
+                booking_link_expiry_days: Number(gv('dlrPolExpiryDays') || 7),
+                psf_sla_hours: Number(gv('dlrPolPsfSla') || 72),
+                owner_whatsapp: gv('dlrPolOwnerWa'),
+                amc_cutoff_months: Number(gv('dlrPolAmcMonths') || 7),
+            };
             const res = await fetch('/api/master/dealerships', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -4941,6 +5033,7 @@
                     psf_cutoff_date, brand,
                     sunday_working_mode, sunday_appt_start, sunday_appt_end, sunday_workshop_end,
                     sunday_pd_allowed: sunday_working_mode === 'closed' ? 0 : Number(sunday_pd_allowed),
+                    policy,
                     branches
                 })
             });
@@ -5147,6 +5240,24 @@
                         </div>
                     </div>
                     <div id="dlrSunTimesHint" style="font-size:10.5px; color:#1e3a8a; margin-top:4px;"></div>
+                </div>
+                <div style="grid-column:1/-1; background:#f0fdf4; border:1px solid #86efac; border-radius:8px; padding:8px;">
+                    <div style="font-size:11.5px; font-weight:800; color:#166534; margin-bottom:6px;">📋 Showroom Policy Checklist * (புதிய ஷோரூம் விதிகள் — எதுவும் Auto-Assume செய்யப்படாது)</div>
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:7px;">
+                        <div><label style="font-size:10.5px; font-weight:700;">Mon–Sat Open *</label><input type="time" id="dlrPolWeekOpen" class="form-control"></div>
+                        <div><label style="font-size:10.5px; font-weight:700;">Mon–Sat Close *</label><input type="time" id="dlrPolWeekClose" class="form-control"></div>
+                        <div><label style="font-size:10.5px; font-weight:700;">P&amp;D Service Available? *</label><select id="dlrPolPdAvail" class="form-control"><option value="">-- Select --</option><option value="1">Yes (உண்டு)</option><option value="0">No (கிடையாது)</option></select></div>
+                        <div><label style="font-size:10.5px; font-weight:700;">Same-Day P&amp;D Allowed? *</label><select id="dlrPolSameDayPd" class="form-control"><option value="">-- Select --</option><option value="0">No (கிடையாது)</option><option value="1">Yes (உண்டு)</option></select></div>
+                        <div><label style="font-size:10.5px; font-weight:700;">Multiple Branches? *</label><select id="dlrPolMultiBr" class="form-control"><option value="">-- Select --</option><option value="1">Yes (உண்டு)</option><option value="0">No (Single Showroom)</option></select></div>
+                        <div><label style="font-size:10.5px; font-weight:700;">P&amp;D Lead Time (Hrs)</label><input type="number" id="dlrPolLeadHrs" class="form-control" min="1" max="48" placeholder="4"></div>
+                        <div><label style="font-size:10.5px; font-weight:700;">Paid Hold Days</label><input type="number" id="dlrPolHoldDays" class="form-control" min="15" max="365" placeholder="90"></div>
+                        <div><label style="font-size:10.5px; font-weight:700;">1st Free Alert Days</label><input type="number" id="dlrPolFreeAlertDays" class="form-control" min="1" max="45" placeholder="7"></div>
+                        <div><label style="font-size:10.5px; font-weight:700;">Default CCE Card Limit</label><input type="number" id="dlrPolCceLimit" class="form-control" min="1" max="50" placeholder="2"></div>
+                        <div><label style="font-size:10.5px; font-weight:700;">Booking Link Expiry (Days)</label><input type="number" id="dlrPolExpiryDays" class="form-control" min="1" max="90" placeholder="7"></div>
+                        <div><label style="font-size:10.5px; font-weight:700;">PSF SLA Hours</label><input type="number" id="dlrPolPsfSla" class="form-control" min="12" max="336" placeholder="72"></div>
+                        <div><label style="font-size:10.5px; font-weight:700;">AMC Cutoff (Months)</label><input type="number" id="dlrPolAmcMonths" class="form-control" min="1" max="24" placeholder="7"></div>
+                        <div><label style="font-size:10.5px; font-weight:700;">Owner Alert WhatsApp</label><input type="text" id="dlrPolOwnerWa" class="form-control" placeholder="10-digit Mobile"></div>
+                    </div>
                 </div>
                 <div style="grid-column:1/-1;">
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">

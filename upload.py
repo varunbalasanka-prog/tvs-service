@@ -1102,18 +1102,42 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
             appt_dt_only = parse_date_obj(crow["appointment_date"])
             has_appt = _has_appointment_created(crow)
             fu_started = has_followup_started(crow)
+            is_awaiting_s604 = "awaiting s604" in cur_st_low
+            awaiting_dt = None
+            if is_awaiting_s604:
+                _m_aw = re.search(r"(\d{4}-\d{2}-\d{2})", str(crow["current_status"] or ""))
+                awaiting_dt = parse_date_obj(_m_aw.group(1)) if _m_aw else parse_date_obj(crow["updated_at"])
             for sv in candidates:
-                # Never mark a vehicle as Service Done from an older JC dated BEFORE its active/future Appointment
-                if has_appt and appt_dt_only and sv["jc_date"] < appt_dt_only:
+                # Never match a JC dated before vehicle sale date
+                if c_sale_dt and sv["jc_date"] < c_sale_dt:
                     continue
-                if has_appt and c_anchor and sv["jc_date"] < c_anchor:
-                    continue
+                # Early arrival / Appointment-after-service fix:
+                # When a Free/Paid Service JC (affects_last_service) exists near/after follow-up or awaiting date,
+                # do NOT skip just because jc_date < service_due_date (c_anchor) or jc_date < appt_dt_only!
+                # Running Repair / PSF / Rework / Accident (affects_last_service=False) must NOT falsely close a Paid/Free Service appt.
+                is_real_service = bool(sv.get("affects_last_service"))
+                if has_appt and not is_real_service:
+                    if appt_dt_only and sv["jc_date"] < appt_dt_only:
+                        continue
+                    if c_anchor and sv["jc_date"] < c_anchor:
+                        continue
+                if has_appt and is_real_service and not is_awaiting_s604:
+                    # Only treat a JC before appt_dt_only as closing if it's in the current cycle (>= prev_cust_lsd or >= due - 90d)
+                    if appt_dt_only and sv["jc_date"] < appt_dt_only:
+                        if prev_cust_lsd and sv["jc_date"] <= prev_cust_lsd:
+                            continue
+                        if c_anchor and (c_anchor - sv["jc_date"]).days > SERVICE_WINDOW_DAYS:
+                            continue
+                if is_awaiting_s604 and is_real_service and awaiting_dt and abs((awaiting_dt - sv["jc_date"]).days) <= 10:
+                    matched_entry = sv
+                    break
                 is_post_due_or_fu = bool(
                     (c_anchor and sv["jc_date"] >= c_anchor)
                     or (c_up_dt and sv["jc_date"] >= c_up_dt)
                     or (f1_dt_only and sv["jc_date"] >= f1_dt_only)
+                    or (appt_dt_only and sv["jc_date"] <= appt_dt_only and (not prev_cust_lsd or sv["jc_date"] > prev_cust_lsd) and is_real_service)
                 )
-                if prev_cust_lsd and sv["jc_date"] <= prev_cust_lsd:
+                if prev_cust_lsd and sv["jc_date"] <= prev_cust_lsd and not (is_awaiting_s604 and is_real_service and awaiting_dt and abs((awaiting_dt - sv["jc_date"]).days) <= 10):
                     fu_started_early = has_followup_started(crow)
                     if is_deferred_90d or not ((is_post_due_or_fu or fu_started_early) and _is_blank(crow["actual_service_date"])):
                         continue
@@ -1121,7 +1145,7 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
                     continue
                 anchor_date = c_anchor or sv["ref_date"]
                 delta_days = (sv["jc_date"] - anchor_date).days
-                if delta_days >= -SERVICE_WINDOW_DAYS:
+                if delta_days >= -SERVICE_WINDOW_DAYS or (is_awaiting_s604 and is_real_service):
                     matched_entry = sv
                     break
 
@@ -1143,7 +1167,9 @@ def sync_service_vehicles_to_followup(conn=None, target_keys=None, skip_full_cle
                     )
                 continue
 
-            serviced_before_fu = (not has_appt) and ((not fu_started) or bool(f1_dt_only and matched_entry["jc_date"] < f1_dt_only))
+            _came_before_fu = (not fu_started) or bool(f1_dt_only and matched_entry["jc_date"] < f1_dt_only)
+            _appt_created_after_service = bool(has_appt and appt_dt_only and matched_entry["jc_date"] < appt_dt_only and _came_before_fu)
+            serviced_before_fu = ((not has_appt) and _came_before_fu) or _appt_created_after_service
             c_br_norm = normalize_branch_label(crow["branch"] or "")
             sv_br_norm = normalize_branch_label(matched_entry.get("resolved_branch") or "")
             is_cross_branch = bool(c_br_norm and sv_br_norm and c_br_norm.lower() != sv_br_norm.lower())

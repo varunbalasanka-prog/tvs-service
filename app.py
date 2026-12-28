@@ -87,12 +87,21 @@ _BP_ASSET_VER = _compute_bp_asset_ver()
 
 @app.context_processor
 def inject_static_versions():
-    from db import USE_POSTGRES, get_all_dealerships, get_dealer_branding, init_db
+    from db import USE_POSTGRES, get_all_dealerships, get_dealer_branding, init_db, is_dealer_allowed, parse_allowed_dealers
+    sess_role = str(session.get('user_role') or '').lower()
+    is_vo = str(session.get('access_mode') or 'editable').strip().lower() == 'view_only'
+    allowed_dlrs = parse_allowed_dealers(session.get('allowed_dealers'))
     try:
         if not USE_POSTGRES:
             init_db()
         active_dlr = get_dealer_branding()
-        dlr_list = get_all_dealerships(active_only=True) if str(session.get('user_role') or '').lower() == 'super_admin' else []
+        if sess_role in ('super_admin', 'admin'):
+            all_d = get_all_dealerships(active_only=True)
+            dlr_list = [d for d in all_d if is_dealer_allowed(d.get('dealer_code'), allowed_dlrs)]
+            if sess_role == 'admin' and len(dlr_list) <= 1 and 'ALL' not in allowed_dlrs:
+                dlr_list = dlr_list
+        else:
+            dlr_list = []
     except Exception:
         active_dlr = {
             'dealer_code': 'SMM', 'showroom_name': 'Shri Murugesan Motor LLP',
@@ -104,7 +113,13 @@ def inject_static_versions():
             'sunday_pd_allowed': 0,
         }
         dlr_list = []
-    return {'bp_ver': _BP_ASSET_VER, 'active_dealer': active_dlr, 'all_dealerships': dlr_list}
+    return {
+        'bp_ver': _BP_ASSET_VER,
+        'active_dealer': active_dlr,
+        'all_dealerships': dlr_list,
+        'is_view_only': is_vo,
+        'allowed_dealers': allowed_dlrs,
+    }
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 app.config['SESSION_COOKIE_SECURE'] = os.environ.get('SESSION_COOKIE_SECURE', '').strip() == '1'
@@ -332,6 +347,40 @@ def enforce_access_policy():
         return None
     if not sess_role:
         return jsonify({'status': 'error', 'message': 'Authentication required. Please login.'}), 401
+
+    # Strict server-side Read-Only (View-Only / MD) enforcement:
+    # Allows ALL GET reads/exports + safe read-only POSTs + location switch + own password change.
+    # Blocks EVERY mutating POST/PUT/PATCH/DELETE with 403.
+    if str(session.get('access_mode') or '').strip().lower() == 'view_only' and request.method in ('POST', 'PUT', 'PATCH', 'DELETE'):
+        _vo_allow_exact = {
+            '/api/login',
+            '/api/logout',
+            '/api/session/heartbeat',
+            '/api/master/switch_dealership',
+            '/api/user/change_own_password',
+            '/api/pickup_drop/booked_slots',
+            '/api/scheduling/validate_slot',
+            '/api/dms_verify',
+            '/api/followup/overdue_appt_audit',
+            '/api/amc/expired_discount_audit',
+            '/api/followup/search',
+            '/api/followup/history',
+        }
+        _vo_allow_prefixes = (
+            '/api/reports/',
+            '/api/md_dashboard/',
+        )
+        _is_vo_ok = (
+            path in _vo_allow_exact
+            or path.endswith('/export')
+            or any(path.startswith(px) for px in _vo_allow_prefixes)
+        )
+        if not _is_vo_ok:
+            return jsonify({
+                'status': 'error',
+                'read_only': True,
+                'message': '👁️ View-Only Account (Read-Only): பார்க்கவும், டவுன்லோட் செய்யவும், உங்கள் பாஸ்வேர்ட் மாற்றவும் மட்டுமே அனுமதி உண்டு — சேவ்/எடிட் செய்ய முடியாது!',
+            }), 403
 
     need = _required_role(path)
     if path.startswith('/api/reports/') and path != '/api/reports/advisor_stock_details':
