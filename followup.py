@@ -14947,9 +14947,14 @@ def api_save_amc_master():
     return jsonify({"status": "success", "message": f"{model_name} AMC Master சேமிக்கப்பட்டது!", "data": saved})
 
 
+_S604_RECONCILE_CACHE = {}
+
+
 @followup_bp.route("/api/followup/reminders", methods=["GET"])
 def api_followup_reminders():
-    """Return live CCE/Admin action reminders: (1) Next-morning auto-reversed S604, (2) 3h+ missed appointments, (3) past-due dropping without Drop OTP."""
+    """Return live CCE/Admin/Uploader action reminders & auto-reconcile yesterday's Awaiting S604 cards (strict 1-day window)."""
+    import time as _t
+    from db import count_pending_free_service_audit, get_active_dealer_code, reconcile_awaiting_s604_now
     init_db()
     now_dt = datetime.now()
     today_iso = now_dt.date().isoformat()
@@ -14957,9 +14962,19 @@ def api_followup_reminders():
     sess_name = str(session.get("user_name") or "").strip()
     is_cce = sess_role == "cce"
     is_sun_today = is_sunday_date(today_iso)
+    dc = get_active_dealer_code()
+    rec_res = {"auto_closed": 0, "auto_reversed": 0, "reversed_regs": []}
+    pending_audit_cnt = 0
 
     with db_session() as conn:
-        # 1. Trigger lightweight next-morning Awaiting S604 reversal (only reversed rows with no S604)
+        # 1. Auto-run strict 1-day Awaiting S604 reconciliation automatically (cached 60s per dealer)
+        _now_ts = _t.monotonic()
+        _last_ts = _S604_RECONCILE_CACHE.get(dc, 0.0)
+        if (_now_ts - _last_ts) >= 60.0:
+            rec_res = reconcile_awaiting_s604_now(conn)
+            _S604_RECONCILE_CACHE[dc] = _now_ts
+        if sess_role in ("uploader", "admin", "super_admin"):
+            pending_audit_cnt = count_pending_free_service_audit(conn)
         # 2. Fetch 3h+ missed appointments (skip Sundays & Awaiting S604 & closed)
         sql_ap = """
             SELECT id, reg_no, customer_name, cce_name, branch, appointment_date,
@@ -15030,6 +15045,9 @@ def api_followup_reminders():
     return jsonify({
         "status": "success",
         "is_sunday_today": is_sun_today,
+        "auto_closed_s604": rec_res["auto_closed"],
+        "auto_reversed_s604": rec_res["auto_reversed"],
+        "pending_audit_count": pending_audit_cnt,
         "missed_3h": missed_3h,
         "reversed_s604": reversed_s604_notes,
         "overdue_drops": overdue_drops,

@@ -3190,8 +3190,31 @@ def api_sync_30d_return():
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
+def _check_uploader_audit_lock():
+    """Lock Uploader from uploading until all pending 1st Free Service Dropping Audit cards are resolved."""
+    from flask import session
+    sess_role = str(session.get("user_role") or "").strip().lower()
+    if sess_role != "uploader":
+        return None
+    from db import count_pending_free_service_audit
+    init_db()
+    with db_session() as conn:
+        pending_cnt = count_pending_free_service_audit(conn)
+    if pending_cnt > 0:
+        return jsonify({
+            "status": "error",
+            "audit_lock": True,
+            "pending_audit_count": pending_cnt,
+            "message": f"⚠️ 1st Free Service Dropping Audit-ல் {pending_cnt} வண்டிகள் Pending உள்ளன! முதலில் Follow-up Dashboard → 🔍 1st Free Dropping Audit சென்று அனைத்தையும் Approve / Reject செய்த பிறகே புதிய Upload செய்ய முடியும்.",
+        }), 403
+    return None
+
+
 @upload_bp.route("/api/upload_excel", methods=["POST"])
 def upload_excel():
+    _lk = _check_uploader_audit_lock()
+    if _lk:
+        return _lk
     files = request.files.getlist("files[]")
     if not files or files[0].filename == "":
         files = request.files.getlist("file")
@@ -5525,6 +5548,9 @@ def _rebalance_not_started_amc_cces(conn):
 
 @upload_bp.route("/api/upload_smart", methods=["POST"])
 def upload_smart():
+    _lk = _check_uploader_audit_lock()
+    if _lk:
+        return _lk
     files = request.files.getlist("files[]")
     if not files or files[0].filename == "":
         files = request.files.getlist("file")
@@ -5563,6 +5589,9 @@ def api_yamaha_import_delivery_batch():
 
 @upload_bp.route("/api/upload_service_vehicles", methods=["POST"])
 def upload_service_vehicles():
+    _lk = _check_uploader_audit_lock()
+    if _lk:
+        return _lk
     files = request.files.getlist("files[]")
     if not files or files[0].filename == "":
         files = request.files.getlist("file")

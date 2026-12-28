@@ -8070,6 +8070,153 @@ def repair_corrupted_not_started_statuses(conn):
     return {"repaired_not_started": repaired_ns, "repaired_deferred_active": repaired_def}
 
 
+def count_pending_free_service_audit(conn):
+    """Return count of pending 1st Free Service Dropping Audit cards."""
+    try:
+        r = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM customers WHERE LOWER(COALESCE(current_status, '')) LIKE 'pending%audit%'"
+        ).fetchone()
+        return int((r["cnt"] if hasattr(r, "keys") else r[0]) or 0)
+    except Exception:
+        return 0
+
+
+def reconcile_awaiting_s604_now(conn):
+    """
+    Fast, strict 1-day reconciliation for 'Appointment Done - Awaiting S604' cards:
+    - If a real non-PDI Free/Paid Service JC (affects_last_service) exists within 1 day of marked_dt
+      (or after f1_date), immediately close as 'Service Done' (or 'Service Done Without Follow-up').
+    - Otherwise, if marked_dt < today (next morning!), immediately auto-reverse back to previous
+      Appointment stage and append a clear CCE reminder note in remarks.
+    Returns dict {auto_closed, auto_reversed, reversed_regs}.
+    """
+    rev_cols = """
+        id, reg_no, frame_no, current_status, updated_at, actual_service_date,
+        resched_2_date, resched_1_date, reentry_due_date, appointment_date,
+        cb3_date, cb3_actual, cb2_date, cb2_actual, cb1_date, cb1_actual, f1_date, remarks
+    """
+    awaiting_rows = conn.execute(
+        f"SELECT {rev_cols} FROM customers WHERE LOWER(COALESCE(current_status, '')) LIKE '%awaiting s604%'"
+    ).fetchall()
+    if not awaiting_rows:
+        return {"auto_closed": 0, "auto_reversed": 0, "reversed_regs": []}
+
+    sv_by_key = {}
+    target_rks = sorted({clean_vehicle_id(r["reg_no"]).upper() for r in awaiting_rows if clean_vehicle_id(r["reg_no"])})
+    target_fks = sorted({clean_vehicle_id(r["frame_no"]).upper() for r in awaiting_rows if clean_vehicle_id(r["frame_no"])})
+    for idx_r in range(0, len(target_rks), 200):
+        ch_r = target_rks[idx_r:idx_r + 200]
+        ph_r = ",".join("?" for _ in ch_r)
+        for svr in conn.execute(
+            f"SELECT reg_no, frame_no, job_card_date, service_type FROM service_vehicles "
+            f"WHERE COALESCE(is_pdi, 0) = 0 AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%' "
+            f"AND TRIM(COALESCE(job_card_date, '')) != '' "
+            f"AND REPLACE(UPPER(TRIM(COALESCE(reg_no, ''))), ' ', '') IN ({ph_r})",
+            ch_r,
+        ).fetchall():
+            jc_d = parse_date_obj(svr["job_card_date"])
+            cls_i = classify_service_vehicle_entry(svr["service_type"])
+            if jc_d and cls_i.get("affects_last_service"):
+                ent = (jc_d, cls_i.get("label") or str(svr["service_type"] or ""))
+                for k in (clean_vehicle_id(svr["reg_no"]).lower(), clean_vehicle_id(svr["frame_no"]).lower()):
+                    if k:
+                        sv_by_key.setdefault(k, []).append(ent)
+    for idx_f in range(0, len(target_fks), 200):
+        ch_f = target_fks[idx_f:idx_f + 200]
+        ph_f = ",".join("?" for _ in ch_f)
+        for svr in conn.execute(
+            f"SELECT reg_no, frame_no, job_card_date, service_type FROM service_vehicles "
+            f"WHERE COALESCE(is_pdi, 0) = 0 AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%' "
+            f"AND TRIM(COALESCE(job_card_date, '')) != '' "
+            f"AND REPLACE(UPPER(TRIM(COALESCE(frame_no, ''))), ' ', '') IN ({ph_f})",
+            ch_f,
+        ).fetchall():
+            jc_d = parse_date_obj(svr["job_card_date"])
+            cls_i = classify_service_vehicle_entry(svr["service_type"])
+            if jc_d and cls_i.get("affects_last_service"):
+                ent = (jc_d, cls_i.get("label") or str(svr["service_type"] or ""))
+                for k in (clean_vehicle_id(svr["reg_no"]).lower(), clean_vehicle_id(svr["frame_no"]).lower()):
+                    if k:
+                        sv_by_key.setdefault(k, []).append(ent)
+
+    today_d = datetime.now().date()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    auto_closed = 0
+    auto_reversed = 0
+    reversed_regs = []
+
+    for ar in awaiting_rows:
+        rd = dict(ar)
+        m = re.search(r"(\d{4}-\d{2}-\d{2})", str(rd.get("current_status") or ""))
+        marked_dt = parse_date_obj(m.group(1)) if m else parse_date_obj(rd.get("updated_at"))
+        f1_dt = parse_date_obj(rd.get("f1_date"))
+        rk = clean_vehicle_id(rd.get("reg_no")).lower()
+        fk = clean_vehicle_id(rd.get("frame_no")).lower()
+        hits = (sv_by_key.get(rk, []) if rk else []) + (sv_by_key.get(fk, []) if fk else [])
+        # Strict 1-day match around marked_dt (or real service on/after f1_date)
+        matched = None
+        if hits:
+            near_hits = [
+                h for h in hits
+                if (marked_dt and abs((h[0] - marked_dt).days) <= 1)
+                or (f1_dt and f1_dt <= h[0] <= today_d)
+            ]
+            if near_hits:
+                matched = sorted(near_hits, key=lambda x: x[0], reverse=True)[0]
+        if matched:
+            jc_d, jc_lbl = matched
+            jc_iso = format_date_iso(jc_d)
+            came_before_fu = (not f1_dt) or (jc_d < f1_dt)
+            tgt_st = "Service Done Without Follow-up" if came_before_fu else "Service Done"
+            if came_before_fu:
+                conn.execute(
+                    """
+                    UPDATE customers
+                    SET current_status = ?, actual_service_date = ?, last_service_date = ?, last_service_type = ?,
+                        f1_date = '', f1_status = '', f2_due = '', f2_actual = '', f2_status = '',
+                        f3_due = '', f3_actual = '', f3_status = '', cb1_date = '', cb1_actual = '', cb1_status = '',
+                        cb2_date = '', cb2_actual = '', cb2_status = '', cb3_date = '', cb3_actual = '', cb3_status = '',
+                        appointment_date = '', appointment_through = '', appointment_status = '',
+                        resched_1_date = '', resched_1_status = '', resched_2_date = '',
+                        reentry_due_date = '', reentry_status = '', updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (tgt_st, jc_iso, jc_iso, jc_lbl, now_str, rd["id"]),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE customers
+                    SET current_status = ?, actual_service_date = ?, last_service_date = ?, last_service_type = ?,
+                        appointment_status = 'Service Done', updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (tgt_st, jc_iso, jc_iso, jc_lbl, now_str, rd["id"]),
+                )
+            auto_closed += 1
+        elif marked_dt and marked_dt < today_d:
+            prev_st = _restore_previous_followup_status(rd)
+            old_rem = str(rd.get("remarks") or "").strip()
+            rev_note = f"[S604-ல் வரவில்லை — {today_d.isoformat()} Auto-Reversed: நேத்து Appointment Done போட்டிருந்தீர்கள், வண்டி சர்வீஸ்க்கு வரவில்லை! உடனே Re-Follow-up செய்து ஷெட்யூல் செய்யவும்.]"
+            new_rem = rev_note if not old_rem else (f"{old_rem} | {rev_note}" if rev_note not in old_rem else old_rem)
+            conn.execute(
+                """
+                UPDATE customers
+                SET current_status = ?, remarks = ?,
+                    appointment_status = CASE WHEN TRIM(COALESCE(appointment_date, '')) != '' THEN 'Pending' ELSE appointment_status END,
+                    resched_1_status = CASE WHEN TRIM(COALESCE(resched_1_date, '')) != '' THEN 'Pending' ELSE resched_1_status END,
+                    reentry_status = CASE WHEN TRIM(COALESCE(reentry_due_date, '')) != '' THEN 'Pending' ELSE reentry_status END,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (prev_st, new_rem, now_str, rd["id"]),
+            )
+            auto_reversed += 1
+            reversed_regs.append(str(rd.get("reg_no") or "").strip())
+
+    return {"auto_closed": auto_closed, "auto_reversed": auto_reversed, "reversed_regs": reversed_regs}
+
+
 def run_auto_portal_cleanup(conn, skip_full_backfill=False):
     """
     Automatic portal-wide cleanup (runs on every S604/S605 upload & Self Check):
@@ -8165,33 +8312,9 @@ def run_auto_portal_cleanup(conn, skip_full_backfill=False):
     reversed_awaiting = 0
     reversed_manual_sd = 0
 
-    # 3. Auto-reverse expired 'Appointment Done - Awaiting S604' NEXT MORNING (marked_dt < today_d) if no S604/S605
-    awaiting_upd_params = []
-    for ar in awaiting_rows:
-        rd = dict(ar)
-        m = re.search(r"(\d{4}-\d{2}-\d{2})", str(rd.get("current_status") or ""))
-        marked_dt = parse_date_obj(m.group(1)) if m else parse_date_obj(rd.get("updated_at"))
-        if marked_dt and marked_dt < today_d and not _has_sv_near(rd, marked_dt):
-            prev_st = _restore_previous_followup_status(rd)
-            _old_rem = str(rd.get("remarks") or "").strip()
-            _rev_note = f"[S604-ல் வரவில்லை — {today_d.isoformat()} Auto-Reversed: வண்டி சர்வீஸ்க்கு வரவில்லை, உடனே Re-Follow-up செய்யவும்!]"
-            _new_rem = (_rev_note if not _old_rem else (f"{_old_rem} | {_rev_note}" if _rev_note not in _old_rem else _old_rem))
-            awaiting_upd_params.append((prev_st, _new_rem, now_str, rd["id"]))
-    if awaiting_upd_params:
-        conn.executemany(
-            """
-            UPDATE customers
-            SET current_status = ?,
-                remarks = ?,
-                appointment_status = CASE WHEN TRIM(COALESCE(appointment_date, '')) != '' THEN 'Pending' ELSE appointment_status END,
-                resched_1_status = CASE WHEN TRIM(COALESCE(resched_1_date, '')) != '' THEN 'Pending' ELSE resched_1_status END,
-                reentry_status = CASE WHEN TRIM(COALESCE(reentry_due_date, '')) != '' THEN 'Pending' ELSE reentry_status END,
-                updated_at = ?
-            WHERE id = ?
-            """,
-            awaiting_upd_params,
-        )
-        reversed_awaiting = len(awaiting_upd_params)
+    # 3. Strict 1-day auto-reconcile for 'Appointment Done - Awaiting S604' (auto-close or next-morning reverse)
+    _rec_s604 = reconcile_awaiting_s604_now(conn)
+    reversed_awaiting = int(_rec_s604.get("auto_reversed") or 0)
 
     # 4. Auto-reverse old manual CCE 'service_done' rows with no S604/S605 match
     manual_sd_upd_params = []
