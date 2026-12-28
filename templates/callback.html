@@ -7,6 +7,15 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="/static/free_map_autocomplete.js"></script>
+    <script>
+        window.ACTIVE_SUNDAY_POLICY = {
+            mode: {{ (active_dealer.sunday_working_mode if active_dealer and active_dealer.sunday_working_mode else 'half_day') | tojson }},
+            appt_start: {{ (active_dealer.sunday_appt_start if active_dealer and active_dealer.sunday_appt_start else '09:00') | tojson }},
+            appt_end: {{ (active_dealer.sunday_appt_end if active_dealer and active_dealer.sunday_appt_end else '12:00') | tojson }},
+            workshop_end: {{ (active_dealer.sunday_workshop_end if active_dealer and active_dealer.sunday_workshop_end else '14:00') | tojson }},
+            pd_allowed: {{ (1 if active_dealer and active_dealer.sunday_pd_allowed else 0) | tojson }}
+        };
+    </script>
     <script src="/static/pd_scheduling.js"></script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
@@ -473,9 +482,7 @@
         }
 
         function skipSundayIfNeeded(dateObj) {
-            const copy = new Date(dateObj.getTime());
-            if (copy.getDay() === 0) copy.setDate(copy.getDate() + 1);
-            return copy;
+            return window.PdScheduling ? window.PdScheduling.skipSundayIfNeeded(dateObj, true) : dateObj;
         }
 
         function minutesTo12hLabel(totalMins) {
@@ -1065,9 +1072,14 @@
             if (!dEl || !tEl) return;
 
             const curVal = tEl.value;
+            const isPdField = (dateId === 'cbPickupDate' || dateId === 'cbDropDate');
             const isSun = window.PdScheduling ? window.PdScheduling.isSundayDate(dEl.value) : isSundayDate(dEl.value);
             const blockedSet = dEl.value ? new Set(await fetchCbBookedSlots(dEl.value)) : new Set();
-            const allowed = isSun ? [] : slotList.filter(s => !blockedSet.has(s.label));
+            let allowed = slotList.filter(s => !blockedSet.has(s.label));
+            if (isSun && window.PdScheduling) {
+                const okLabels = new Set(window.PdScheduling.filterSundaySlots(allowed.map(s => s.label), isPdField));
+                allowed = allowed.filter(s => okLabels.has(s.label));
+            }
             tEl.innerHTML = '<option value="">-- Select Time --</option>';
             allowed.forEach(s => {
                 const opt = document.createElement('option');
@@ -1081,10 +1093,11 @@
         async function onCbPickupDateChange() {
             const dEl = document.getElementById('cbPickupDate');
             const msgEl = document.getElementById('cbPickupSundayMsg');
-            if (dEl && isSundayDate(dEl.value)) {
+            if (dEl && isSundayDate(dEl.value) && window.PdScheduling.isSundayBlocked(true)) {
+                const msg = window.PdScheduling.sundayMessage(true);
                 dEl.value = "";
-                if (msgEl) msgEl.style.display = "block";
-                alert("❌ ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது.");
+                if (msgEl) { msgEl.textContent = msg; msgEl.style.display = "block"; }
+                alert(msg);
                 return;
             }
             if (msgEl) msgEl.style.display = "none";
@@ -1096,10 +1109,11 @@
         async function onCbDropDateChange() {
             const dEl = document.getElementById('cbDropDate');
             const msgEl = document.getElementById('cbDropSundayMsg');
-            if (dEl && isSundayDate(dEl.value)) {
+            if (dEl && isSundayDate(dEl.value) && window.PdScheduling.isSundayBlocked(true)) {
+                const msg = window.PdScheduling.sundayMessage(true);
                 dEl.value = "";
-                if (msgEl) msgEl.style.display = "block";
-                alert("❌ ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது.");
+                if (msgEl) { msgEl.textContent = msg; msgEl.style.display = "block"; }
+                alert(msg);
                 return;
             }
             if (msgEl) msgEl.style.display = "none";
@@ -1159,7 +1173,10 @@
 
             const blockedDropSet = dEl.value ? new Set(await fetchCbBookedSlots(dEl.value)) : new Set();
             let allowed = slotList.filter(s => s.minutes >= minMin && !blockedDropSet.has(s.label));
-            if (isSun) allowed = allowed.filter(s => s.minutes <= 750);
+            if (isSun && window.PdScheduling) {
+                const okLabels = new Set(window.PdScheduling.filterSundaySlots(allowed.map(s => s.label), true));
+                allowed = allowed.filter(s => okLabels.has(s.label));
+            }
 
             tEl.innerHTML = '<option value="">-- Select Drop Time --</option>';
             allowed.forEach(s => {

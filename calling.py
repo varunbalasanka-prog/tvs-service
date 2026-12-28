@@ -139,20 +139,31 @@ def api_booked_slots():
 
     init_db()
     try:
+        from db import filter_sunday_slots, get_dealer_sunday_policy, sunday_policy_message
         is_sun = is_sunday_date(target_date)
         with db_session() as conn:
             if excl_cid:
                 cust_ex = get_customer_by_ref(conn, excl_cid)
                 excl_cid = cust_ex["id"] if cust_ex else excl_cid
+            sun_pol = get_dealer_sunday_policy(conn=conn)
             booked = get_booked_slots_for_date(conn, target_date, branch_filter, exclude_customer_id=excl_cid)
-            avail = [] if (is_sun and for_pd) else [s for s in ALL_TIME_SLOTS if s not in set(booked)]
+            if is_sun:
+                sun_allowed = filter_sunday_slots(ALL_TIME_SLOTS, sun_pol, for_pd=for_pd)
+                avail = [s for s in sun_allowed if s not in set(booked)]
+                sun_blocked = (sun_pol["mode"] == "closed") or (for_pd and not sun_pol["pd_allowed"])
+                sun_msg = sunday_policy_message(sun_pol, for_pd=for_pd)
+            else:
+                avail = [s for s in ALL_TIME_SLOTS if s not in set(booked)]
+                sun_blocked = False
+                sun_msg = ""
         return jsonify({
             "status": "success",
             "date": normalize_date_iso(target_date),
             "branch": branch_filter,
             "is_sunday": is_sun,
-            "sunday_blocked": bool(is_sun and for_pd),
-            "message": "ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது (Sundays Blocked)." if (is_sun and for_pd) else "",
+            "sunday_blocked": bool(sun_blocked),
+            "sunday_policy": sun_pol,
+            "message": sun_msg,
             "booked_slots": booked,
             "booked_pickup_slots": booked,
             "booked_drop_slots": booked,
@@ -232,7 +243,10 @@ def public_online_booking(row_index):
         cust_data["CCE Mobile"] = cce_mobile
 
         mobiles = extract_customer_mobiles(cust_data)
-        min_date = skip_sunday_date((datetime.now() + timedelta(days=1)).date()).strftime("%Y-%m-%d")
+        from db import get_dealer_sunday_policy
+        _ob_sun = get_dealer_sunday_policy(conn=conn)
+        _tom = (datetime.now() + timedelta(days=1)).date()
+        min_date = (skip_sunday_date(_tom) if _ob_sun["mode"] == "closed" else _tom).strftime("%Y-%m-%d")
 
         appt_date_existing = str(cust_data.get("Appointment Date") or "").strip()
         cur_status_existing = str(cust_data.get("Current Status") or "").strip()

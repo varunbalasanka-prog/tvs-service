@@ -4,7 +4,16 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ active_dealer.display_name }} - Followup Dashboard</title>
-    <script>window.ACTIVE_DEALER = {{ active_dealer | tojson }};</script>
+    <script>
+        window.ACTIVE_DEALER = {{ active_dealer | tojson }};
+        window.ACTIVE_SUNDAY_POLICY = {
+            mode: {{ (active_dealer.sunday_working_mode if active_dealer and active_dealer.sunday_working_mode else 'half_day') | tojson }},
+            appt_start: {{ (active_dealer.sunday_appt_start if active_dealer and active_dealer.sunday_appt_start else '09:00') | tojson }},
+            appt_end: {{ (active_dealer.sunday_appt_end if active_dealer and active_dealer.sunday_appt_end else '12:00') | tojson }},
+            workshop_end: {{ (active_dealer.sunday_workshop_end if active_dealer and active_dealer.sunday_workshop_end else '14:00') | tojson }},
+            pd_allowed: {{ (1 if active_dealer and active_dealer.sunday_pd_allowed else 0) | tojson }}
+        };
+    </script>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="/static/free_map_autocomplete.js"></script>
@@ -2286,13 +2295,17 @@
                 curMin = now.getHours() * 60 + now.getMinutes();
             }
             const isSun = window.PdScheduling ? window.PdScheduling.isSundayDate(dVal) : false;
-            if (isSun) {
-                sEl.innerHTML = '<option value="">-- ஞாயிறு விடுமுறை (Sunday Blocked) --</option>';
+            const sunPol = window.PdScheduling ? window.PdScheduling.getPolicy() : { mode: 'half_day', appt_start: '09:00', appt_end: '12:00', workshop_end: '14:00', pd_allowed: false };
+            if (isSun && sunPol.mode === 'closed') {
+                sEl.innerHTML = '<option value="">-- ஞாயிறு விடுமுறை (Sunday Closed) --</option>';
                 sEl.value = '';
                 sync12hSlotsForPair(dateId, slotId, hiddenId);
                 return;
             }
-            const allowed = reschedSlotList.filter(lbl => {
+            const baseList = isSun
+                ? (window.PdScheduling ? window.PdScheduling.filterSundaySlots(reschedSlotList, false, sunPol) : reschedSlotList)
+                : reschedSlotList;
+            const allowed = baseList.filter(lbl => {
                 const mins = _slot12hMinutes(lbl);
                 if (curMin >= 0 && mins < curMin) return false;
                 return true;
@@ -7705,8 +7718,12 @@
                 const now = new Date();
                 minMins = now.getHours() * 60 + now.getMinutes();
             }
-            const isSun = (new Date(dt + 'T00:00:00').getDay() === 0);
-            const openSlots = reschedSlotList.filter(lbl => {
+            const isSun = window.PdScheduling ? window.PdScheduling.isSundayDate(dt) : (new Date(dt + 'T00:00:00').getDay() === 0);
+            const sunPol = window.PdScheduling ? window.PdScheduling.getPolicy() : { mode: 'half_day', appt_start: '09:00', appt_end: '12:00', workshop_end: '14:00', pd_allowed: false };
+            const baseSlots = isSun
+                ? (window.PdScheduling ? window.PdScheduling.filterSundaySlots(reschedSlotList, false, sunPol) : reschedSlotList)
+                : reschedSlotList;
+            const openSlots = baseSlots.filter(lbl => {
                 const m = lbl.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
                 if (!m) return true;
                 let hr = parseInt(m[1], 10);
@@ -7715,7 +7732,6 @@
                 if (ap === 'PM' && hr < 12) hr += 12;
                 if (ap === 'AM' && hr === 12) hr = 0;
                 const totM = hr * 60 + mn;
-                if (isSun && totM > 750) return false;
                 if (minMins !== null && totM < minMins) return false;
                 return true;
             });

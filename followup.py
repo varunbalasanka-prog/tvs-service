@@ -50,6 +50,7 @@ from db import (
     extract_date_and_slot_12h,
     extract_tech_contacts,
     find_sibling_customer_with_active_appointment,
+    filter_sunday_slots,
     format_commitment_window,
     format_time_12h,
     generate_4digit_otp,
@@ -58,6 +59,7 @@ from db import (
     get_booked_slots_for_date,
     get_cce_mobile_mapping,
     get_customer_by_ref,
+    get_dealer_sunday_policy,
     get_dynamic_super_admin_whatsapp,
     get_effective_user_permissions,
     get_existing_pickup_row,
@@ -783,11 +785,11 @@ def change_customer_branch():
                         "pickup_date": p_date,
                         "current_pickup_time": p_slot,
                         "pickup_conflict": pickup_conflict,
-                        "available_pickup_slots": [] if is_sunday_date(p_date) else ([s for s in ALL_TIME_SLOTS if s not in booked_on_p] if p_date else []),
+                        "available_pickup_slots": [s for s in (filter_sunday_slots(ALL_TIME_SLOTS, get_dealer_sunday_policy(conn=conn), for_pd=True) if is_sunday_date(p_date) else ALL_TIME_SLOTS) if s not in booked_on_p] if p_date else [],
                         "drop_date": "" if is_p_only else d_date,
                         "current_drop_time": "" if is_p_only else d_slot,
                         "drop_conflict": drop_conflict,
-                        "available_drop_slots": [] if (is_p_only or is_sunday_date(d_date)) else ([s for s in ALL_TIME_SLOTS if s not in booked_on_d] if d_date else []),
+                        "available_drop_slots": [] if is_p_only else ([s for s in (filter_sunday_slots(ALL_TIME_SLOTS, get_dealer_sunday_policy(conn=conn), for_pd=True) if is_sunday_date(d_date) else ALL_TIME_SLOTS) if s not in booked_on_d] if d_date else []),
                     }), 409
 
                 if pickup_conflict and new_pickup_time and new_pickup_time in booked_on_p:
@@ -1113,7 +1115,9 @@ def revised_booking_page(row_index):
         cust_data["CCE Mobile"] = cce_mobile
 
         mobiles = extract_customer_mobiles(cust_data)
-        min_date = skip_sunday_date((datetime.now() + timedelta(days=1)).date()).strftime("%Y-%m-%d")
+        _rb_sun = get_dealer_sunday_policy(conn=conn)
+        _tom = (datetime.now() + timedelta(days=1)).date()
+        min_date = (skip_sunday_date(_tom) if _rb_sun["mode"] == "closed" else _tom).strftime("%Y-%m-%d")
 
         pd_row = get_existing_pickup_row(conn, cust_row)
         has_prev_pickup = bool(pd_row)

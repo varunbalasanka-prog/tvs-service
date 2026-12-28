@@ -1534,6 +1534,11 @@ CREATE TABLE IF NOT EXISTS dealerships (
     branches_json TEXT DEFAULT '[]',
     psf_cutoff_date TEXT DEFAULT '2026-12-01',
     brand TEXT DEFAULT 'TVS',
+    sunday_working_mode TEXT DEFAULT 'half_day',
+    sunday_appt_start TEXT DEFAULT '09:00',
+    sunday_appt_end TEXT DEFAULT '12:00',
+    sunday_workshop_end TEXT DEFAULT '14:00',
+    sunday_pd_allowed INTEGER DEFAULT 0,
     status TEXT DEFAULT 'Active',
     created_at TEXT DEFAULT (datetime('now', 'localtime')),
     updated_at TEXT DEFAULT (datetime('now', 'localtime'))
@@ -1762,7 +1767,7 @@ def _init_db_impl():
                     """
                     SELECT
                         (SELECT COUNT(*) FROM information_schema.columns
-                         WHERE table_name = 'dealerships' AND column_name IN ('psf_cutoff_date', 'brand')) AS dlr_ok,
+                         WHERE table_name = 'dealerships' AND column_name IN ('psf_cutoff_date', 'brand', 'sunday_working_mode')) AS dlr_ok,
                         (SELECT COUNT(*) FROM information_schema.columns
                          WHERE table_name = 'service_vehicles' AND column_name IN ('service_bay', 'spares_net')) AS sv_ok,
                         (SELECT COUNT(*) FROM pg_indexes
@@ -1773,7 +1778,7 @@ def _init_db_impl():
                 _sv_ok = int(_row_chk["sv_ok"] or 0)
                 _idx_ok = int(_row_chk["idx_ok"] or 0)
                 _base_pg_ready = (_dlr_ok >= 1 and _idx_ok >= 2)
-                _new_cols_ok = (_dlr_ok >= 2 and _sv_ok >= 2)
+                _new_cols_ok = (_dlr_ok >= 3 and _sv_ok >= 2)
                 if _base_pg_ready and _new_cols_ok:
                     return False
                 if _base_pg_ready:
@@ -1785,6 +1790,11 @@ def _init_db_impl():
                             pass
                         for _ddl in (
                             "ALTER TABLE dealerships ADD COLUMN IF NOT EXISTS brand TEXT DEFAULT 'TVS'",
+                            "ALTER TABLE dealerships ADD COLUMN IF NOT EXISTS sunday_working_mode TEXT DEFAULT 'half_day'",
+                            "ALTER TABLE dealerships ADD COLUMN IF NOT EXISTS sunday_appt_start TEXT DEFAULT '09:00'",
+                            "ALTER TABLE dealerships ADD COLUMN IF NOT EXISTS sunday_appt_end TEXT DEFAULT '12:00'",
+                            "ALTER TABLE dealerships ADD COLUMN IF NOT EXISTS sunday_workshop_end TEXT DEFAULT '14:00'",
+                            "ALTER TABLE dealerships ADD COLUMN IF NOT EXISTS sunday_pd_allowed INTEGER DEFAULT 0",
                             "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS service_bay TEXT DEFAULT ''",
                             "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS spares_taxable REAL DEFAULT 0",
                             "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS spares_net REAL DEFAULT 0",
@@ -2347,6 +2357,17 @@ def _init_db_impl():
                 conn.execute("ALTER TABLE dealerships ADD COLUMN psf_cutoff_date TEXT DEFAULT '2026-12-01'")
             if not has_brand_col:
                 conn.execute("ALTER TABLE dealerships ADD COLUMN brand TEXT DEFAULT 'TVS'")
+            for _sc, _sdef in (
+                ("sunday_working_mode", "TEXT DEFAULT 'half_day'"),
+                ("sunday_appt_start", "TEXT DEFAULT '09:00'"),
+                ("sunday_appt_end", "TEXT DEFAULT '12:00'"),
+                ("sunday_workshop_end", "TEXT DEFAULT '14:00'"),
+                ("sunday_pd_allowed", "INTEGER DEFAULT 0"),
+            ):
+                if USE_POSTGRES:
+                    conn.execute(f"ALTER TABLE dealerships ADD COLUMN IF NOT EXISTS {_sc} {_sdef}")
+                elif _sc not in dlr_cols:
+                    conn.execute(f"ALTER TABLE dealerships ADD COLUMN {_sc} {_sdef}")
             conn.execute(
                 "UPDATE dealerships SET brand = 'Yamaha' WHERE (brand IS NULL OR TRIM(brand) = '' OR brand = 'TVS') AND (UPPER(dealer_code) LIKE '%YASOTHA%' OR UPPER(dealer_code) LIKE '%YAMAHA%' OR UPPER(dealer_code) LIKE '%_YMH')"
             )
@@ -4683,6 +4704,74 @@ def is_sunday_date(d_val):
     return bool(d_obj and d_obj.weekday() == 6)
 
 
+def _hhmm_to_minutes(hhmm_str, fallback=0):
+    s = str(hhmm_str or "").strip()
+    m = re.match(r"^(\d{1,2}):(\d{2})(?:\s*([AP]M))?", s, re.I)
+    if not m:
+        return fallback
+    hh, mm = int(m.group(1)), int(m.group(2))
+    ap = (m.group(3) or "").upper()
+    if ap == "PM" and hh < 12:
+        hh += 12
+    elif ap == "AM" and hh == 12:
+        hh = 0
+    return hh * 60 + mm
+
+
+def get_dealer_sunday_policy(conn=None, dealer_code=None):
+    """Return active dealership's Sunday policy from Dealership Master (cached)."""
+    b = get_dealer_branding(conn=conn, dealer_code=dealer_code)
+    mode = str(b.get("sunday_working_mode") or "half_day").strip().lower()
+    if mode not in ("closed", "half_day", "full_day"):
+        mode = "half_day"
+    return {
+        "mode": mode,
+        "appt_start": str(b.get("sunday_appt_start") or "09:00").strip()[:5],
+        "appt_end": str(b.get("sunday_appt_end") or "12:00").strip()[:5],
+        "workshop_end": str(b.get("sunday_workshop_end") or "14:00").strip()[:5],
+        "pd_allowed": bool(int(b.get("sunday_pd_allowed") or 0)),
+    }
+
+
+def _slot_start_minutes(slot_label):
+    part = str(slot_label or "").split("-")[0].strip()
+    return _hhmm_to_minutes(part, fallback=-1)
+
+
+def filter_sunday_slots(all_slots, policy, for_pd=False):
+    """Filter slot labels for Sunday according to the dealership's Sunday policy."""
+    mode = policy.get("mode", "half_day")
+    if mode == "closed":
+        return []
+    if for_pd and not policy.get("pd_allowed"):
+        return []
+    if mode == "full_day":
+        return list(all_slots)
+    s_min = _hhmm_to_minutes(policy.get("appt_start") or "09:00", 540)
+    e_min = _hhmm_to_minutes(policy.get("appt_end") or "12:00", 720)
+    out = []
+    for sl in all_slots:
+        sm = _slot_start_minutes(sl)
+        if sm < 0 or (s_min <= sm < e_min):
+            out.append(sl)
+    return out
+
+
+def sunday_policy_message(policy, for_pd=False):
+    """Return clear Tamil+English Sunday policy message for the active dealership."""
+    mode = policy.get("mode", "half_day")
+    st = policy.get("appt_start") or "09:00"
+    en = policy.get("appt_end") or "12:00"
+    we = policy.get("workshop_end") or "14:00"
+    if mode == "closed":
+        return "ஞாயிற்றுக்கிழமைகளில் ஒர்க்ஷாப் விடுமுறை — சர்வீஸ் அப்பாயின்ட்மென்ட் மற்றும் பிக்கப் & டிராப் வசதி கிடையாது (Sundays Closed)."
+    if for_pd and not policy.get("pd_allowed"):
+        return f"ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது; சர்வீஸ் அப்பாயின்ட்மென்ட் மட்டும் ({st} – {en}, ஒர்க்ஷாப் {we} வரை) உண்டு."
+    if mode == "half_day":
+        return f"ஞாயிற்றுக்கிழமை சர்வீஸ் அப்பாயின்ட்மென்ட் காலை {st} முதல் {en} வரை மட்டுமே (ஒர்க்ஷாப் {we} வரை திறந்திருக்கும்)."
+    return ""
+
+
 def validate_pd_schedule_slots(
     conn,
     branch,
@@ -4711,16 +4800,30 @@ def validate_pd_schedule_slots(
     is_d_only = req_t.lower() == "drop only"
     is_pd = bool(pickup_required)
 
-    # 1) Global Sunday Block (ALL Appointments + Pickup & Drop)
-    if appt_date and is_sunday_date(appt_date):
-        return False, "ஞாயிற்றுக்கிழமைகளில் விடுமுறை — அப்பாயின்ட்மென்ட் பதிவு செய்ய முடியாது (Sundays Closed).", 400
+    # 1) Dynamic Per-Dealership Sunday Policy (from Dealership Master)
+    sun_pol = get_dealer_sunday_policy(conn=conn)
+    sun_mode = sun_pol["mode"]
+    sun_pd_ok = sun_pol["pd_allowed"]
+    sun_s_min = _hhmm_to_minutes(sun_pol["appt_start"], 540)
+    sun_e_min = _hhmm_to_minutes(sun_pol["appt_end"], 720)
+
     if is_pd:
-        if not is_d_only and pickup_date and is_sunday_date(pickup_date):
-            return False, "ஞாயிற்றுக்கிழமைகளில் பிக்கப் வசதி கிடையாது (Sundays Blocked for Pickup & Drop).", 400
-        if not is_p_only and drop_date and is_sunday_date(drop_date):
-            return False, "ஞாயிற்றுக்கிழமைகளில் டிராப்பிங் வசதி கிடையாது (Sundays Blocked for Pickup & Drop).", 400
-        if is_d_only and appt_date and is_sunday_date(appt_date):
-            return False, "ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது (Sundays Blocked).", 400
+        if (not is_d_only and pickup_date and is_sunday_date(pickup_date)) or (not is_p_only and drop_date and is_sunday_date(drop_date)) or (is_d_only and appt_date and is_sunday_date(appt_date)):
+            if sun_mode == "closed" or not sun_pd_ok:
+                return False, sunday_policy_message(sun_pol, for_pd=True), 400
+            if sun_mode == "half_day":
+                for _sd, _st in ((pickup_date, pickup_time), (drop_date, drop_time)):
+                    if _sd and is_sunday_date(_sd) and _st:
+                        sm = _slot_start_minutes(_st)
+                        if sm >= 0 and not (sun_s_min <= sm < sun_e_min):
+                            return False, sunday_policy_message(sun_pol, for_pd=False), 400
+    if appt_date and is_sunday_date(appt_date):
+        if sun_mode == "closed":
+            return False, sunday_policy_message(sun_pol, for_pd=False), 400
+        if sun_mode == "half_day" and appt_time:
+            sm = _slot_start_minutes(appt_time)
+            if sm >= 0 and not (sun_s_min <= sm < sun_e_min):
+                return False, sunday_policy_message(sun_pol, for_pd=False), 400
 
     # 2) Date range validation
     date_checks = []
@@ -8487,6 +8590,12 @@ def get_all_dealerships(conn=None, active_only=True):
             except Exception:
                 d["branches"] = []
             d["psf_cutoff_date"] = normalize_date_iso(d.get("psf_cutoff_date")) or PSF_COMPLAINT_CUTOFF_DATE
+            _sm = str(d.get("sunday_working_mode") or "half_day").strip().lower()
+            d["sunday_working_mode"] = _sm if _sm in ("closed", "half_day", "full_day") else "half_day"
+            d["sunday_appt_start"] = str(d.get("sunday_appt_start") or "09:00").strip()[:5]
+            d["sunday_appt_end"] = str(d.get("sunday_appt_end") or "12:00").strip()[:5]
+            d["sunday_workshop_end"] = str(d.get("sunday_workshop_end") or "14:00").strip()[:5]
+            d["sunday_pd_allowed"] = 1 if int(d.get("sunday_pd_allowed") or 0) else 0
             out.append(d)
         return out
 
@@ -8553,10 +8662,21 @@ def get_dealer_branding(conn=None, dealer_code=None):
                     {"name": "Palanichettipatti", "lat": 9.996576, "lng": 77.464349, "radius_km": 6.0},
                 ],
                 "psf_cutoff_date": PSF_COMPLAINT_CUTOFF_DATE,
+                "sunday_working_mode": "half_day",
+                "sunday_appt_start": "09:00",
+                "sunday_appt_end": "12:00",
+                "sunday_workshop_end": "14:00",
+                "sunday_pd_allowed": 0,
                 "status": "Active",
             }
         d = dict(row)
         d["psf_cutoff_date"] = normalize_date_iso(d.get("psf_cutoff_date")) or PSF_COMPLAINT_CUTOFF_DATE
+        _sm = str(d.get("sunday_working_mode") or "half_day").strip().lower()
+        d["sunday_working_mode"] = _sm if _sm in ("closed", "half_day", "full_day") else "half_day"
+        d["sunday_appt_start"] = str(d.get("sunday_appt_start") or "09:00").strip()[:5]
+        d["sunday_appt_end"] = str(d.get("sunday_appt_end") or "12:00").strip()[:5]
+        d["sunday_workshop_end"] = str(d.get("sunday_workshop_end") or "14:00").strip()[:5]
+        d["sunday_pd_allowed"] = 1 if int(d.get("sunday_pd_allowed") or 0) else 0
         try:
             raw_b = json.loads(d.get("branches_json") or "[]")
         except Exception:

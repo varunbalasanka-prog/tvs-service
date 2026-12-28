@@ -7,6 +7,15 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="/static/free_map_autocomplete.js"></script>
+    <script>
+        window.ACTIVE_SUNDAY_POLICY = {
+            mode: {{ (active_dealer.sunday_working_mode if active_dealer and active_dealer.sunday_working_mode else 'half_day') | tojson }},
+            appt_start: {{ (active_dealer.sunday_appt_start if active_dealer and active_dealer.sunday_appt_start else '09:00') | tojson }},
+            appt_end: {{ (active_dealer.sunday_appt_end if active_dealer and active_dealer.sunday_appt_end else '12:00') | tojson }},
+            workshop_end: {{ (active_dealer.sunday_workshop_end if active_dealer and active_dealer.sunday_workshop_end else '14:00') | tojson }},
+            pd_allowed: {{ (1 if active_dealer and active_dealer.sunday_pd_allowed else 0) | tojson }}
+        };
+    </script>
     <script src="/static/pd_scheduling.js"></script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
@@ -164,6 +173,7 @@
                                 <select id="appointment_time" name="appointment_time" class="form-control"></select>
                             </div>
                         </div>
+                        <div id="apptSundayMsg" class="sunday-block-msg" style="color:#0369a1;"></div>
                     </div>
 
                     <div id="dropDateTimeBox" class="sub-box">
@@ -256,8 +266,21 @@
             <div class="note-box">
                 <b>Workshop Timings & Notes:</b><br>
                 • Mon - Sat: 08:00 AM to 08:00 PM<br>
-                • Sunday: Pickup &amp; Drop Closed (ஞாயிறு விடுமுறை)<br>
-                • Pickup & Drop facility available (Mon - Sat).
+                {% set _sm = (active_dealer.sunday_working_mode if active_dealer and active_dealer.sunday_working_mode else 'half_day') %}
+                {% set _sas = (active_dealer.sunday_appt_start if active_dealer and active_dealer.sunday_appt_start else '09:00') %}
+                {% set _sae = (active_dealer.sunday_appt_end if active_dealer and active_dealer.sunday_appt_end else '12:00') %}
+                {% set _swe = (active_dealer.sunday_workshop_end if active_dealer and active_dealer.sunday_workshop_end else '14:00') %}
+                {% set _spd = (active_dealer.sunday_pd_allowed if active_dealer else 0) %}
+                {% if _sm == 'closed' %}
+                • Sunday: Closed (ஞாயிறு விடுமுறை)<br>
+                • Pickup &amp; Drop facility available (Mon - Sat).
+                {% elif _sm == 'full_day' %}
+                • Sunday: Open Full Day ({{ 'Pickup & Drop Available' if _spd else 'Service Appointment Only — No Pickup & Drop' }})<br>
+                • Pickup &amp; Drop facility available ({{ 'All Days' if _spd else 'Mon - Sat' }}).
+                {% else %}
+                • Sunday: {{ _sas }} – {{ _sae }} சர்வீஸ் அப்பாயின்ட்மென்ட் மட்டும் (ஒர்க்ஷாப் {{ _swe }} வரை){% if not _spd %} — பிக்கப் &amp; டிராப் கிடையாது{% endif %}<br>
+                • Pickup &amp; Drop facility available ({{ 'All Days' if _spd else 'Mon - Sat only' }}).
+                {% endif %}
             </div>
 
             <button type="submit" class="btn-submit">Save & Confirm Booking</button>
@@ -565,21 +588,24 @@
             await recalculateBookingCharges();
         }
 
-        async function fetchBookedSlots(dateStr) {
-            if (!dateStr) return { pickup: [], drop: [] };
+        async function fetchBookedSlots(dateStr, forPd = true) {
+            if (!dateStr) return { pickup: [], drop: [], sunday_blocked: false, message: '' };
             const br = getSelectedBranch();
             try {
-                const params = new URLSearchParams({ date: dateStr, branch: br, _t: String(Date.now()) });
+                const params = new URLSearchParams({ date: dateStr, branch: br, for_pd: forPd ? '1' : '0', _t: String(Date.now()) });
                 const res = await fetch(`/api/pickup_drop/booked_slots?${params.toString()}`, { cache: 'no-store' });
                 const data = await res.json();
                 if (res.ok) {
+                    if (data.sunday_policy) window.ACTIVE_SUNDAY_POLICY = data.sunday_policy;
                     return {
                         pickup: data.booked_pickup_slots || [],
-                        drop: data.booked_drop_slots || []
+                        drop: data.booked_drop_slots || [],
+                        sunday_blocked: Boolean(data.sunday_blocked),
+                        message: data.message || ''
                     };
                 }
             } catch (e) {}
-            return { pickup: [], drop: [] };
+            return { pickup: [], drop: [], sunday_blocked: false, message: '' };
         }
 
         function isSundayDate(dateStr) {
@@ -596,9 +622,7 @@
         }
 
         function skipSundayIfNeeded(dateObj) {
-            const copy = new Date(dateObj.getTime());
-            if (copy.getDay() === 0) copy.setDate(copy.getDate() + 1);
-            return copy;
+            return window.PdScheduling ? window.PdScheduling.skipSundayIfNeeded(dateObj, true) : dateObj;
         }
 
         function blockSundaySelection(dateInputId, timeSelectId, msgId) {
@@ -607,11 +631,12 @@
             const msgEl = document.getElementById(msgId);
             if (!dateInput) return false;
 
-            if (isSundayDate(dateInput.value)) {
+            if (isSundayDate(dateInput.value) && window.PdScheduling.isSundayBlocked(true)) {
+                const msg = window.PdScheduling.sundayMessage(true);
                 dateInput.value = "";
                 if (timeSelect) timeSelect.innerHTML = '<option value="">-- ஞாயிறு பிக்கப்/டிராப் இல்லை --</option>';
-                if (msgEl) msgEl.style.display = "block";
-                alert("ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது. வேறு தேதியைத் தேர்ந்தெடுக்கவும்.");
+                if (msgEl) { msgEl.textContent = msg; msgEl.style.display = "block"; }
+                alert(msg);
                 return true;
             }
             if (msgEl) msgEl.style.display = "none";
@@ -623,17 +648,48 @@
             const timeSelect = document.getElementById(timeSelectId);
             if (!dateInput || !timeSelect) return;
 
+            const isPdField = (timeSelectId === 'pickup_time');
             const currentSelected = timeSelect.value;
             const isSunday = window.PdScheduling ? window.PdScheduling.isSundayDate(dateInput.value) : isSundayDate(dateInput.value);
             let blockedSet = new Set();
+            let sunBlocked = false;
+            let sunMsg = '';
 
             if ((timeSelectId === 'pickup_time' || timeSelectId === 'appointment_time') && dateInput.value) {
-                const booked = await fetchBookedSlots(dateInput.value);
+                const booked = await fetchBookedSlots(dateInput.value, isPdField);
                 blockedSet = new Set(booked.pickup);
+                sunBlocked = booked.sunday_blocked;
+                sunMsg = booked.message || '';
+            } else if (isSunday) {
+                sunBlocked = window.PdScheduling.isSundayBlocked(isPdField);
+                sunMsg = window.PdScheduling.sundayMessage(isPdField);
             }
 
-            const allowedSlots = isSunday ? [] : slotList.filter(s => !blockedSet.has(s.label));
-            timeSelect.innerHTML = '<option value="">-- நேரம் தேர்ந்தெடுக்கவும் --</option>';
+            if (timeSelectId === 'appointment_time') {
+                const apptMsg = document.getElementById('apptSundayMsg');
+                if (apptMsg) {
+                    if (isSunday && sunMsg) {
+                        apptMsg.textContent = sunMsg;
+                        apptMsg.style.color = sunBlocked ? '#c53030' : '#0369a1';
+                        apptMsg.style.display = 'block';
+                    } else {
+                        apptMsg.style.display = 'none';
+                    }
+                }
+            }
+
+            let allowedSlots = slotList.filter(s => !blockedSet.has(s.label));
+            if (isSunday) {
+                if (sunBlocked) {
+                    allowedSlots = [];
+                } else {
+                    const okLabels = new Set(window.PdScheduling.filterSundaySlots(allowedSlots.map(s => s.label), isPdField));
+                    allowedSlots = allowedSlots.filter(s => okLabels.has(s.label));
+                }
+            }
+            timeSelect.innerHTML = (isSunday && sunBlocked)
+                ? '<option value="">-- ஞாயிறு விடுமுறை (Sunday Closed) --</option>'
+                : '<option value="">-- நேரம் தேர்ந்தெடுக்கவும் --</option>';
             allowedSlots.forEach(slot => {
                 const opt = document.createElement('option');
                 opt.value = slot.label;
@@ -716,7 +772,10 @@
             }
 
             let allowed = slotList.filter(s => s.minutes >= minAllowedMinutes && !blockedDropSet.has(s.label));
-            if (isSunday) allowed = allowed.filter(s => s.minutes <= 750);
+            if (isSunday && window.PdScheduling) {
+                const okLabels = new Set(window.PdScheduling.filterSundaySlots(allowed.map(s => s.label), true));
+                allowed = allowed.filter(s => okLabels.has(s.label));
+            }
 
             dropTimeEl.innerHTML = '<option value="">-- டிராப்பிங் நேரம் தேர்ந்தெடுக்கவும் --</option>';
             allowed.forEach(slot => {
@@ -831,14 +890,18 @@
                     alert("பழைய தேதியில் (Backdate) டிராப் பதிவு செய்ய முடியாது!");
                     return false;
                 }
-                if (isSundayDate(pDate) || isSundayDate(dDate)) {
-                    alert("ஞாயிற்றுக்கிழமைகளில் பிக்கப் & டிராப் வசதி கிடையாது!");
+                if ((isSundayDate(pDate) || isSundayDate(dDate)) && window.PdScheduling.isSundayBlocked(true)) {
+                    alert(window.PdScheduling.sundayMessage(true));
                     return false;
                 }
             } else {
                 const aDate = document.getElementById('appointment_date') ? document.getElementById('appointment_date').value : "";
                 if (aDate && aDate < todayIso) {
                     alert("பழைய தேதியில் (Backdate) அப்பாயின்ட்மென்ட் பதிவு செய்ய முடியாது!");
+                    return false;
+                }
+                if (isSundayDate(aDate) && window.PdScheduling.isSundayBlocked(false)) {
+                    alert(window.PdScheduling.sundayMessage(false));
                     return false;
                 }
             }

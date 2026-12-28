@@ -99,6 +99,9 @@ def inject_static_versions():
             'location_name': 'Theni', 'display_name': 'Shri Murugesan Motor LLP - Theni',
             'company_name_tamil': 'ஸ்ரீ முருகேசன் மோட்டார் எல்எல்பி, தேனி', 'address': 'Theni',
             'official_phone': '9976260177', 'branches': [],
+            'sunday_working_mode': 'half_day', 'sunday_appt_start': '09:00',
+            'sunday_appt_end': '12:00', 'sunday_workshop_end': '14:00',
+            'sunday_pd_allowed': 0,
         }
         dlr_list = []
     return {'bp_ver': _BP_ASSET_VER, 'active_dealer': active_dlr, 'all_dealerships': dlr_list}

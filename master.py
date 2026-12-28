@@ -2979,6 +2979,17 @@ def api_master_dealerships():
     from db import normalize_date_iso, seed_yamaha_schedules
     psf_cutoff_date = normalize_date_iso(data.get("psf_cutoff_date")) or PSF_COMPLAINT_CUTOFF_DATE
     brand = "Yamaha" if str(data.get("brand") or "").strip().lower() == "yamaha" else "TVS"
+    sunday_working_mode = str(data.get("sunday_working_mode") or "").strip().lower()
+    if sunday_working_mode not in ("closed", "half_day", "full_day"):
+        return jsonify({"status": "error", "message": "Sunday Working? (Closed / Half Day / Full Day) கட்டாயம் தேர்ந்தெடுக்கவும்!"}), 400
+    sunday_appt_start = str(data.get("sunday_appt_start") or "09:00").strip()[:5]
+    sunday_appt_end = str(data.get("sunday_appt_end") or "12:00").strip()[:5]
+    sunday_workshop_end = str(data.get("sunday_workshop_end") or "14:00").strip()[:5]
+    if "sunday_pd_allowed" not in data or str(data.get("sunday_pd_allowed")).strip() == "":
+        return jsonify({"status": "error", "message": "Sunday Pickup & Drop Allowed? (Yes / No) கட்டாயம் தேர்ந்தெடுக்கவும்!"}), 400
+    sunday_pd_allowed = 1 if str(data.get("sunday_pd_allowed")).strip().lower() in ("1", "true", "yes") else 0
+    if sunday_working_mode == "closed":
+        sunday_pd_allowed = 0
     status = str(data.get("status") or "Active").strip() or "Active"
     raw_branches = data.get("branches")
     if isinstance(raw_branches, str):
@@ -3004,13 +3015,17 @@ def api_master_dealerships():
                 UPDATE dealerships
                 SET showroom_name = ?, location_name = ?, display_name = ?,
                     company_name_tamil = ?, address = ?, official_phone = ?,
-                    branches_json = ?, psf_cutoff_date = ?, brand = ?, status = ?, updated_at = ?
+                    branches_json = ?, psf_cutoff_date = ?, brand = ?,
+                    sunday_working_mode = ?, sunday_appt_start = ?, sunday_appt_end = ?,
+                    sunday_workshop_end = ?, sunday_pd_allowed = ?, status = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
                     showroom_name, location_name, display_name,
                     company_tamil, address, official_phone,
-                    json.dumps(branches_list), psf_cutoff_date, brand, status, now_str, existing["id"],
+                    json.dumps(branches_list), psf_cutoff_date, brand,
+                    sunday_working_mode, sunday_appt_start, sunday_appt_end,
+                    sunday_workshop_end, sunday_pd_allowed, status, now_str, existing["id"],
                 ),
             )
             # Propagate updated Tamil company name / official phone / showroom name into this dealership's message templates
@@ -3032,12 +3047,16 @@ def api_master_dealerships():
                 """
                 INSERT INTO dealerships (
                     dealer_code, showroom_name, location_name, display_name,
-                    company_name_tamil, address, official_phone, branches_json, psf_cutoff_date, brand, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    company_name_tamil, address, official_phone, branches_json, psf_cutoff_date, brand,
+                    sunday_working_mode, sunday_appt_start, sunday_appt_end, sunday_workshop_end, sunday_pd_allowed,
+                    status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     dc, showroom_name, location_name, display_name,
-                    company_tamil, address, official_phone, json.dumps(branches_list), psf_cutoff_date, brand, status, now_str, now_str,
+                    company_tamil, address, official_phone, json.dumps(branches_list), psf_cutoff_date, brand,
+                    sunday_working_mode, sunday_appt_start, sunday_appt_end, sunday_workshop_end, sunday_pd_allowed,
+                    status, now_str, now_str,
                 ),
             )
             # Seed clean message_templates & default pd_charge_slabs for this new dealership
