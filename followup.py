@@ -14811,6 +14811,194 @@ def api_save_amc_master():
     return jsonify({"status": "success", "message": f"{model_name} AMC Master சேமிக்கப்பட்டது!", "data": saved})
 
 
+@followup_bp.route("/api/amc/expired_discount_audit", methods=["GET"])
+def api_amc_expired_discount_audit():
+    """Verify TVS vehicles that received AMC/discounts after valid_till expiry or on 4th+ paid visit."""
+    role = str(session.get("user_role") or "").strip().lower().replace(" ", "_")
+    if role not in ("admin", "super_admin", "superadmin"):
+        return jsonify({"status": "error", "message": "Only Admin / Super Admin can view AMC Expired Discount Audit!"}), 403
+    fmt = str(request.args.get("format") or "json").strip().lower()
+    init_db()
+    with db_session() as conn:
+        amc_rows = conn.execute(
+            """
+            SELECT frame_no, customer_name, contact_no, model_desc, amc_description,
+                   amc_invoice_no, amc_invoice_date, valid_from, valid_till,
+                   entitled_services, dms_availed, paid_availed_since_amc, branch
+            FROM amc_contracts
+            WHERE TRIM(COALESCE(frame_no, '')) != ''
+            ORDER BY valid_till ASC
+            """
+        ).fetchall()
+        amc_by_frame = {}
+        for r in amc_rows:
+            fn = clean_vehicle_id(r["frame_no"]).upper()
+            if not fn:
+                continue
+            prev = amc_by_frame.get(fn)
+            vt = normalize_date_iso(r["valid_till"]) or ""
+            if not prev or vt >= prev["valid_till"]:
+                amc_by_frame[fn] = {
+                    "frame_no": fn,
+                    "customer_name": str(r["customer_name"] or "").strip(),
+                    "contact_no": str(r["contact_no"] or "").strip(),
+                    "model_desc": str(r["model_desc"] or "").strip(),
+                    "amc_description": str(r["amc_description"] or "").strip(),
+                    "amc_invoice_no": str(r["amc_invoice_no"] or "").strip(),
+                    "amc_invoice_date": normalize_date_iso(r["amc_invoice_date"]) or "",
+                    "valid_from": normalize_date_iso(r["valid_from"]) or normalize_date_iso(r["amc_invoice_date"]) or "",
+                    "valid_till": vt,
+                    "entitled_services": int(r["entitled_services"] or 0),
+                    "branch": str(r["branch"] or "").strip(),
+                }
+
+        frames = list(amc_by_frame.keys())
+        visits_by_frame = {}
+        for i in range(0, len(frames), 400):
+            chunk = frames[i:i + 400]
+            ph = ",".join("?" for _ in chunk)
+            sv_rows = conn.execute(
+                f"""
+                SELECT reg_no, frame_no, jc_no, job_card_date, delivery_date, service_type,
+                       advisor_name, branch, is_amc, invoiced_parts, invoiced_labour,
+                       parts_discount, labour_disc, header_disc, total_bill
+                FROM service_vehicles
+                WHERE COALESCE(is_pdi, 0) = 0
+                  AND LOWER(COALESCE(jc_status, '')) NOT LIKE '%cancel%'
+                  AND UPPER(REPLACE(COALESCE(frame_no, ''), ' ', '')) IN ({ph})
+                ORDER BY job_card_date ASC, id ASC
+                """,
+                chunk,
+            ).fetchall()
+            for sv in sv_rows:
+                fn = clean_vehicle_id(sv["frame_no"]).upper()
+                if fn:
+                    visits_by_frame.setdefault(fn, []).append(dict(sv))
+
+    today_iso = datetime.now().date().isoformat()
+    total_amc = len(amc_by_frame)
+    expired_amc_count = sum(1 for a in amc_by_frame.values() if a["valid_till"] and a["valid_till"] < today_iso)
+    flagged = []
+    for fn, a in amc_by_frame.items():
+        vf = a["valid_from"] or a["amc_invoice_date"]
+        vt = a["valid_till"]
+        ent = a["entitled_services"] or 3
+        vlist = visits_by_frame.get(fn) or []
+        paid_idx = 0
+        for sv in vlist:
+            vdt = normalize_date_iso(sv.get("delivery_date") or sv.get("job_card_date") or "") or ""
+            if not vdt or (vf and vdt < vf):
+                continue
+            st_low = str(sv.get("service_type") or "").lower()
+            is_paid_like = ("free" not in st_low) and ("pdi" not in st_low)
+            if is_paid_like:
+                paid_idx += 1
+            is_after_expiry = bool(vt and vdt > vt)
+            is_over_quota = bool(paid_idx > ent)
+            if not (is_after_expiry or is_over_quota):
+                continue
+            p_disc = round(float(sv.get("parts_discount") or 0), 2)
+            l_disc = round(float(sv.get("labour_disc") or 0), 2)
+            h_disc = round(float(sv.get("header_disc") or 0), 2)
+            tot_disc = round(p_disc + l_disc + h_disc, 2)
+            is_amc_flag = str(sv.get("is_amc") or "").strip()
+            has_disc = tot_disc > 0 or is_amc_flag.lower() in ("yes", "y", "1", "true")
+            reasons = []
+            if is_after_expiry:
+                reasons.append("After Valid Till")
+            if is_over_quota:
+                reasons.append(f"Visit #{paid_idx} (> {ent})")
+            flagged.append({
+                "reg_no": str(sv.get("reg_no") or "").strip(),
+                "frame_no": fn,
+                "customer_name": a["customer_name"],
+                "contact_no": a["contact_no"],
+                "model": a["model_desc"],
+                "amc_description": a["amc_description"],
+                "valid_from": vf,
+                "valid_till": vt,
+                "entitled_services": ent,
+                "paid_visit_no": paid_idx,
+                "visit_date": vdt,
+                "jc_no": str(sv.get("jc_no") or "").strip(),
+                "service_type": str(sv.get("service_type") or "").strip(),
+                "advisor_name": str(sv.get("advisor_name") or "").strip(),
+                "branch": str(sv.get("branch") or a["branch"] or "").strip(),
+                "is_amc_flag": is_amc_flag,
+                "parts_discount": p_disc,
+                "labour_disc": l_disc,
+                "header_disc": h_disc,
+                "total_discount": tot_disc,
+                "total_bill": round(float(sv.get("total_bill") or 0), 2),
+                "has_discount_or_amc_flag": has_disc,
+                "reason": " + ".join(reasons),
+            })
+
+    from db import get_active_dealer_code
+    with_disc_only = [x for x in flagged if x["has_discount_or_amc_flag"]]
+    summary = {
+        "dealer_code": get_active_dealer_code(),
+        "total_amc_contracts": total_amc,
+        "expired_amc_contracts": expired_amc_count,
+        "total_after_expiry_or_4th_plus_visits": len(flagged),
+        "discount_or_amc_flagged_count": len(with_disc_only),
+        "total_discount_amount": round(sum(x["total_discount"] for x in with_disc_only), 2),
+    }
+
+    if fmt == "csv":
+        import csv as _csv
+        import io as _io
+        from flask import Response
+        buf = _io.StringIO()
+        cols = [
+            "reg_no", "frame_no", "customer_name", "contact_no", "model",
+            "amc_description", "valid_from", "valid_till", "entitled_services",
+            "paid_visit_no", "visit_date", "jc_no", "service_type", "advisor_name",
+            "branch", "is_amc_flag", "parts_discount", "labour_disc", "header_disc",
+            "total_discount", "total_bill", "has_discount_or_amc_flag", "reason",
+        ]
+        w = _csv.DictWriter(buf, fieldnames=cols)
+        w.writeheader()
+        for row in flagged:
+            w.writerow(row)
+        return Response(
+            buf.getvalue(),
+            mimetype="text/csv",
+            headers={"Content-Disposition": f"attachment; filename=amc_expired_discount_audit_{summary['dealer_code']}.csv"},
+        )
+
+    if fmt == "html":
+        rows_html = "".join(
+            f"<tr style='background:{'#fef2f2' if r['total_discount'] > 0 else '#fff'};'>"
+            f"<td>{r['reg_no']}</td><td>{r['frame_no']}</td><td>{r['customer_name']}</td>"
+            f"<td>{r['valid_from']}</td><td><b>{r['valid_till']}</b></td>"
+            f"<td style='text-align:center;'>{r['paid_visit_no']} / {r['entitled_services']}</td>"
+            f"<td>{r['visit_date']}</td><td>{r['jc_no']}</td><td>{r['advisor_name']}</td>"
+            f"<td>{r['is_amc_flag'] or '-'}</td>"
+            f"<td style='text-align:right;'>₹{r['parts_discount']:.2f}</td>"
+            f"<td style='text-align:right;'>₹{r['labour_disc']:.2f}</td>"
+            f"<td style='text-align:right;'>₹{r['header_disc']:.2f}</td>"
+            f"<td style='text-align:right;'><b>₹{r['total_discount']:.2f}</b></td>"
+            f"<td>{r['reason']}</td></tr>"
+            for r in flagged
+        ) or "<tr><td colspan='15' style='text-align:center; padding:16px;'>AMC முடிந்த பிறகு அல்லது 4வது+ சர்வீஸில் எந்த வண்டியும் கண்டறியப்படவில்லை.</td></tr>"
+        html = (
+            "<!doctype html><html><head><meta charset='utf-8'><title>AMC Expired Discount Audit</title>"
+            "<style>body{font-family:sans-serif;padding:16px;background:#f8fafc;}table{width:100%;border-collapse:collapse;font-size:12px;background:#fff;}th,td{border:1px solid #cbd5e1;padding:6px;}th{background:#0f766e;color:#fff;position:sticky;top:0;}</style></head><body>"
+            f"<h2>AMC Expired / 4th+ Visit Discount Audit ({summary['dealer_code']})</h2>"
+            f"<p>Total AMC Contracts: <b>{summary['total_amc_contracts']}</b> | Expired (Valid Till &lt; Today): <b>{summary['expired_amc_contracts']}</b> | "
+            f"After-Expiry / 4th+ Visits: <b>{summary['total_after_expiry_or_4th_plus_visits']}</b> | "
+            f"With Discount / AMC Flag: <b>{summary['discount_or_amc_flagged_count']}</b> | "
+            f"Total Discount: <b>₹{summary['total_discount_amount']:.2f}</b> &nbsp; "
+            "<a href='?format=csv' style='background:#1d4ed8;color:#fff;padding:6px 12px;text-decoration:none;border-radius:6px;'>⬇ Download Excel CSV</a></p>"
+            "<table><thead><tr><th>Reg No</th><th>Frame No</th><th>Customer</th><th>Valid From</th><th>Valid Till</th><th>Visit# / Entitled</th><th>Visit Date</th><th>JC No</th><th>Advisor</th><th>is_amc</th><th>Parts Disc</th><th>Labour Disc</th><th>Header Disc</th><th>Total Disc</th><th>Reason</th></tr></thead>"
+            f"<tbody>{rows_html}</tbody></table></body></html>"
+        )
+        return html
+
+    return jsonify({"status": "success", "summary": summary, "discount_flagged": with_disc_only, "all_rows": flagged})
+
+
 @followup_bp.route("/api/reports/cce_same_day_appt_jc_audit", methods=["GET"])
 def api_reports_cce_same_day_appt_jc_audit():
     """
