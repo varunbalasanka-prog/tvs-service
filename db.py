@@ -1729,8 +1729,9 @@ def init_db(force=False):
     with _INIT_DB_LOCK:
         if not force and _INIT_DB_DONE["path"] == DB_PATH:
             return
-        _init_db_impl()
-        _hash_plaintext_passwords()
+        ran_full = _init_db_impl()
+        if not USE_POSTGRES or ran_full:
+            _hash_plaintext_passwords()
         _INIT_DB_DONE["path"] = DB_PATH
 
 
@@ -1780,29 +1781,32 @@ def _init_db_impl():
                     ).fetchone()
                 )
                 if _base_pg_ready and _new_cols_ok:
-                    return
-                if _base_pg_ready and not _new_cols_ok:
-                    conn.execute("SELECT pg_advisory_xact_lock(?)", (7219041,))
+                    return False
+                if _base_pg_ready:
                     try:
-                        conn.execute("SET LOCAL lock_timeout = '3000'")
+                        conn.execute("SELECT pg_advisory_xact_lock(?)", (7219041,))
+                        try:
+                            conn.execute("SET LOCAL lock_timeout = '2000'")
+                        except Exception:
+                            pass
+                        for _ddl in (
+                            "ALTER TABLE dealerships ADD COLUMN IF NOT EXISTS brand TEXT DEFAULT 'TVS'",
+                            "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS service_bay TEXT DEFAULT ''",
+                            "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS spares_taxable REAL DEFAULT 0",
+                            "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS spares_net REAL DEFAULT 0",
+                            "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS labour_taxable REAL DEFAULT 0",
+                            "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS labour_net REAL DEFAULT 0",
+                            "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS bill_items_json TEXT DEFAULT ''",
+                            "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS invoice_no TEXT DEFAULT ''",
+                            "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS invoice_date TEXT DEFAULT ''",
+                        ):
+                            conn.execute(_ddl)
+                        conn.execute(
+                            "UPDATE dealerships SET brand = 'Yamaha' WHERE (brand IS NULL OR TRIM(brand) = '' OR brand = 'TVS') AND (UPPER(dealer_code) LIKE '%YASOTHA%' OR UPPER(dealer_code) LIKE '%YAMAHA%' OR UPPER(dealer_code) LIKE '%_YMH')"
+                        )
                     except Exception:
                         pass
-                    for _ddl in (
-                        "ALTER TABLE dealerships ADD COLUMN IF NOT EXISTS brand TEXT DEFAULT 'TVS'",
-                        "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS service_bay TEXT DEFAULT ''",
-                        "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS spares_taxable REAL DEFAULT 0",
-                        "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS spares_net REAL DEFAULT 0",
-                        "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS labour_taxable REAL DEFAULT 0",
-                        "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS labour_net REAL DEFAULT 0",
-                        "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS bill_items_json TEXT DEFAULT ''",
-                        "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS invoice_no TEXT DEFAULT ''",
-                        "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS invoice_date TEXT DEFAULT ''",
-                    ):
-                        conn.execute(_ddl)
-                    conn.execute(
-                        "UPDATE dealerships SET brand = 'Yamaha' WHERE (brand IS NULL OR TRIM(brand) = '' OR brand = 'TVS') AND (UPPER(dealer_code) LIKE '%YASOTHA%' OR UPPER(dealer_code) LIKE '%YAMAHA%' OR UPPER(dealer_code) LIKE '%_YMH')"
-                    )
-                    return
+                    return False
             except Exception:
                 pass
             conn.execute("SELECT pg_advisory_xact_lock(?)", (7219041,))
