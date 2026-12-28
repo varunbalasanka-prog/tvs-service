@@ -4678,6 +4678,11 @@
                 alert(d.message || 'Unable to switch dealership!');
             }
         }
+        window.addEventListener('storage', function(e) {
+            if (e && e.key === 'dealerCode' && e.newValue && e.oldValue && e.newValue !== e.oldValue) {
+                window.location.reload();
+            }
+        });
 
         function openDealershipMasterModal() {
             const m = document.getElementById('dealershipMasterModal');

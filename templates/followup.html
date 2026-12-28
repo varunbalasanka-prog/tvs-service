@@ -9619,6 +9619,11 @@
                 alert(d.message || 'Unable to switch dealership!');
             }
         }
+        window.addEventListener('storage', function(e) {
+            if (e && e.key === 'dealerCode' && e.newValue && e.oldValue && e.newValue !== e.oldValue) {
+                window.location.reload();
+            }
+        });
         function toggleFuPwdEye(inputId, btn) {
             const inp = document.getElementById(inputId);
             if (!inp) return;
