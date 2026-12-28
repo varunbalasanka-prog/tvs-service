@@ -1755,13 +1755,9 @@ def _init_db_impl():
     ensure_sql_data_dir()
     with raw_db_session() as conn:
         if USE_POSTGRES:
-            # Several serverless instances can cold-start at once; serialise the schema/backfill work
-            # (held until this transaction commits) so they don't deadlock on the same tables.
-            conn.execute("SELECT pg_advisory_xact_lock(?)", (7219041,))
-            # Fast-path: if latest schema & indexes already exist, skip redundant DDL (CREATE INDEX / ALTER TABLE)
-            # so cold-starting workers never acquire ShareLock/AccessExclusiveLock during active uploads.
+            # Fast-path: check base schema & new columns WITHOUT locking first so /login never hangs on cold start.
             try:
-                _pg_ready = (
+                _new_cols_ok = (
                     conn.execute(
                         "SELECT 1 FROM information_schema.columns WHERE table_name = 'dealerships' AND column_name = 'brand'"
                     ).fetchone()
@@ -1771,41 +1767,45 @@ def _init_db_impl():
                     and conn.execute(
                         "SELECT 1 FROM information_schema.columns WHERE table_name = 'service_vehicles' AND column_name = 'spares_net'"
                     ).fetchone()
+                )
+                _base_pg_ready = (
+                    conn.execute(
+                        "SELECT 1 FROM information_schema.columns WHERE table_name = 'dealerships' AND column_name = 'psf_cutoff_date'"
+                    ).fetchone()
                     and conn.execute(
                         "SELECT 1 FROM pg_indexes WHERE indexname = 'uq_psf_cards_dealer_dedup'"
-                    ).fetchone()
-                    and conn.execute(
-                        "SELECT 1 FROM pg_indexes WHERE indexname = 'uq_vehicle_sales_dealer_frame'"
-                    ).fetchone()
-                    and conn.execute(
-                        "SELECT 1 FROM pg_indexes WHERE indexname = 'uq_advisors_dealer_name'"
-                    ).fetchone()
-                    and conn.execute(
-                        "SELECT 1 FROM pg_indexes WHERE indexname = 'uq_technicians_dealer_name'"
-                    ).fetchone()
-                    and conn.execute(
-                        "SELECT 1 FROM pg_indexes WHERE indexname = 'uq_cces_dealer_name'"
-                    ).fetchone()
-                    and conn.execute(
-                        "SELECT 1 FROM pg_indexes WHERE indexname = 'uq_admins_dealer_login'"
-                    ).fetchone()
-                    and conn.execute(
-                        "SELECT 1 FROM pg_indexes WHERE indexname = 'uq_uploaders_dealer_name'"
-                    ).fetchone()
-                    and conn.execute(
-                        "SELECT 1 FROM pg_indexes WHERE indexname = 'uq_sched_master_dealer_kw'"
-                    ).fetchone()
-                    and conn.execute(
-                        "SELECT 1 FROM pg_indexes WHERE indexname = 'idx_fal_event_cust'"
                     ).fetchone()
                     and conn.execute(
                         "SELECT 1 FROM pg_indexes WHERE indexname = 'idx_amc_adv'"
                     ).fetchone()
                 )
-                if _pg_ready:
+                if _base_pg_ready and _new_cols_ok:
+                    return
+                if _base_pg_ready and not _new_cols_ok:
+                    conn.execute("SELECT pg_advisory_xact_lock(?)", (7219041,))
+                    try:
+                        conn.execute("SET LOCAL lock_timeout = '3000'")
+                    except Exception:
+                        pass
+                    for _ddl in (
+                        "ALTER TABLE dealerships ADD COLUMN IF NOT EXISTS brand TEXT DEFAULT 'TVS'",
+                        "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS service_bay TEXT DEFAULT ''",
+                        "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS spares_taxable REAL DEFAULT 0",
+                        "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS spares_net REAL DEFAULT 0",
+                        "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS labour_taxable REAL DEFAULT 0",
+                        "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS labour_net REAL DEFAULT 0",
+                        "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS bill_items_json TEXT DEFAULT ''",
+                        "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS invoice_no TEXT DEFAULT ''",
+                        "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS invoice_date TEXT DEFAULT ''",
+                    ):
+                        conn.execute(_ddl)
+                    conn.execute(
+                        "UPDATE dealerships SET brand = 'Yamaha' WHERE (brand IS NULL OR TRIM(brand) = '' OR brand = 'TVS') AND (UPPER(dealer_code) LIKE '%YASOTHA%' OR UPPER(dealer_code) LIKE '%YAMAHA%' OR UPPER(dealer_code) LIKE '%_YMH')"
+                    )
                     return
             except Exception:
                 pass
+            conn.execute("SELECT pg_advisory_xact_lock(?)", (7219041,))
         conn.executescript(SCHEMA_SQL)
 
         pd_cols = {r["name"] for r in conn.execute("PRAGMA table_info(pickup_drop)").fetchall()}
