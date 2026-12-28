@@ -505,7 +505,7 @@ class _OverflowPool:
 _OVERFLOW = _OverflowPool()
 
 
-def get_pg_connection(dsn, max_size=6):
+def get_pg_connection(dsn, max_size=3):
     dsn = _effective_dsn(dsn)
     pool = _POOL["pool"]
     if pool is None:
@@ -516,12 +516,11 @@ def get_pg_connection(dsn, max_size=6):
                     dsn,
                     min_size=0,
                     max_size=max_size,
-                    max_idle=30,
-                    max_lifetime=300,
+                    max_idle=10,
+                    max_lifetime=180,
                     configure=_configure,
-                    check=ConnectionPool.check_connection,
-                    kwargs={"autocommit": False, "prepare_threshold": None, "connect_timeout": 15},
-                    timeout=60,
+                    kwargs={"autocommit": False, "prepare_threshold": None, "connect_timeout": 8},
+                    timeout=20,
                     open=True,
                 )
                 _POOL["pool"] = pool

@@ -6171,9 +6171,22 @@ def seed_yamaha_schedules(dealer_code=None):
                 )
 
 
+_YAMAHA_DEALER_CACHE = {}
+
+
+def invalidate_yamaha_dealer_cache():
+    _YAMAHA_DEALER_CACHE.clear()
+
+
 def is_yamaha_dealer(dealer_code=None):
-    """Return True when the active (or given) dealership has brand='Yamaha' (with YASOTHA/YAMAHA fallback)."""
+    """Return True when the active (or given) dealership has brand='Yamaha' (cached 60s to avoid nested pool calls)."""
+    import time as _t
     dc = normalize_dealer_code(dealer_code or get_active_dealer_code())
+    now_ts = _t.monotonic()
+    ent = _YAMAHA_DEALER_CACHE.get(dc)
+    if ent and (now_ts - ent[1]) < 60.0:
+        return ent[0]
+    res = ("YASOTHA" in dc) or ("YAMAHA" in dc) or dc.endswith("_YMH")
     try:
         with raw_db_session() as rconn:
             row = rconn.execute(
@@ -6183,12 +6196,13 @@ def is_yamaha_dealer(dealer_code=None):
             if row:
                 b = str(row["brand"] or "").strip().lower()
                 if b == "yamaha":
-                    return True
-                if b == "tvs":
-                    return False
+                    res = True
+                elif b == "tvs":
+                    res = False
     except Exception:
         pass
-    return ("YASOTHA" in dc) or ("YAMAHA" in dc) or dc.endswith("_YMH")
+    _YAMAHA_DEALER_CACHE[dc] = (res, now_ts)
+    return res
 
 
 def resolve_yamaha_model_name(raw_code, fallback_name=""):
