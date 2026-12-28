@@ -212,10 +212,33 @@ def translate_sql(sql, id_tables=frozenset()):
     if im:
         mode = (im.group(2) or "").upper()
         table = im.group(3)
+        t_low = table.lower()
+        _comp_map = {
+            "allocation_selections": "scope_key",
+            "pd_charge_slabs": "vehicle_condition",
+            "service_schedule_master": "model_keyword",
+            "vehicle_sales": "frame_no",
+            "service_vehicles": "dedup_key",
+            "psf_cards": "dedup_key",
+            "advisors": "name",
+            "technicians": "name",
+            "cces": "name",
+            "admins": "login_id",
+            "uploaders": "name",
+        }
+        _ck = _comp_map.get(t_low)
+        if _ck:
+            out = re.sub(
+                rf"\bON\s+CONFLICT\s*\(\s*{_ck}\s*\)",
+                f"ON CONFLICT(dealer_code, {_ck})",
+                out,
+                count=1,
+                flags=re.I,
+            )
         out = re.sub(r"^\s*INSERT\s+OR\s+(IGNORE|REPLACE)\s+INTO", "INSERT INTO", out, flags=re.I)
         if mode in ("IGNORE", "REPLACE") and not re.search(r"\bON\s+CONFLICT\b", out, re.I):
             out += " ON CONFLICT DO NOTHING"
-        if table.lower() in id_tables and not re.search(r"\bRETURNING\b", out, re.I):
+        if t_low in id_tables and not re.search(r"\bRETURNING\b", out, re.I):
             out += " RETURNING id"
     return "query", out
 

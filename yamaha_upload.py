@@ -99,6 +99,9 @@ def _detect_yamaha_file(fpath):
     if "invoice no" in cols_low and "job card no" in cols_low and "item type" in cols_low and "mechanic name" in cols_low:
         return "YMH_DELIVERY_DETAILS", {"sheet": sheets[0]}
 
+    if "job card no" in cols_low and "mechanic name" in cols_low and "supervisor name" in cols_low and "job card status" in cols_low:
+        return "YMH_JCR117", {"sheet": sheets[0]}
+
     if "job card no" in cols_low and "job card date" in cols_low and "supervisor name" in cols_low and "status" in cols_low:
         return "YMH_JC_REPORT", {"sheet": sheets[0]}
 
@@ -463,6 +466,192 @@ def _import_yamaha_jc_report(conn, fpath, info):
     return {"jc_inserted": len(ins_rows), "jc_updated": len(upd_rows), "customers_synced": len(cust_updates)}
 
 
+def _import_yamaha_jcr117(conn, fpath, info):
+    """Import Yamaha JCR117 Allocation + Closing Report (equivalent to TVS S904 + S605 summary)."""
+    df = pd.read_excel(fpath, sheet_name=info["sheet"], dtype=str)
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    existing_sv = {
+        str(r["dedup_key"]): dict(r)
+        for r in conn.execute(
+            "SELECT id, dedup_key, delivery_date, jc_closed_time, spares_taxable, spares_net, labour_taxable, labour_net, bill_items_json FROM service_vehicles WHERE dedup_key LIKE 'YMH_JC:%'"
+        ).fetchall()
+    }
+    adv_set, tech_set = set(), set()
+    ins_rows, upd_rows = [], []
+    cust_updates = {}
+
+    for _, r in df.iterrows():
+        jc_no = str(r.get("Job Card No") or "").strip()
+        if not jc_no or jc_no.lower() == "nan":
+            continue
+        jc_iso = _to_iso_date(r.get("Job Card Date") or "")
+        jc_time = str(r.get("Job Card Time") or "").strip()
+        in_time = f"{jc_iso} {jc_time}".strip() if (jc_iso and jc_time and jc_time.lower() != "nan") else jc_iso
+
+        raw_status = str(r.get("Job Card Status") or "").strip().lower()
+        srv_type = str(r.get("Service Type") or "").strip()
+        srv_no = str(r.get("Service No") or "").strip()
+        is_pdi = 1 if ("pdi" in raw_status or srv_type.lower() == "pdi") else 0
+
+        inv_no = str(r.get("Job Card Invoice No") or "").strip()
+        if inv_no.lower() == "nan":
+            inv_no = ""
+        cls_iso = _to_iso_date(r.get("Job Card Invoice/ Closing Date") or "")
+        cls_time = str(r.get("Job Card Invoice/ Closing Time") or "").strip()
+        cls_dt_disp = f"{cls_iso} {cls_time}".strip() if (cls_iso and cls_time and cls_time.lower() != "nan") else cls_iso
+
+        if "cancel" in raw_status:
+            jc_status, has_604, has_605, del_iso = "Cancelled", 1, 0, ""
+        elif "invoice" in raw_status or "closed" in raw_status:
+            jc_status, has_604, has_605, del_iso = "Closed", 1, 1, (cls_iso or jc_iso)
+        else:
+            jc_status, has_604, has_605, del_iso = "Open", 1, 0, ""
+
+        adv = _canon_staff_upper(r.get("Supervisor Name") or r.get("Service Advisor Name"))
+        tech = _canon_staff_upper(r.get("Mechanic Name"))
+        bay = str(r.get("Service Bay") or "").strip().upper()
+        if bay in ("NAN", "NONE", "NULL"):
+            bay = ""
+        br = resolve_yamaha_bay_branch(conn, bay, del_iso or jc_iso, fallback_branch="Theni")
+        if adv:
+            adv_set.add(adv)
+        if tech:
+            tech_set.add(tech)
+
+        reg_no = clean_vehicle_id(r.get("Registration No") or "").upper()
+        frame_no = clean_vehicle_id(r.get("Chassis No") or "").upper()
+        model = resolve_yamaha_model_name(r.get("Model Code"), r.get("Model Name"))
+        cname = str(r.get("Customer Name") or "").strip()
+        mob = normalize_mobile_number(r.get("Customer Mobile No.") or "")
+        km = str(r.get("Meter Reading") or "").replace(".0", "").strip()
+        if km.lower() == "nan":
+            km = ""
+
+        sp_net = _safe_float(r.get("Total Items Amount"))
+        lb_net = _safe_float(r.get("Total Service Amount"))
+        tot_bill = _safe_float(r.get("Invoice Value")) or round(sp_net + lb_net, 2)
+
+        dkey = f"YMH_JC:{jc_no}"
+        prev = existing_sv.get(dkey)
+        if prev:
+            eff_del = del_iso or prev.get("delivery_date") or ""
+            eff_cls = cls_dt_disp or prev.get("jc_closed_time") or eff_del
+            eff_sp_net = sp_net if sp_net > 0 else float(prev.get("spares_net") or 0)
+            eff_lb_net = lb_net if lb_net > 0 else float(prev.get("labour_net") or 0)
+            eff_tot = tot_bill if tot_bill > 0 else round(eff_sp_net + eff_lb_net, 2)
+            upd_rows.append((
+                reg_no, frame_no, model, cname, mob, mob, br, br, bay,
+                jc_no, jc_iso, jc_iso, in_time, eff_del, eff_cls, eff_cls,
+                inv_no, eff_del, adv, tech, srv_type, km,
+                jc_status, is_pdi, has_604, max(has_605, 1 if eff_del else 0),
+                eff_sp_net, eff_lb_net, eff_sp_net, eff_lb_net, eff_tot, prev["id"],
+            ))
+        else:
+            ins_rows.append((
+                now_str, reg_no, frame_no, model, cname, mob, mob, br, br, bay,
+                jc_no, jc_iso, jc_iso, in_time, del_iso, cls_dt_disp, cls_dt_disp,
+                inv_no, del_iso, adv, tech, srv_type, km,
+                jc_status, is_pdi, has_604, has_605,
+                sp_net, lb_net, sp_net, lb_net, tot_bill, "YMH_JCR117", dkey,
+            ))
+
+        if jc_status == "Closed" and not is_pdi and (frame_no or reg_no):
+            vk = frame_no or reg_no
+            prev_c = cust_updates.get(vk)
+            if not prev_c or del_iso >= prev_c["jc_iso"]:
+                cust_updates[vk] = {
+                    "reg_no": reg_no, "frame_no": frame_no, "model": model,
+                    "customer_name": cname, "mobile": mob, "jc_iso": del_iso or jc_iso,
+                    "srv_type": srv_type, "srv_no": srv_no,
+                }
+
+    if upd_rows:
+        conn.executemany(
+            """
+            UPDATE service_vehicles
+            SET reg_no=?, frame_no=?, model=?, customer_name=?, mobile=?, mobile_1=?,
+                branch=?, resolved_branch=?, service_bay=COALESCE(NULLIF(?, ''), service_bay),
+                jc_no=?, job_card_date=?, inflow_date=?, veh_in_time=?,
+                delivery_date=?, jc_closed_time=?, veh_out_time=?,
+                invoice_no=COALESCE(NULLIF(?, ''), invoice_no),
+                invoice_date=COALESCE(NULLIF(?, ''), invoice_date),
+                advisor_name=COALESCE(NULLIF(?, ''), advisor_name),
+                technician_name=COALESCE(NULLIF(?, ''), technician_name),
+                service_type=?, km=COALESCE(NULLIF(?, ''), km),
+                jc_status=?, is_pdi=?, has_s604=?, has_s605=?, has_s904=1,
+                spares_net=?, labour_net=?, invoiced_parts=?, invoiced_labour=?, total_bill=?
+            WHERE id=?
+            """,
+            upd_rows,
+        )
+    if ins_rows:
+        conn.executemany(
+            """
+            INSERT INTO service_vehicles (
+                uploaded_at, reg_no, frame_no, model, customer_name, mobile, mobile_1,
+                branch, resolved_branch, service_bay, jc_no, job_card_date, inflow_date,
+                veh_in_time, delivery_date, jc_closed_time, veh_out_time,
+                invoice_no, invoice_date, advisor_name, technician_name, service_type, km,
+                jc_status, is_pdi, has_s604, has_s605, has_s904,
+                spares_net, labour_net, invoiced_parts, invoiced_labour, total_bill,
+                sheet_type, source, dedup_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 'YMH_JCR117', ?, ?)
+            """,
+            ins_rows,
+        )
+
+    _ensure_yamaha_staff(conn, adv_set, tech_set)
+
+    cust_map = {}
+    for cr in conn.execute("SELECT id, reg_no, frame_no, sale_date, actual_service_date, mobile_1 FROM customers").fetchall():
+        fn = clean_vehicle_id(cr["frame_no"]).upper()
+        rn = clean_vehicle_id(cr["reg_no"]).upper()
+        if fn:
+            cust_map[fn] = dict(cr)
+        if rn:
+            cust_map[rn] = dict(cr)
+
+    for info_c in cust_updates.values():
+        c = cust_map.get(info_c["frame_no"]) or cust_map.get(info_c["reg_no"])
+        if c:
+            nxt_lbl, nxt_due = get_yamaha_service_due(c.get("sale_date") or "", info_c["jc_iso"], info_c["srv_no"], model_name=info_c["model"])
+            if not str(c.get("actual_service_date") or "") or info_c["jc_iso"] >= str(c.get("actual_service_date") or ""):
+                conn.execute(
+                    """
+                    UPDATE customers
+                    SET reg_no = COALESCE(NULLIF(?, ''), reg_no),
+                        mobile_1 = COALESCE(NULLIF(mobile_1, ''), ?),
+                        last_service_date = ?, last_service_type = ?, actual_service_date = ?,
+                        service_type = ?, service_due_date = ?
+                    WHERE id = ?
+                    """,
+                    (info_c["reg_no"], info_c["mobile"], info_c["jc_iso"], info_c["srv_type"], info_c["jc_iso"], nxt_lbl, nxt_due, c["id"]),
+                )
+        else:
+            nxt_lbl, nxt_due = get_yamaha_service_due("", info_c["jc_iso"], info_c["srv_no"], model_name=info_c["model"])
+            conn.execute(
+                """
+                INSERT INTO customers (
+                    reg_no, frame_no, model, customer_name, mobile_1,
+                    branch, last_service_date, last_service_type, actual_service_date,
+                    service_type, service_due_date, current_status, source
+                ) VALUES (?, ?, ?, ?, ?, 'Theni', ?, ?, ?, ?, ?, 'Service Done Without Follow-up', 'YMH_JCR117')
+                """,
+                (
+                    info_c["reg_no"], info_c["frame_no"], info_c["model"], info_c["customer_name"],
+                    info_c["mobile"], info_c["jc_iso"], info_c["srv_type"], info_c["jc_iso"], nxt_lbl, nxt_due,
+                ),
+            )
+
+    return {
+        "jcr117_inserted": len(ins_rows),
+        "jcr117_updated": len(upd_rows),
+        "advisors_synced": len(adv_set),
+        "mechanics_synced": len(tech_set),
+        "customers_synced": len(cust_updates),
+    }
+
+
 def _import_yamaha_delivery_details(conn, fpath, info):
     """Stream-parse large Yamaha Delivery Details Excel (read_only=True) & batch-write 1 row per JC."""
     wb = openpyxl.load_workbook(fpath, read_only=True, data_only=True)
@@ -717,6 +906,8 @@ def _run_yamaha_files_sync(saved_items, dealer_code, job_id=None):
                     stats = _import_yamaha_sale_2024_2025(conn, fpath, info)
                 elif ftype == "YMH_JC_REPORT":
                     stats = _import_yamaha_jc_report(conn, fpath, info)
+                elif ftype == "YMH_JCR117":
+                    stats = _import_yamaha_jcr117(conn, fpath, info)
                 elif ftype == "YMH_DELIVERY_DETAILS":
                     stats = _import_yamaha_delivery_details(conn, fpath, info)
                 elif ftype == "YMH_AMC":
