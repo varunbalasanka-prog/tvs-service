@@ -15047,6 +15047,7 @@ def api_followup_reminders():
         "is_sunday_today": is_sun_today,
         "auto_closed_s604": rec_res["auto_closed"],
         "auto_reversed_s604": rec_res["auto_reversed"],
+        "sunday_callbacks_shifted": rec_res.get("sunday_callbacks_shifted", 0),
         "pending_audit_count": pending_audit_cnt,
         "missed_3h": missed_3h,
         "reversed_s604": reversed_s604_notes,

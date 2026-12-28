@@ -5839,6 +5839,7 @@
                 const rawAppt = _getActiveApptDateStrForCard(c);
                 const parsedMs = _parseApptDateTimeMs(rawAppt);
                 if (isNaN(parsedMs)) return false;
+                if (new Date(parsedMs).getDay() === 0) return false;
                 return (nowMs - parsedMs) >= (3 * 3600 * 1000);
             });
         }
@@ -5875,6 +5876,27 @@
             });
         }
 
+        function getOverdueCallbacksBeforeToday() {
+            const todayIso = getTodayIsoLocal();
+            const list = (currentCustomersData || []).filter(c => {
+                if (classifyCustomerSection(c) !== 'callback') return false;
+                const cb3 = _extractIsoDatePrefix(c['3rd Call Back Date']);
+                const cb2 = _extractIsoDatePrefix(c['2nd Call Back Date']);
+                const cb1 = _extractIsoDatePrefix(c['1st Call Back Date']);
+                const activeCb = cb3 || cb2 || cb1;
+                if (!activeCb || activeCb >= todayIso) return false;
+                if (cb3) return _isOpenStageStatus(c['3rd Call Back Status']);
+                if (cb2) return _isOpenStageStatus(c['2nd Call Back Status']);
+                return _isOpenStageStatus(c['1st Call Back Status']);
+            });
+            list.sort((a, b) => {
+                const da = _extractIsoDatePrefix(a['3rd Call Back Date'] || a['2nd Call Back Date'] || a['1st Call Back Date']) || '';
+                const db = _extractIsoDatePrefix(b['3rd Call Back Date'] || b['2nd Call Back Date'] || b['1st Call Back Date']) || '';
+                return da.localeCompare(db);
+            });
+            return list;
+        }
+
         function handleCardClick(index) {
             const cust = currentCustomersData[index];
             if (!cust) return;
@@ -5889,9 +5911,23 @@
                     if (ovIdx >= 0) return handleCardClick(ovIdx);
                 }
 
-                // Anti-Cherry-Picking Hard Block: block opening fresh 'not_started' cards while Due/Overdue Call Backs or 2nd/3rd Follow-ups are pending
+                // Strict Priority Lock: Complete previous-day (< today) pending Call Backs before opening today's / new works!
                 const todayIso = getTodayIsoLocal();
                 const custSec = classifyCustomerSection(cust);
+                const overdueCbs = getOverdueCallbacksBeforeToday();
+                if (overdueCbs.length > 0 && !overdueCbs.some(x => x.row_index === cust.row_index)) {
+                    const allowPastOverride = ['appointment', 'reentry', 'dissatisfied'].includes(custSec);
+                    if (!allowPastOverride) {
+                        const firstCb = overdueCbs[0];
+                        const fDate = _extractIsoDatePrefix(firstCb['3rd Call Back Date'] || firstCb['2nd Call Back Date'] || firstCb['1st Call Back Date']) || '';
+                        alert(`🔒 பழைய கால்பேக் பெண்டிங் (${overdueCbs.length} வண்டிகள்)!\n\nமுதலில் பழைய தேதியான ${fDate} (${firstCb.customer_name} — ${firstCb.vehicle_id}) போன்ற Pending Call Back வண்டிகளை முடித்த பிறகே இன்றைய / புதிய வண்டிகளைத் திறக்க முடியும்!`);
+                        const fIdx = currentCustomersData.indexOf(firstCb);
+                        if (fIdx >= 0) return handleCardClick(fIdx);
+                        return;
+                    }
+                }
+
+                // Anti-Cherry-Picking Hard Block: block opening fresh 'not_started' cards while Due/Overdue Call Backs or 2nd/3rd Follow-ups are pending
                 const custCat = getTodayWorkCategory(cust, todayIso);
                 if (custSec === 'not_started' && custCat !== 'callback' && custCat !== 'in_followup') {
                     const pendingDue = getPendingDueCallbacksAndFollowups();

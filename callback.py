@@ -420,6 +420,8 @@ def save_callback_status():
                     updates["cb1_actual"] = actual_calling_time
                     updates["cb1_status"] = cb_status
                     if cb_status == "Call Back":
+                        from db import shift_date_str_off_sunday
+                        sub_date = shift_date_str_off_sunday(sub_date)
                         updates["current_status"] = f"2nd Call Back ({sub_date})"
                         updates["cb2_date"] = sub_date
                     elif cb_status in ("Not Contactable", "Not Reachable", "Switch Off", "Ringing Not Response"):
@@ -467,6 +469,8 @@ def save_callback_status():
                     updates["cb2_actual"] = actual_calling_time
                     updates["cb2_status"] = cb_status
                     if cb_status == "Call Back":
+                        from db import shift_date_str_off_sunday
+                        sub_date = shift_date_str_off_sunday(sub_date)
                         updates["current_status"] = f"3rd Call Back ({sub_date})"
                         updates["cb3_date"] = sub_date
                     elif cb_status in ("Not Contactable", "Not Reachable", "Switch Off", "Ringing Not Response"):

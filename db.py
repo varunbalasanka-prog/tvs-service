@@ -8070,6 +8070,62 @@ def repair_corrupted_not_started_statuses(conn):
     return {"repaired_not_started": repaired_ns, "repaired_deferred_active": repaired_def}
 
 
+def shift_date_str_off_sunday(date_str):
+    """If date_str (YYYY-MM-DD or YYYY-MM-DD HH:MM [AM/PM]) falls on a Sunday, shift to Monday preserving time."""
+    raw = str(date_str or "").strip()
+    if not raw:
+        return raw
+    d_obj = parse_date_obj(raw)
+    if not d_obj or d_obj.weekday() != 6:
+        return raw
+    mon_iso = (d_obj + timedelta(days=1)).strftime("%Y-%m-%d")
+    m_iso = re.match(r"^\d{4}-\d{2}-\d{2}(.*)$", raw)
+    if m_iso:
+        return f"{mon_iso}{m_iso.group(1)}"
+    m_dmy = re.match(r"^\d{1,2}[-/]\d{1,2}[-/]\d{4}(.*)$", raw)
+    if m_dmy:
+        return f"{mon_iso}{m_dmy.group(1)}"
+    return mon_iso
+
+
+def auto_shift_sunday_callbacks_to_monday(conn):
+    """Shift any open Call Back date (cb1/cb2/cb3) that landed on a Sunday forward to Monday."""
+    rows = conn.execute(
+        """
+        SELECT id, cb1_date, cb1_actual, cb2_date, cb2_actual, cb3_date, cb3_actual, current_status
+        FROM customers
+        WHERE (LOWER(COALESCE(current_status, '')) LIKE '%call back%'
+               OR LOWER(COALESCE(current_status, '')) LIKE '%callback%')
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%service done%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%dropped%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%cancel%'
+        """
+    ).fetchall()
+    shifted = 0
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    for r in rows:
+        upds = {}
+        new_st = str(r["current_status"] or "")
+        for dc, ac in (("cb1_date", "cb1_actual"), ("cb2_date", "cb2_actual"), ("cb3_date", "cb3_actual")):
+            if str(r[ac] or "").strip():
+                continue
+            val = str(r[dc] or "").strip()
+            if not val:
+                continue
+            sh = shift_date_str_off_sunday(val)
+            if sh != val:
+                upds[dc] = sh
+                if val in new_st:
+                    new_st = new_st.replace(val, sh)
+        if upds:
+            upds["current_status"] = new_st
+            upds["updated_at"] = now_str
+            set_sql = ", ".join(f"{k} = ?" for k in upds.keys())
+            conn.execute(f"UPDATE customers SET {set_sql} WHERE id = ?", list(upds.values()) + [r["id"]])
+            shifted += 1
+    return shifted
+
+
 def count_pending_free_service_audit(conn):
     """Return count of pending 1st Free Service Dropping Audit cards."""
     try:
@@ -8098,8 +8154,9 @@ def reconcile_awaiting_s604_now(conn):
     awaiting_rows = conn.execute(
         f"SELECT {rev_cols} FROM customers WHERE LOWER(COALESCE(current_status, '')) LIKE '%awaiting s604%'"
     ).fetchall()
+    sun_cb_shifted = auto_shift_sunday_callbacks_to_monday(conn)
     if not awaiting_rows:
-        return {"auto_closed": 0, "auto_reversed": 0, "reversed_regs": []}
+        return {"auto_closed": 0, "auto_reversed": 0, "reversed_regs": [], "sunday_callbacks_shifted": sun_cb_shifted}
 
     sv_by_key = {}
     target_rks = sorted({clean_vehicle_id(r["reg_no"]).upper() for r in awaiting_rows if clean_vehicle_id(r["reg_no"])})
@@ -8214,7 +8271,7 @@ def reconcile_awaiting_s604_now(conn):
             auto_reversed += 1
             reversed_regs.append(str(rd.get("reg_no") or "").strip())
 
-    return {"auto_closed": auto_closed, "auto_reversed": auto_reversed, "reversed_regs": reversed_regs}
+    return {"auto_closed": auto_closed, "auto_reversed": auto_reversed, "reversed_regs": reversed_regs, "sunday_callbacks_shifted": sun_cb_shifted}
 
 
 def run_auto_portal_cleanup(conn, skip_full_backfill=False):

@@ -1318,6 +1318,8 @@ def save_calling_status():
                         }
 
                 elif norm_c_status == "call back":
+                    from db import shift_date_str_off_sunday
+                    sub_date = shift_date_str_off_sunday(sub_date)
                     updates["cb1_date"] = sub_date
                     updates["current_status"] = f"1st Call Back ({sub_date})"
                 elif norm_c_status in ["dissatisfied", "previous service complaint"]:
@@ -1389,6 +1391,8 @@ def save_calling_status():
                 elif norm_c_status == "out of station":
                     updates["out_of_station_type"] = oos_type
                     if oos_type == "Temporary":
+                        from db import shift_date_str_off_sunday
+                        sub_date = shift_date_str_off_sunday(sub_date)
                         updates["cb1_date"] = sub_date
                         updates["current_status"] = f"1st Call Back ({sub_date}) - Out of Station (Temporary)"
                     else:
