@@ -52,6 +52,7 @@ from db import (
     find_sibling_customer_with_active_appointment,
     filter_sunday_slots,
     format_commitment_window,
+    format_date_iso,
     format_time_12h,
     generate_4digit_otp,
     get_advisor_mobile_mapping,
