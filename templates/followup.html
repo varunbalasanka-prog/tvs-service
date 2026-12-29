@@ -5832,9 +5832,32 @@
             return _cleanApptDtVal(c['Re Entry Appointment Due Date']) || _cleanApptDtVal(c['2nd Reschedule Date']) || _cleanApptDtVal(c['1st Reschedule Date']) || _cleanApptDtVal(c['Appointment Date']);
         }
 
+        function _isAssignedToCurrentCce(c) {
+            if (!c) return false;
+            if (getCurrentRole() !== 'cce') return true;
+            const myCce = (localStorage.getItem('userName') || '').trim().toLowerCase();
+            if (!myCce) return true;
+            const cardCce = String(c.cce_name || c.temp_assigned_cce || '').trim().toLowerCase();
+            if (!cardCce) return true;
+            return cardCce === myCce;
+        }
+
+        function _isActivePdStageCard(c) {
+            if (!c || !isPickupDropCustomer(c)) return false;
+            return Boolean(
+                isWaitingForCceConfirmation(c)
+                || isWaitingForPickupCustomer(c)
+                || isAdvisorAssignedPendingJc(c)
+                || isWaitingForDroppingCustomer(c)
+            );
+        }
+
         function getOverdue3HrAppointments() {
             const nowMs = Date.now();
             return (currentCustomersData || []).filter(c => {
+                if (!_isAssignedToCurrentCce(c)) return false;
+                // Already picked-up / awaiting JC / awaiting Drop OTP P&D cards are active workshop drops, NOT missed appointments
+                if (isPickupDropCustomer(c) && (isPickupDoneOrOtpVerified(c) || isAdvisorAssignedPendingJc(c) || isWaitingForDroppingCustomer(c))) return false;
                 const st = String(c.current_status || '').toLowerCase();
                 if (!st.includes('appointment fixed') && !st.includes('reschedule')) return false;
                 if (st.includes('service done') || st.includes('dropped') || st.includes('cancel') || st.includes('awaiting s604') || st.includes('appointment done')) return false;
@@ -5849,6 +5872,8 @@
         function getPendingDueCallbacksAndFollowups() {
             const todayIso = getTodayIsoLocal();
             return (currentCustomersData || []).filter(c => {
+                if (!_isAssignedToCurrentCce(c)) return false;
+                if (_isActivePdStageCard(c)) return false;
                 const sec = classifyCustomerSection(c);
                 if (!['callback', 'in_followup', 'not_started'].includes(sec)) return false;
                 if (hasCustomerTouchedToday(c, todayIso)) return false;
@@ -5881,6 +5906,8 @@
         function getOverdueCallbacksBeforeToday() {
             const todayIso = getTodayIsoLocal();
             const list = (currentCustomersData || []).filter(c => {
+                if (!_isAssignedToCurrentCce(c)) return false;
+                if (_isActivePdStageCard(c)) return false;
                 if (classifyCustomerSection(c) !== 'callback') return false;
                 const cb3 = _extractIsoDatePrefix(c['3rd Call Back Date']);
                 const cb2 = _extractIsoDatePrefix(c['2nd Call Back Date']);
@@ -5899,34 +5926,40 @@
             return list;
         }
 
-        function handleCardClick(index) {
+        function handleCardClick(index, bypassLocks = false) {
             const cust = currentCustomersData[index];
             if (!cust) return;
 
-            if (getCurrentRole() === 'cce') {
+            const custSec = classifyCustomerSection(cust);
+            const isExemptFromLocks = Boolean(
+                bypassLocks
+                || isPickupDropCustomer(cust)
+                || _isActivePdStageCard(cust)
+                || isClosedSectionKey(custSec)
+                || ['appointment', 'reentry', 'dissatisfied', 'pending_audit'].includes(custSec)
+            );
+
+            if (!isExemptFromLocks && getCurrentRole() === 'cce') {
                 const overdueList = getOverdue3HrAppointments();
                 if (overdueList.length > 0 && overdueList[0].row_index !== cust.row_index) {
                     const ov = overdueList[0];
                     const ovDtDisp = _getActiveApptDateStrForCard(ov) || '';
                     alert(`⏰ 3-Hour Appointment Checkpoint!\n\n${ov.customer_name} (${ov.vehicle_id}) Appointment (${ovDtDisp}) முடிந்து 3 மணி நேரம் ஆகிவிட்டது.\nமுதலில் அந்த கார்டுக்கு Action (Service In / Reschedule / Reason) எடுத்த பிறகே மற்ற வண்டிகளைத் திறக்க முடியும்.`);
                     const ovIdx = currentCustomersData.indexOf(ov);
-                    if (ovIdx >= 0) return handleCardClick(ovIdx);
+                    if (ovIdx >= 0) return handleCardClick(ovIdx, true);
+                    return;
                 }
 
                 // Strict Priority Lock: Complete previous-day (< today) pending Call Backs before opening today's / new works!
                 const todayIso = getTodayIsoLocal();
-                const custSec = classifyCustomerSection(cust);
                 const overdueCbs = getOverdueCallbacksBeforeToday();
                 if (overdueCbs.length > 0 && !overdueCbs.some(x => x.row_index === cust.row_index)) {
-                    const allowPastOverride = ['appointment', 'reentry', 'dissatisfied'].includes(custSec);
-                    if (!allowPastOverride) {
-                        const firstCb = overdueCbs[0];
-                        const fDate = _extractIsoDatePrefix(firstCb['3rd Call Back Date'] || firstCb['2nd Call Back Date'] || firstCb['1st Call Back Date']) || '';
-                        alert(`🔒 பழைய கால்பேக் பெண்டிங் (${overdueCbs.length} வண்டிகள்)!\n\nமுதலில் பழைய தேதியான ${fDate} (${firstCb.customer_name} — ${firstCb.vehicle_id}) போன்ற Pending Call Back வண்டிகளை முடித்த பிறகே இன்றைய / புதிய வண்டிகளைத் திறக்க முடியும்!`);
-                        const fIdx = currentCustomersData.indexOf(firstCb);
-                        if (fIdx >= 0) return handleCardClick(fIdx);
-                        return;
-                    }
+                    const firstCb = overdueCbs[0];
+                    const fDate = _extractIsoDatePrefix(firstCb['3rd Call Back Date'] || firstCb['2nd Call Back Date'] || firstCb['1st Call Back Date']) || '';
+                    alert(`🔒 பழைய கால்பேக் பெண்டிங் (${overdueCbs.length} வண்டிகள்)!\n\nமுதலில் பழைய தேதியான ${fDate} (${firstCb.customer_name} — ${firstCb.vehicle_id}) போன்ற Pending Call Back வண்டிகளை முடித்த பிறகே இன்றைய / புதிய வண்டிகளைத் திறக்க முடியும்!`);
+                    const fIdx = currentCustomersData.indexOf(firstCb);
+                    if (fIdx >= 0) return handleCardClick(fIdx, true);
+                    return;
                 }
 
                 // Anti-Cherry-Picking Hard Block: block opening fresh 'not_started' cards while Due/Overdue Call Backs or 2nd/3rd Follow-ups are pending
@@ -5950,7 +5983,7 @@
                         }).catch(() => {});
                         alert(`🚫 Anti-Cherry-Picking Guard!\n\nஉங்களுக்கு இன்னும் ${pendingDue.length} Due/Overdue Call Back அல்லது Follow-up கார்டு(கள்) நிலுவையில் உள்ளன (முதலில்: ${sampleReg}).\n\nநிலுவையில் உள்ள Call Back / Follow-up கார்டுகளை முடித்த பிறகே புதிய (Not Started) வண்டியைத் திறக்க முடியும்!`);
                         const pendIdx = currentCustomersData.indexOf(firstDue);
-                        if (pendIdx >= 0) return handleCardClick(pendIdx);
+                        if (pendIdx >= 0) return handleCardClick(pendIdx, true);
                         return;
                     }
                 }
@@ -5974,7 +6007,7 @@
                 return;
             }
 
-            if (isPickupDropCustomer(cust) && (isWaitingForDroppingCustomer(cust) || !isClosedSectionKey(sec))) {
+            if (isPickupDropCustomer(cust) && (_isActivePdStageCard(cust) || !isClosedSectionKey(sec))) {
                 openPickupDropModal(cust);
                 return;
             }
@@ -6650,6 +6683,7 @@
         }
 
         async function openPickupDropModal(cust) {
+            if (!cust) return;
             activeRowIndex = cust.row_index;
             activeCustomerObj = cust;
 
@@ -6661,19 +6695,16 @@
             const dCoords = extractCoordsFromMapLink(existingDLoc);
 
             let pAreaText = cust.pd_pickup_place_label || '';
-            if ((!pAreaText || /^-?\d+\.\d+,\s*-?\d+\.\d+$/.test(pAreaText)) && pCoords) {
-                pAreaText = await reverseGeocodeAreaLabel(pCoords.lat, pCoords.lng);
-            }
+            const needsPGeo = (!pAreaText || /^-?\d+\.\d+,\s*-?\d+\.\d+$/.test(pAreaText)) && pCoords;
             if (!pAreaText) {
                 pAreaText = existingPLoc ? 'Map Location Selected' : 'இடம் தேர்வு செய்யப்படவில்லை';
             }
 
             let dAreaText = '';
+            let needsDGeo = false;
             if (!isPickupOnly) {
                 dAreaText = cust.pd_drop_place_label || '';
-                if ((!dAreaText || /^-?\d+\.\d+,\s*-?\d+\.\d+$/.test(dAreaText)) && dCoords) {
-                    dAreaText = await reverseGeocodeAreaLabel(dCoords.lat, dCoords.lng);
-                }
+                needsDGeo = (!dAreaText || /^-?\d+\.\d+,\s*-?\d+\.\d+$/.test(dAreaText)) && dCoords;
                 if (!dAreaText) {
                     dAreaText = existingDLoc ? pAreaText : 'இடம் தேர்வு செய்யப்படவில்லை';
                 }
@@ -6686,6 +6717,9 @@
                 pickup: pAreaText,
                 drop: dAreaText
             };
+
+            const pdModalEl = document.getElementById('pickupDropModal');
+            if (pdModalEl) pdModalEl.style.display = 'flex';
 
             const titleEl = document.getElementById('pdModalTitleText');
             if (titleEl) {
@@ -6767,16 +6801,38 @@
             document.getElementById('pdDropLocInput').value = isPickupOnly ? '' : existingDLoc;
 
             document.getElementById('pdModalMapPanel').style.display = 'none';
-            await populateFuPdStaffSelects(
-                cust.pd_allocated_person || '',
-                cust.pd_allocated_drop_person || '',
-                cust.branch || '',
-                {
-                    targetDate: getPdPickupDateIso(cust),
-                    reqTime: cust.pd_pickup_req || cust['Appointment Date'] || '',
-                    rowIndex: cust.row_index
-                }
-            );
+            try {
+                await populateFuPdStaffSelects(
+                    cust.pd_allocated_person || '',
+                    cust.pd_allocated_drop_person || '',
+                    cust.branch || '',
+                    {
+                        targetDate: getPdPickupDateIso(cust),
+                        reqTime: cust.pd_pickup_req || cust['Appointment Date'] || '',
+                        rowIndex: cust.row_index
+                    }
+                );
+            } catch (e) {
+                console.warn('populateFuPdStaffSelects failed:', e);
+            }
+            if (needsPGeo) {
+                reverseGeocodeAreaLabel(pCoords.lat, pCoords.lng).then(lbl => {
+                    if (!lbl || activeRowIndex !== cust.row_index) return;
+                    cust.pd_pickup_place_label = lbl;
+                    pdModalPlaceLabels.pickup = lbl;
+                    const pDisp = document.getElementById('pdPickupAreaDisplay');
+                    if (pDisp) pDisp.innerText = lbl;
+                }).catch(() => {});
+            }
+            if (needsDGeo) {
+                reverseGeocodeAreaLabel(dCoords.lat, dCoords.lng).then(lbl => {
+                    if (!lbl || activeRowIndex !== cust.row_index) return;
+                    cust.pd_drop_place_label = lbl;
+                    pdModalPlaceLabels.drop = lbl;
+                    const dDisp = document.getElementById('pdDropAreaDisplay');
+                    if (dDisp) dDisp.innerText = lbl;
+                }).catch(() => {});
+            }
             const modeSelEl = document.getElementById('pdModeSelect');
             if (modeSelEl) modeSelEl.value = (cust.pd_mode || 'pair').toLowerCase() === 'single' ? 'single' : 'pair';
             togglePdModalSlot2Visibility();
@@ -9798,9 +9854,9 @@
                         }
                     }
                 }
-                // Call Back Due & Appointment Due notifications STRICTLY ONLY for CCE (NEVER Advisor / Admin / Uploader)
+                // Call Back Due & Appointment Due notifications STRICTLY ONLY for logged-in CCE (NEVER other CCE / Advisor / Admin / Uploader)
                 const mq = getMorningQueueReason(c, todayIso);
-                if (role === 'cce' && mq && (mq.includes('Call Back') || mq.includes('Appointment'))) {
+                if (role === 'cce' && _isAssignedToCurrentCce(c) && mq && (mq.includes('Call Back') || mq.includes('Appointment'))) {
                     const key = `due_${c.row_index}_${todayIso}`;
                     if (!dismissedNotifsSet.has(key)) {
                         items.push({
@@ -9809,11 +9865,11 @@
                             color: '#d97706',
                             title: `${c.customer_name || 'Customer'} (${c.vehicle_id || '-'}) — ${mq}`,
                             row_index: c.row_index,
-                            action: () => { closeModal('notificationsModal'); const idx = currentCustomersData.indexOf(c); if (idx >= 0) handleCardClick(idx); }
+                            action: () => { closeModal('notificationsModal'); const idx = currentCustomersData.indexOf(c); if (idx >= 0) handleCardClick(idx, true); }
                         });
                     }
                 }
-                if (isPickupDropCustomer(c) && (role === 'cce' || role === 'admin')) {
+                if (isPickupDropCustomer(c) && (role === 'admin' || (role === 'cce' && _isAssignedToCurrentCce(c)))) {
                     // 1) Admin Alert when P&D booking exists or Online Booking is Confirmed by CCE
                     if (role === 'admin' && !matchesPdCategory(c, 'completed')) {
                         const confSt = (c.pd_booking_confirmation_status || 'Pending');

@@ -14180,7 +14180,7 @@ def api_cce_unallocated_pickup_alert():
             LEFT JOIN customers c ON c.id = pd.customer_id
             WHERE LOWER(COALESCE(pd.pickup_status, 'pending')) IN ('', 'pending', 'scheduled', 'revised scheduled')
               AND LOWER(COALESCE(pd.booking_confirmation_status, '')) != 'cancelled'
-              AND LOWER(TRIM(COALESCE(c.cce_name, ''))) = LOWER(TRIM(?))
+              AND LOWER(TRIM(COALESCE(NULLIF(TRIM(c.temp_assigned_cce), ''), c.cce_name, ''))) = LOWER(TRIM(?))
             ORDER BY pd.id DESC
             """,
             (cce_name,),
@@ -14987,9 +14987,35 @@ def api_followup_reminders():
             _S604_RECONCILE_CACHE[dc] = _now_ts
         if sess_role in ("uploader", "admin", "super_admin"):
             pending_audit_cnt = count_pending_free_service_audit(conn)
-        # 2. Fetch 3h+ missed appointments (skip Sundays & Awaiting S604 & closed)
+        # 2. Fetch 3h+ missed appointments (skip Sundays, Awaiting S604, already picked-up P&D drops, & closed)
+        # Strict per-CCE scoping including temp_assigned_cce leave cover
+        picked_pd_cids = set()
+        picked_pd_regs = set()
+        for pkr in conn.execute(
+            """
+            SELECT customer_id, reg_no, frame_no, pickup_status, pickup_otp_status, drop_status, type_of_request
+            FROM pickup_drop
+            WHERE LOWER(COALESCE(booking_confirmation_status, '')) != 'cancelled'
+            """
+        ).fetchall():
+            pk_st = str(pkr["pickup_status"] or "").strip().lower()
+            pk_otp = str(pkr["pickup_otp_status"] or "").strip().lower()
+            if (
+                pk_otp == "verified"
+                or "done" in pk_st
+                or "picked" in pk_st
+                or "complet" in pk_st
+                or "jc opened" in pk_st
+                or "cancel" in pk_st
+            ):
+                if pkr["customer_id"] is not None:
+                    picked_pd_cids.add(pkr["customer_id"])
+                for k_pk in (clean_vehicle_id(pkr["reg_no"]).upper(), clean_vehicle_id(pkr["frame_no"]).upper()):
+                    if k_pk:
+                        picked_pd_regs.add(k_pk)
+
         sql_ap = """
-            SELECT id, reg_no, customer_name, cce_name, branch, appointment_date,
+            SELECT id, reg_no, frame_no, customer_name, cce_name, temp_assigned_cce, branch, appointment_date,
                    resched_1_date, resched_2_date, reentry_due_date, current_status, remarks
             FROM customers
             WHERE (LOWER(COALESCE(current_status, '')) LIKE '%appointment%'
@@ -15002,20 +15028,26 @@ def api_followup_reminders():
         """
         params_ap = []
         if is_cce and sess_name:
-            sql_ap += " AND LOWER(TRIM(cce_name)) = LOWER(TRIM(?))"
+            sql_ap += " AND LOWER(TRIM(COALESCE(NULLIF(TRIM(temp_assigned_cce), ''), cce_name, ''))) = LOWER(TRIM(?))"
             params_ap.append(sess_name)
         missed_3h = []
         reversed_s604_notes = []
         for r in conn.execute(sql_ap, params_ap).fetchall():
+            eff_cce = str(r["temp_assigned_cce"] or "").strip() or str(r["cce_name"] or "").strip()
             rem_s = str(r["remarks"] or "")
             if "S604-ல் வரவில்லை" in rem_s and today_iso in rem_s:
                 reversed_s604_notes.append({
                     "id": r["id"],
                     "reg_no": str(r["reg_no"] or "").strip(),
                     "customer_name": str(r["customer_name"] or "").strip(),
-                    "cce_name": str(r["cce_name"] or "").strip(),
+                    "cce_name": eff_cce,
                     "status": str(r["current_status"] or "").strip(),
                 })
+            # Already picked-up P&D vehicles awaiting Drop OTP are NOT missed appointments
+            rk_ap = clean_vehicle_id(r["reg_no"]).upper()
+            fk_ap = clean_vehicle_id(r["frame_no"]).upper()
+            if (r["id"] in picked_pd_cids) or (rk_ap and rk_ap in picked_pd_regs) or (fk_ap and fk_ap in picked_pd_regs):
+                continue
             ad_raw = str(r["resched_2_date"] or r["resched_1_date"] or r["reentry_due_date"] or r["appointment_date"] or "").strip()
             ad_dt = parse_dt_flexible(ad_raw)
             if not ad_dt:
@@ -15027,23 +15059,34 @@ def api_followup_reminders():
                     "id": r["id"],
                     "reg_no": str(r["reg_no"] or "").strip(),
                     "customer_name": str(r["customer_name"] or "").strip(),
-                    "cce_name": str(r["cce_name"] or "").strip(),
+                    "cce_name": eff_cce,
                     "appointment_date": ad_raw,
                     "hours_overdue": round((now_dt - ad_dt).total_seconds() / 3600.0, 1),
                     "current_status": str(r["current_status"] or "").strip(),
                 })
 
-        # 3. Past-due Dropping pending (Drop OTP not completed)
+        # 3. Past-due Dropping pending (Drop OTP not completed) — STRICTLY scoped to logged-in CCE
         pd_sql = """
-            SELECT id, customer_id, reg_no, customer_name, branch, drop_req_time, drop_status, pickup_status, type_of_request
-            FROM pickup_drop
-            WHERE COALESCE(booking_confirmation_status, '') != 'Cancelled'
-              AND LOWER(COALESCE(type_of_request, 'pickup & drop')) != 'pickup only'
-              AND LOWER(COALESCE(pickup_status, '')) LIKE '%done%'
-              AND LOWER(COALESCE(drop_status, '')) NOT IN ('done', 'completed', 'delivered', 'cancelled', 'dropped / cancelled')
+            SELECT pd.id, pd.customer_id, pd.reg_no, pd.customer_name, pd.branch, pd.drop_req_time,
+                   pd.drop_status, pd.pickup_status, pd.type_of_request, pd.source,
+                   COALESCE(NULLIF(TRIM(c.temp_assigned_cce), ''), c.cce_name, '') AS effective_cce
+            FROM pickup_drop pd
+            LEFT JOIN customers c ON c.id = pd.customer_id
+            WHERE COALESCE(pd.booking_confirmation_status, '') != 'Cancelled'
+              AND LOWER(COALESCE(pd.type_of_request, 'pickup & drop')) != 'pickup only'
+              AND LOWER(COALESCE(pd.pickup_status, '')) LIKE '%done%'
+              AND LOWER(COALESCE(pd.drop_status, '')) NOT IN ('done', 'completed', 'delivered', 'cancelled', 'dropped / cancelled')
         """
         overdue_drops = []
+        sess_name_low = sess_name.strip().lower()
         for pr in conn.execute(pd_sql).fetchall():
+            eff_pd_cce = str(pr["effective_cce"] or "").strip()
+            if not eff_pd_cce:
+                m_src_cce = re.search(r"\(([^)]+)\)", str(pr["source"] or ""))
+                if m_src_cce:
+                    eff_pd_cce = m_src_cce.group(1).strip()
+            if is_cce and sess_name_low and eff_pd_cce.lower() != sess_name_low:
+                continue
             d_iso = normalize_date_iso(pr["drop_req_time"] or "") or ""
             if d_iso and d_iso < today_iso:
                 overdue_drops.append({
@@ -15051,6 +15094,7 @@ def api_followup_reminders():
                     "customer_id": pr["customer_id"],
                     "reg_no": str(pr["reg_no"] or "").strip(),
                     "customer_name": str(pr["customer_name"] or "").strip(),
+                    "cce_name": eff_pd_cce,
                     "branch": str(pr["branch"] or "").strip(),
                     "drop_req_time": str(pr["drop_req_time"] or "").strip(),
                 })
@@ -15075,10 +15119,11 @@ def api_followup_overdue_appt_audit():
     today_iso = datetime.now().date().isoformat()
     auto_clean = str(request.args.get("auto_clean") or (request.get_json(silent=True) or {}).get("auto_clean") or "").strip().lower() in ("1", "true", "yes")
     is_vo = str(session.get("access_mode") or "").strip().lower() == "view_only"
+    sess_role = str(session.get("user_role") or "").strip().lower()
+    sess_name = str(session.get("user_name") or "").strip()
     cleaned_count = 0
     with db_session() as conn:
-        rows = conn.execute(
-            """
+        audit_sql = """
             SELECT id, reg_no, frame_no, customer_name, mobile_1, model, branch,
                    cce_name, appointment_date, current_status, remarks, source,
                    last_service_date, actual_service_date, service_due_date, f1_date,
@@ -15091,9 +15136,13 @@ def api_followup_overdue_appt_audit():
               AND LOWER(COALESCE(current_status, '')) NOT LIKE '%service done%'
               AND LOWER(COALESCE(current_status, '')) NOT LIKE '%dropped%'
               AND LOWER(COALESCE(current_status, '')) NOT LIKE '%cancel%'
-            ORDER BY appointment_date ASC, id ASC
-            """
-        ).fetchall()
+        """
+        audit_params = []
+        if sess_role == "cce" and sess_name:
+            audit_sql += " AND LOWER(TRIM(COALESCE(NULLIF(TRIM(temp_assigned_cce), ''), cce_name, ''))) = LOWER(TRIM(?))"
+            audit_params.append(sess_name)
+        audit_sql += " ORDER BY appointment_date ASC, id ASC"
+        rows = conn.execute(audit_sql, audit_params).fetchall()
         rks = sorted({clean_vehicle_id(r["reg_no"]).upper() for r in rows if clean_vehicle_id(r["reg_no"])})
         fks = sorted({clean_vehicle_id(r["frame_no"]).upper() for r in rows if clean_vehicle_id(r["frame_no"])})
         sv_map = {}
