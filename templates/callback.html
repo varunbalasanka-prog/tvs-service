@@ -1046,11 +1046,11 @@
             updateWhatsAppPreview();
         }
 
-        async function fetchCbBookedSlots(dateStr) {
+        async function fetchCbBookedSlots(dateStr, forPd = true) {
             if (!dateStr) return [];
             const br = (document.getElementById('cbBranchSelect') ? document.getElementById('cbBranchSelect').value : '') || customerData['Branch'] || '';
             try {
-                const params = new URLSearchParams({ date: dateStr, branch: br, exclude_row_index: String(rowIndex), _t: String(Date.now()) });
+                const params = new URLSearchParams({ date: dateStr, branch: br, for_pd: forPd ? '1' : '0', exclude_row_index: String(rowIndex), _t: String(Date.now()) });
                 const res = await fetch(`/api/pickup_drop/booked_slots?${params.toString()}`, { cache: 'no-store' });
                 const data = await res.json();
                 if (res.ok) return data.booked_slots || data.booked_pickup_slots || [];
@@ -1073,7 +1073,7 @@
             const curVal = tEl.value;
             const isPdField = (dateId === 'cbPickupDate' || dateId === 'cbDropDate');
             const isSun = window.PdScheduling ? window.PdScheduling.isSundayDate(dEl.value) : isSundayDate(dEl.value);
-            const blockedSet = dEl.value ? new Set(await fetchCbBookedSlots(dEl.value)) : new Set();
+            const blockedSet = dEl.value ? new Set(await fetchCbBookedSlots(dEl.value, isPdField)) : new Set();
             let allowed = slotList.filter(s => !blockedSet.has(s.label));
             if (isSun && window.PdScheduling) {
                 const okLabels = new Set(window.PdScheduling.filterSundaySlots(allowed.map(s => s.label), isPdField));

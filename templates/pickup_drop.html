@@ -212,7 +212,8 @@
                 </div>
                 <div class="form-group">
                     <label>Reschedule Pickup Date:</label>
-                    <input type="date" id="pdRescheduleDt" class="form-control">
+                    <input type="date" id="pdRescheduleDt" class="form-control" onchange="refreshPdPageReschedSlots()" oninput="refreshPdPageReschedSlots()">
+                    <div id="pdRescheduleSunMsg" style="font-size:11px; color:#b91c1c; margin-top:3px; display:none;"></div>
                 </div>
                 <div class="form-group">
                     <label>Reschedule Commitment Time Slot:</label>
@@ -1035,6 +1036,32 @@
                 </html>
             `);
             w.document.close();
+        }
+
+        async function refreshPdPageReschedSlots() {
+            const dEl = document.getElementById('pdRescheduleDt');
+            const sEl = document.getElementById('pdRescheduleSlot');
+            const msgEl = document.getElementById('pdRescheduleSunMsg');
+            const br = document.getElementById('pdBranchSelect')?.value || '';
+            if (!dEl || !sEl) return;
+            const dVal = dEl.value || '';
+            if (!dVal) return;
+            try {
+                const p = new URLSearchParams({ date: dVal, branch: br, for_pd: '1', exclude_row_index: String(rowIndex || ''), _t: String(Date.now()) });
+                const r = await fetch('/api/pickup_drop/booked_slots?' + p.toString(), { cache: 'no-store' });
+                const j = await r.json();
+                if (r.ok && j.status === 'success') {
+                    if (j.sunday_blocked) {
+                        if (msgEl) { msgEl.innerText = j.message || 'ஞாயிறு பிக்கப் & டிராப் இல்லை.'; msgEl.style.display = 'block'; }
+                        sEl.innerHTML = '<option value="">-- Sunday Blocked --</option>';
+                        return;
+                    }
+                    if (msgEl) msgEl.style.display = 'none';
+                    const avail = Array.isArray(j.available_slots) ? j.available_slots : [];
+                    const prev = sEl.value || '';
+                    sEl.innerHTML = '<option value="">-- Select Commitment Slot --</option>' + avail.map(sl => `<option value="${sl}" ${sl === prev ? 'selected' : ''}>${sl}</option>`).join('');
+                }
+            } catch (e) {}
         }
 
         async function savePdDetails() {

@@ -995,10 +995,27 @@ def save_pickup_drop_allocation_status():
                     p_d_v, p_s_v = extract_date_and_slot_12h(reschedule_dt)
                     drop_resched_dt = str(data.get("drop_reschedule_dt") or "").strip()
                     ex_req_t = str((pd_row["type_of_request"] if pd_row else "") or "Pickup & Drop").strip()
+                    auto_shifted_drop_str = ""
                     if drop_resched_dt:
                         d_d_v, d_s_v = extract_date_and_slot_12h(drop_resched_dt)
-                    elif ex_req_t.lower() != "pickup only" and pd_row and str(pd_row["drop_req_time"] or "").strip():
-                        d_d_v, d_s_v = extract_date_and_slot_12h(str(pd_row["drop_req_time"] or ""))
+                    elif ex_req_t.lower() != "pickup only":
+                        old_dd, old_ds = extract_date_and_slot_12h(str((pd_row["drop_req_time"] if pd_row else "") or ""))
+                        p_dt_obj = parse_dt_flexible(f"{p_d_v} {p_s_v}")
+                        old_d_obj = parse_dt_flexible(f"{old_dd} {old_ds}") if (old_dd and old_ds) else None
+                        if old_d_obj and p_dt_obj and old_d_obj >= (p_dt_obj + timedelta(hours=3)):
+                            d_d_v, d_s_v = old_dd, old_ds
+                        elif p_dt_obj:
+                            # Auto-advance Drop forward so rescheduling Pickup to tomorrow NEVER fails due to yesterday's Drop date!
+                            shifted_d = compute_earliest_drop_dt(p_dt_obj)
+                            d_d_v = shifted_d.strftime("%Y-%m-%d")
+                            d_s_v = shifted_d.strftime("%I:%M %p")
+                            if d_s_v not in ALL_TIME_SLOTS:
+                                d_s_v = ALL_TIME_SLOTS[-1] if shifted_d.hour >= 19 else ALL_TIME_SLOTS[0]
+                            if d_d_v == p_d_v and old_ds in ALL_TIME_SLOTS and ALL_TIME_SLOTS.index(old_ds) >= ALL_TIME_SLOTS.index(d_s_v):
+                                d_s_v = old_ds
+                            auto_shifted_drop_str = f"{d_d_v} {d_s_v}"
+                        else:
+                            d_d_v, d_s_v = "", ""
                     else:
                         d_d_v, d_s_v = "", ""
                     eff_br_v = normalize_branch_label(str((pd_row["branch"] if pd_row else "") or cust_row["branch"] or "").strip())
@@ -1014,7 +1031,16 @@ def save_pickup_drop_allocation_status():
                         exclude_customer_id=cust_row["id"],
                     )
                     if not ok_sch:
-                        return jsonify({"status": "error", "message": err_sch}), code_sch
+                        # If auto-shifted drop collided with an existing booking, find the next free valid slot on d_d_v
+                        if auto_shifted_drop_str and "Dropping slot" in str(err_sch):
+                            booked_d_set = set(get_booked_slots_for_date(conn, d_d_v, eff_br_v, exclude_customer_id=cust_row["id"]))
+                            cand_slots = [s for s in ALL_TIME_SLOTS if s not in booked_d_set and (d_s_v not in ALL_TIME_SLOTS or ALL_TIME_SLOTS.index(s) >= ALL_TIME_SLOTS.index(d_s_v))]
+                            if cand_slots:
+                                d_s_v = cand_slots[0]
+                                auto_shifted_drop_str = f"{d_d_v} {d_s_v}"
+                                ok_sch = True
+                        if not ok_sch:
+                            return jsonify({"status": "error", "message": err_sch}), code_sch
                     p_comm = format_commitment_window(reschedule_dt)
                     if has_r1:
                         pd_updates["resched_2_pickup_date"] = reschedule_dt
@@ -1026,9 +1052,10 @@ def save_pickup_drop_allocation_status():
                         pd_updates["resched_1_pickup_status"] = "Pending"
                     pd_updates["pickup_req_time"] = reschedule_dt
                     pd_updates["pickup_commitment_time"] = p_comm
-                    if drop_resched_dt:
-                        pd_updates["drop_req_time"] = drop_resched_dt
-                        pd_updates["drop_commitment_time"] = format_commitment_window(drop_resched_dt)
+                    final_drop_resched = drop_resched_dt or auto_shifted_drop_str
+                    if final_drop_resched:
+                        pd_updates["drop_req_time"] = final_drop_resched
+                        pd_updates["drop_commitment_time"] = format_commitment_window(final_drop_resched)
                     conn.execute(
                         "UPDATE customers SET appointment_date = ? WHERE id = ?",
                         (reschedule_dt, cust_row["id"]),
@@ -2156,15 +2183,18 @@ def get_followup_customers():
                     psf_pd_list.append(info_obj)
                 if pr["customer_id"]:
                     pd_by_cid[pr["customer_id"]] = info_obj
-                pr_reg = clean_vehicle_id(pr["reg_no"]).lower()
-                pr_frm = clean_vehicle_id(pr["frame_no"]).lower()
-                pr_nm = str(pr["customer_name"] or "").strip().lower()
-                if pr_reg:
-                    pd_by_reg[pr_reg] = info_obj
-                if pr_frm:
-                    pd_by_reg[pr_frm] = info_obj
-                if pr_nm:
-                    pd_by_name[pr_nm] = info_obj
+                else:
+                    # Only index ORPHAN pickup_drop rows (no customer_id) by reg/frame/name,
+                    # so a P&D row linked to Customer A NEVER duplicates onto sibling Customer B (e.g. TN60AH8678)!
+                    pr_reg = clean_vehicle_id(pr["reg_no"]).lower()
+                    pr_frm = clean_vehicle_id(pr["frame_no"]).lower()
+                    pr_nm = str(pr["customer_name"] or "").strip().lower()
+                    if pr_reg:
+                        pd_by_reg[pr_reg] = info_obj
+                    if pr_frm:
+                        pd_by_reg[pr_frm] = info_obj
+                    if pr_nm:
+                        pd_by_name[pr_nm] = info_obj
 
             hold_90d_count = int(
                 conn.execute(

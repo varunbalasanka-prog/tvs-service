@@ -1,21 +1,26 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from flask import Blueprint, jsonify, render_template, request, session
 from security import otp_limiter
 
 from db import (
+    ALL_TIME_SLOTS,
     BRANCH_LOCATIONS,
     get_dealer_branch_locations,
     build_normalized_phone_list,
     build_pd_duty_sig,
     clean_mobile_str,
     compose_pickup_otp_messages,
+    compute_earliest_drop_dt,
     customer_row_to_sheet_dict,
     db_session,
     extract_customer_mobiles,
+    extract_date_and_slot_12h,
     extract_tech_contacts,
     format_commitment_window,
+    format_time_12h,
     generate_4digit_otp,
     get_advisor_mobile_mapping,
+    get_booked_slots_for_date,
     get_customer_by_ref,
     get_existing_pickup_row,
     get_pd_charge_config,
@@ -518,12 +523,24 @@ def update_pickup_drop_record():
                     d_resched_dt = str(data.get("drop_reschedule_date") or "").strip()
                     d_resched_slot = str(data.get("drop_reschedule_slot") or "").strip()
                     d_full_str = ""
+                    auto_shifted_drop = False
                     if ex_req_t.lower() != "pickup only":
                         if d_resched_dt and d_resched_slot:
                             d_full_str = f"{d_resched_dt} {d_resched_slot}".strip()
-                        elif pd_row and str(pd_row["drop_req_time"] or "").strip():
-                            d_ex_d, d_ex_s = extract_date_and_slot_12h(str(pd_row["drop_req_time"] or ""))
-                            d_resched_dt, d_resched_slot = d_ex_d, d_ex_s
+                        else:
+                            old_dd, old_ds = extract_date_and_slot_12h(str((pd_row["drop_req_time"] if pd_row else "") or ""))
+                            p_dt_obj = parse_dt_flexible(full_resched_str)
+                            old_d_obj = parse_dt_flexible(f"{old_dd} {old_ds}") if (old_dd and old_ds) else None
+                            if old_d_obj and p_dt_obj and old_d_obj >= (p_dt_obj + timedelta(hours=3)):
+                                d_resched_dt, d_resched_slot = old_dd, old_ds
+                            elif p_dt_obj:
+                                shifted_d = compute_earliest_drop_dt(p_dt_obj)
+                                d_resched_dt = shifted_d.strftime("%Y-%m-%d")
+                                d_resched_slot = shifted_d.strftime("%I:%M %p")
+                                if d_resched_slot not in ALL_TIME_SLOTS:
+                                    d_resched_slot = ALL_TIME_SLOTS[-1] if shifted_d.hour >= 19 else ALL_TIME_SLOTS[0]
+                                d_full_str = f"{d_resched_dt} {d_resched_slot}"
+                                auto_shifted_drop = True
                     with pd_slot_transaction(conn):
                         ok_sch, err_sch, code_sch = validate_pd_schedule_slots(
                             conn,
@@ -536,6 +553,13 @@ def update_pickup_drop_record():
                             type_of_request=ex_req_t,
                             exclude_customer_id=cust_row["id"],
                         )
+                        if not ok_sch and auto_shifted_drop and "Dropping slot" in str(err_sch):
+                            booked_d_set = set(get_booked_slots_for_date(conn, d_resched_dt, active_br, exclude_customer_id=cust_row["id"]))
+                            cand_slots = [s for s in ALL_TIME_SLOTS if s not in booked_d_set and (d_resched_slot not in ALL_TIME_SLOTS or ALL_TIME_SLOTS.index(s) >= ALL_TIME_SLOTS.index(d_resched_slot))]
+                            if cand_slots:
+                                d_resched_slot = cand_slots[0]
+                                d_full_str = f"{d_resched_dt} {d_resched_slot}"
+                                ok_sch = True
                         if not ok_sch:
                             return jsonify({"status": "error", "message": err_sch}), code_sch
                         p_comm = format_commitment_window(full_resched_str)

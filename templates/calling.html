@@ -1258,7 +1258,7 @@
             if (window.PdScheduling && dateEl && window.PdScheduling.isSundayDate(dateEl.value)) {
                 return window.PdScheduling.populateOpenSlots({
                     dateStr: dateEl.value,
-                    branch: '',
+                    branch: document.getElementById('callBranchSelect')?.value || '',
                     selectEl: document.getElementById(timeId),
                     placeholder: '-- Select Time --',
                     defaultSlots: slotList.map(s => s.label),

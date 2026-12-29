@@ -2014,10 +2014,11 @@
                 <div style="margin-bottom: 10px;">
                     <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">Reschedule Date &amp; Time Slot (if rescheduled):</label>
                     <div class="profile-grid-2">
-                        <input type="date" id="pdRescheduleDateOnly" class="form-input" onchange="refresh12hSlotsForPair('pdRescheduleDateOnly','pdRescheduleSlotOnly','pdRescheduleDtInput')">
+                        <input type="date" id="pdRescheduleDateOnly" class="form-input" onchange="refreshPdModalReschedSlots()" oninput="refreshPdModalReschedSlots()">
                         <select id="pdRescheduleSlotOnly" class="form-input" onchange="sync12hSlotsForPair('pdRescheduleDateOnly','pdRescheduleSlotOnly','pdRescheduleDtInput')"></select>
                     </div>
                     <input type="hidden" id="pdRescheduleDtInput" value="">
+                    <div id="pdRescheduleSlotNote" style="font-size:11px; color:#0f766e; margin-top:3px;"></div>
                 </div>
 
                 <div style="margin-bottom: 10px;">
@@ -7446,12 +7447,50 @@
             await refreshBookedSlotSelect(dDt, br, document.getElementById('psfPdDSlot'), '-- Open Drop Slot --');
         }
 
+        function refreshPdModalReschedSlots() {
+            // Immediately populate time slots synchronously so user can ALWAYS pick a time right after choosing tomorrow's date!
+            refresh12hSlotsForPair('pdRescheduleDateOnly', 'pdRescheduleSlotOnly', 'pdRescheduleDtInput');
+            const dEl = document.getElementById('pdRescheduleDateOnly');
+            const sEl = document.getElementById('pdRescheduleSlotOnly');
+            const noteEl = document.getElementById('pdRescheduleSlotNote');
+            const dVal = dEl ? (dEl.value || '') : '';
+            if (!dVal || !sEl) {
+                if (noteEl) noteEl.innerText = '';
+                return;
+            }
+            const br = document.getElementById('pdBranchModalSelect')?.value || activeCustomerObj?.branch || '';
+            if (window.PdScheduling) {
+                window.PdScheduling.populateOpenSlots({
+                    dateStr: dVal,
+                    branch: br,
+                    selectEl: sEl,
+                    placeholder: '-- Select Open Slot --',
+                    excludeRowIndex: activeRowIndex,
+                    defaultSlots: reschedSlotList,
+                    forPd: true,
+                    msgEl: noteEl,
+                }).then(() => sync12hSlotsForPair('pdRescheduleDateOnly', 'pdRescheduleSlotOnly', 'pdRescheduleDtInput')).catch(() => {});
+            }
+        }
+
         async function refreshReschedBookedSlots() {
             const br = document.getElementById('reschedPdBranch')?.value || activeCustomerObj?.branch || 'Rathinam Nagar';
-            const pDt = document.getElementById('reschedPdPickupDate')?.value || '';
-            const dDt = document.getElementById('reschedPdDropDate')?.value || '';
-            await refreshBookedSlotSelect(pDt, br, document.getElementById('reschedPdPickupSlot'), '-- Open Pickup Slot --', activeRowIndex);
-            await refreshBookedSlotSelect(dDt, br, document.getElementById('reschedPdDropSlot'), '-- Open Drop Slot --', activeRowIndex);
+            const pDtEl = document.getElementById('reschedPdPickupDate');
+            const dDtEl = document.getElementById('reschedPdDropDate');
+            const pDt = pDtEl?.value || '';
+            if (pDt && dDtEl) {
+                dDtEl.min = pDt;
+                if (dDtEl.value && dDtEl.value < pDt) dDtEl.value = pDt;
+            }
+            const dDt = dDtEl?.value || '';
+            const pSel = document.getElementById('reschedPdPickupSlot');
+            const dSel = document.getElementById('reschedPdDropSlot');
+            // Populate synchronously first so slot dropdown is NEVER blank while network loads
+            if (pDt && pSel && pSel.options.length <= 1) refresh12hSlotsForPair('reschedPdPickupDate', 'reschedPdPickupSlot', '');
+            if (dDt && dSel && dSel.options.length <= 1) refresh12hSlotsForPair('reschedPdDropDate', 'reschedPdDropSlot', '');
+            await refreshBookedSlotSelect(pDt, br, pSel, '-- Open Pickup Slot --', activeRowIndex);
+            await refreshBookedSlotSelect(dDt, br, dSel, '-- Open Drop Slot --', activeRowIndex);
+            syncRescheduleDateFromPickup();
         }
 
         function syncRescheduleDateFromPickup() {
@@ -7688,7 +7727,7 @@
                             <div>
                                 <label style="display:block; font-size:12px; font-weight:bold; margin-bottom:4px;">Pickup Date & Time Slot:</label>
                                 <div style="display:flex; gap:6px;">
-                                    <input type="date" id="reschedPdPickupDate" class="form-input" min="${minDateOnly}" onchange="refreshReschedBookedSlots(); syncRescheduleDateFromPickup();">
+                                    <input type="date" id="reschedPdPickupDate" class="form-input" min="${minDateOnly}" onchange="refreshReschedBookedSlots();" oninput="refreshReschedBookedSlots();">
                                     <select id="reschedPdPickupSlot" class="form-input" onchange="syncRescheduleDateFromPickup()">
                                         <option value="">-- Open Slot --</option>
                                         ${slotOptsHtml}
@@ -7699,7 +7738,7 @@
                         <div id="reschedPdDropDtGroup" style="margin-bottom:8px;">
                             <label style="display:block; font-size:12px; font-weight:bold; margin-bottom:4px;">Dropping Date & Time Slot:</label>
                             <div style="display:flex; gap:6px;">
-                                <input type="date" id="reschedPdDropDate" class="form-input" min="${minDateOnly}" onchange="refreshReschedBookedSlots(); updateRescheduleWhatsAppPreview();">
+                                <input type="date" id="reschedPdDropDate" class="form-input" min="${minDateOnly}" onchange="refreshReschedBookedSlots(); updateRescheduleWhatsAppPreview();" oninput="refreshReschedBookedSlots(); updateRescheduleWhatsAppPreview();">
                                 <select id="reschedPdDropSlot" class="form-input" onchange="updateRescheduleWhatsAppPreview()">
                                     <option value="">-- Open Slot --</option>
                                     ${slotOptsHtml}
@@ -7748,7 +7787,7 @@
                     <div id="reschedStdDateGroup" style="display:block; margin-bottom: 8px;">
                         <label style="display: block; font-weight: bold; font-size: 12px; margin-bottom: 4px;">Reschedule Date &amp; Time Slot:</label>
                         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-                            <input type="date" id="reschedSlotDate" class="form-input" min="${todayIsoRes}" value="${tmrwIsoRes}" onchange="refreshStdReschedBookedSlots(); ${syncResSlot}">
+                            <input type="date" id="reschedSlotDate" class="form-input" min="${todayIsoRes}" value="${tmrwIsoRes}" onchange="refreshStdReschedBookedSlots(); ${syncResSlot}" oninput="refreshStdReschedBookedSlots(); ${syncResSlot}">
                             <select id="reschedSlotTime" class="form-control-select" onchange="${syncResSlot}"><option value="">-- Select Time Slot --</option>${reschedSlotOpts}</select>
                         </div>
                         <input type="hidden" id="rescheduleDateTime" value="">
