@@ -795,6 +795,7 @@
                 <button type="button" class="pd-tab-btn" id="apptBrBtn-ps" onclick="selectAppointmentBranchFilter('Palanichettipatti')">Palanichettipatti (<span id="bar-cnt-ps">0</span>)</button>
                 <span style="flex:1;"></span>
                 <a href="/api/followup/overdue_appt_audit?format=html" target="_blank" class="top-btn" style="background:#b45309; color:#fff; font-size:11.5px; padding:5px 10px; text-decoration:none; border-radius:6px; font-weight:700;" title="Open full diagnosis report for all Overdue / Awaiting S604 cards">🔍 Overdue S604 Audit</a>
+                <a href="/api/followup/duplicate_vehicles_audit?format=html" target="_blank" class="top-btn" style="background:#6d28d9; color:#fff; font-size:11.5px; padding:5px 10px; text-decoration:none; border-radius:6px; font-weight:700;" title="Find &amp; safely close duplicate active vehicle cards across CCEs">🧩 Dup Vehicles Audit</a>
                 {% if not is_view_only %}
                 <button type="button" id="btnAutoHealOverdueS604" onclick="runAutoHealOverdueS604()" style="background:#15803d; color:#fff; border:none; border-radius:6px; padding:5px 10px; font-size:11.5px; font-weight:700; cursor:pointer;" title="Auto-close stuck Awaiting S604 / pre-follow-up serviced cards">🧹 Auto-Heal Stuck S604</button>
                 {% endif %}
@@ -3960,6 +3961,9 @@
             if (curSt.includes('dissatisfied') || cSt.includes('dissatisfied')) return 'dissatisfied';
             const blSt = (cust['Blacklist Status'] || '').trim().toLowerCase();
             if (curSt.includes('blacklisted') || curSt.includes('vehicle sold') || blSt.includes('blacklisted')) return 'blacklisted';
+            if (curSt.includes('merged duplicate')) {
+                return 'merged_dup';
+            }
             if (curSt.includes('skipped')) {
                 return 'service_skipped';
             }
@@ -4735,7 +4739,7 @@
         }
 
         function isClosedSectionKey(secKey) {
-            return ['sd_with_appt', 'sd_without_appt', 'sd_without_fu', 'sd_without_fu_archived', 'dropped', 'blacklisted', 'service_skipped'].includes(String(secKey || '').toLowerCase());
+            return ['sd_with_appt', 'sd_without_appt', 'sd_without_fu', 'sd_without_fu_archived', 'dropped', 'blacklisted', 'service_skipped', 'merged_dup'].includes(String(secKey || '').toLowerCase());
         }
 
         function renderCardMetaGrid(items) {

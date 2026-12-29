@@ -2975,6 +2975,65 @@ def _reassign_active_cycle_logs_on_transfer(conn, customer_id, old_cce, new_cce)
     return int(res.rowcount or 0)
 
 
+def _close_duplicate_active_siblings(conn, keep_cust_id, reg_no, frame_no, actor="System", reason="Duplicate active card merged"):
+    """
+    Safely close any OTHER non-closed sibling customer rows for the same vehicle (reg_no/frame_no)
+    that do NOT own a separate pickup_drop record. Never deletes rows — marks current_status as
+    'Merged Duplicate (Closed)' with a clear audit note pointing to keep_cust_id.
+    """
+    rk = clean_vehicle_id(reg_no).upper()
+    fk = clean_vehicle_id(frame_no).upper()
+    if not rk and not fk:
+        return 0
+    keep_id = int(keep_cust_id)
+    sibs = conn.execute(
+        """
+        SELECT id, cce_name, current_status, remarks
+        FROM customers
+        WHERE id != ?
+          AND (
+              (? != '' AND REPLACE(UPPER(TRIM(COALESCE(reg_no, ''))), ' ', '') = ?)
+              OR (? != '' AND REPLACE(UPPER(TRIM(COALESCE(frame_no, ''))), ' ', '') = ?)
+          )
+        """,
+        (keep_id, rk, rk, fk, fk),
+    ).fetchall()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    closed_cnt = 0
+    closed_toks = ("service done", "dropped", "cancelled", "cancel", "blacklisted", "merged duplicate", "deferred - within 90 days", "skipped")
+    for sr in sibs:
+        st_l = str(sr["current_status"] or "").strip().lower()
+        if any(tok in st_l for tok in closed_toks):
+            continue
+        # Only auto-close if this sibling holds NO pickup_drop row of its own!
+        has_own_pd = conn.execute(
+            "SELECT id FROM pickup_drop WHERE customer_id = ? LIMIT 1",
+            (sr["id"],),
+        ).fetchone()
+        if has_own_pd:
+            continue
+        note = f"[{now_str}] Merged into #{keep_id} by {actor} ({reason}; prev status: {sr['current_status'] or 'Open'})"
+        new_rem = f"{str(sr['remarks'] or '').strip()} | {note}".strip(" |")
+        conn.execute(
+            """
+            UPDATE customers
+            SET current_status = 'Merged Duplicate (Closed)',
+                appointment_status = CASE WHEN TRIM(COALESCE(appointment_date, '')) != '' THEN 'Merged Duplicate' ELSE appointment_status END,
+                cb1_status = CASE WHEN TRIM(COALESCE(cb1_date, '')) != '' AND LOWER(COALESCE(cb1_status, '')) IN ('', 'pending', 'open', 'due') THEN 'Merged Duplicate' ELSE cb1_status END,
+                cb2_status = CASE WHEN TRIM(COALESCE(cb2_date, '')) != '' AND LOWER(COALESCE(cb2_status, '')) IN ('', 'pending', 'open', 'due') THEN 'Merged Duplicate' ELSE cb2_status END,
+                cb3_status = CASE WHEN TRIM(COALESCE(cb3_date, '')) != '' AND LOWER(COALESCE(cb3_status, '')) IN ('', 'pending', 'open', 'due') THEN 'Merged Duplicate' ELSE cb3_status END,
+                f2_status = CASE WHEN TRIM(COALESCE(f2_due, '')) != '' AND LOWER(COALESCE(f2_status, '')) IN ('', 'pending', 'open', 'due') THEN 'Merged Duplicate' ELSE f2_status END,
+                f3_status = CASE WHEN TRIM(COALESCE(f3_due, '')) != '' AND LOWER(COALESCE(f3_status, '')) IN ('', 'pending', 'open', 'due') THEN 'Merged Duplicate' ELSE f3_status END,
+                remarks = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (new_rem, now_str, sr["id"]),
+        )
+        closed_cnt += 1
+    return closed_cnt
+
+
 @followup_bp.route("/api/followup/transfer_request_action", methods=["POST"])
 def api_action_transfer_request():
     data = request.get_json(silent=True) or {}
@@ -3019,7 +3078,15 @@ def api_action_transfer_request():
                     (reviewer, now_str, req_id),
                 )
                 _reassign_active_cycle_logs_on_transfer(conn, tr["customer_id"], tr["from_cce"], canon_target)
-                msg = f"Approved! Transferred to {canon_target}."
+                _tc_row = conn.execute("SELECT reg_no, frame_no FROM customers WHERE id = ?", (tr["customer_id"],)).fetchone()
+                _merged_n = _close_duplicate_active_siblings(
+                    conn, tr["customer_id"],
+                    _tc_row["reg_no"] if _tc_row else "",
+                    _tc_row["frame_no"] if _tc_row else "",
+                    actor=reviewer,
+                    reason=f"Transfer Approved -> {canon_target}",
+                ) if _tc_row else 0
+                msg = f"Approved! Transferred to {canon_target}." + (f" ({_merged_n} duplicate sibling card(s) closed.)" if _merged_n else "")
             else:
                 conn.execute(
                     "UPDATE transfer_requests SET status = 'rejected', reviewed_by = ?, reviewed_at = ? WHERE id = ?",
@@ -3054,7 +3121,7 @@ def api_transfer_cce():
                 return jsonify({"status": "error", "message": "Customer not found"}), 404
             st_chk = str(cust["current_status"] or "").lower()
             ct_chk = str(cust["contacted_status"] or "").lower()
-            if "appointment" not in st_chk and "appointment" not in ct_chk:
+            if not any(t in st_chk for t in ("appointment", "reschedule", "re-entry", "re entry")) and "appointment" not in ct_chk:
                 return jsonify({
                     "status": "error",
                     "message": "Transfer is allowed ONLY when Appointment Fixed is active (not Call Back / other statuses).",
@@ -3090,13 +3157,17 @@ def api_transfer_cce():
                 notes=t_note,
             )
             _reassign_active_cycle_logs_on_transfer(conn, cid, old_cce, canon_target)
+            _merged_n = _close_duplicate_active_siblings(
+                conn, cid, cust["reg_no"], cust["frame_no"], actor=actor, reason=f"Direct Transfer -> {canon_target}"
+            )
         return jsonify({
             "status": "success",
             "from_cce": old_cce,
             "to_cce": canon_target,
             "cce_mobile": target_mob,
             "transfer_note": t_note,
-            "message": f"Follow-up transferred from {old_cce} to {canon_target}!",
+            "merged_duplicates": _merged_n,
+            "message": f"Follow-up transferred from {old_cce} to {canon_target}!" + (f" ({_merged_n} duplicate sibling card(s) closed.)" if _merged_n else ""),
         })
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
@@ -15175,6 +15246,119 @@ def api_followup_reminders():
         "missed_3h": missed_3h,
         "reversed_s604": reversed_s604_notes,
         "overdue_drops": overdue_drops,
+    })
+
+
+@followup_bp.route("/api/followup/duplicate_vehicles_audit", methods=["GET", "POST"])
+def api_duplicate_vehicles_audit():
+    """
+    Find ALL vehicles (by reg_no or frame_no) that currently have 2+ open/active customer cards
+    (e.g. TN60AH8678 appearing twice under Appointment Fixed), and optionally safely merge/close
+    the duplicate sibling card(s) keeping the P&D-linked (or newest appointment) row.
+    """
+    sess_role = str(session.get("user_role") or "").strip().lower()
+    if sess_role not in ("admin", "super_admin"):
+        return jsonify({"status": "error", "message": "Admin / Super Admin only"}), 403
+    is_vo = str(session.get("access_mode") or "").strip().lower() == "view_only"
+    auto_clean = (
+        not is_vo
+        and str(request.args.get("auto_clean") or (request.get_json(silent=True) or {}).get("auto_clean") or "").strip().lower()
+        in ("1", "true", "yes")
+    )
+    actor = str(session.get("user_name") or "Admin").strip()
+    init_db()
+    closed_toks = ("service done", "dropped", "cancelled", "cancel", "blacklisted", "merged duplicate", "deferred - within 90 days", "skipped")
+    groups = []
+    merged_total = 0
+
+    with db_session() as conn:
+        pd_cids = {
+            int(r["customer_id"])
+            for r in conn.execute("SELECT DISTINCT customer_id FROM pickup_drop WHERE customer_id IS NOT NULL").fetchall()
+        }
+        rows = conn.execute(
+            """
+            SELECT id, reg_no, frame_no, customer_name, cce_name, branch, source,
+                   current_status, appointment_date, resched_1_date, resched_2_date, updated_at
+            FROM customers
+            ORDER BY id ASC
+            """
+        ).fetchall()
+        by_vk = {}
+        for r in rows:
+            st_l = str(r["current_status"] or "").strip().lower()
+            if any(tok in st_l for tok in closed_toks):
+                continue
+            vk = clean_vehicle_id(r["reg_no"]).upper() or clean_vehicle_id(r["frame_no"]).upper()
+            if not vk:
+                continue
+            by_vk.setdefault(vk, []).append(dict(r))
+
+        for vk, items in sorted(by_vk.items()):
+            if len(items) < 2:
+                continue
+            # Rank: P&D-linked row first, then active appointment row, then newest updated_at/id
+            items.sort(key=lambda d: (
+                1 if int(d["id"]) in pd_cids else 0,
+                1 if any(t in str(d.get("current_status") or "").lower() for t in ("appointment", "reschedule", "re-entry")) else 0,
+                str(d.get("updated_at") or ""),
+                int(d["id"]),
+            ), reverse=True)
+            keep = items[0]
+            dups = items[1:]
+            closed_here = 0
+            if auto_clean:
+                closed_here = _close_duplicate_active_siblings(
+                    conn, keep["id"], keep.get("reg_no", ""), keep.get("frame_no", ""),
+                    actor=actor, reason="Duplicate Vehicle Audit Auto-Clean",
+                )
+                merged_total += closed_here
+            groups.append({
+                "vehicle_key": vk,
+                "customer_name": keep.get("customer_name") or "",
+                "keep_id": keep["id"],
+                "keep_cce": keep.get("cce_name") or "",
+                "keep_status": keep.get("current_status") or "",
+                "keep_has_pd": int(keep["id"]) in pd_cids,
+                "duplicates": [
+                    {
+                        "id": d["id"],
+                        "cce_name": d.get("cce_name") or "",
+                        "status": d.get("current_status") or "",
+                        "source": d.get("source") or "",
+                        "has_pd": int(d["id"]) in pd_cids,
+                    }
+                    for d in dups
+                ],
+                "closed_count": closed_here,
+            })
+
+    fmt = str(request.args.get("format") or "json").strip().lower()
+    if fmt == "html":
+        rows_html = "".join(
+            f"<tr><td><b>{g['vehicle_key']}</b><br><small>{g['customer_name']}</small></td>"
+            f"<td style='background:#dcfce7;'>#{g['keep_id']} | <b>{g['keep_cce']}</b><br>{g['keep_status']} {'<b>[P&D]</b>' if g['keep_has_pd'] else ''}</td>"
+            f"<td style='background:#fee2e2;'>" + "<br>".join(
+                f"#{d['id']} | <b>{d['cce_name']}</b> | {d['status']} ({d['source']}) {'<b>[HAS P&D]</b>' if d['has_pd'] else ''}"
+                for d in g["duplicates"]
+            ) + f"</td><td>{g['closed_count']}</td></tr>"
+            for g in groups
+        ) or "<tr><td colspan='4' style='text-align:center; padding:18px; color:#15803d; font-weight:700;'>✅ No duplicate active vehicle cards found!</td></tr>"
+        clean_btn = "" if is_vo or not groups else "<a href='?format=html&auto_clean=1' onclick=\"return confirm('P&D இல்லாத பழைய duplicate கார்டுகளை மட்டும் Merged Duplicate (Closed) என மூடவா? (எந்த Row-உம் Delete ஆகாது)');\" style='display:inline-block;margin:8px 0;background:#15803d;color:#fff;padding:8px 14px;border-radius:6px;text-decoration:none;font-weight:700;'>🧹 Safely Close Duplicate Sibling Cards</a>"
+        return (
+            "<!doctype html><html><head><meta charset='utf-8'><title>Duplicate Active Vehicles Audit</title>"
+            "<style>body{font-family:sans-serif;padding:16px;background:#f8fafc;}table{width:100%;border-collapse:collapse;font-size:12px;background:#fff;}th,td{border:1px solid #cbd5e1;padding:7px;vertical-align:top;}th{background:#1e3a8a;color:#fff;}</style></head><body>"
+            f"<h2>Duplicate Active Vehicle Cards Audit</h2>"
+            f"<p>Duplicate Vehicles Found: <b>{len(groups)}</b> | Merged/Closed Now: <b>{merged_total}</b></p>"
+            f"{clean_btn}"
+            "<table><thead><tr><th>Vehicle / Customer</th><th>KEEP (Master / P&amp;D)</th><th>Duplicate Sibling(s)</th><th>Closed</th></tr></thead>"
+            f"<tbody>{rows_html}</tbody></table></body></html>"
+        )
+    return jsonify({
+        "status": "success",
+        "duplicate_vehicle_count": len(groups),
+        "merged_closed_count": merged_total,
+        "groups": groups,
     })
 
 

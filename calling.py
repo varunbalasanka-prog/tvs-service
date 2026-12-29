@@ -267,6 +267,27 @@ def public_online_booking(row_index):
             )
 
         if request.method == "POST":
+            # Prevent double-booking when a sibling duplicate row for the same vehicle already holds an active appointment!
+            _sib_ob = find_sibling_customer_with_active_appointment(
+                conn,
+                cust_row["reg_no"],
+                cust_row["frame_no"],
+                exclude_customer_id=cust_row["id"],
+            )
+            if _sib_ob:
+                _sib_dt = str(_sib_ob.get("appointment_date") or _sib_ob.get("resched_1_date") or "").strip()
+                return render_template(
+                    "online_booking.html",
+                    cust=cust_data,
+                    mobiles=mobiles,
+                    cce_mobile=cce_mobile,
+                    min_date=min_date,
+                    error_msg=(
+                        f"இந்த வாகனத்திற்கு ஏற்கனவே ஒரு சர்வீஸ் அப்பாயின்ட்மென்ட் பதிவு உள்ளது"
+                        f"{(' (' + _sib_dt + ')') if _sib_dt else ''}. "
+                        f"மாற்றம் தேவைப்பட்டால் {cce_mobile} எண்ணைத் தொடர்பு கொள்ளவும்."
+                    ),
+                )
             selected_branch = request.form.get("branch", "").strip()
             pickup_req = request.form.get("pickup_required", "இல்லை").strip()
             type_of_request = request.form.get("type_of_request", "").strip()
