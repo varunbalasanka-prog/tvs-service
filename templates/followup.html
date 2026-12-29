@@ -2015,7 +2015,32 @@
                     <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">Reschedule Date &amp; Time Slot (if rescheduled):</label>
                     <div class="profile-grid-2">
                         <input type="date" id="pdRescheduleDateOnly" class="form-input" onchange="refreshPdModalReschedSlots()" oninput="refreshPdModalReschedSlots()">
-                        <select id="pdRescheduleSlotOnly" class="form-input" onchange="sync12hSlotsForPair('pdRescheduleDateOnly','pdRescheduleSlotOnly','pdRescheduleDtInput')"></select>
+                        <select id="pdRescheduleSlotOnly" class="form-input" onfocus="if(this.options.length<=1) refreshPdModalReschedSlots();" onchange="sync12hSlotsForPair('pdRescheduleDateOnly','pdRescheduleSlotOnly','pdRescheduleDtInput')">
+                            <option value="">-- Select Time Slot --</option>
+                            <option value="08:00 AM">08:00 AM</option>
+                            <option value="08:30 AM">08:30 AM</option>
+                            <option value="09:00 AM">09:00 AM</option>
+                            <option value="09:30 AM">09:30 AM</option>
+                            <option value="10:00 AM">10:00 AM</option>
+                            <option value="10:30 AM">10:30 AM</option>
+                            <option value="11:00 AM">11:00 AM</option>
+                            <option value="11:30 AM">11:30 AM</option>
+                            <option value="12:00 PM">12:00 PM</option>
+                            <option value="12:30 PM">12:30 PM</option>
+                            <option value="01:00 PM">01:00 PM</option>
+                            <option value="01:30 PM">01:30 PM</option>
+                            <option value="02:00 PM">02:00 PM</option>
+                            <option value="02:30 PM">02:30 PM</option>
+                            <option value="03:00 PM">03:00 PM</option>
+                            <option value="03:30 PM">03:30 PM</option>
+                            <option value="04:00 PM">04:00 PM</option>
+                            <option value="04:30 PM">04:30 PM</option>
+                            <option value="05:00 PM">05:00 PM</option>
+                            <option value="05:30 PM">05:30 PM</option>
+                            <option value="06:00 PM">06:00 PM</option>
+                            <option value="06:30 PM">06:30 PM</option>
+                            <option value="07:00 PM">07:00 PM</option>
+                        </select>
                     </div>
                     <input type="hidden" id="pdRescheduleDtInput" value="">
                     <div id="pdRescheduleSlotNote" style="font-size:11px; color:#0f766e; margin-top:3px;"></div>
@@ -2326,8 +2351,14 @@
                 if (curMin >= 0 && mins < curMin) return false;
                 return true;
             });
-            sEl.innerHTML = '<option value="">-- Select Time Slot --</option>' +
-                allowed.map(s => `<option value="${s}" ${s === prev ? 'selected' : ''}>${s}</option>`).join('');
+            const existingOpts = Array.from(sEl.options || []).slice(1).map(o => o.value);
+            const sameOpts = (existingOpts.length === allowed.length) && allowed.every((v, i) => v === existingOpts[i]);
+            if (!sameOpts) {
+                sEl.innerHTML = '<option value="">-- Select Time Slot --</option>' +
+                    allowed.map(s => `<option value="${s}" ${s === prev ? 'selected' : ''}>${s}</option>`).join('');
+            } else if (prev && allowed.includes(prev)) {
+                sEl.value = prev;
+            }
             sync12hSlotsForPair(dateId, slotId, hiddenId);
         }
 
@@ -6755,6 +6786,15 @@
 
             const pdModalEl = document.getElementById('pickupDropModal');
             if (pdModalEl) pdModalEl.style.display = 'flex';
+            // Always reset reschedule date & pre-populate time slots immediately before other DOM work
+            const _pdInitResDate = document.getElementById('pdRescheduleDateOnly');
+            const _pdInitResDt = document.getElementById('pdRescheduleDtInput');
+            if (_pdInitResDate) {
+                _pdInitResDate.min = getTodayIsoLocal();
+                _pdInitResDate.value = '';
+                refresh12hSlotsForPair('pdRescheduleDateOnly', 'pdRescheduleSlotOnly', 'pdRescheduleDtInput');
+            }
+            if (_pdInitResDt) _pdInitResDt.value = '';
 
             const titleEl = document.getElementById('pdModalTitleText');
             if (titleEl) {
@@ -7025,7 +7065,21 @@
 
             const pLoc = document.getElementById('pdPickupLocInput').value.trim();
             const dLoc = isPickupOnly ? '' : (document.getElementById('pdDropLocInput').value.trim() || pLoc);
-            const resDtVal = document.getElementById('pdRescheduleDtInput').value.trim();
+            const rawResDateOnly = (document.getElementById('pdRescheduleDateOnly')?.value || '').trim();
+            const rawResSlotOnly = (document.getElementById('pdRescheduleSlotOnly')?.value || '').trim();
+            if (rawResDateOnly && !rawResSlotOnly) {
+                msgEl.style.color = 'red';
+                msgEl.innerText = '⚠️ Reschedule செய்ய நேரத்தையும் (Time Slot) கட்டாயம் தேர்வு செய்யவும்! வெறும் தேதி மட்டும் கொடுத்தால் மாறாது.';
+                return;
+            }
+            if (!rawResDateOnly && rawResSlotOnly) {
+                msgEl.style.color = 'red';
+                msgEl.innerText = '⚠️ Reschedule செய்ய தேதியையும் (Date) தேர்வு செய்யவும்!';
+                return;
+            }
+            const resDtVal = (rawResDateOnly && rawResSlotOnly)
+                ? `${rawResDateOnly} ${rawResSlotOnly}`
+                : document.getElementById('pdRescheduleDtInput').value.trim();
             const todayIso = getTodayIsoLocal();
             if (resDtVal && resDtVal.split(/[T\s]/)[0] < todayIso) {
                 msgEl.style.color = 'red';

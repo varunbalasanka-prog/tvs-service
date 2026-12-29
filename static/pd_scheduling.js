@@ -226,8 +226,14 @@
             if (minMinutesFilter !== null && minMinutesFilter !== undefined && totM >= 0 && totM < minMinutesFilter) return false;
             return true;
         });
-        selectEl.innerHTML = `<option value="">${placeholder || '-- Open Slot --'}</option>` +
-            openSlots.map(s => `<option value="${s}" ${s === prevVal ? 'selected' : ''}>${s}</option>`).join('');
+        const existingVals = Array.from(selectEl.options || []).slice(1).map(o => o.value);
+        const sameList = (existingVals.length === openSlots.length) && openSlots.every((v, idx) => v === existingVals[idx]);
+        if (!sameList) {
+            selectEl.innerHTML = `<option value="">${placeholder || '-- Open Slot --'}</option>` +
+                openSlots.map(s => `<option value="${s}" ${s === prevVal ? 'selected' : ''}>${s}</option>`).join('');
+        } else if (prevVal && openSlots.includes(prevVal)) {
+            selectEl.value = prevVal;
+        }
         return openSlots;
     }
 
