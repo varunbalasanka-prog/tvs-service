@@ -2008,7 +2008,18 @@ def get_followup_customers():
 
                 p_req_raw = str(pr["revised_pickup_req_date"] or pr["pickup_req_time"] or "").strip()
                 d_req_raw = "" if is_p_only else str(pr["drop_req_time"] or "").strip()
-                sv_pd = _match_sv_for_pd(pd_sv_reg, pd_sv_frame, pr["reg_no"], pr["frame_no"], p_req_raw or pr["created_at"], strict_on_or_after=bool(p_req_raw))
+                # Anchor JC lookup to earliest of actual pickup date & scheduled pickup date so early pickups (e.g. picked up 28 Dec for 29 Dec appt) always match their JC!
+                _act_pk_raw = str(pr["actual_pickup_time"] or "").strip() if "actual_pickup_time" in pr.keys() else ""
+                _d_act_pk = parse_date_obj(_act_pk_raw)
+                _d_req_pk = parse_date_obj(p_req_raw)
+                _anchor_dt_pick = ""
+                if _d_act_pk and _d_req_pk:
+                    _anchor_dt_pick = format_date_iso(min(_d_act_pk, _d_req_pk))
+                elif _d_act_pk:
+                    _anchor_dt_pick = format_date_iso(_d_act_pk)
+                else:
+                    _anchor_dt_pick = p_req_raw or str(pr["created_at"] or "")
+                sv_pd = _match_sv_for_pd(pd_sv_reg, pd_sv_frame, pr["reg_no"], pr["frame_no"], _anchor_dt_pick, strict_on_or_after=bool(_d_act_pk or _d_req_pk))
                 p_comm_raw = str(pr["revised_pickup_commitment_date"] or pr["pickup_commitment_time"] or "").strip()
                 d_comm_raw = "" if is_p_only else str(pr["drop_commitment_time"] or "").strip()
 

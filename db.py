@@ -8147,12 +8147,22 @@ def reconcile_awaiting_s604_now(conn):
     Returns dict {auto_closed, auto_reversed, reversed_regs}.
     """
     rev_cols = """
-        id, reg_no, frame_no, current_status, updated_at, actual_service_date,
+        id, reg_no, frame_no, model, service_due_date, current_status, updated_at, actual_service_date,
         resched_2_date, resched_1_date, reentry_due_date, appointment_date,
         cb3_date, cb3_actual, cb2_date, cb2_actual, cb1_date, cb1_actual, f1_date, remarks
     """
     awaiting_rows = conn.execute(
-        f"SELECT {rev_cols} FROM customers WHERE LOWER(COALESCE(current_status, '')) LIKE '%awaiting s604%'"
+        f"""
+        SELECT {rev_cols} FROM customers
+        WHERE (LOWER(COALESCE(current_status, '')) LIKE '%awaiting s604%'
+               OR LOWER(COALESCE(current_status, '')) LIKE '%appointment fixed%'
+               OR LOWER(COALESCE(current_status, '')) LIKE '%reschedule%'
+               OR LOWER(COALESCE(current_status, '')) LIKE '%re-entry%'
+               OR LOWER(COALESCE(current_status, '')) LIKE '%re entry%')
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%service done%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%dropped%'
+          AND LOWER(COALESCE(current_status, '')) NOT LIKE '%cancel%'
+        """
     ).fetchall()
     sun_cb_shifted = auto_shift_sunday_callbacks_to_monday(conn)
     if not awaiting_rows:
@@ -8202,21 +8212,42 @@ def reconcile_awaiting_s604_now(conn):
     auto_reversed = 0
     reversed_regs = []
 
+    active_pd_cids = set()
+    try:
+        for _pr in conn.execute(
+            """
+            SELECT customer_id FROM pickup_drop
+            WHERE customer_id IS NOT NULL
+              AND COALESCE(booking_confirmation_status, '') != 'Cancelled'
+              AND LOWER(COALESCE(type_of_request, 'pickup & drop')) != 'pickup only'
+              AND LOWER(COALESCE(drop_status, '')) NOT IN ('done', 'completed', 'delivered', 'cancelled', 'dropped / cancelled')
+            """
+        ).fetchall():
+            active_pd_cids.add(int(_pr["customer_id"]))
+    except Exception:
+        pass
+
     for ar in awaiting_rows:
         rd = dict(ar)
+        st_low_ar = str(rd.get("current_status") or "").lower()
+        is_await_row = "awaiting s604" in st_low_ar
+        # Never wipe an active Pickup & Drop card whose Dropping OTP is still pending!
+        if not is_await_row and int(rd.get("id") or 0) in active_pd_cids:
+            continue
         m = re.search(r"(\d{4}-\d{2}-\d{2})", str(rd.get("current_status") or ""))
         marked_dt = parse_date_obj(m.group(1)) if m else parse_date_obj(rd.get("updated_at"))
         f1_dt = parse_date_obj(rd.get("f1_date"))
         rk = clean_vehicle_id(rd.get("reg_no")).lower()
         fk = clean_vehicle_id(rd.get("frame_no")).lower()
         hits = (sv_by_key.get(rk, []) if rk else []) + (sv_by_key.get(fk, []) if fk else [])
-        # Strict 1-day match around marked_dt (or real service on/after f1_date)
+        # Strict 1-day match around marked_dt OR real Free/Paid Service JC on/after f1_date (closes NAGARAJ.S 28 Dec JC!)
         matched = None
         if hits:
             near_hits = [
                 h for h in hits
-                if (marked_dt and abs((h[0] - marked_dt).days) <= 1)
+                if (is_await_row and marked_dt and abs((h[0] - marked_dt).days) <= 1)
                 or (f1_dt and f1_dt <= h[0] <= today_d)
+                or (not is_await_row and marked_dt and abs((h[0] - marked_dt).days) <= 1 and h[0] <= today_d)
             ]
             if near_hits:
                 matched = sorted(near_hits, key=lambda x: x[0], reverse=True)[0]
@@ -8251,7 +8282,29 @@ def reconcile_awaiting_s604_now(conn):
                     (tgt_st, jc_iso, jc_iso, jc_lbl, now_str, rd["id"]),
                 )
             auto_closed += 1
-        elif marked_dt and marked_dt < today_d:
+        elif is_await_row and marked_dt and marked_dt < today_d:
+            # Check if this vehicle was ONLY serviced before marked_dt and next service is still months away (wrong early appt / rework!)
+            due_dt_ar = parse_date_obj(rd.get("service_due_date"))
+            if due_dt_ar and (due_dt_ar - today_d).days > 30 and hits:
+                # Wrong early appointment (e.g. 2nd Free done in Dec, 3rd Free due 3-4 months later!) -> Cancel & return to hold!
+                conn.execute(
+                    """
+                    UPDATE customers
+                    SET current_status = 'Deferred - Within 90 Days',
+                        appointment_date = '', appointment_through = '', appointment_status = '',
+                        resched_1_date = '', resched_1_status = '', resched_2_date = '',
+                        reentry_due_date = '', reentry_status = '',
+                        remarks = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        (f"{str(rd.get('remarks') or '').strip()} | [தவறான முன்கூட்டிய அப்பாயின்ட்மென்ட்: Next Due {format_date_iso(due_dt_ar)} — Auto-Cancelled & Held]").strip(" |"),
+                        now_str, rd["id"],
+                    ),
+                )
+                auto_reversed += 1
+                reversed_regs.append(str(rd.get("reg_no") or "").strip())
+                continue
             prev_st = _restore_previous_followup_status(rd)
             old_rem = str(rd.get("remarks") or "").strip()
             rev_note = f"[S604-ல் வரவில்லை — {today_d.isoformat()} Auto-Reversed: நேத்து Appointment Done போட்டிருந்தீர்கள், வண்டி சர்வீஸ்க்கு வரவில்லை! உடனே Re-Follow-up செய்து ஷெட்யூல் செய்யவும்.]"

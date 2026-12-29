@@ -4188,6 +4188,8 @@
         function isWaitingForDroppingCustomer(cust) {
             if (isPickupOnlyCustomer(cust)) return false;
             if (isWaitingForCceConfirmation(cust)) return false;
+            // Mutually exclusive: never show the SAME vehicle in BOTH 'Waiting for Job Card' and 'Today Dropping' simultaneously!
+            if (isAdvisorAssignedPendingJc(cust)) return false;
             const pSt = (cust.pd_pickup_status || '').toLowerCase();
             const dSt = (cust.pd_drop_status || '').toLowerCase();
             if (isDroppingDoneOrClosed(cust)) return false;
