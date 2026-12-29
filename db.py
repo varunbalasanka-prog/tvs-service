@@ -1801,15 +1801,18 @@ def _init_db_impl():
                         (SELECT COUNT(*) FROM information_schema.columns
                          WHERE table_name = 'service_vehicles' AND column_name IN ('service_bay', 'spares_net')) AS sv_ok,
                         (SELECT COUNT(*) FROM pg_indexes
-                         WHERE indexname IN ('uq_psf_cards_dealer_dedup', 'idx_amc_adv')) AS idx_ok
+                         WHERE indexname IN ('uq_psf_cards_dealer_dedup', 'idx_amc_adv')) AS idx_ok,
+                        (SELECT COUNT(*) FROM information_schema.tables
+                         WHERE table_name = 'call_register_audits') AS cra_ok
                     """
                 ).fetchone()
                 _dlr_ok = int(_row_chk["dlr_ok"] or 0)
                 _adm_ok = int(_row_chk["adm_ok"] or 0)
                 _sv_ok = int(_row_chk["sv_ok"] or 0)
                 _idx_ok = int(_row_chk["idx_ok"] or 0)
+                _cra_ok = int(_row_chk["cra_ok"] or 0)
                 _base_pg_ready = (_dlr_ok >= 1 and _idx_ok >= 2)
-                _new_cols_ok = (_dlr_ok >= 4 and _adm_ok >= 2 and _sv_ok >= 2)
+                _new_cols_ok = (_dlr_ok >= 4 and _adm_ok >= 2 and _sv_ok >= 2 and _cra_ok >= 1)
                 if _base_pg_ready and _new_cols_ok:
                     return False
                 if _base_pg_ready:

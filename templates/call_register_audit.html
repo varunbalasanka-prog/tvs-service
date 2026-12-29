@@ -178,6 +178,33 @@
             </div>
 
             <div class="card">
+                <h2>2B. வகை வாரியான முழு ஆய்வு (Appointment / Inbound / Attempted Breakdown)</h2>
+                <div class="muted" style="margin-bottom:8px;">
+                    பேசிட்டு Appointment போட்டாங்களா? பேசாம போட்டாங்களா? Inbound Call நிஜமா Incoming-ஆ? Outgoing ட்ரை பண்ணி Not Connected ஆனதா, ட்ரையே பண்ணலையா? — தெளிவாகப் பார்க்கலாம்.
+                </div>
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>வகை (Category)</th>
+                                <th class="num">Total</th>
+                                <th class="num">✅ Outgoing Spoken</th>
+                                <th class="num">✅ Incoming Spoken</th>
+                                <th class="num">✅ Both</th>
+                                <th class="num">⏱️ Short &lt;10s</th>
+                                <th class="num">📵 Tried (Not Conn)</th>
+                                <th class="num">⚠️ Conn vs Unreach</th>
+                                <th class="num">⚠️ 0s Only (பேசாமல்!)</th>
+                                <th class="num">🚨 No Call (ட்ரை இல்லை!)</th>
+                                <th class="num">⚪ Data N/A</th>
+                            </tr>
+                        </thead>
+                        <tbody id="categorySummaryBody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="card">
                 <h2>3. CCE வாரியான சரிபார்ப்பு (CCE-wise Summary)</h2>
                 <div class="table-wrap">
                     <table>
@@ -228,6 +255,7 @@
 
             <div class="card">
                 <h2>5. ஒவ்வொரு ஃபாலோ-அப் என்ட்ரியின் விவரம் (Detailed Entry Audit)</h2>
+                <div class="pill-bar" id="categoryPills"></div>
                 <div class="pill-bar" id="verdictPills"></div>
                 <div class="upload-row" style="margin-bottom:10px;">
                     <div class="field">
@@ -250,11 +278,13 @@
                             <tr>
                                 <th>Date / Time</th>
                                 <th>CCE</th>
+                                <th>Category</th>
                                 <th>Customer / Vehicle</th>
                                 <th>Customer Phone(s)</th>
                                 <th>Portal Status</th>
+                                <th>Call Direction</th>
                                 <th>Verdict</th>
-                                <th>Matched Call(s)</th>
+                                <th>Matched Call(s) / Tries</th>
                                 <th>Notes / Remarks</th>
                             </tr>
                         </thead>
@@ -314,6 +344,7 @@
     <script>
         let _curAudit = null;
         let _curVerdictFilter = 'all';
+        let _curCategoryFilter = 'all';
 
         function esc(s) {
             return String(s == null ? '' : s)
@@ -372,6 +403,7 @@
         function renderAudit(d) {
             _curAudit = d;
             _curVerdictFilter = 'all';
+            _curCategoryFilter = 'all';
             document.getElementById('resultsWrap').style.display = 'block';
             const expBtn = document.getElementById('btnExportXlsx');
             expBtn.href = `/api/call_register_audit/export/${d.audit_id}`;
@@ -437,6 +469,27 @@
                 </div>
             `;
 
+            // Category summary (Appointment / Inbound / Unreachable / Call Back)
+            const catRows = s.category_summary || [];
+            const catEl = document.getElementById('categorySummaryBody');
+            if (catEl) {
+                catEl.innerHTML = catRows.length ? catRows.map(x => `
+                    <tr>
+                        <td><button type="button" class="pill" style="padding:3px 9px;" onclick="_curCategoryFilter='${esc(x.category)}'; renderCategoryPills(); renderDetailsTable();">${esc(x.label)}</button></td>
+                        <td class="num"><b>${x.total}</b></td>
+                        <td class="num" style="color:#15803d; font-weight:700;">${x.spoken_outgoing}</td>
+                        <td class="num" style="color:#047857; font-weight:700;">${x.spoken_incoming}</td>
+                        <td class="num" style="color:#15803d;">${x.spoken_both}</td>
+                        <td class="num" style="color:#a16207;">${x.short_call}</td>
+                        <td class="num" style="color:#0f766e; font-weight:700;">${x.tried_not_connected}</td>
+                        <td class="num" style="color:#c2410c;">${x.mismatch_connected}</td>
+                        <td class="num" style="color:#ea580c; font-weight:700;">${x.unanswered_only}</td>
+                        <td class="num" style="color:${x.no_call_found ? '#b91c1c' : '#334155'}; font-weight:800;">${x.no_call_found}</td>
+                        <td class="num" style="color:#64748b;">${x.data_na}</td>
+                    </tr>
+                `).join('') : '<tr><td colspan="11" style="text-align:center; padding:12px;">Data இல்லை.</td></tr>';
+            }
+
             // CCE summary
             const cceRows = s.cce_summary || [];
             document.getElementById('cceSummaryBody').innerHTML = cceRows.length ? cceRows.map(c => `
@@ -483,6 +536,7 @@
             document.getElementById('fltCce').innerHTML = `<option value="">All CCEs</option>` + uniqCces.map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('');
             document.getElementById('fltDate').innerHTML = `<option value="">All Dates</option>` + uniqDates.map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('');
 
+            renderCategoryPills();
             renderVerdictPills();
             renderDetailsTable();
 
@@ -501,6 +555,24 @@
                     <td>${u.hint ? `<span class="badge" style="background:#334155;">${esc(u.hint)}</span>` : '-'}</td>
                 </tr>
             `).join('');
+        }
+
+        function renderCategoryPills() {
+            const det = (_curAudit && _curAudit.details) || [];
+            const cnt = (cat) => cat === 'all' ? det.length : det.filter(x => x.category === cat).length;
+            const pills = [
+                { k: 'all', lbl: `All Categories (${cnt('all')})` },
+                { k: 'appointment', lbl: `📅 Appointment Fixed (${cnt('appointment')})` },
+                { k: 'inbound', lbl: `📲 Inbound Call / Appt (${cnt('inbound')})` },
+                { k: 'unreachable', lbl: `📵 Unreachable / Attempt (${cnt('unreachable')})` },
+                { k: 'callback_other', lbl: `🔁 Call Back / Spoken (${cnt('callback_other')})` },
+            ];
+            const el = document.getElementById('categoryPills');
+            if (el) {
+                el.innerHTML = pills.map(p =>
+                    `<button type="button" class="pill ${_curCategoryFilter === p.k ? 'active' : ''}" onclick="_curCategoryFilter='${p.k}'; renderCategoryPills(); renderDetailsTable();">${p.lbl}</button>`
+                ).join('');
+            }
         }
 
         function renderVerdictPills() {
@@ -526,13 +598,14 @@
             const q = (document.getElementById('fltSearch').value || '').trim().toLowerCase();
 
             const filtered = det.filter(x => {
+                if (_curCategoryFilter !== 'all' && x.category !== _curCategoryFilter) return false;
                 if (_curVerdictFilter === 'mismatch' && !x.verdict.startsWith('mismatch')) return false;
                 if (_curVerdictFilter === 'verified' && !x.verdict.startsWith('verified')) return false;
                 if (!['all', 'mismatch', 'verified'].includes(_curVerdictFilter) && x.verdict !== _curVerdictFilter) return false;
                 if (fCce && x.cce_name !== fCce) return false;
                 if (fDate && x.date !== fDate) return false;
                 if (q) {
-                    const hay = `${x.customer_name} ${x.reg_no} ${x.phones} ${x.followup_status} ${x.contacted_status} ${x.remarks} ${x.other_agent_note}`.toLowerCase();
+                    const hay = `${x.customer_name} ${x.reg_no} ${x.phones} ${x.followup_status} ${x.contacted_status} ${x.category_label || ''} ${x.call_direction || ''} ${x.remarks} ${x.other_agent_note}`.toLowerCase();
                     if (!hay.includes(q)) return false;
                 }
                 return true;
@@ -543,14 +616,16 @@
                 <tr style="background:${x.verdict === 'no_call_found' ? '#fef2f2' : (x.verdict.startsWith('mismatch') ? '#fff7ed' : '#fff')};">
                     <td><b>${esc(x.date)}</b><br><span class="muted">${esc(x.time)}</span></td>
                     <td><b>${esc(x.cce_name)}</b><br><span class="muted">${esc(x.matched_agent)}</span></td>
+                    <td><span class="badge" style="background:${x.category === 'inbound' ? '#6d28d9' : (x.category === 'appointment' ? '#1d4ed8' : (x.category === 'unreachable' ? '#0f766e' : '#475569'))};">${esc(x.category_label || x.category || '-')}</span></td>
                     <td><b>${esc(x.customer_name || '-')}</b><br><span class="muted">${esc(x.reg_no || '')} ${esc(x.model || '')}</span></td>
                     <td>${esc(x.phones || '-')}</td>
                     <td><b>${esc(x.followup_status || x.action_type)}</b>${x.contacted_status ? `<br><span class="muted">${esc(x.contacted_status)}</span>` : ''}${x.to_stage ? `<br><span class="muted">→ ${esc(x.to_stage)}</span>` : ''}</td>
+                    <td><span class="badge" style="background:${String(x.call_direction || '').includes('Connected') ? '#15803d' : (String(x.call_direction || '').includes('Not Answered') ? '#0f766e' : (String(x.call_direction || '').includes('Short') ? '#ca8a04' : '#64748b'))};">${esc(x.call_direction || '-')}</span></td>
                     <td><span class="badge" style="background:${esc(x.badge_color || '#475569')};">${esc(x.verdict_label)}</span></td>
-                    <td>${x.call_summary ? esc(x.call_summary) : '<span class="muted">—</span>'}${x.other_agent_note ? `<br><span style="color:#9a3412; font-size:10.5px; font-weight:700;">💡 ${esc(x.other_agent_note)}</span>` : ''}</td>
+                    <td>${x.call_count ? `<b>${x.call_count} try</b> | ` : ''}${x.call_summary ? esc(x.call_summary) : '<span class="muted">—</span>'}${x.other_agent_note ? `<br><span style="color:#9a3412; font-size:10.5px; font-weight:700;">💡 ${esc(x.other_agent_note)}</span>` : ''}</td>
                     <td class="muted">${esc(x.remarks || '-')}</td>
                 </tr>
-            `).join('') : '<tr><td colspan="8" style="text-align:center; padding:16px;">தேர்ந்தெடுத்த Filter-க்கு என்ட்ரி இல்லை.</td></tr>';
+            `).join('') : '<tr><td colspan="10" style="text-align:center; padding:16px;">தேர்ந்தெடுத்த Filter-க்கு என்ட்ரி இல்லை.</td></tr>';
         }
 
         async function loadHistory() {
