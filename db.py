@@ -8242,17 +8242,25 @@ def reconcile_awaiting_s604_now(conn):
     reversed_regs = []
 
     active_pd_cids = set()
+    closed_pd_cids = set()
     try:
         for _pr in conn.execute(
             """
-            SELECT customer_id FROM pickup_drop
+            SELECT customer_id, drop_status, drop_closed_without_otp, booking_confirmation_status, type_of_request
+            FROM pickup_drop
             WHERE customer_id IS NOT NULL
-              AND COALESCE(booking_confirmation_status, '') != 'Cancelled'
-              AND LOWER(COALESCE(type_of_request, 'pickup & drop')) != 'pickup only'
-              AND LOWER(COALESCE(drop_status, '')) NOT IN ('done', 'completed', 'delivered', 'cancelled', 'dropped / cancelled')
             """
         ).fetchall():
-            active_pd_cids.add(int(_pr["customer_id"]))
+            cid_p = int(_pr["customer_id"])
+            ds_l = str(_pr["drop_status"] or "").strip().lower()
+            bcs_l = str(_pr["booking_confirmation_status"] or "").strip().lower()
+            tor_l = str(_pr["type_of_request"] or "pickup & drop").strip().lower()
+            is_no_otp_closed = bool(int(_pr["drop_closed_without_otp"] or 0)) or ("closed" in ds_l)
+            is_drop_done = is_no_otp_closed or ds_l in ("done", "completed", "delivered", "cancelled", "dropped / cancelled", "cancelled / deferred")
+            if is_no_otp_closed:
+                closed_pd_cids.add(cid_p)
+            if bcs_l != "cancelled" and tor_l != "pickup only" and not is_drop_done:
+                active_pd_cids.add(cid_p)
     except Exception:
         pass
 
@@ -8261,22 +8269,27 @@ def reconcile_awaiting_s604_now(conn):
         st_low_ar = str(rd.get("current_status") or "").lower()
         is_await_row = "awaiting s604" in st_low_ar
         is_cb_or_fu_row = ("call back" in st_low_ar) or ("callback" in st_low_ar) or ("in follow-up" in st_low_ar)
+        is_pd_deferred_row = "p&d deferred" in st_low_ar
+        cid_ar = int(rd.get("id") or 0)
         # Never wipe an active Pickup & Drop card whose Dropping OTP is still pending!
-        if not is_await_row and int(rd.get("id") or 0) in active_pd_cids:
+        if not is_await_row and cid_ar in active_pd_cids:
             continue
         m = re.search(r"(\d{4}-\d{2}-\d{2})", str(rd.get("current_status") or ""))
         marked_dt = parse_date_obj(m.group(1)) if m else parse_date_obj(rd.get("updated_at"))
         f1_dt = parse_date_obj(rd.get("f1_date"))
+        due_dt_chk = parse_date_obj(rd.get("service_due_date"))
         rk = clean_vehicle_id(rd.get("reg_no")).lower()
         fk = clean_vehicle_id(rd.get("frame_no")).lower()
         hits = (sv_by_key.get(rk, []) if rk else []) + (sv_by_key.get(fk, []) if fk else [])
         # Strict 1-day match around marked_dt OR real Free/Paid Service JC on/after f1_date
+        # OR (for closed-without-OTP / P&D Deferred self-delivery rows like TN60AQ3404) real JC after service_due_date
         matched = None
         if hits:
             near_hits = [
                 h for h in hits
                 if (is_await_row and marked_dt and abs((h[0] - marked_dt).days) <= 1)
                 or (f1_dt and f1_dt <= h[0] <= today_d)
+                or ((cid_ar in closed_pd_cids or is_pd_deferred_row) and h[0] <= today_d and ((due_dt_chk and h[0] >= due_dt_chk) or (today_d - h[0]).days <= 30))
                 or (not is_await_row and not is_cb_or_fu_row and marked_dt and abs((h[0] - marked_dt).days) <= 1 and h[0] <= today_d)
             ]
             if near_hits:
@@ -8284,7 +8297,7 @@ def reconcile_awaiting_s604_now(conn):
         if matched:
             jc_d, jc_lbl = matched
             jc_iso = format_date_iso(jc_d)
-            came_before_fu = (not f1_dt) or (jc_d < f1_dt)
+            came_before_fu = ((not f1_dt) or (jc_d < f1_dt)) and (cid_ar not in closed_pd_cids) and (not is_pd_deferred_row)
             tgt_st = "Service Done Without Follow-up" if came_before_fu else "Service Done"
             if came_before_fu:
                 conn.execute(

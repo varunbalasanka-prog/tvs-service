@@ -3905,6 +3905,10 @@
             if (curSt.startsWith('service done') && !curSt.includes('without')) {
                 return 'sd_with_appt';
             }
+            // Self-delivered / Closed-Without-OTP / Serviced+Closed P&D cards (even if tagged 'P&D Deferred') are DONE!
+            if (isPickupDropCustomer(cust) && (cust.pd_drop_closed_without_otp || ((cust.pd_is_invoiced || cust.is_invoiced_or_delivered) && isDroppingDoneOrClosed(cust)))) {
+                return 'sd_with_appt';
+            }
             if (!curSt || curSt === 'follow-up not started') {
                 const blFallback = (cust['Blacklist Status'] || '').trim();
                 const drpFallback = (cust['Dropped Reason'] || '').trim();
@@ -5860,6 +5864,9 @@
             const st = String(c.current_status || '').toLowerCase();
             if (st.includes('service done') || st.includes('deferred - within 90 days')) return true;
             if (c.service_done_without_followup || c.service_done_without_appointment) return true;
+            // Self-pickup / Closed-Without-OTP or P&D Deferred that is already Serviced/Invoiced MUST NEVER lock a CCE!
+            if (c.pd_drop_closed_without_otp) return true;
+            if (isPickupDropCustomer(c) && (c.pd_is_invoiced || c.is_invoiced_or_delivered) && (isDroppingDoneOrClosed(c) || st.includes('p&d deferred'))) return true;
             const sec = classifyCustomerSection(c);
             if (isClosedSectionKey(sec)) return true;
             // If actual_service_date is recorded and on/after the pending callback/appointment date, it's already done!

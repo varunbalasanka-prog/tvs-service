@@ -14636,10 +14636,23 @@ def api_pickup_drop_cancel_defer():
         if not cust_row and not pd_row:
             return jsonify({"status": "error", "message": "Customer / P&D record not found!"}), 404
 
+        if cust_row and ("service done" in str(cust_row["current_status"] or "").lower()):
+            return jsonify({
+                "status": "error",
+                "message": "Cannot Cancel/Defer: இந்த வாகனம் ஏற்கனவே Service Done ஆகிவிட்டது!",
+            }), 400
+
         released_staff = ""
         if pd_row:
             p_st_l = str(pd_row["pickup_status"] or "").strip().lower()
             p_otp_l = str(pd_row["pickup_otp_status"] or "").strip().lower()
+            d_st_l = str(pd_row["drop_status"] or "").strip().lower()
+            d_no_otp_l = int(pd_row["drop_closed_without_otp"] or 0) if "drop_closed_without_otp" in pd_row.keys() else 0
+            if d_no_otp_l == 1 or any(tok in d_st_l for tok in ("closed", "delivered", "done", "completed")):
+                return jsonify({
+                    "status": "error",
+                    "message": "Cannot Cancel/Defer: இந்த வாகனத்தின் Delivery / Drop ஏற்கனவே முடிந்துவிட்டது (Self-Pickup / Closed)!",
+                }), 400
             if any(tok in p_st_l for tok in ("done", "picked", "complet", "deliver")) or p_otp_l == "verified":
                 return jsonify({"status": "error", "message": "Cannot Cancel/Defer: Vehicle is already Picked Up / Completed / OTP Verified!"}), 400
             released_staff = str(pd_row["allocated_technician"] or pd_row["allocated_drop_person"] or "").strip()
@@ -14820,6 +14833,25 @@ def api_pd_close_dropping_no_otp():
             "released_drop_person": released_drop,
         }
         if cust_row:
+            # Close the customer card to Service Done and close any open Call Back / Follow-up slots so it NEVER traps a CCE!
+            if "service done" not in str(cust_row["current_status"] or "").lower():
+                conn.execute(
+                    """
+                    UPDATE customers
+                    SET current_status = 'Service Done',
+                        actual_service_date = CASE WHEN TRIM(COALESCE(actual_service_date, '')) = '' THEN ? ELSE actual_service_date END,
+                        appointment_status = CASE WHEN TRIM(COALESCE(appointment_date, '')) != '' THEN 'Service Done' ELSE appointment_status END,
+                        cb1_status = CASE WHEN TRIM(COALESCE(cb1_date, '')) != '' AND LOWER(COALESCE(cb1_status, '')) IN ('', 'pending', 'open', 'due') THEN 'Closed (Service Done)' ELSE cb1_status END,
+                        cb2_status = CASE WHEN TRIM(COALESCE(cb2_date, '')) != '' AND LOWER(COALESCE(cb2_status, '')) IN ('', 'pending', 'open', 'due') THEN 'Closed (Service Done)' ELSE cb2_status END,
+                        cb3_status = CASE WHEN TRIM(COALESCE(cb3_date, '')) != '' AND LOWER(COALESCE(cb3_status, '')) IN ('', 'pending', 'open', 'due') THEN 'Closed (Service Done)' ELSE cb3_status END,
+                        f2_status = CASE WHEN TRIM(COALESCE(f2_due, '')) != '' AND LOWER(COALESCE(f2_status, '')) IN ('', 'pending', 'open', 'due') THEN 'Closed (Service Done)' ELSE f2_status END,
+                        f3_status = CASE WHEN TRIM(COALESCE(f3_due, '')) != '' AND LOWER(COALESCE(f3_status, '')) IN ('', 'pending', 'open', 'due') THEN 'Closed (Service Done)' ELSE f3_status END,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (now_str[:10], now_str, cust_row["id"]),
+                )
+                audit_payload["customer_status_updated"] = "Service Done"
             log_followup_transition(
                 conn,
                 cust_row,
