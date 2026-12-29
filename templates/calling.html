@@ -247,11 +247,13 @@
                 return !found || curMin < 0 || found.minutes > curMin;
             });
             if (allowedLabels.length === 0) {
-                tEl.innerHTML = '<option value="">-- காலி நேரம் இல்லை --</option>';
+                tEl.innerHTML = '<option value="">-- காலி நேரம் இல்லை (வேறு தேதி தேர்வு செய்யவும்) --</option>';
                 tEl.value = '';
                 tEl.disabled = true;
+                tEl.title = 'இன்றைய நேரங்கள் முடிந்துவிட்டன அல்லது ஞாயிறு விடுமுறை — வேறு தேதியைத் தேர்வு செய்யவும்';
             } else {
                 tEl.disabled = false;
+                tEl.title = '';
                 tEl.innerHTML = '<option value="">-- Select Time Slot --</option>' +
                     allowedLabels.map(lbl => `<option value="${lbl}" ${lbl === prev ? 'selected' : ''}>${lbl}</option>`).join('');
             }
@@ -1025,8 +1027,8 @@
                     <div id="callStandardApptRow" class="form-group">
                         <label>Appointment Date &amp; Time Slot <span class="req-star">*</span>:</label>
                         <div class="datetime-grid">
-                            <input type="date" id="callApptSlotDate" class="form-control" min="${todayApptIso}" value="${minDateOnly}" onchange="refreshStd12hSlots('callApptSlotDate','callApptSlotTime','subDateTime',updateWhatsAppPreview)">
-                            <select id="callApptSlotTime" class="form-control" onchange="syncStd12hHidden('callApptSlotDate','callApptSlotTime','subDateTime',updateWhatsAppPreview)"></select>
+                            <input type="date" id="callApptSlotDate" class="form-control" min="${todayApptIso}" value="${minDateOnly}" onchange="refreshStd12hSlots('callApptSlotDate','callApptSlotTime','subDateTime',updateWhatsAppPreview)" oninput="refreshStd12hSlots('callApptSlotDate','callApptSlotTime','subDateTime',updateWhatsAppPreview)">
+                            <select id="callApptSlotTime" class="form-control" onfocus="if(this.options.length<=1) refreshStd12hSlots('callApptSlotDate','callApptSlotTime','subDateTime',updateWhatsAppPreview)" onchange="syncStd12hHidden('callApptSlotDate','callApptSlotTime','subDateTime',updateWhatsAppPreview)"></select>
                         </div>
                         <input type="hidden" id="subDateTime" value="">
                     </div>
@@ -1143,14 +1145,20 @@
                 const nowCb = new Date();
                 nowCb.setMinutes(nowCb.getMinutes() - nowCb.getTimezoneOffset());
                 const todayIso = nowCb.toISOString().slice(0, 10);
+                const nowLocal = new Date();
+                const curM = nowLocal.getHours() * 60 + nowLocal.getMinutes();
+                const defaultCbDate = (curM >= 19 * 60 || (window.PdScheduling && window.PdScheduling.isSundayDate(todayIso) && window.PdScheduling.isSundayBlocked(false)))
+                    ? getTomorrowISO()
+                    : todayIso;
 
                 subDiv.innerHTML = `
                     <div class="form-group">
                         <label>1st Call Back Date &amp; Time Slot <span class="req-star">*</span>:</label>
                         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-                            <input type="date" id="cbSlotDate" class="form-control" min="${todayIso}" value="${todayIso}" onchange="refreshStd12hSlots('cbSlotDate','cbSlotTime','subDateTime',updateCallbackWhatsAppPreview)">
-                            <select id="cbSlotTime" class="form-control" onchange="syncStd12hHidden('cbSlotDate','cbSlotTime','subDateTime',updateCallbackWhatsAppPreview)"></select>
+                            <input type="date" id="cbSlotDate" class="form-control" min="${todayIso}" value="${defaultCbDate}" onchange="refreshStd12hSlots('cbSlotDate','cbSlotTime','subDateTime',updateCallbackWhatsAppPreview)" oninput="refreshStd12hSlots('cbSlotDate','cbSlotTime','subDateTime',updateCallbackWhatsAppPreview)">
+                            <select id="cbSlotTime" class="form-control" onfocus="if(this.options.length<=1) refreshStd12hSlots('cbSlotDate','cbSlotTime','subDateTime',updateCallbackWhatsAppPreview)" onchange="syncStd12hHidden('cbSlotDate','cbSlotTime','subDateTime',updateCallbackWhatsAppPreview)"></select>
                         </div>
+                        <div style="font-size:11px; color:#0369a1; margin-top:3px;">${defaultCbDate !== todayIso ? 'ℹ️ இன்றைய நேரங்கள் முடிந்துவிட்டதால் அடுத்த வேலை நாள் தேர்ந்தெடுக்கப்பட்டுள்ளது.' : 'ℹ️ தேவைப்பட்டால் தேதி மற்றும் நேரத்தை மாற்றிக் கொள்ளலாம்.'}</div>
                         <input type="hidden" id="subDateTime" value="">
                     </div>
                     <div class="form-group">
@@ -1204,13 +1212,18 @@
                 const nowOos = new Date();
                 nowOos.setMinutes(nowOos.getMinutes() - nowOos.getTimezoneOffset());
                 const todayIso = nowOos.toISOString().slice(0, 10);
+                const nowLocal = new Date();
+                const curM = nowLocal.getHours() * 60 + nowLocal.getMinutes();
+                const defaultOosDate = (curM >= 19 * 60 || (window.PdScheduling && window.PdScheduling.isSundayDate(todayIso) && window.PdScheduling.isSundayBlocked(false)))
+                    ? getTomorrowISO()
+                    : todayIso;
 
                 oosSub.innerHTML = `
                     <div class="form-group">
                         <label>1st Call Back Date &amp; Time Slot (Temporary Out of Station) <span class="req-star">*</span>:</label>
                         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-                            <input type="date" id="oosSlotDate" class="form-control" min="${todayIso}" value="${todayIso}" onchange="refreshStd12hSlots('oosSlotDate','oosSlotTime','subDateTime')">
-                            <select id="oosSlotTime" class="form-control" onchange="syncStd12hHidden('oosSlotDate','oosSlotTime','subDateTime')"></select>
+                            <input type="date" id="oosSlotDate" class="form-control" min="${todayIso}" value="${defaultOosDate}" onchange="refreshStd12hSlots('oosSlotDate','oosSlotTime','subDateTime')" oninput="refreshStd12hSlots('oosSlotDate','oosSlotTime','subDateTime')">
+                            <select id="oosSlotTime" class="form-control" onfocus="if(this.options.length<=1) refreshStd12hSlots('oosSlotDate','oosSlotTime','subDateTime')" onchange="syncStd12hHidden('oosSlotDate','oosSlotTime','subDateTime')"></select>
                         </div>
                         <input type="hidden" id="subDateTime" value="">
                     </div>

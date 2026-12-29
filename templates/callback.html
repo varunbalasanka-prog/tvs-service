@@ -237,11 +237,13 @@
                 return !found || curMin < 0 || found.minutes > curMin;
             });
             if (allowedLabels.length === 0) {
-                tEl.innerHTML = '<option value="">-- காலி நேரம் இல்லை --</option>';
+                tEl.innerHTML = '<option value="">-- காலி நேரம் இல்லை (வேறு தேதி தேர்வு செய்யவும்) --</option>';
                 tEl.value = '';
                 tEl.disabled = true;
+                tEl.title = 'இன்றைய நேரங்கள் முடிந்துவிட்டன அல்லது ஞாயிறு விடுமுறை — வேறு தேதியைத் தேர்வு செய்யவும்';
             } else {
                 tEl.disabled = false;
+                tEl.title = '';
                 tEl.innerHTML = '<option value="">-- Select Time Slot --</option>' +
                     allowedLabels.map(lbl => `<option value="${lbl}" ${lbl === prev ? 'selected' : ''}>${lbl}</option>`).join('');
             }
@@ -789,7 +791,7 @@
             if (cb1Status && cb2Status) {
                 nextCallText = '3rd Call Back Date & Time <span class="req-star">*</span>:';
             } else if (cb1Status) {
-                nextCallText = '3rd Call Back Date & Time <span class="req-star">*</span>:';
+                nextCallText = '2nd Call Back Date & Time <span class="req-star">*</span>:';
             }
 
             if (statusVal === "Appointment Fixed") {
@@ -821,8 +823,8 @@
                     <div id="cbStandardApptRow" class="form-group">
                         <label>Appointment Date &amp; Time Slot <span class="req-star">*</span>:</label>
                         <div class="datetime-grid">
-                            <input type="date" id="cbApptSlotDate" class="form-control" min="${todayApptIso}" value="${minDateOnly}" onchange="refreshStd12hSlots('cbApptSlotDate','cbApptSlotTime','subDateTime',updateWhatsAppPreview)">
-                            <select id="cbApptSlotTime" class="form-control" onchange="syncStd12hHidden('cbApptSlotDate','cbApptSlotTime','subDateTime',updateWhatsAppPreview)"></select>
+                            <input type="date" id="cbApptSlotDate" class="form-control" min="${todayApptIso}" value="${minDateOnly}" onchange="refreshStd12hSlots('cbApptSlotDate','cbApptSlotTime','subDateTime',updateWhatsAppPreview)" oninput="refreshStd12hSlots('cbApptSlotDate','cbApptSlotTime','subDateTime',updateWhatsAppPreview)">
+                            <select id="cbApptSlotTime" class="form-control" onfocus="if(this.options.length<=1) refreshStd12hSlots('cbApptSlotDate','cbApptSlotTime','subDateTime',updateWhatsAppPreview)" onchange="syncStd12hHidden('cbApptSlotDate','cbApptSlotTime','subDateTime',updateWhatsAppPreview)"></select>
                         </div>
                         <input type="hidden" id="subDateTime" value="">
                     </div>
@@ -944,7 +946,7 @@
                         <div style="font-size:11.5px; color:#0369a1; margin-bottom:6px; font-weight:700;">இன்றைய தேதிக்குள் மட்டுமே நேரம் மாற்றப்படும் (Callback Count குறையாது; அதிகபட்சம் 2 முறை/நாள்).</div>
                         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
                             <input type="date" id="cbSlotDate" class="form-control" min="${todayIso}" max="${todayIso}" value="${todayIso}" readonly style="background:#f1f5f9;">
-                            <select id="cbSlotTime" class="form-control" onchange="syncStd12hHidden('cbSlotDate','cbSlotTime','subDateTime')"></select>
+                            <select id="cbSlotTime" class="form-control" onfocus="if(this.options.length<=1) refreshStd12hSlots('cbSlotDate','cbSlotTime','subDateTime')" onchange="syncStd12hHidden('cbSlotDate','cbSlotTime','subDateTime')"></select>
                         </div>
                         <input type="hidden" id="subDateTime" value="">
                     </div>
@@ -954,14 +956,20 @@
                 const nowCb = new Date();
                 nowCb.setMinutes(nowCb.getMinutes() - nowCb.getTimezoneOffset());
                 const todayIso = nowCb.toISOString().slice(0, 10);
+                const nowLocal = new Date();
+                const curM = nowLocal.getHours() * 60 + nowLocal.getMinutes();
+                const defaultCbDate = (curM >= 19 * 60 || (window.PdScheduling && window.PdScheduling.isSundayDate(todayIso) && window.PdScheduling.isSundayBlocked(false)))
+                    ? getTomorrowISO()
+                    : todayIso;
 
                 dynamicDiv.innerHTML = `
                     <div class="form-group">
                         <label>${nextCallText}</label>
                         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-                            <input type="date" id="cbSlotDate" class="form-control" min="${todayIso}" value="${todayIso}" onchange="refreshStd12hSlots('cbSlotDate','cbSlotTime','subDateTime')">
-                            <select id="cbSlotTime" class="form-control" onchange="syncStd12hHidden('cbSlotDate','cbSlotTime','subDateTime')"></select>
+                            <input type="date" id="cbSlotDate" class="form-control" min="${todayIso}" value="${defaultCbDate}" onchange="refreshStd12hSlots('cbSlotDate','cbSlotTime','subDateTime')" oninput="refreshStd12hSlots('cbSlotDate','cbSlotTime','subDateTime')">
+                            <select id="cbSlotTime" class="form-control" onfocus="if(this.options.length<=1) refreshStd12hSlots('cbSlotDate','cbSlotTime','subDateTime')" onchange="syncStd12hHidden('cbSlotDate','cbSlotTime','subDateTime')"></select>
                         </div>
+                        <div style="font-size:11px; color:#0369a1; margin-top:3px;">${defaultCbDate !== todayIso ? 'ℹ️ இன்றைய நேரங்கள் முடிந்துவிட்டதால் அடுத்த வேலை நாள் தேர்ந்தெடுக்கப்பட்டுள்ளது.' : 'ℹ️ தேவைப்பட்டால் தேதி மற்றும் நேரத்தை மாற்றிக் கொள்ளலாம்.'}</div>
                         <input type="hidden" id="subDateTime" value="">
                     </div>
                     <div id="nonApptPreviewWrapper">${renderNonAppointmentPreview(statusVal)}</div>
@@ -1419,30 +1427,10 @@
                     msgDiv.innerText = "Please select Appointment Date & Time!";
                     return;
                 }
-            } else if (statusVal === "Call Back" && !subDate) {
+            } else if ((statusVal === "Call Back" || statusVal === "Same-Day Time Change") && !subDate) {
                 msgDiv.style.color = "red";
-                msgDiv.innerText = "Please select Call Back Date & Time!";
+                msgDiv.innerText = "Please select Call Back Date & Time Slot!";
                 return;
-            } else if (statusVal === "Wrong Number") {
-                const actMobs = Array.isArray(customerData.extracted_mobiles) ? customerData.extracted_mobiles.filter(Boolean) : [];
-                if (actMobs.length > 1) {
-                    dynamicDiv.innerHTML = `
-                        <div style="background:#fff5f5; border:1px solid #fecaca; border-radius:6px; padding:10px; color:#7f1d1d;">
-                            <b>❌ எந்த எண்(கள்) Wrong Number எனத் தேர்வு செய்யவும்:</b>
-                            <div style="display:flex; flex-direction:column; gap:6px; margin:8px 0;">
-                                ${actMobs.map((m, idx) => `
-                                    <label style="display:inline-flex; align-items:center; gap:8px; cursor:pointer; font-weight:700; font-size:13px;">
-                                        <input type="checkbox" class="cb-wrong-phone-chk" value="${m}">
-                                        <span>${idx === 0 ? 'Primary' : 'Alt ' + idx}: ${m}</span>
-                                    </label>
-                                `).join('')}
-                            </div>
-                            <div style="font-size:11.5px; color:#991b1b;">ஒரு எண் மட்டும் தேர்வு செய்தால் அந்த எண் மட்டும் மறைந்து மற்ற எண்களுக்கு Follow-up தொடரும்; அனைத்தும் தேர்வு செய்தால் Wrong Number List-க்குச் செல்லும்.</div>
-                        </div>
-                    `;
-                } else {
-                    dynamicDiv.innerHTML = `<div style="background:#fff5f5; border:1px solid #fecaca; border-radius:6px; padding:10px; color:#7f1d1d; font-size:12px;">❌ ஒற்றை எண் Wrong Number எனப் பதிவாகி நேரடியாக <b>Wrong Number List</b>-க்குச் செல்லும்.</div>`;
-                }
             } else if (statusVal === "Dropped / Cancelled") {
                 const drEl = document.getElementById('cbDroppedReasonSelect');
                 if (!drEl || !drEl.value) {

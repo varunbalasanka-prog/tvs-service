@@ -2346,10 +2346,12 @@
                 sEl.innerHTML = '<option value="">-- காலி நேரம் இல்லை (வேறு தேதி தேர்வு செய்யவும்) --</option>';
                 sEl.value = '';
                 sEl.disabled = true;
+                sEl.title = 'இன்றைய நேரங்கள் முடிந்துவிட்டன அல்லது ஞாயிறு விடுமுறை — வேறு தேதியைத் தேர்வு செய்யவும்';
                 sync12hSlotsForPair(dateId, slotId, hiddenId);
                 return;
             }
             sEl.disabled = false;
+            sEl.title = '';
             const existingOpts = Array.from(sEl.options || []).slice(1).map(o => o.value);
             const sameOpts = (existingOpts.length === allowed.length) && allowed.every((v, i) => v === existingOpts[i]);
             if (!sameOpts) {
@@ -14094,11 +14096,13 @@
                 `;
             } else if (act === 'callback') {
                 const todayPsfIso = getTodayIsoLocal();
+                const nowPsf = new Date();
+                const defaultPsfCbDate = (nowPsf.getHours() * 60 + nowPsf.getMinutes() >= 19 * 60) ? getTomorrowDateISO() : todayPsfIso;
                 box.innerHTML = `
                     <label style="font-weight:700;">Call Back Date &amp; Time Slot:</label>
                     <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin:4px 0 6px;">
-                        <input type="date" id="psfCbDate" class="form-input" min="${todayPsfIso}" value="${todayPsfIso}" onchange="refresh12hSlotsForPair('psfCbDate','psfCbSlot','psfCbDt')">
-                        <select id="psfCbSlot" class="form-input" onchange="sync12hSlotsForPair('psfCbDate','psfCbSlot','psfCbDt')"></select>
+                        <input type="date" id="psfCbDate" class="form-input" min="${todayPsfIso}" value="${defaultPsfCbDate}" onchange="refresh12hSlotsForPair('psfCbDate','psfCbSlot','psfCbDt')" oninput="refresh12hSlotsForPair('psfCbDate','psfCbSlot','psfCbDt')">
+                        <select id="psfCbSlot" class="form-input" onfocus="if(this.options.length<=1) refresh12hSlotsForPair('psfCbDate','psfCbSlot','psfCbDt')" onchange="sync12hSlotsForPair('psfCbDate','psfCbSlot','psfCbDt')"></select>
                     </div>
                     <input type="hidden" id="psfCbDt" value="">
                     <input type="text" id="psfCbRem" class="form-input" placeholder="Remarks" style="width:100%; margin-bottom:6px;">
@@ -14113,8 +14117,8 @@
                 box.innerHTML = `
                     <label style="font-weight:700;">PSF Appointment Date &amp; Time Slot:</label>
                     <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin:4px 0 6px;">
-                        <input type="date" id="psfApptDate" class="form-input" min="${todayPsfIso}" value="${tmrw}" onchange="refresh12hSlotsForPair('psfApptDate','psfApptSlot','psfApptDt')">
-                        <select id="psfApptSlot" class="form-input" onchange="sync12hSlotsForPair('psfApptDate','psfApptSlot','psfApptDt')"></select>
+                        <input type="date" id="psfApptDate" class="form-input" min="${todayPsfIso}" value="${tmrw}" onchange="refresh12hSlotsForPair('psfApptDate','psfApptSlot','psfApptDt')" oninput="refresh12hSlotsForPair('psfApptDate','psfApptSlot','psfApptDt')">
+                        <select id="psfApptSlot" class="form-input" onfocus="if(this.options.length<=1) refresh12hSlotsForPair('psfApptDate','psfApptSlot','psfApptDt')" onchange="sync12hSlotsForPair('psfApptDate','psfApptSlot','psfApptDt')"></select>
                     </div>
                     <input type="hidden" id="psfApptDt" value="">
                     <label style="font-weight:700;">Branch:</label>
