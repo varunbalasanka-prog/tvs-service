@@ -16,7 +16,7 @@
             pd_allowed: {{ (1 if active_dealer and active_dealer.sunday_pd_allowed else 0) | tojson }}
         };
     </script>
-    <script src="/static/pd_scheduling.js"></script>
+    <script src="/static/pd_scheduling.js?v=20261229b"></script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
         body { background-color: #f0f4f8; padding: 20px; }
@@ -1253,40 +1253,27 @@
         }
 
         async function populateCallSlots(dateId, timeId) {
-            const dateEl = document.getElementById(dateId);
+            const dEl = document.getElementById(dateId);
+            const tEl = document.getElementById(timeId);
+            if (!dEl || !tEl) return [];
             const isPdField = (dateId === 'callPickupDate' || dateId === 'callDropDate');
-            if (window.PdScheduling && dateEl && window.PdScheduling.isSundayDate(dateEl.value)) {
-                return window.PdScheduling.populateOpenSlots({
-                    dateStr: dateEl.value,
-                    branch: document.getElementById('callBranchSelect')?.value || '',
-                    selectEl: document.getElementById(timeId),
+            const br = document.getElementById('callBranchSelect')?.value || getSelectedBranchValue() || '';
+            const msgEl = (dateId === 'callPickupDate')
+                ? document.getElementById('callPickupSundayMsg')
+                : ((dateId === 'callDropDate') ? document.getElementById('callDropSundayMsg') : document.getElementById('callApptSundayMsg'));
+            if (window.PdScheduling) {
+                return await window.PdScheduling.populateOpenSlots({
+                    dateStr: dEl.value,
+                    branch: br,
+                    selectEl: tEl,
                     placeholder: '-- Select Time --',
                     defaultSlots: slotList.map(s => s.label),
                     forPd: isPdField,
+                    blockSameDay: isPdField,
+                    msgEl,
                 });
             }
-            const dEl = document.getElementById(dateId);
-            const tEl = document.getElementById(timeId);
-            if (!dEl || !tEl) return;
-
-            const currentVal = tEl.value;
-            const isSun = window.PdScheduling ? window.PdScheduling.isSundayDate(dEl.value) : false;
-            let blockedSet = new Set();
-
-            if (dEl.value) {
-                const booked = await fetchBookedSlots(dEl.value);
-                blockedSet = new Set(booked.pickup);
-            }
-
-            const allowed = isSun ? [] : slotList.filter(s => !blockedSet.has(s.label));
-            tEl.innerHTML = '<option value="">-- Select Time --</option>';
-            allowed.forEach(s => {
-                const opt = document.createElement('option');
-                opt.value = s.label;
-                opt.text = s.label;
-                if (s.label === currentVal && !blockedSet.has(s.label)) opt.selected = true;
-                tEl.appendChild(opt);
-            });
+            return [];
         }
 
         async function onCallPickupDateChange() {
@@ -1359,7 +1346,6 @@
             const tEl = document.getElementById('callDropTime');
             if (!dEl || !tEl) return;
 
-            const isSun = isSundayDate(dEl.value);
             let minMin = OPEN_MIN;
             const reqType = document.getElementById('callTypeOfRequest') ? document.getElementById('callTypeOfRequest').value : "";
             if (reqType === "Pickup & Drop") {
@@ -1368,26 +1354,21 @@
                 const earliest = computeCallEarliestDrop(pDateStr, pTimeLabel);
                 if (dEl.value === earliest.dateStr) minMin = earliest.minMinutes;
             }
-
-            let blockedDropSet = new Set();
-            if (dEl.value) {
-                const booked = await fetchBookedSlots(dEl.value);
-                blockedDropSet = new Set(booked.drop);
+            const br = document.getElementById('callBranchSelect')?.value || getSelectedBranchValue() || '';
+            const msgEl = document.getElementById('callDropSundayMsg');
+            if (window.PdScheduling) {
+                await window.PdScheduling.populateOpenSlots({
+                    dateStr: dEl.value,
+                    branch: br,
+                    selectEl: tEl,
+                    placeholder: '-- Select Drop Time --',
+                    defaultSlots: slotList.map(s => s.label),
+                    minMinutesFilter: minMin,
+                    forPd: true,
+                    blockSameDay: true,
+                    msgEl,
+                });
             }
-
-            let allowed = slotList.filter(s => s.minutes >= minMin && !blockedDropSet.has(s.label));
-            if (isSun && window.PdScheduling) {
-                const okLabels = new Set(window.PdScheduling.filterSundaySlots(allowed.map(s => s.label), true));
-                allowed = allowed.filter(s => okLabels.has(s.label));
-            }
-
-            tEl.innerHTML = '<option value="">-- Select Drop Time --</option>';
-            allowed.forEach(s => {
-                const opt = document.createElement('option');
-                opt.value = s.label;
-                opt.text = s.label;
-                tEl.appendChild(opt);
-            });
         }
 
         function updateCallbackWhatsAppPreview() {

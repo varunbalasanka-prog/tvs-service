@@ -146,20 +146,23 @@ def api_booked_slots():
                 cust_ex = get_customer_by_ref(conn, excl_cid)
                 excl_cid = cust_ex["id"] if cust_ex else excl_cid
             sun_pol = get_dealer_sunday_policy(conn=conn)
-            booked = get_booked_slots_for_date(conn, target_date, branch_filter, exclude_customer_id=excl_cid)
+            # Only Pickup & Drop enforces exclusive 1-vehicle-per-slot lock; walk-in allows multiple vehicles.
+            booked = get_booked_slots_for_date(conn, target_date, branch_filter, exclude_customer_id=excl_cid) if for_pd else []
+            booked_set = set(booked)
             if is_sun:
                 sun_allowed = filter_sunday_slots(ALL_TIME_SLOTS, sun_pol, for_pd=for_pd)
-                avail = [s for s in sun_allowed if s not in set(booked)]
+                avail = [s for s in sun_allowed if s not in booked_set]
                 sun_blocked = (sun_pol["mode"] == "closed") or (for_pd and not sun_pol["pd_allowed"])
                 sun_msg = sunday_policy_message(sun_pol, for_pd=for_pd)
             else:
-                avail = [s for s in ALL_TIME_SLOTS if s not in set(booked)]
+                avail = [s for s in ALL_TIME_SLOTS if s not in booked_set]
                 sun_blocked = False
                 sun_msg = ""
         return jsonify({
             "status": "success",
             "date": normalize_date_iso(target_date),
             "branch": branch_filter,
+            "for_pd": bool(for_pd),
             "is_sunday": is_sun,
             "sunday_blocked": bool(sun_blocked),
             "sunday_policy": sun_pol,
@@ -167,6 +170,8 @@ def api_booked_slots():
             "booked_slots": booked,
             "booked_pickup_slots": booked,
             "booked_drop_slots": booked,
+            "booked_count": len(booked),
+            "available_count": len(avail),
             "available_slots": avail,
             "all_slots": ALL_TIME_SLOTS,
         })

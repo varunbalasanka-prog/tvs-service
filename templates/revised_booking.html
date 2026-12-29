@@ -16,7 +16,7 @@
             pd_allowed: {{ (1 if active_dealer and active_dealer.sunday_pd_allowed else 0) | tojson }}
         };
     </script>
-    <script src="/static/pd_scheduling.js"></script>
+    <script src="/static/pd_scheduling.js?v=20261229b"></script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
         body { background-color: #f0f4f8; padding: 20px; display: flex; justify-content: center; align-items: center; min-height: 100vh; }
@@ -654,54 +654,22 @@
             if (!dateInput || !timeSelect) return;
 
             const isPdField = (timeSelectId === 'pickup_time');
-            const currentSelected = timeSelect.value;
-            const isSunday = window.PdScheduling ? window.PdScheduling.isSundayDate(dateInput.value) : isSundayDate(dateInput.value);
-            let blockedSet = new Set();
-            let sunBlocked = false;
-            let sunMsg = '';
-
-            if ((timeSelectId === 'pickup_time' || timeSelectId === 'appointment_time') && dateInput.value) {
-                const booked = await fetchBookedSlots(dateInput.value, isPdField);
-                blockedSet = new Set(booked.pickup);
-                sunBlocked = booked.sunday_blocked;
-                sunMsg = booked.message || '';
-            } else if (isSunday) {
-                sunBlocked = window.PdScheduling.isSundayBlocked(isPdField);
-                sunMsg = window.PdScheduling.sundayMessage(isPdField);
+            const br = getSelectedBranch();
+            const msgEl = (timeSelectId === 'appointment_time')
+                ? document.getElementById('apptSundayMsg')
+                : document.getElementById('pickupSundayMsg');
+            if (window.PdScheduling) {
+                await window.PdScheduling.populateOpenSlots({
+                    dateStr: dateInput.value,
+                    branch: br,
+                    selectEl: timeSelect,
+                    placeholder: '-- நேரம் தேர்ந்தெடுக்கவும் --',
+                    defaultSlots: slotList.map(s => s.label),
+                    forPd: isPdField,
+                    blockSameDay: isPdField,
+                    msgEl,
+                });
             }
-
-            if (timeSelectId === 'appointment_time') {
-                const apptMsg = document.getElementById('apptSundayMsg');
-                if (apptMsg) {
-                    if (isSunday && sunMsg) {
-                        apptMsg.textContent = sunMsg;
-                        apptMsg.style.color = sunBlocked ? '#c53030' : '#0369a1';
-                        apptMsg.style.display = 'block';
-                    } else {
-                        apptMsg.style.display = 'none';
-                    }
-                }
-            }
-
-            let allowedSlots = slotList.filter(s => !blockedSet.has(s.label));
-            if (isSunday) {
-                if (sunBlocked) {
-                    allowedSlots = [];
-                } else {
-                    const okLabels = new Set(window.PdScheduling.filterSundaySlots(allowedSlots.map(s => s.label), isPdField));
-                    allowedSlots = allowedSlots.filter(s => okLabels.has(s.label));
-                }
-            }
-            timeSelect.innerHTML = (isSunday && sunBlocked)
-                ? '<option value="">-- ஞாயிறு விடுமுறை (Sunday Closed) --</option>'
-                : '<option value="">-- நேரம் தேர்ந்தெடுக்கவும் --</option>';
-            allowedSlots.forEach(slot => {
-                const opt = document.createElement('option');
-                opt.value = slot.label;
-                opt.text = slot.label;
-                if (slot.label === currentSelected && !blockedSet.has(slot.label)) opt.selected = true;
-                timeSelect.appendChild(opt);
-            });
         }
 
         async function onPickupDateChange() {
@@ -755,35 +723,28 @@
             const reqType = document.getElementById('type_of_request') ? document.getElementById('type_of_request').value : "";
             if (!dropTimeEl) return;
 
-            const isSunday = isSundayDate(dropDateStr);
             let minAllowedMinutes = OPEN_MIN;
-
             if (reqType === "Pickup & Drop") {
                 const pDateStr = document.getElementById('pickup_date').value;
                 const pTimeLabel = document.getElementById('pickup_time').value;
                 const earliest = computeEarliestDrop(pDateStr, pTimeLabel);
                 if (dropDateStr === earliest.dateStr) minAllowedMinutes = earliest.minMinutes;
             }
-
-            let blockedDropSet = new Set();
-            if (dropDateStr) {
-                const booked = await fetchBookedSlots(dropDateStr);
-                blockedDropSet = new Set(booked.drop);
+            const br = getSelectedBranch();
+            const msgEl = document.getElementById('dropSundayMsg');
+            if (window.PdScheduling) {
+                await window.PdScheduling.populateOpenSlots({
+                    dateStr: dropDateStr,
+                    branch: br,
+                    selectEl: dropTimeEl,
+                    placeholder: '-- டிராப்பிங் நேரம் தேர்ந்தெடுக்கவும் --',
+                    defaultSlots: slotList.map(s => s.label),
+                    minMinutesFilter: minAllowedMinutes,
+                    forPd: true,
+                    blockSameDay: true,
+                    msgEl,
+                });
             }
-
-            let allowed = slotList.filter(s => s.minutes >= minAllowedMinutes && !blockedDropSet.has(s.label));
-            if (isSunday && window.PdScheduling) {
-                const okLabels = new Set(window.PdScheduling.filterSundaySlots(allowed.map(s => s.label), true));
-                allowed = allowed.filter(s => okLabels.has(s.label));
-            }
-
-            dropTimeEl.innerHTML = '<option value="">-- டிராப்பிங் நேரம் தேர்ந்தெடுக்கவும் --</option>';
-            allowed.forEach(slot => {
-                const opt = document.createElement('option');
-                opt.value = slot.label;
-                opt.text = slot.label;
-                dropTimeEl.appendChild(opt);
-            });
         }
 
         function handleFlowVisibility() {

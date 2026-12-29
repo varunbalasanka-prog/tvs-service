@@ -16,7 +16,7 @@
             pd_allowed: {{ (1 if active_dealer and active_dealer.sunday_pd_allowed else 0) | tojson }}
         };
     </script>
-    <script src="/static/pd_scheduling.js"></script>
+    <script src="/static/pd_scheduling.js?v=20261229b"></script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
         body { background-color: #f0f4f8; padding: 20px; }
@@ -1070,23 +1070,24 @@
             const tEl = document.getElementById(timeId);
             if (!dEl || !tEl) return;
 
-            const curVal = tEl.value;
             const isPdField = (dateId === 'cbPickupDate' || dateId === 'cbDropDate');
-            const isSun = window.PdScheduling ? window.PdScheduling.isSundayDate(dEl.value) : isSundayDate(dEl.value);
-            const blockedSet = dEl.value ? new Set(await fetchCbBookedSlots(dEl.value, isPdField)) : new Set();
-            let allowed = slotList.filter(s => !blockedSet.has(s.label));
-            if (isSun && window.PdScheduling) {
-                const okLabels = new Set(window.PdScheduling.filterSundaySlots(allowed.map(s => s.label), isPdField));
-                allowed = allowed.filter(s => okLabels.has(s.label));
+            const br = (document.getElementById('cbBranchSelect') ? document.getElementById('cbBranchSelect').value : '') || customerData['Branch'] || '';
+            const msgEl = (dateId === 'cbPickupDate')
+                ? document.getElementById('cbPickupSundayMsg')
+                : ((dateId === 'cbDropDate') ? document.getElementById('cbDropSundayMsg') : document.getElementById('cbApptSundayMsg'));
+            if (window.PdScheduling) {
+                await window.PdScheduling.populateOpenSlots({
+                    dateStr: dEl.value,
+                    branch: br,
+                    selectEl: tEl,
+                    placeholder: '-- Select Time --',
+                    excludeRowIndex: rowIndex,
+                    defaultSlots: slotList.map(s => s.label),
+                    forPd: isPdField,
+                    blockSameDay: isPdField,
+                    msgEl,
+                });
             }
-            tEl.innerHTML = '<option value="">-- Select Time --</option>';
-            allowed.forEach(s => {
-                const opt = document.createElement('option');
-                opt.value = s.label;
-                opt.text = s.label;
-                if (s.label === curVal) opt.selected = true;
-                tEl.appendChild(opt);
-            });
         }
 
         async function onCbPickupDateChange() {
@@ -1159,8 +1160,6 @@
             const tEl = document.getElementById('cbDropTime');
             if (!dEl || !tEl) return;
 
-            const curVal = tEl.value;
-            const isSun = isSundayDate(dEl.value);
             let minMin = OPEN_MIN;
             const reqType = document.getElementById('cbTypeOfRequest') ? document.getElementById('cbTypeOfRequest').value : "";
             if (reqType === "Pickup & Drop") {
@@ -1169,22 +1168,22 @@
                 const earliest = computeCbEarliestDrop(pDateStr, pTimeLabel);
                 if (dEl.value === earliest.dateStr) minMin = earliest.minMinutes;
             }
-
-            const blockedDropSet = dEl.value ? new Set(await fetchCbBookedSlots(dEl.value)) : new Set();
-            let allowed = slotList.filter(s => s.minutes >= minMin && !blockedDropSet.has(s.label));
-            if (isSun && window.PdScheduling) {
-                const okLabels = new Set(window.PdScheduling.filterSundaySlots(allowed.map(s => s.label), true));
-                allowed = allowed.filter(s => okLabels.has(s.label));
+            const br = (document.getElementById('cbBranchSelect') ? document.getElementById('cbBranchSelect').value : '') || customerData['Branch'] || '';
+            const msgEl = document.getElementById('cbDropSundayMsg');
+            if (window.PdScheduling) {
+                await window.PdScheduling.populateOpenSlots({
+                    dateStr: dEl.value,
+                    branch: br,
+                    selectEl: tEl,
+                    placeholder: '-- Select Drop Time --',
+                    excludeRowIndex: rowIndex,
+                    defaultSlots: slotList.map(s => s.label),
+                    minMinutesFilter: minMin,
+                    forPd: true,
+                    blockSameDay: true,
+                    msgEl,
+                });
             }
-
-            tEl.innerHTML = '<option value="">-- Select Drop Time --</option>';
-            allowed.forEach(s => {
-                const opt = document.createElement('option');
-                opt.value = s.label;
-                opt.text = s.label;
-                if (s.label === curVal) opt.selected = true;
-                tEl.appendChild(opt);
-            });
         }
 
         function updateWhatsAppPreview() {

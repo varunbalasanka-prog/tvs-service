@@ -18,7 +18,7 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="/static/free_map_autocomplete.js"></script>
-    <script src="/static/pd_scheduling.js"></script>
+    <script src="/static/pd_scheduling.js?v=20261229b"></script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
         body { background-color: #eef2f6; padding: 0; color: #1e293b; }
@@ -1897,7 +1897,7 @@
                 <div class="profile-grid-2">
                     <div>
                         <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">கிளை:</label>
-                        <select id="pdBranchModalSelect" class="form-input">
+                        <select id="pdBranchModalSelect" class="form-input" onchange="refreshPdModalReschedSlots()">
                             <option value="Rathinam Nagar">Rathinam Nagar</option>
                             <option value="Palanichettipatti">Palanichettipatti</option>
                         </select>
@@ -2015,32 +2015,9 @@
                 <div style="margin-bottom: 10px;">
                     <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">Reschedule Date &amp; Time Slot (if rescheduled):</label>
                     <div class="profile-grid-2">
-                        <input type="date" id="pdRescheduleDateOnly" class="form-input" onchange="refreshPdModalReschedSlots()" oninput="refreshPdModalReschedSlots()">
-                        <select id="pdRescheduleSlotOnly" class="form-input" onfocus="if(this.options.length<=1) refreshPdModalReschedSlots();" onchange="sync12hSlotsForPair('pdRescheduleDateOnly','pdRescheduleSlotOnly','pdRescheduleDtInput')">
-                            <option value="">-- Select Time Slot --</option>
-                            <option value="08:00 AM">08:00 AM</option>
-                            <option value="08:30 AM">08:30 AM</option>
-                            <option value="09:00 AM">09:00 AM</option>
-                            <option value="09:30 AM">09:30 AM</option>
-                            <option value="10:00 AM">10:00 AM</option>
-                            <option value="10:30 AM">10:30 AM</option>
-                            <option value="11:00 AM">11:00 AM</option>
-                            <option value="11:30 AM">11:30 AM</option>
-                            <option value="12:00 PM">12:00 PM</option>
-                            <option value="12:30 PM">12:30 PM</option>
-                            <option value="01:00 PM">01:00 PM</option>
-                            <option value="01:30 PM">01:30 PM</option>
-                            <option value="02:00 PM">02:00 PM</option>
-                            <option value="02:30 PM">02:30 PM</option>
-                            <option value="03:00 PM">03:00 PM</option>
-                            <option value="03:30 PM">03:30 PM</option>
-                            <option value="04:00 PM">04:00 PM</option>
-                            <option value="04:30 PM">04:30 PM</option>
-                            <option value="05:00 PM">05:00 PM</option>
-                            <option value="05:30 PM">05:30 PM</option>
-                            <option value="06:00 PM">06:00 PM</option>
-                            <option value="06:30 PM">06:30 PM</option>
-                            <option value="07:00 PM">07:00 PM</option>
+                        <input type="date" id="pdRescheduleDateOnly" class="form-input" onchange="refreshPdModalReschedSlots()">
+                        <select id="pdRescheduleSlotOnly" class="form-input" disabled onchange="sync12hSlotsForPair('pdRescheduleDateOnly','pdRescheduleSlotOnly','pdRescheduleDtInput')">
+                            <option value="">-- முதலில் தேதி தேர்வு செய்யவும் --</option>
                         </select>
                     </div>
                     <input type="hidden" id="pdRescheduleDtInput" value="">
@@ -6790,13 +6767,13 @@
 
             const pdModalEl = document.getElementById('pickupDropModal');
             if (pdModalEl) pdModalEl.style.display = 'flex';
-            // Always reset reschedule date & pre-populate time slots immediately before other DOM work
+            // Always reset reschedule date & keep time slot disabled until a valid future date is selected.
             const _pdInitResDate = document.getElementById('pdRescheduleDateOnly');
             const _pdInitResDt = document.getElementById('pdRescheduleDtInput');
             if (_pdInitResDate) {
-                _pdInitResDate.min = getTodayIsoLocal();
+                _pdInitResDate.min = getTomorrowDateISO();
                 _pdInitResDate.value = '';
-                refresh12hSlotsForPair('pdRescheduleDateOnly', 'pdRescheduleSlotOnly', 'pdRescheduleDtInput');
+                refreshPdModalReschedSlots();
             }
             if (_pdInitResDt) _pdInitResDt.value = '';
 
@@ -6921,9 +6898,9 @@
             const pdResDateEl = document.getElementById('pdRescheduleDateOnly');
             const pdResEl = document.getElementById('pdRescheduleDtInput');
             if (pdResDateEl) {
-                pdResDateEl.min = getTodayIsoLocal();
+                pdResDateEl.min = getTomorrowDateISO();
                 pdResDateEl.value = '';
-                refresh12hSlotsForPair('pdRescheduleDateOnly', 'pdRescheduleSlotOnly', 'pdRescheduleDtInput');
+                refreshPdModalReschedSlots();
             }
             if (pdResEl) pdResEl.value = '';
             document.getElementById('pdRemarksInput').value = '';
@@ -7476,8 +7453,8 @@
             }
         }
 
-        async function refreshBookedSlotSelect(dateStr, branchVal, selectEl, placeholder = '-- Select Open Slot --', excludeRowIdx = null, minMinutesFilter = null) {
-            if (!selectEl) return;
+        async function refreshBookedSlotSelect(dateStr, branchVal, selectEl, placeholder = '-- Select Open Slot --', excludeRowIdx = null, minMinutesFilter = null, msgEl = null, blockSameDay = false) {
+            if (!selectEl) return [];
             if (window.PdScheduling) {
                 return await window.PdScheduling.populateOpenSlots({
                     dateStr,
@@ -7487,35 +7464,58 @@
                     excludeRowIndex: excludeRowIdx,
                     defaultSlots: reschedSlotList,
                     minMinutesFilter,
+                    msgEl,
+                    forPd: true,
+                    blockSameDay,
                 });
             }
+            return [];
+        }
+
+        async function onPsfPdPickupSlotChange() {
+            const br = document.getElementById('psfApptBr')?.value || 'Rathinam Nagar';
+            const pDt = document.getElementById('psfPdPDate')?.value || '';
+            const dEl = document.getElementById('psfPdDDate');
+            const pSel = document.getElementById('psfPdPSlot');
+            const dSel = document.getElementById('psfPdDSlot');
+            const dNote = document.getElementById('psfPdDSlotNote');
+            const pSlotVal = pSel?.value || '';
+            let minDropMins = null;
+            if (pDt && pSlotVal && window.PdScheduling && dEl) {
+                const earliest = window.PdScheduling.computeEarliestDrop(pDt, pSlotVal);
+                if (earliest && earliest.dateStr) {
+                    dEl.min = earliest.dateStr;
+                    if (!dEl.value || dEl.value < earliest.dateStr) dEl.value = earliest.dateStr;
+                    if (dEl.value === earliest.dateStr) minDropMins = earliest.minutes;
+                }
+            }
+            const dDt = dEl?.value || '';
+            await refreshBookedSlotSelect(dDt, br, dSel, '-- Open Drop Slot --', null, minDropMins, dNote, true);
         }
 
         async function refreshPsfPdSlots() {
             const br = document.getElementById('psfApptBr')?.value || 'Rathinam Nagar';
             const pDt = document.getElementById('psfPdPDate')?.value || '';
-            const dDt = document.getElementById('psfPdDDate')?.value || '';
-            const pEl = document.getElementById('psfPdPDate');
             const dEl = document.getElementById('psfPdDDate');
+            const pEl = document.getElementById('psfPdPDate');
+            const pSel = document.getElementById('psfPdPSlot');
+            const dSel = document.getElementById('psfPdDSlot');
+            const pNote = document.getElementById('psfPdPSlotNote');
+            const dNote = document.getElementById('psfPdDSlotNote');
             if (window.PdScheduling) {
-                if (pEl && window.PdScheduling.guardDateNotSunday(pEl, null, document.getElementById('psfPdPSlot'))) return;
-                if (dEl && window.PdScheduling.guardDateNotSunday(dEl, null, document.getElementById('psfPdDSlot'))) return;
+                if (pEl && window.PdScheduling.guardDateNotSunday(pEl, pNote, pSel, true)) return;
+                if (dEl && window.PdScheduling.guardDateNotSunday(dEl, dNote, dSel, true)) return;
             }
-            await refreshBookedSlotSelect(pDt, br, document.getElementById('psfPdPSlot'), '-- Open Pickup Slot --');
-            await refreshBookedSlotSelect(dDt, br, document.getElementById('psfPdDSlot'), '-- Open Drop Slot --');
+            await refreshBookedSlotSelect(pDt, br, pSel, '-- Open Pickup Slot --', null, null, pNote, true);
+            await onPsfPdPickupSlotChange();
         }
 
         function refreshPdModalReschedSlots() {
-            // Immediately populate time slots synchronously so user can ALWAYS pick a time right after choosing tomorrow's date!
-            refresh12hSlotsForPair('pdRescheduleDateOnly', 'pdRescheduleSlotOnly', 'pdRescheduleDtInput');
             const dEl = document.getElementById('pdRescheduleDateOnly');
             const sEl = document.getElementById('pdRescheduleSlotOnly');
             const noteEl = document.getElementById('pdRescheduleSlotNote');
             const dVal = dEl ? (dEl.value || '') : '';
-            if (!dVal || !sEl) {
-                if (noteEl) noteEl.innerText = '';
-                return;
-            }
+            if (!sEl) return;
             const br = document.getElementById('pdBranchModalSelect')?.value || activeCustomerObj?.branch || '';
             if (window.PdScheduling) {
                 window.PdScheduling.populateOpenSlots({
@@ -7526,29 +7526,46 @@
                     excludeRowIndex: activeRowIndex,
                     defaultSlots: reschedSlotList,
                     forPd: true,
+                    blockSameDay: true,
                     msgEl: noteEl,
                 }).then(() => sync12hSlotsForPair('pdRescheduleDateOnly', 'pdRescheduleSlotOnly', 'pdRescheduleDtInput')).catch(() => {});
             }
         }
 
-        async function refreshReschedBookedSlots() {
+        async function onReschedPdPickupSlotChange() {
             const br = document.getElementById('reschedPdBranch')?.value || activeCustomerObj?.branch || 'Rathinam Nagar';
-            const pDtEl = document.getElementById('reschedPdPickupDate');
+            const pDt = document.getElementById('reschedPdPickupDate')?.value || '';
             const dDtEl = document.getElementById('reschedPdDropDate');
-            const pDt = pDtEl?.value || '';
-            if (pDt && dDtEl) {
-                dDtEl.min = pDt;
-                if (dDtEl.value && dDtEl.value < pDt) dDtEl.value = pDt;
-            }
-            const dDt = dDtEl?.value || '';
             const pSel = document.getElementById('reschedPdPickupSlot');
             const dSel = document.getElementById('reschedPdDropSlot');
-            // Populate synchronously first so slot dropdown is NEVER blank while network loads
-            if (pDt && pSel && pSel.options.length <= 1) refresh12hSlotsForPair('reschedPdPickupDate', 'reschedPdPickupSlot', '');
-            if (dDt && dSel && dSel.options.length <= 1) refresh12hSlotsForPair('reschedPdDropDate', 'reschedPdDropSlot', '');
-            await refreshBookedSlotSelect(pDt, br, pSel, '-- Open Pickup Slot --', activeRowIndex);
-            await refreshBookedSlotSelect(dDt, br, dSel, '-- Open Drop Slot --', activeRowIndex);
+            const dNote = document.getElementById('reschedPdDropSlotNote');
+            const pSlotVal = pSel?.value || '';
+            let minDropMins = null;
+            if (pDt && dDtEl) {
+                if (pSlotVal && window.PdScheduling) {
+                    const earliest = window.PdScheduling.computeEarliestDrop(pDt, pSlotVal);
+                    if (earliest && earliest.dateStr) {
+                        dDtEl.min = earliest.dateStr;
+                        if (!dDtEl.value || dDtEl.value < earliest.dateStr) dDtEl.value = earliest.dateStr;
+                        if (dDtEl.value === earliest.dateStr) minDropMins = earliest.minutes;
+                    }
+                } else {
+                    dDtEl.min = pDt;
+                    if (dDtEl.value && dDtEl.value < pDt) dDtEl.value = pDt;
+                }
+            }
+            const dDt = dDtEl?.value || '';
+            await refreshBookedSlotSelect(dDt, br, dSel, '-- Open Drop Slot --', activeRowIndex, minDropMins, dNote, true);
             syncRescheduleDateFromPickup();
+        }
+
+        async function refreshReschedBookedSlots() {
+            const br = document.getElementById('reschedPdBranch')?.value || activeCustomerObj?.branch || 'Rathinam Nagar';
+            const pDt = document.getElementById('reschedPdPickupDate')?.value || '';
+            const pSel = document.getElementById('reschedPdPickupSlot');
+            const pNote = document.getElementById('reschedPdPickupSlotNote');
+            await refreshBookedSlotSelect(pDt, br, pSel, '-- Open Pickup Slot --', activeRowIndex, null, pNote, true);
+            await onReschedPdPickupSlotChange();
         }
 
         function syncRescheduleDateFromPickup() {
@@ -7785,23 +7802,23 @@
                             <div>
                                 <label style="display:block; font-size:12px; font-weight:bold; margin-bottom:4px;">Pickup Date & Time Slot:</label>
                                 <div style="display:flex; gap:6px;">
-                                    <input type="date" id="reschedPdPickupDate" class="form-input" min="${minDateOnly}" onchange="refreshReschedBookedSlots();" oninput="refreshReschedBookedSlots();">
-                                    <select id="reschedPdPickupSlot" class="form-input" onchange="syncRescheduleDateFromPickup()">
-                                        <option value="">-- Open Slot --</option>
-                                        ${slotOptsHtml}
+                                    <input type="date" id="reschedPdPickupDate" class="form-input" min="${minDateOnly}" onchange="refreshReschedBookedSlots();">
+                                    <select id="reschedPdPickupSlot" class="form-input" disabled onchange="onReschedPdPickupSlotChange();">
+                                        <option value="">-- முதலில் தேதி தேர்வு செய்யவும் --</option>
                                     </select>
                                 </div>
+                                <div id="reschedPdPickupSlotNote" style="font-size:11px; color:#0f766e; margin-top:2px; display:none;"></div>
                             </div>
                         </div>
                         <div id="reschedPdDropDtGroup" style="margin-bottom:8px;">
                             <label style="display:block; font-size:12px; font-weight:bold; margin-bottom:4px;">Dropping Date & Time Slot:</label>
                             <div style="display:flex; gap:6px;">
-                                <input type="date" id="reschedPdDropDate" class="form-input" min="${minDateOnly}" onchange="refreshReschedBookedSlots(); updateRescheduleWhatsAppPreview();" oninput="refreshReschedBookedSlots(); updateRescheduleWhatsAppPreview();">
-                                <select id="reschedPdDropSlot" class="form-input" onchange="updateRescheduleWhatsAppPreview()">
-                                    <option value="">-- Open Slot --</option>
-                                    ${slotOptsHtml}
+                                <input type="date" id="reschedPdDropDate" class="form-input" min="${minDateOnly}" onchange="refreshReschedBookedSlots(); updateRescheduleWhatsAppPreview();">
+                                <select id="reschedPdDropSlot" class="form-input" disabled onchange="updateRescheduleWhatsAppPreview()">
+                                    <option value="">-- முதலில் தேதி தேர்வு செய்யவும் --</option>
                                 </select>
                             </div>
+                            <div id="reschedPdDropSlotNote" style="font-size:11px; color:#0f766e; margin-top:2px; display:none;"></div>
                         </div>
                         <div class="profile-grid-2">
                             <div>
@@ -7903,7 +7920,8 @@
                         </div>
                         <div>
                             <label style="display:block; font-weight:bold; font-size:12px; margin-bottom:4px;">New Future Time Slot (${curBrTc}):</label>
-                            <select id="sameDayTcSlot" class="form-control-select">${futureOptsTc}</select>
+                            <select id="sameDayTcSlot" class="form-control-select" ${isPdCustTc ? 'disabled' : ''}>${isPdCustTc ? '<option value="">⏳ காலி நேரங்களைப் பார்க்கிறது...</option>' : futureOptsTc}</select>
+                            <div id="sameDayTcSlotNote" style="font-size:11px; color:#0f766e; margin-top:2px; display:none;"></div>
                         </div>
                     </div>
                     <div>
@@ -7912,7 +7930,7 @@
                     </div>
                 `;
                 if (isPdCustTc && typeof refreshBookedSlotSelect === 'function' && curBrTc) {
-                    refreshBookedSlotSelect(todayIsoTc, curBrTc, document.getElementById('sameDayTcSlot'), '-- Open Pickup Slot --', activeCustomerObj.row_index, curTimeMin + 1);
+                    refreshBookedSlotSelect(todayIsoTc, curBrTc, document.getElementById('sameDayTcSlot'), '-- Open Pickup Slot --', activeCustomerObj.row_index, curTimeMin + 1, document.getElementById('sameDayTcSlotNote'), false);
                 }
             } else if (reasonVal === "Not Contactable") {
                 const nextDay = new Date();
@@ -13582,13 +13600,15 @@
                                 <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
                                     <span style="font-size:11px; font-weight:700; color:#0f766e; min-width:48px;">Pickup:</span>
                                     <input type="date" id="inbPdPickupDate_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" min="${tmrwInbIso}" value="${tmrwInbIso}" onchange="onInboundPdDateChanged(${r.id})">
-                                    <select id="inbPdPickupSlot_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" onchange="onInboundPdPickupSlotChanged(${r.id})"></select>
+                                    <select id="inbPdPickupSlot_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" disabled onchange="onInboundPdPickupSlotChanged(${r.id})"><option value="">-- Open Pickup Slot --</option></select>
                                 </div>
+                                <div id="inbPdPickupSlotNote_${r.id}" style="font-size:10.5px; color:#0f766e; display:none;"></div>
                                 <div id="inbPdDropRow_${r.id}" style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
                                     <span style="font-size:11px; font-weight:700; color:#0f766e; min-width:48px;">Drop:</span>
                                     <input type="date" id="inbPdDropDate_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" min="${tmrwInbIso}" value="${tmrwInbIso}" onchange="onInboundPdDropDateChanged(${r.id})">
-                                    <select id="inbPdDropSlot_${r.id}" class="form-input" style="padding:4px 6px; width:auto;"></select>
+                                    <select id="inbPdDropSlot_${r.id}" class="form-input" style="padding:4px 6px; width:auto;" disabled><option value="">-- Open Drop Slot --</option></select>
                                 </div>
+                                <div id="inbPdDropSlotNote_${r.id}" style="font-size:10.5px; color:#0f766e; display:none;"></div>
                                 <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
                                     <div style="display:flex; gap:4px; flex:1; min-width:190px;">
                                         <input type="text" id="inbPdPickupLoc_${r.id}" class="form-input" placeholder="Pickup Location (Click Map)" style="padding:4px 6px; flex:1;">
@@ -13633,7 +13653,7 @@
             const br = document.getElementById(`inbBranch_${cid}`)?.value || 'Rathinam Nagar';
             const sel = document.getElementById(`inbPdPickupSlot_${cid}`);
             if (sel && dEl?.value && typeof refreshBookedSlotSelect === 'function') {
-                refreshBookedSlotSelect(dEl.value, br, sel, '-- Open Pickup Slot --', cid);
+                refreshBookedSlotSelect(dEl.value, br, sel, '-- Open Pickup Slot --', cid, null, document.getElementById(`inbPdPickupSlotNote_${cid}`), true);
             }
             const dropEl = document.getElementById(`inbPdDropDate_${cid}`);
             if (dropEl && dEl?.value) {
@@ -13676,7 +13696,7 @@
                     const earliest = PdScheduling.computeEarliestDrop(pEl.value, pSlotLabel);
                     if (earliest && earliest.dateStr === dEl.value) minMins = earliest.minutes;
                 }
-                refreshBookedSlotSelect(dEl.value, br, sel, '-- Open Drop Slot --', cid, minMins);
+                refreshBookedSlotSelect(dEl.value, br, sel, '-- Open Drop Slot --', cid, minMins, document.getElementById(`inbPdDropSlotNote_${cid}`), true);
             }
         }
         function onInboundPdToggle(cid) {
@@ -14009,14 +14029,16 @@
                         <option value="Yes">Yes (Free ₹0 P&amp;D — Routes to Branch CCE)</option>
                     </select>
                     <div id="psfPdBox" style="display:none; background:#fdf2f8; border:1px solid #f472b6; padding:8px; border-radius:6px; margin-bottom:6px;">
-                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:6px;">
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:2px;">
                             <input type="date" id="psfPdPDate" class="form-input" min="${tmrw}" value="${tmrw}" onchange="refreshPsfPdSlots()">
-                            <select id="psfPdPSlot" class="form-input"><option value="">-- Pickup Slot --</option>${slotOpts}</select>
+                            <select id="psfPdPSlot" class="form-input" disabled onchange="onPsfPdPickupSlotChange()"><option value="">-- Open Pickup Slot --</option></select>
                         </div>
-                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:6px;">
+                        <div id="psfPdPSlotNote" style="font-size:10.5px; color:#0f766e; margin-bottom:6px; display:none;"></div>
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:2px;">
                             <input type="date" id="psfPdDDate" class="form-input" min="${tmrw}" value="${tmrw}" onchange="refreshPsfPdSlots()">
-                            <select id="psfPdDSlot" class="form-input"><option value="">-- Drop Slot --</option>${slotOpts}</select>
+                            <select id="psfPdDSlot" class="form-input" disabled><option value="">-- Open Drop Slot --</option></select>
                         </div>
+                        <div id="psfPdDSlotNote" style="font-size:10.5px; color:#0f766e; margin-bottom:6px; display:none;"></div>
                         <div style="display:flex; gap:6px; align-items:center;">
                             <input type="text" id="psfPdLoc" class="form-input" placeholder="Pickup / Drop Address or Map Link" style="flex:1;">
                             <button type="button" onclick="openPsfMap()" style="background:#be185d; color:#fff; border:none; border-radius:4px; padding:6px 10px; font-size:11.5px; font-weight:700; cursor:pointer;">🗺️ Map</button>

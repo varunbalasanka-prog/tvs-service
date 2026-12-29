@@ -106,6 +106,8 @@
         const pol = getPolicy();
         const sun = isSundayDate(dateStr);
         const out = {
+            ok: true,
+            error: '',
             is_sunday: sun,
             sunday_blocked: sun && isSundayBlocked(forPd, pol),
             sunday_policy: pol,
@@ -124,23 +126,61 @@
             });
             if (excludeRowIndex) params.set('exclude_row_index', String(excludeRowIndex));
             const res = await fetch(`/api/pickup_drop/booked_slots?${params.toString()}`, { cache: 'no-store' });
-            const d = await res.json();
+            const d = await res.json().catch(() => null);
             if (res.ok && d && d.status === 'success') {
                 if (d.sunday_policy) global.ACTIVE_SUNDAY_POLICY = d.sunday_policy;
                 const serverPol = d.sunday_policy || pol;
                 const serverSun = Boolean(d.is_sunday || sun);
+                const bookedArr = Array.isArray(d.booked_slots)
+                    ? d.booked_slots
+                    : (Array.isArray(d.booked_pickup_slots) ? d.booked_pickup_slots : []);
                 return {
+                    ok: true,
+                    error: '',
                     is_sunday: serverSun,
                     sunday_blocked: Boolean(d.sunday_blocked !== undefined ? d.sunday_blocked : (serverSun && isSundayBlocked(forPd, serverPol))),
                     sunday_policy: serverPol,
-                    booked_slots: d.booked_slots || d.booked_pickup_slots || [],
+                    booked_slots: bookedArr,
                     available_slots: Array.isArray(d.available_slots) ? d.available_slots : null,
                     all_slots: Array.isArray(d.all_slots) ? d.all_slots : null,
                     message: d.message || (serverSun ? sundayMessage(forPd, serverPol) : ''),
                 };
             }
-        } catch (e) {}
-        return out;
+            return Object.assign({}, out, {
+                ok: false,
+                error: (d && d.message) ? String(d.message) : `HTTP ${res.status}`,
+            });
+        } catch (e) {
+            return Object.assign({}, out, {
+                ok: false,
+                error: (e && e.message) ? String(e.message) : 'Network error',
+            });
+        }
+    }
+
+    function computeEarliestDrop(pDateStr, pSlotLabel, leadHours = 4) {
+        const d = parseIsoDateLocal(pDateStr);
+        const startMin = slotToMinutes(pSlotLabel);
+        if (!d || startMin < 0) return { dateStr: pDateStr || '', minutes: 600 };
+        let total = startMin + Math.round((Number(leadHours) || 4) * 60);
+        let target = new Date(d.getTime());
+        if (total >= 18 * 60) {
+            target.setDate(target.getDate() + 1);
+            target = skipSundayIfNeeded(target, true);
+            return { dateStr: toIsoDate(target), minutes: 10 * 60 };
+        }
+        if (target.getDay() === 0 && isSundayBlocked(true)) {
+            target = skipSundayIfNeeded(target, true);
+            return { dateStr: toIsoDate(target), minutes: 10 * 60 };
+        }
+        return { dateStr: toIsoDate(target), minutes: total };
+    }
+
+    function setNote(msgEl, text, color, show) {
+        if (!msgEl) return;
+        msgEl.textContent = text || '';
+        if (color) msgEl.style.color = color;
+        msgEl.style.display = show ? 'block' : 'none';
     }
 
     function guardDateNotSunday(dateInputEl, msgEl, slotSelectEl, forPd = true) {
@@ -154,85 +194,137 @@
         const blocked = isSundayBlocked(forPd, pol);
         const msg = sundayMessage(forPd, pol);
         if (!blocked) {
-            if (msgEl && msg) {
-                msgEl.textContent = msg;
-                msgEl.style.display = 'block';
-            } else if (msgEl) {
-                msgEl.style.display = 'none';
-            }
+            setNote(msgEl, msg, '#0369a1', Boolean(msg));
             return false;
         }
         dateInputEl.value = '';
         if (slotSelectEl) {
             slotSelectEl.innerHTML = `<option value="">-- ${pol.mode === 'closed' ? 'ஞாயிறு விடுமுறை (Sunday Closed)' : 'ஞாயிறு பிக்கப்/டிராப் இல்லை'} --</option>`;
             slotSelectEl.value = '';
+            slotSelectEl.disabled = true;
         }
         if (msgEl) {
-            msgEl.textContent = msg;
-            msgEl.style.display = 'block';
+            setNote(msgEl, msg, '#b91c1c', true);
         } else {
             alert(msg);
         }
         return true;
     }
 
-    async function populateOpenSlots({ dateStr, branch, selectEl, placeholder, excludeRowIndex, defaultSlots, minMinutesFilter, msgEl, forPd = true }) {
+    async function populateOpenSlots({ dateStr, branch, selectEl, placeholder, excludeRowIndex, defaultSlots, minMinutesFilter, msgEl, forPd = true, blockSameDay = false }) {
         if (!selectEl) return [];
         const prevVal = selectEl.value || '';
-        const sun = isSundayDate(dateStr);
+        const cleanDate = String(dateStr || '').trim().slice(0, 10);
+        const sun = isSundayDate(cleanDate);
         let pol = getPolicy();
 
+        // Guard empty date: never show stale booked slots before a date is selected.
+        if (!cleanDate) {
+            selectEl.innerHTML = `<option value="">-- முதலில் தேதி தேர்வு செய்யவும் --</option>`;
+            selectEl.value = '';
+            selectEl.disabled = true;
+            setNote(msgEl, '', '', false);
+            return [];
+        }
+
+        const todayIso = toIsoDate(new Date());
+        if (forPd && blockSameDay && cleanDate <= todayIso) {
+            selectEl.innerHTML = `<option value="">-- நாளை அல்லது பிந்தைய தேதி தேர்வு செய்யவும் --</option>`;
+            selectEl.value = '';
+            selectEl.disabled = true;
+            setNote(msgEl, '⚠️ Pickup & Drop-க்கு அதே நாள் (Same-Day) கமிட்மென்ட் கிடையாது. நாளை அல்லது அதற்குப் பிந்தைய தேதியைத் தேர்ந்தெடுக்கவும்.', '#b91c1c', true);
+            return [];
+        }
+
+        // Prevent stale race conditions when user changes date/branch rapidly.
+        const reqSeq = String((Number(selectEl.dataset.slotReqSeq || 0) + 1));
+        selectEl.dataset.slotReqSeq = reqSeq;
+
+        // Immediately disable & show loading state so booked/stale slots can NEVER be clicked while fetching.
+        selectEl.disabled = true;
+        selectEl.innerHTML = '<option value="">⏳ காலி நேரங்களைப் பார்க்கிறது...</option>';
+        setNote(msgEl, '⏳ காலி நேரங்கள் (Free slots) சரிபார்க்கப்படுகிறது...', '#0369a1', true);
+
         let slots = Array.isArray(defaultSlots) ? defaultSlots.slice() : [];
+        let bookedArr = [];
         let bookedSet = new Set();
         let blocked = sun && isSundayBlocked(forPd, pol);
         let msg = sun ? sundayMessage(forPd, pol) : '';
 
-        if (dateStr) {
-            const info = await fetchBookedSlots(dateStr, branch, excludeRowIndex, forPd);
-            pol = info.sunday_policy || pol;
-            blocked = Boolean(info.sunday_blocked);
-            msg = info.message || (sun ? sundayMessage(forPd, pol) : '');
-            bookedSet = new Set(info.booked_slots || []);
-            if (Array.isArray(info.all_slots) && info.all_slots.length) slots = info.all_slots;
-            if (sun && Array.isArray(info.available_slots) && !blocked) {
-                slots = filterSundaySlots(slots, forPd, pol);
-            }
-        } else if (sun) {
+        const info = await fetchBookedSlots(cleanDate, branch, excludeRowIndex, forPd);
+        if (selectEl.dataset.slotReqSeq !== reqSeq) {
+            // A newer request superseded this one.
+            return [];
+        }
+
+        if (!info.ok) {
+            selectEl.innerHTML = '<option value="">⚠️ நேரங்களைப் பெற முடியவில்லை — மீண்டும் முயற்சிக்கவும்</option>';
+            selectEl.value = '';
+            selectEl.disabled = false;
+            setNote(msgEl, `⚠️ காலி நேரங்களைச் சரிபார்க்க முடியவில்லை (${info.error || 'Server error'}). தேதியை மீண்டும் தேர்வு செய்யவும்.`, '#b91c1c', true);
+            return [];
+        }
+
+        pol = info.sunday_policy || pol;
+        blocked = Boolean(info.sunday_blocked);
+        msg = info.message || (sun ? sundayMessage(forPd, pol) : '');
+        bookedArr = Array.isArray(info.booked_slots) ? info.booked_slots : [];
+        bookedSet = new Set(bookedArr);
+        if (Array.isArray(info.all_slots) && info.all_slots.length) slots = info.all_slots.slice();
+        if (sun && !blocked) {
             slots = filterSundaySlots(slots, forPd, pol);
         }
 
         if (sun && blocked) {
-            if (msgEl) { msgEl.textContent = msg; msgEl.style.display = 'block'; }
+            setNote(msgEl, msg, '#b91c1c', true);
             selectEl.innerHTML = `<option value="">-- ${pol.mode === 'closed' ? 'ஞாயிறு விடுமுறை (Sunday Closed)' : 'ஞாயிறு பிக்கப்/டிராப் இல்லை'} --</option>`;
             selectEl.value = '';
+            selectEl.disabled = true;
             return [];
         }
 
-        if (msgEl) {
-            if (sun && msg) { msgEl.textContent = msg; msgEl.style.display = 'block'; }
-            else { msgEl.style.display = 'none'; }
-        }
-
-        const todayIso = toIsoDate(new Date());
         let curMin = -1;
-        if (String(dateStr || '').slice(0, 10) === todayIso) {
+        if (cleanDate === todayIso) {
             const now = new Date();
             curMin = now.getHours() * 60 + now.getMinutes();
         }
         const openSlots = slots.filter(lbl => {
-            if (bookedSet.has(lbl)) return false;
+            if (forPd && bookedSet.has(lbl)) return false;
             const totM = slotToMinutes(lbl);
-            if (curMin >= 0 && totM >= 0 && totM < curMin) return false;
+            if (curMin >= 0 && totM >= 0 && totM <= curMin) return false;
             if (minMinutesFilter !== null && minMinutesFilter !== undefined && totM >= 0 && totM < minMinutesFilter) return false;
             return true;
         });
-        const existingVals = Array.from(selectEl.options || []).slice(1).map(o => o.value);
-        const sameList = (existingVals.length === openSlots.length) && openSlots.every((v, idx) => v === existingVals[idx]);
-        if (!sameList) {
-            selectEl.innerHTML = `<option value="">${placeholder || '-- Open Slot --'}</option>` +
-                openSlots.map(s => `<option value="${s}" ${s === prevVal ? 'selected' : ''}>${s}</option>`).join('');
-        } else if (prevVal && openSlots.includes(prevVal)) {
+
+        selectEl.disabled = openSlots.length === 0;
+        if (openSlots.length === 0) {
+            selectEl.innerHTML = '<option value="">-- காலி நேரம் இல்லை (வேறு தேதி தேர்வு செய்யவும்) --</option>';
+            selectEl.value = '';
+            const bookedTxt = (forPd && bookedArr.length)
+                ? ` (${bookedArr.length} புக்: ${bookedArr.slice(0, 6).join(', ')}${bookedArr.length > 6 ? '...' : ''})`
+                : '';
+            setNote(msgEl, `⚠️ இந்த தேதியில் காலி நேரம் இல்லை${bookedTxt} — வேறு தேதியைத் தேர்வு செய்யவும்.`, '#b91c1c', true);
+            return [];
+        }
+
+        selectEl.innerHTML = `<option value="">${placeholder || '-- Select Open Slot --'}</option>` +
+            openSlots.map(s => `<option value="${s}" ${s === prevVal ? 'selected' : ''}>${s}</option>`).join('');
+        if (prevVal && openSlots.includes(prevVal)) {
             selectEl.value = prevVal;
+        } else {
+            selectEl.value = '';
+        }
+
+        if (forPd) {
+            const previewBooked = bookedArr.slice(0, 5).join(', ') + (bookedArr.length > 5 ? ` +${bookedArr.length - 5}` : '');
+            const statusText = bookedArr.length > 0
+                ? `🟢 ${openSlots.length} காலி நேரங்கள் (${bookedArr.length} புக் செய்யப்பட்டுள்ளன: ${previewBooked})`
+                : `🟢 ${openSlots.length} காலி நேரங்கள் (அனைத்தும் கிடைக்கும்)`;
+            setNote(msgEl, (sun && msg ? `${msg} | ` : '') + statusText, '#0f766e', true);
+        } else if (sun && msg) {
+            setNote(msgEl, msg, '#0369a1', true);
+        } else {
+            setNote(msgEl, '', '', false);
         }
         return openSlots;
     }
@@ -246,6 +338,7 @@
         isSundayBlocked,
         skipSundayIfNeeded,
         filterSundaySlots,
+        computeEarliestDrop,
         toIsoDate,
         slotToMinutes,
         fetchBookedSlots,

@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="/static/free_map_autocomplete.js"></script>
+    <script src="/static/pd_scheduling.js?v=20261229b"></script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
         body { background-color: #e2e8f0; padding: 16px; color: #0f172a; }
@@ -212,36 +213,13 @@
                 </div>
                 <div class="form-group">
                     <label>Reschedule Pickup Date:</label>
-                    <input type="date" id="pdRescheduleDt" class="form-control" onchange="refreshPdPageReschedSlots()" oninput="refreshPdPageReschedSlots()">
-                    <div id="pdRescheduleSunMsg" style="font-size:11px; color:#b91c1c; margin-top:3px; display:none;"></div>
+                    <input type="date" id="pdRescheduleDt" class="form-control" onchange="refreshPdPageReschedSlots()">
+                    <div id="pdRescheduleSunMsg" style="font-size:11px; color:#0f766e; margin-top:3px; display:none;"></div>
                 </div>
                 <div class="form-group">
                     <label>Reschedule Commitment Time Slot:</label>
-                    <select id="pdRescheduleSlot" class="form-control">
-                        <option value="">-- Select Commitment Slot --</option>
-                        <option value="08:00 AM">08:00 AM</option>
-                        <option value="08:30 AM">08:30 AM</option>
-                        <option value="09:00 AM">09:00 AM</option>
-                        <option value="09:30 AM">09:30 AM</option>
-                        <option value="10:00 AM">10:00 AM</option>
-                        <option value="10:30 AM">10:30 AM</option>
-                        <option value="11:00 AM">11:00 AM</option>
-                        <option value="11:30 AM">11:30 AM</option>
-                        <option value="12:00 PM">12:00 PM</option>
-                        <option value="12:30 PM">12:30 PM</option>
-                        <option value="01:00 PM">01:00 PM</option>
-                        <option value="01:30 PM">01:30 PM</option>
-                        <option value="02:00 PM">02:00 PM</option>
-                        <option value="02:30 PM">02:30 PM</option>
-                        <option value="03:00 PM">03:00 PM</option>
-                        <option value="03:30 PM">03:30 PM</option>
-                        <option value="04:00 PM">04:00 PM</option>
-                        <option value="04:30 PM">04:30 PM</option>
-                        <option value="05:00 PM">05:00 PM</option>
-                        <option value="05:30 PM">05:30 PM</option>
-                        <option value="06:00 PM">06:00 PM</option>
-                        <option value="06:30 PM">06:30 PM</option>
-                        <option value="07:00 PM">07:00 PM</option>
+                    <select id="pdRescheduleSlot" class="form-control" disabled>
+                        <option value="">-- முதலில் தேதி தேர்வு செய்யவும் --</option>
                     </select>
                 </div>
             </div>
@@ -1038,6 +1016,13 @@
             w.document.close();
         }
 
+        (function initPdRescheduleMinDate() {
+            const dEl = document.getElementById('pdRescheduleDt');
+            if (!dEl) return;
+            const tmrw = new Date(Date.now() + (5.5 * 3600000) + 86400000).toISOString().split('T')[0];
+            dEl.min = tmrw;
+        })();
+
         async function refreshPdPageReschedSlots() {
             const dEl = document.getElementById('pdRescheduleDt');
             const sEl = document.getElementById('pdRescheduleSlot');
@@ -1045,23 +1030,18 @@
             const br = document.getElementById('pdBranchSelect')?.value || '';
             if (!dEl || !sEl) return;
             const dVal = dEl.value || '';
-            if (!dVal) return;
-            try {
-                const p = new URLSearchParams({ date: dVal, branch: br, for_pd: '1', exclude_row_index: String(rowIndex || ''), _t: String(Date.now()) });
-                const r = await fetch('/api/pickup_drop/booked_slots?' + p.toString(), { cache: 'no-store' });
-                const j = await r.json();
-                if (r.ok && j.status === 'success') {
-                    if (j.sunday_blocked) {
-                        if (msgEl) { msgEl.innerText = j.message || 'ஞாயிறு பிக்கப் & டிராப் இல்லை.'; msgEl.style.display = 'block'; }
-                        sEl.innerHTML = '<option value="">-- Sunday Blocked --</option>';
-                        return;
-                    }
-                    if (msgEl) msgEl.style.display = 'none';
-                    const avail = Array.isArray(j.available_slots) ? j.available_slots : [];
-                    const prev = sEl.value || '';
-                    sEl.innerHTML = '<option value="">-- Select Commitment Slot --</option>' + avail.map(sl => `<option value="${sl}" ${sl === prev ? 'selected' : ''}>${sl}</option>`).join('');
-                }
-            } catch (e) {}
+            if (window.PdScheduling) {
+                await window.PdScheduling.populateOpenSlots({
+                    dateStr: dVal,
+                    branch: br,
+                    selectEl: sEl,
+                    placeholder: '-- Select Commitment Slot --',
+                    excludeRowIndex: rowIndex,
+                    forPd: true,
+                    blockSameDay: true,
+                    msgEl,
+                });
+            }
         }
 
         async function savePdDetails() {

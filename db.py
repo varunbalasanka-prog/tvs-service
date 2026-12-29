@@ -4944,7 +4944,11 @@ def validate_pd_schedule_slots(
 def get_booked_slots_for_date(conn, target_date, branch_filter="", exclude_customer_id=None):
     """
     Return booked time slot strings ('HH:MM AM/PM') for a target YYYY-MM-DD date & branch
-    across ALL booking sources (pickup_drop pickup/drop/reschedule + active customers appointments/walk-in).
+    across ALL active Pickup & Drop bookings (sorted in ALL_TIME_SLOTS order).
+
+    Only checks each active row's CURRENT effective pickup slot and active drop slot so that
+    superseded reschedule dates (e.g. old resched_1 / revised dates) and closed self-pickup
+    drops never phantom-block free slots.
     """
     iso = normalize_date_iso(target_date)
     if not iso:
@@ -4953,28 +4957,52 @@ def get_booked_slots_for_date(conn, target_date, branch_filter="", exclude_custo
     sql = """
         SELECT customer_id, branch, pickup_req_time, drop_req_time,
                resched_1_pickup_date, resched_2_pickup_date, revised_pickup_req_date,
-               pickup_status, drop_status
+               pickup_status, drop_status, type_of_request,
+               COALESCE(drop_closed_without_otp, 0) AS drop_closed_without_otp
         FROM pickup_drop
         WHERE COALESCE(booking_confirmation_status, '') != 'Cancelled'
           AND LOWER(COALESCE(pickup_status, '')) NOT IN ('dropped / cancelled', 'cancelled')
           AND LOWER(COALESCE(pickup_status, '')) NOT LIKE '%deferred%'
     """
     rows = conn.execute(sql).fetchall()
-    booked = []
+    booked_set = set()
     for r in rows:
         if exclude_customer_id is not None and r["customer_id"] == exclude_customer_id:
             continue
         if br_norm and _norm_pd_branch(r["branch"]) != br_norm:
             continue
-        for col in ("pickup_req_time", "drop_req_time", "resched_1_pickup_date", "resched_2_pickup_date", "revised_pickup_req_date"):
-            val = str(r[col] or "").strip()
-            if not val:
-                continue
-            d_str, slot_str = extract_date_and_slot_12h(val)
-            if d_str == iso and slot_str and slot_str not in booked:
-                booked.append(slot_str)
+        # Active pickup slot: prefer pickup_req_time (always updated on reschedule);
+        # fall back to latest reschedule/revised value only if pickup_req_time is blank.
+        active_p_val = ""
+        for col in ("pickup_req_time", "resched_2_pickup_date", "resched_1_pickup_date", "revised_pickup_req_date"):
+            v = str(r[col] or "").strip()
+            if v:
+                active_p_val = v
+                break
+        if active_p_val:
+            d_str, slot_str = extract_date_and_slot_12h(active_p_val)
+            if d_str == iso and slot_str:
+                booked_set.add(slot_str)
 
-    return booked
+        # Active drop slot: skip if Pickup Only, cancelled/deferred, or closed without OTP.
+        req_t_l = str(r["type_of_request"] or "Pickup & Drop").strip().lower()
+        ds_l = str(r["drop_status"] or "").strip().lower()
+        drop_closed_no_otp = bool(int(r["drop_closed_without_otp"] or 0))
+        if (
+            req_t_l != "pickup only"
+            and not drop_closed_no_otp
+            and ds_l not in ("dropped / cancelled", "cancelled")
+            and "deferred" not in ds_l
+            and "closed" not in ds_l
+        ):
+            d_val = str(r["drop_req_time"] or "").strip()
+            if d_val:
+                d_str, slot_str = extract_date_and_slot_12h(d_val)
+                if d_str == iso and slot_str:
+                    booked_set.add(slot_str)
+
+    order_map = {s: idx for idx, s in enumerate(ALL_TIME_SLOTS)}
+    return sorted(booked_set, key=lambda s: (order_map.get(s, 999), s))
 
 
 def sync_pickup_drop_row(conn, cust_row, updates, pd_charge_config=None, allow_external_geo=True):
