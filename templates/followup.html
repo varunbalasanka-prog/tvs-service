@@ -3888,7 +3888,7 @@
             const cSt = (cust['Contacted Status'] || '').trim().toLowerCase();
             const compSt = (cust['Customer Complaint Status'] || '').trim().toLowerCase();
 
-            if (compSt === 'satisfied' && (curSt.includes('appointment fixed') || curSt.includes('call back'))) {
+            if (compSt === 'satisfied' && !curSt.includes('service done') && (curSt.includes('appointment fixed') || curSt.includes('call back'))) {
                 return curSt.includes('appointment fixed') ? 'appointment' : 'callback';
             }
 
@@ -4699,7 +4699,7 @@
         }
 
         function isClosedSectionKey(secKey) {
-            return ['sd_with_appt', 'sd_without_appt', 'sd_without_fu', 'dropped', 'blacklisted', 'service_skipped'].includes(String(secKey || '').toLowerCase());
+            return ['sd_with_appt', 'sd_without_appt', 'sd_without_fu', 'sd_without_fu_archived', 'dropped', 'blacklisted', 'service_skipped'].includes(String(secKey || '').toLowerCase());
         }
 
         function renderCardMetaGrid(items) {
@@ -5855,6 +5855,24 @@
             );
         }
 
+        function _isAlreadyServicedCard(c, refDateIso = '') {
+            if (!c) return false;
+            const st = String(c.current_status || '').toLowerCase();
+            if (st.includes('service done') || st.includes('deferred - within 90 days')) return true;
+            if (c.service_done_without_followup || c.service_done_without_appointment) return true;
+            const sec = classifyCustomerSection(c);
+            if (isClosedSectionKey(sec)) return true;
+            // If actual_service_date is recorded and on/after the pending callback/appointment date, it's already done!
+            const actIso = _extractIsoDatePrefix(c['Actual Service Date'] || c.actual_service_date || '');
+            if (actIso && (!refDateIso || actIso >= refDateIso)) return true;
+            if (c.is_invoiced_or_delivered && !isPickupDropCustomer(c)) {
+                const lsdIso = _extractIsoDatePrefix(c['Last Service Date'] || c.last_service_date || '');
+                if (lsdIso && (!refDateIso || lsdIso >= refDateIso)) return true;
+                if (!refDateIso) return true;
+            }
+            return false;
+        }
+
         function getOverdue3HrAppointments() {
             const nowMs = Date.now();
             return (currentCustomersData || []).filter(c => {
@@ -5865,6 +5883,8 @@
                 if (!st.includes('appointment fixed') && !st.includes('reschedule')) return false;
                 if (st.includes('service done') || st.includes('dropped') || st.includes('cancel') || st.includes('awaiting s604') || st.includes('appointment done')) return false;
                 const rawAppt = _getActiveApptDateStrForCard(c);
+                const apptIso = _extractIsoDatePrefix(rawAppt);
+                if (_isAlreadyServicedCard(c, apptIso)) return false;
                 const parsedMs = _parseApptDateTimeMs(rawAppt);
                 if (isNaN(parsedMs)) return false;
                 if (new Date(parsedMs).getDay() === 0) return false;
@@ -5887,6 +5907,7 @@
                     const cb1 = _extractIsoDatePrefix(c['1st Call Back Date']);
                     const activeCb = cb3 || cb2 || cb1;
                     if (!activeCb || activeCb > todayIso) return false;
+                    if (_isAlreadyServicedCard(c, activeCb)) return false;
                     if (cb3) return _isOpenStageStatus(c['3rd Call Back Status']);
                     if (cb2) return _isOpenStageStatus(c['2nd Call Back Status']);
                     return _isOpenStageStatus(c['1st Call Back Status']);
@@ -5897,10 +5918,12 @@
                     const f2 = _extractIsoDatePrefix(c['2nd Follow-up Due']);
                     const activeFu = f3 || f2;
                     if (!activeFu || activeFu > todayIso) return false;
+                    if (_isAlreadyServicedCard(c, activeFu)) return false;
                     if (f3) return _isOpenStageStatus(c['3rd Follow-up Status']);
                     return _isOpenStageStatus(c['2nd Follow-up Status']);
                 }
 
+                if (_isAlreadyServicedCard(c, '')) return false;
                 // For not_started, only include 1st Free Service due/overdue follow-up (not future)
                 return getTodayWorkCategory(c, todayIso) === 'in_followup';
             });
@@ -5917,6 +5940,7 @@
                 const cb1 = _extractIsoDatePrefix(c['1st Call Back Date']);
                 const activeCb = cb3 || cb2 || cb1;
                 if (!activeCb || activeCb >= todayIso) return false;
+                if (_isAlreadyServicedCard(c, activeCb)) return false;
                 if (cb3) return _isOpenStageStatus(c['3rd Call Back Status']);
                 if (cb2) return _isOpenStageStatus(c['2nd Call Back Status']);
                 return _isOpenStageStatus(c['1st Call Back Status']);

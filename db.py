@@ -8184,7 +8184,10 @@ def reconcile_awaiting_s604_now(conn):
                OR LOWER(COALESCE(current_status, '')) LIKE '%appointment fixed%'
                OR LOWER(COALESCE(current_status, '')) LIKE '%reschedule%'
                OR LOWER(COALESCE(current_status, '')) LIKE '%re-entry%'
-               OR LOWER(COALESCE(current_status, '')) LIKE '%re entry%')
+               OR LOWER(COALESCE(current_status, '')) LIKE '%re entry%'
+               OR LOWER(COALESCE(current_status, '')) LIKE '%call back%'
+               OR LOWER(COALESCE(current_status, '')) LIKE '%callback%'
+               OR LOWER(COALESCE(current_status, '')) LIKE '%in follow-up%')
           AND LOWER(COALESCE(current_status, '')) NOT LIKE '%service done%'
           AND LOWER(COALESCE(current_status, '')) NOT LIKE '%dropped%'
           AND LOWER(COALESCE(current_status, '')) NOT LIKE '%cancel%'
@@ -8257,6 +8260,7 @@ def reconcile_awaiting_s604_now(conn):
         rd = dict(ar)
         st_low_ar = str(rd.get("current_status") or "").lower()
         is_await_row = "awaiting s604" in st_low_ar
+        is_cb_or_fu_row = ("call back" in st_low_ar) or ("callback" in st_low_ar) or ("in follow-up" in st_low_ar)
         # Never wipe an active Pickup & Drop card whose Dropping OTP is still pending!
         if not is_await_row and int(rd.get("id") or 0) in active_pd_cids:
             continue
@@ -8266,14 +8270,14 @@ def reconcile_awaiting_s604_now(conn):
         rk = clean_vehicle_id(rd.get("reg_no")).lower()
         fk = clean_vehicle_id(rd.get("frame_no")).lower()
         hits = (sv_by_key.get(rk, []) if rk else []) + (sv_by_key.get(fk, []) if fk else [])
-        # Strict 1-day match around marked_dt OR real Free/Paid Service JC on/after f1_date (closes NAGARAJ.S 28 Dec JC!)
+        # Strict 1-day match around marked_dt OR real Free/Paid Service JC on/after f1_date
         matched = None
         if hits:
             near_hits = [
                 h for h in hits
                 if (is_await_row and marked_dt and abs((h[0] - marked_dt).days) <= 1)
                 or (f1_dt and f1_dt <= h[0] <= today_d)
-                or (not is_await_row and marked_dt and abs((h[0] - marked_dt).days) <= 1 and h[0] <= today_d)
+                or (not is_await_row and not is_cb_or_fu_row and marked_dt and abs((h[0] - marked_dt).days) <= 1 and h[0] <= today_d)
             ]
             if near_hits:
                 matched = sorted(near_hits, key=lambda x: x[0], reverse=True)[0]
@@ -8302,7 +8306,13 @@ def reconcile_awaiting_s604_now(conn):
                     """
                     UPDATE customers
                     SET current_status = ?, actual_service_date = ?, last_service_date = ?, last_service_type = ?,
-                        appointment_status = 'Service Done', updated_at = ?
+                        appointment_status = CASE WHEN TRIM(COALESCE(appointment_date, '')) != '' THEN 'Service Done' ELSE appointment_status END,
+                        cb1_status = CASE WHEN TRIM(COALESCE(cb1_date, '')) != '' AND LOWER(COALESCE(cb1_status, '')) IN ('', 'pending', 'open', 'due') THEN 'Closed (Service Done)' ELSE cb1_status END,
+                        cb2_status = CASE WHEN TRIM(COALESCE(cb2_date, '')) != '' AND LOWER(COALESCE(cb2_status, '')) IN ('', 'pending', 'open', 'due') THEN 'Closed (Service Done)' ELSE cb2_status END,
+                        cb3_status = CASE WHEN TRIM(COALESCE(cb3_date, '')) != '' AND LOWER(COALESCE(cb3_status, '')) IN ('', 'pending', 'open', 'due') THEN 'Closed (Service Done)' ELSE cb3_status END,
+                        f2_status = CASE WHEN TRIM(COALESCE(f2_due, '')) != '' AND LOWER(COALESCE(f2_status, '')) IN ('', 'pending', 'open', 'due') THEN 'Closed (Service Done)' ELSE f2_status END,
+                        f3_status = CASE WHEN TRIM(COALESCE(f3_due, '')) != '' AND LOWER(COALESCE(f3_status, '')) IN ('', 'pending', 'open', 'due') THEN 'Closed (Service Done)' ELSE f3_status END,
+                        updated_at = ?
                     WHERE id = ?
                     """,
                     (tgt_st, jc_iso, jc_iso, jc_lbl, now_str, rd["id"]),

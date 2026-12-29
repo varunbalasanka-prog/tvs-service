@@ -15016,7 +15016,8 @@ def api_followup_reminders():
 
         sql_ap = """
             SELECT id, reg_no, frame_no, customer_name, cce_name, temp_assigned_cce, branch, appointment_date,
-                   resched_1_date, resched_2_date, reentry_due_date, current_status, remarks
+                   resched_1_date, resched_2_date, reentry_due_date, actual_service_date, last_service_date,
+                   current_status, remarks
             FROM customers
             WHERE (LOWER(COALESCE(current_status, '')) LIKE '%appointment%'
                    OR LOWER(COALESCE(current_status, '')) LIKE '%reschedul%'
@@ -15051,6 +15052,10 @@ def api_followup_reminders():
             ad_raw = str(r["resched_2_date"] or r["resched_1_date"] or r["reentry_due_date"] or r["appointment_date"] or "").strip()
             ad_dt = parse_dt_flexible(ad_raw)
             if not ad_dt:
+                continue
+            # Skip if already serviced on or after the appointment date (e.g. TN60AQ3444 serviced 24 Dec)
+            act_iso_ap = normalize_date_iso(r["actual_service_date"] or "") or normalize_date_iso(r["last_service_date"] or "") or ""
+            if act_iso_ap and act_iso_ap >= ad_dt.date().isoformat():
                 continue
             if is_sunday_date(ad_dt.date().isoformat()):
                 continue
