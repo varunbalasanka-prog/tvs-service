@@ -1150,12 +1150,51 @@ def api_call_register_audit_export(audit_id):
     unmapped = json.loads(r["unmapped_agents_json"] or "[]")
 
     wb = openpyxl.Workbook()
-    hdr_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
+    hdr_fill = PatternFill(start_color="991B1B", end_color="991B1B", fill_type="solid")
+    hdr_fill_blue = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
     hdr_font = Font(color="FFFFFF", bold=True)
 
-    # Sheet 1: CCE Summary
-    ws1 = wb.active
-    ws1.title = "CCE Summary"
+    # Sheet 1 (FIRST SHEET): Mistakes Only — Vehicles to Question Directly!
+    ws_err = wb.active
+    ws_err.title = "Mistakes Only"
+    he = [
+        "Date", "Time", "CCE Name", "Matched Agent", "Regn / Frame", "Customer",
+        "Customer Phone(s)", "Portal Entry", "Contacted Status", "Category",
+        "Problem (என்ன தப்பு?)", "Calls / Tries", "Call Register Truth", "Other Agent Note",
+    ]
+    ws_err.append(he)
+    for col in range(1, len(he) + 1):
+        c = ws_err.cell(1, col)
+        c.fill = hdr_fill
+        c.font = hdr_font
+        c.alignment = Alignment(horizontal="center")
+    _mistake_verdicts = {"no_call_found", "mismatch_unanswered", "mismatch_connected", "short_call"}
+    for d in details:
+        if d.get("verdict") not in _mistake_verdicts:
+            continue
+        cat_d = d.get("category", "")
+        vd = d.get("verdict", "")
+        if vd == "short_call":
+            prob = f"Short Cut Call ({int(round(float(d.get('max_duration_min') or 0) * 60))}s)"
+        elif vd == "mismatch_connected":
+            prob = "Connected Call ஆனால் Unreachable!"
+        elif cat_d in ("appointment", "inbound"):
+            tag = "Inbound Appt" if cat_d == "inbound" else "Appointment"
+            prob = f"கால் இல்லாமல் {tag}!" if vd == "no_call_found" else f"பேசாமல் (0s) {tag}!"
+        elif cat_d == "callback_other":
+            prob = "கால் இல்லாமல் Call Back!" if vd == "no_call_found" else "பேசாமல் (0s) Call Back!"
+        else:
+            prob = "ட்ரையே பண்ணல (0 Calls)!"
+        ws_err.append([
+            d["date"], d["time"], d["cce_name"], d["matched_agent"], d["reg_no"], d["customer_name"],
+            d["phones"], d["followup_status"] or d["action_type"], d["contacted_status"],
+            d.get("category_label", ""), prob, d["call_count"],
+            d["call_summary"] or "0 Calls", d["other_agent_note"],
+        ])
+
+    hdr_fill = hdr_fill_blue
+    # Sheet 2: CCE Summary
+    ws1 = wb.create_sheet("CCE Summary")
     h1 = [
         "CCE Name", "Branch", "Matched Agent(s)", "Match Method", "Master Mobile(s)",
         "Days w/ Calls", "Total Entries", "Verified Connected", "Verified Attempted",
