@@ -5569,6 +5569,9 @@
         }
 
         async function loadCustomersForSource(sourceName, cceName, forceRefresh = false, pdOnly = false) {
+            if (forceRefresh && typeof window.refreshLiveRemindersBanner === 'function') {
+                window.refreshLiveRemindersBanner();
+            }
             const role = getCurrentRole();
             const userName = localStorage.getItem('userName') || '';
 
@@ -15655,10 +15658,40 @@
                 if (btn) { btn.disabled = false; btn.innerText = '🧹 Auto-Heal Stuck S604'; }
             }
         }
-        (function loadLiveRemindersBanner() {
+        window.openReminderVehicle = function(regNo, rowId) {
+            const q = String(regNo || '').trim();
+            const searchEl = document.getElementById('globalSearchInput');
+            if (searchEl && q) searchEl.value = q;
+            if (typeof selectPipelineSection === 'function') selectPipelineSection('appointment');
+            setTimeout(() => {
+                if (typeof currentCardPage !== 'undefined') currentCardPage = 1;
+                if (typeof renderActiveView === 'function') renderActiveView();
+                if (rowId && typeof openAppointmentModal === 'function') {
+                    const hit = (typeof currentCustomersData !== 'undefined' && Array.isArray(currentCustomersData))
+                        ? currentCustomersData.find(c => String(c.row_index) === String(rowId))
+                        : null;
+                    if (hit) openAppointmentModal(hit.row_index);
+                }
+            }, 350);
+        };
+        window.openReminderOverdueAppts = function() {
+            if (typeof selectPipelineSection === 'function') selectPipelineSection('appointment');
+            setTimeout(() => {
+                if (typeof selectAppointmentSubFilter === 'function') selectAppointmentSubFilter('overdue');
+            }, 250);
+        };
+        window.openReminderOverdueDrops = function() {
+            if (typeof selectPipelineSection === 'function') selectPipelineSection('pickup_drop');
+            setTimeout(() => {
+                if (typeof selectPdStageSubFilter === 'function') selectPdStageSubFilter('overdue_dropping');
+            }, 250);
+        };
+        window.refreshLiveRemindersBanner = function() {
             fetch('/api/followup/reminders', { cache: 'no-store' })
                 .then(r => r.ok ? r.json() : null)
                 .then(d => {
+                    const oldBar = document.getElementById('liveRemindersBanner');
+                    if (oldBar) oldBar.remove();
                     if (!d || d.status !== 'success') return;
                     const m3 = Array.isArray(d.missed_3h) ? d.missed_3h : [];
                     const rs = Array.isArray(d.reversed_s604) ? d.reversed_s604 : [];
@@ -15666,21 +15699,28 @@
                     const pa = Number(d.pending_audit_count || 0);
                     if (!m3.length && !rs.length && !od.length && !pa) return;
                     const parts = [];
-                    if (rs.length) parts.push(`↩️ <b>நேத்து Appointment Done போட்ட வண்டி S604-ல் வரவில்லை (${rs.length}):</b> ${rs.slice(0,5).map(x=>x.reg_no).join(', ')} — உடனே Re-Follow-up செய்து ஷெட்யூல் செய்யவும்!`);
-                    if (m3.length) parts.push(`⏰ <b>3 மணிநேரம் தாண்டிய Appointment Pending: ${m3.length}</b> <button type="button" onclick="selectAppointmentSubFilter('overdue')" style="background:#dc2626;color:#fff;border:none;border-radius:4px;padding:2px 7px;font-size:11px;cursor:pointer;font-weight:700;">Open Overdue</button>`);
-                    if (od.length) parts.push(`🚚 <b>Drop OTP முடியாத பழைய Dropping: ${od.length}</b> <button type="button" onclick="selectPdStageSubFilter('overdue_dropping')" style="background:#b45309;color:#fff;border:none;border-radius:4px;padding:2px 7px;font-size:11px;cursor:pointer;font-weight:700;">Open Overdue Drops</button>`);
+                    if (rs.length) {
+                        const pills = rs.slice(0, 8).map(x => {
+                            const safeReg = String(x.reg_no || '').replace(/'/g, "\\'");
+                            return `<button type="button" onclick="openReminderVehicle('${safeReg}', ${Number(x.id || 0)})" style="background:#991b1b;color:#fff;border:none;border-radius:4px;padding:2px 7px;font-size:11px;font-weight:700;cursor:pointer;margin:1px 3px 1px 0;" title="Click to open ${safeReg}">${safeReg || ('#' + x.id)}</button>`;
+                        }).join('');
+                        parts.push(`↩️ <b>நேத்து Appointment Done போட்ட வண்டி S604-ல் வரவில்லை (${rs.length}):</b> ${pills} — உடனே Re-Follow-up செய்து ஷெட்யூல் செய்யவும்!`);
+                    }
+                    if (m3.length) parts.push(`⏰ <b>3 மணிநேரம் தாண்டிய Appointment Pending: ${m3.length}</b> <button type="button" onclick="openReminderOverdueAppts()" style="background:#dc2626;color:#fff;border:none;border-radius:4px;padding:2px 7px;font-size:11px;cursor:pointer;font-weight:700;">Open Overdue</button>`);
+                    if (od.length) parts.push(`🚚 <b>Drop OTP முடியாத பழைய Dropping: ${od.length}</b> <button type="button" onclick="openReminderOverdueDrops()" style="background:#b45309;color:#fff;border:none;border-radius:4px;padding:2px 7px;font-size:11px;cursor:pointer;font-weight:700;">Open Overdue Drops</button>`);
                     if (pa > 0) parts.push(`🔍 <b>1st Free Dropping Audit Pending: ${pa}</b> (முடித்த பிறகே Uploader-ஆல் Upload செய்ய முடியும்) <button type="button" onclick="selectPipelineSection('pending_audit')" style="background:#9f1239;color:#fff;border:none;border-radius:4px;padding:2px 7px;font-size:11px;cursor:pointer;font-weight:700;">Open Audit</button>`);
                     if (typeof URLSearchParams !== 'undefined' && new URLSearchParams(window.location.search).get('open') === 'pending_audit') {
                         setTimeout(() => { if (typeof selectPipelineSection === 'function') selectPipelineSection('pending_audit'); }, 600);
                     }
                     const bar = document.createElement('div');
                     bar.id = 'liveRemindersBanner';
-                    bar.style.cssText = 'position:fixed; bottom:10px; left:14px; z-index:9997; max-width:680px; background:#fef2f2; color:#991b1b; border:2px solid #dc2626; border-radius:10px; padding:8px 12px; font-size:11.5px; box-shadow:0 6px 20px rgba(0,0,0,0.18); display:flex; flex-direction:column; gap:4px;';
+                    bar.style.cssText = 'position:fixed; bottom:10px; left:14px; z-index:9997; max-width:680px; background:#fef2f2; color:#991b1b; border:2px solid #dc2626; border-radius:10px; padding:8px 12px; font-size:11.5px; box-shadow:0 6px 20px rgba(0,0,0,0.18); display:flex; flex-direction:column; gap:5px;';
                     bar.innerHTML = `<div style="display:flex; justify-content:space-between; align-items:center;"><b>🚨 உடனடி நடவடிக்கை தேவை (Action Reminders)</b><button type="button" onclick="this.parentElement.parentElement.remove()" style="border:none;background:none;color:#991b1b;font-weight:800;cursor:pointer;">✕</button></div>` + parts.map(p => `<div>${p}</div>`).join('');
                     document.body.appendChild(bar);
                 })
                 .catch(() => {});
-        })();
+        };
+        window.refreshLiveRemindersBanner();
         (function initViewOnlyMode() {
             if (window.IS_VIEW_ONLY) {
                 document.body.classList.add('view-only-mode');

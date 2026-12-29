@@ -15169,76 +15169,117 @@ def api_followup_reminders():
             params_ap.append(sess_name)
         missed_3h = []
         reversed_s604_notes = []
-        for r in conn.execute(sql_ap, params_ap).fetchall():
-            eff_cce = str(r["temp_assigned_cce"] or "").strip() or str(r["cce_name"] or "").strip()
-            rem_s = str(r["remarks"] or "")
-            if "S604-ல் வரவில்லை" in rem_s and today_iso in rem_s:
-                reversed_s604_notes.append({
-                    "id": r["id"],
-                    "reg_no": str(r["reg_no"] or "").strip(),
-                    "customer_name": str(r["customer_name"] or "").strip(),
-                    "cce_name": eff_cce,
-                    "status": str(r["current_status"] or "").strip(),
-                })
-            # Already picked-up P&D vehicles awaiting Drop OTP are NOT missed appointments
-            rk_ap = clean_vehicle_id(r["reg_no"]).upper()
-            fk_ap = clean_vehicle_id(r["frame_no"]).upper()
-            if (r["id"] in picked_pd_cids) or (rk_ap and rk_ap in picked_pd_regs) or (fk_ap and fk_ap in picked_pd_regs):
-                continue
-            ad_raw = str(r["resched_2_date"] or r["resched_1_date"] or r["reentry_due_date"] or r["appointment_date"] or "").strip()
-            ad_dt = parse_dt_flexible(ad_raw)
-            if not ad_dt:
-                continue
-            # Skip if already serviced on or after the appointment date (e.g. TN60AQ3444 serviced 24 Dec)
-            act_iso_ap = normalize_date_iso(r["actual_service_date"] or "") or normalize_date_iso(r["last_service_date"] or "") or ""
-            if act_iso_ap and act_iso_ap >= ad_dt.date().isoformat():
-                continue
-            if is_sunday_date(ad_dt.date().isoformat()):
-                continue
-            if (now_dt - ad_dt).total_seconds() >= 3 * 3600:
-                missed_3h.append({
-                    "id": r["id"],
-                    "reg_no": str(r["reg_no"] or "").strip(),
-                    "customer_name": str(r["customer_name"] or "").strip(),
-                    "cce_name": eff_cce,
-                    "appointment_date": ad_raw,
-                    "hours_overdue": round((now_dt - ad_dt).total_seconds() / 3600.0, 1),
-                    "current_status": str(r["current_status"] or "").strip(),
-                })
+        # STRICT CCE SCOPING: Action reminders for specific vehicles (reversed_s604, missed_3h, overdue_drops)
+        # go ONLY to the assigned CCE (temp_assigned_cce / cce_name) — never spammed to other CCEs,
+        # advisors, uploaders, view-only users, or admins.
+        if is_cce and sess_name:
+            re_rows = conn.execute(sql_ap, params_ap).fetchall()
+            rev_cids = [r["id"] for r in re_rows]
+            # Check followup_activity_logs for any re-follow-up / reschedule / status update done today after reversal
+            handled_today_cids = set()
+            if rev_cids:
+                for i_chunk in range(0, len(rev_cids), 200):
+                    ch = rev_cids[i_chunk:i_chunk + 200]
+                    ph = ",".join("?" for _ in ch)
+                    for lr in conn.execute(
+                        f"""
+                        SELECT customer_id, action_type, remarks
+                        FROM followup_activity_logs
+                        WHERE customer_id IN ({ph})
+                          AND event_date >= ?
+                          AND LOWER(COALESCE(action_type, '')) IN (
+                              'reschedule', 'appointment_reschedule', 'same_day_time_change',
+                              'callback_update', 'calling_update', 'appointment_update',
+                              'appointment_dropped', 'super_admin_status_override', 'appointment_done'
+                          )
+                        """,
+                        ch + [today_iso],
+                    ).fetchall():
+                        if "auto-reversed" not in str(lr["remarks"] or "").lower() and "s604-ல் வரவில்லை" not in str(lr["remarks"] or ""):
+                            handled_today_cids.add(lr["customer_id"])
+            for r in re_rows:
+                eff_cce = str(r["temp_assigned_cce"] or "").strip() or str(r["cce_name"] or "").strip()
+                ad_raw = str(r["resched_2_date"] or r["resched_1_date"] or r["reentry_due_date"] or r["appointment_date"] or "").strip()
+                ad_dt = parse_dt_flexible(ad_raw)
+                ad_iso = ad_dt.date().isoformat() if ad_dt else (normalize_date_iso(ad_raw) or "")
+                rem_s = str(r["remarks"] or "")
+                if "S604-ல் வரவில்லை" in rem_s and today_iso in rem_s:
+                    # Hide alert once the vehicle has ALREADY been re-followed-up / rescheduled!
+                    idx_rev = rem_s.rfind("S604-ல் வரவில்லை")
+                    tail_after_rev = rem_s[idx_rev:]
+                    close_br = tail_after_rev.find("]")
+                    after_marker = tail_after_rev[close_br + 1:].strip() if close_br >= 0 else ""
+                    already_rehandled = (
+                        (r["id"] in handled_today_cids)
+                        or (bool(ad_iso) and ad_iso >= today_iso)
+                        or any(k in after_marker.lower() for k in ("resched:", "re-follow", "call back", "appointment", "dropped", "service done"))
+                    )
+                    if not already_rehandled:
+                        reversed_s604_notes.append({
+                            "id": r["id"],
+                            "reg_no": str(r["reg_no"] or "").strip(),
+                            "customer_name": str(r["customer_name"] or "").strip(),
+                            "cce_name": eff_cce,
+                            "status": str(r["current_status"] or "").strip(),
+                        })
+                # Already picked-up P&D vehicles awaiting Drop OTP are NOT missed appointments
+                rk_ap = clean_vehicle_id(r["reg_no"]).upper()
+                fk_ap = clean_vehicle_id(r["frame_no"]).upper()
+                if (r["id"] in picked_pd_cids) or (rk_ap and rk_ap in picked_pd_regs) or (fk_ap and fk_ap in picked_pd_regs):
+                    continue
+                if not ad_dt:
+                    continue
+                # Skip if already serviced on or after the appointment date (e.g. TN60AQ3444 serviced 24 Dec)
+                act_iso_ap = normalize_date_iso(r["actual_service_date"] or "") or normalize_date_iso(r["last_service_date"] or "") or ""
+                if act_iso_ap and act_iso_ap >= ad_dt.date().isoformat():
+                    continue
+                if is_sunday_date(ad_dt.date().isoformat()):
+                    continue
+                if (now_dt - ad_dt).total_seconds() >= 3 * 3600:
+                    missed_3h.append({
+                        "id": r["id"],
+                        "reg_no": str(r["reg_no"] or "").strip(),
+                        "customer_name": str(r["customer_name"] or "").strip(),
+                        "cce_name": eff_cce,
+                        "appointment_date": ad_raw,
+                        "hours_overdue": round((now_dt - ad_dt).total_seconds() / 3600.0, 1),
+                        "current_status": str(r["current_status"] or "").strip(),
+                    })
 
         # 3. Past-due Dropping pending (Drop OTP not completed) — STRICTLY scoped to logged-in CCE
-        pd_sql = """
-            SELECT pd.id, pd.customer_id, pd.reg_no, pd.customer_name, pd.branch, pd.drop_req_time,
-                   pd.drop_status, pd.pickup_status, pd.type_of_request, pd.source,
-                   COALESCE(NULLIF(TRIM(c.temp_assigned_cce), ''), c.cce_name, '') AS effective_cce
-            FROM pickup_drop pd
-            LEFT JOIN customers c ON c.id = pd.customer_id
-            WHERE COALESCE(pd.booking_confirmation_status, '') != 'Cancelled'
-              AND LOWER(COALESCE(pd.type_of_request, 'pickup & drop')) != 'pickup only'
-              AND LOWER(COALESCE(pd.pickup_status, '')) LIKE '%done%'
-              AND LOWER(COALESCE(pd.drop_status, '')) NOT IN ('done', 'completed', 'delivered', 'cancelled', 'dropped / cancelled')
-        """
         overdue_drops = []
-        sess_name_low = sess_name.strip().lower()
-        for pr in conn.execute(pd_sql).fetchall():
-            eff_pd_cce = str(pr["effective_cce"] or "").strip()
-            if not eff_pd_cce:
-                m_src_cce = re.search(r"\(([^)]+)\)", str(pr["source"] or ""))
-                if m_src_cce:
-                    eff_pd_cce = m_src_cce.group(1).strip()
-            if is_cce and sess_name_low and eff_pd_cce.lower() != sess_name_low:
-                continue
-            d_iso = normalize_date_iso(pr["drop_req_time"] or "") or ""
-            if d_iso and d_iso < today_iso:
-                overdue_drops.append({
-                    "pd_id": pr["id"],
-                    "customer_id": pr["customer_id"],
-                    "reg_no": str(pr["reg_no"] or "").strip(),
-                    "customer_name": str(pr["customer_name"] or "").strip(),
-                    "cce_name": eff_pd_cce,
-                    "branch": str(pr["branch"] or "").strip(),
-                    "drop_req_time": str(pr["drop_req_time"] or "").strip(),
-                })
+        if is_cce and sess_name:
+            pd_sql = """
+                SELECT pd.id, pd.customer_id, pd.reg_no, pd.customer_name, pd.branch, pd.drop_req_time,
+                       pd.drop_status, pd.pickup_status, pd.type_of_request, pd.source,
+                       COALESCE(NULLIF(TRIM(c.temp_assigned_cce), ''), c.cce_name, '') AS effective_cce
+                FROM pickup_drop pd
+                LEFT JOIN customers c ON c.id = pd.customer_id
+                WHERE COALESCE(pd.booking_confirmation_status, '') != 'Cancelled'
+                  AND LOWER(COALESCE(pd.type_of_request, 'pickup & drop')) != 'pickup only'
+                  AND LOWER(COALESCE(pd.pickup_status, '')) LIKE '%done%'
+                  AND LOWER(COALESCE(pd.drop_status, '')) NOT IN ('done', 'completed', 'delivered', 'cancelled', 'dropped / cancelled')
+            """
+            sess_name_low = sess_name.strip().lower()
+            for pr in conn.execute(pd_sql).fetchall():
+                eff_pd_cce = str(pr["effective_cce"] or "").strip()
+                if not eff_pd_cce:
+                    m_src_cce = re.search(r"\(([^)]+)\)", str(pr["source"] or ""))
+                    if m_src_cce:
+                        eff_pd_cce = m_src_cce.group(1).strip()
+                if eff_pd_cce.lower() != sess_name_low:
+                    continue
+                d_iso = normalize_date_iso(pr["drop_req_time"] or "") or ""
+                if d_iso and d_iso < today_iso:
+                    overdue_drops.append({
+                        "pd_id": pr["id"],
+                        "customer_id": pr["customer_id"],
+                        "reg_no": str(pr["reg_no"] or "").strip(),
+                        "customer_name": str(pr["customer_name"] or "").strip(),
+                        "cce_name": eff_pd_cce,
+                        "branch": str(pr["branch"] or "").strip(),
+                        "drop_req_time": str(pr["drop_req_time"] or "").strip(),
+                    })
     return jsonify({
         "status": "success",
         "is_sunday_today": is_sun_today,
