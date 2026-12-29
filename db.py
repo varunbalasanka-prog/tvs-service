@@ -4708,8 +4708,8 @@ def get_existing_pickup_row(conn, cust_row):
     s_idx = cust_row["sheet_row_index"] if "sheet_row_index" in cust_row.keys() else None
     if s_idx:
         row = conn.execute(
-            "SELECT * FROM pickup_drop WHERE sheet_row_index = ? ORDER BY id DESC LIMIT 1",
-            (s_idx,),
+            "SELECT * FROM pickup_drop WHERE sheet_row_index = ? AND (customer_id IS NULL OR customer_id = ?) ORDER BY id DESC LIMIT 1",
+            (s_idx, cid),
         ).fetchone()
         if row:
             return row
@@ -4718,15 +4718,15 @@ def get_existing_pickup_row(conn, cust_row):
     frame = clean_vehicle_id(cust_row["frame_no"])
     if reg:
         row = conn.execute(
-            "SELECT * FROM pickup_drop WHERE UPPER(REPLACE(reg_no, ' ', '')) = ? ORDER BY id DESC LIMIT 1",
-            (reg,),
+            "SELECT * FROM pickup_drop WHERE UPPER(REPLACE(reg_no, ' ', '')) = ? AND (customer_id IS NULL OR customer_id = ?) ORDER BY id DESC LIMIT 1",
+            (reg, cid),
         ).fetchone()
         if row:
             return row
     if frame:
         row = conn.execute(
-            "SELECT * FROM pickup_drop WHERE UPPER(REPLACE(frame_no, ' ', '')) = ? ORDER BY id DESC LIMIT 1",
-            (frame,),
+            "SELECT * FROM pickup_drop WHERE UPPER(REPLACE(frame_no, ' ', '')) = ? AND (customer_id IS NULL OR customer_id = ?) ORDER BY id DESC LIMIT 1",
+            (frame, cid),
         ).fetchone()
         if row:
             return row
@@ -5031,8 +5031,11 @@ def sync_pickup_drop_row(conn, cust_row, updates, pd_charge_config=None, allow_e
         total_chg = round_charge_clean(float(p_chg or 0) + float(d_chg or 0))
 
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    existing_cid = existing["customer_id"] if (existing and "customer_id" in existing.keys()) else None
+    # Preserve existing owner customer_id so saving on a sibling duplicate row NEVER hijacks another CCE's P&D!
+    safe_cid = existing_cid if (existing_cid and not updates.get("force_relink")) else cust_row["id"]
     fields = {
-        "customer_id": cust_row["id"],
+        "customer_id": safe_cid,
         "sheet_row_index": cust_row["sheet_row_index"],
         "reg_no": cust_row["reg_no"],
         "frame_no": cust_row["frame_no"],
