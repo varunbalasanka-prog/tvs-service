@@ -4,6 +4,16 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ active_dealer.display_name }} - Customer Complaint & Resolution</title>
+    <script>
+        window.ACTIVE_SUNDAY_POLICY = {
+            mode: {{ (active_dealer.sunday_working_mode if active_dealer and active_dealer.sunday_working_mode else 'half_day') | tojson }},
+            appt_start: {{ (active_dealer.sunday_appt_start if active_dealer and active_dealer.sunday_appt_start else '09:00') | tojson }},
+            appt_end: {{ (active_dealer.sunday_appt_end if active_dealer and active_dealer.sunday_appt_end else '12:00') | tojson }},
+            workshop_end: {{ (active_dealer.sunday_workshop_end if active_dealer and active_dealer.sunday_workshop_end else '14:00') | tojson }},
+            pd_allowed: {{ (1 if active_dealer and active_dealer.sunday_pd_allowed else 0) | tojson }}
+        };
+    </script>
+    <script src="/static/pd_scheduling.js?v=20261229b"></script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
         body { background-color: #f0f4f8; padding: 14px; color: #1e293b; }
@@ -392,10 +402,32 @@
             const dVal = dEl.value;
             const prev = tEl.value || '';
             const curMin = (dVal === todayIso) ? (now.getHours() * 60 + now.getMinutes()) : -1;
-            const isSun = new Date(dVal + 'T00:00:00').getDay() === 0;
-            const allowed = complaint12hSlotList.filter(s => (!isSun || s.minutes <= 750) && s.minutes >= curMin);
-            tEl.innerHTML = '<option value="">-- Select Time Slot --</option>' +
-                allowed.map(s => `<option value="${s.label}" ${s.label === prev ? 'selected' : ''}>${s.label}</option>`).join('');
+            const isSun = window.PdScheduling ? window.PdScheduling.isSundayDate(dVal) : (new Date(dVal + 'T00:00:00').getDay() === 0);
+            const sunPol = window.PdScheduling ? window.PdScheduling.getPolicy() : { mode: 'half_day', appt_start: '09:00', appt_end: '12:00', workshop_end: '14:00', pd_allowed: false };
+            if (isSun && sunPol.mode === 'closed') {
+                tEl.innerHTML = '<option value="">-- ஞாயிறு விடுமுறை (Sunday Closed) --</option>';
+                tEl.value = '';
+                tEl.disabled = true;
+                syncComplaint12hHidden(dId, tId, hId);
+                return;
+            }
+            let baseList = complaint12hSlotList.map(s => s.label);
+            if (isSun && window.PdScheduling) {
+                baseList = window.PdScheduling.filterSundaySlots(baseList, false, sunPol);
+            }
+            const allowedLabels = baseList.filter(lbl => {
+                const found = complaint12hSlotList.find(s => s.label === lbl);
+                return !found || curMin < 0 || found.minutes > curMin;
+            });
+            if (allowedLabels.length === 0) {
+                tEl.innerHTML = '<option value="">-- காலி நேரம் இல்லை --</option>';
+                tEl.value = '';
+                tEl.disabled = true;
+            } else {
+                tEl.disabled = false;
+                tEl.innerHTML = '<option value="">-- Select Time Slot --</option>' +
+                    allowedLabels.map(lbl => `<option value="${lbl}" ${lbl === prev ? 'selected' : ''}>${lbl}</option>`).join('');
+            }
             syncComplaint12hHidden(dId, tId, hId);
         }
 

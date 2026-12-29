@@ -794,11 +794,13 @@
                 <button type="button" class="pd-tab-btn" id="apptBrBtn-rn" onclick="selectAppointmentBranchFilter('Rathinam Nagar')">Rathinam Nagar (<span id="bar-cnt-rn">0</span>)</button>
                 <button type="button" class="pd-tab-btn" id="apptBrBtn-ps" onclick="selectAppointmentBranchFilter('Palanichettipatti')">Palanichettipatti (<span id="bar-cnt-ps">0</span>)</button>
                 <span style="flex:1;"></span>
-                <a href="/api/followup/overdue_appt_audit?format=html" target="_blank" class="top-btn" style="background:#b45309; color:#fff; font-size:11.5px; padding:5px 10px; text-decoration:none; border-radius:6px; font-weight:700;" title="Open full diagnosis report for all Overdue / Awaiting S604 cards">🔍 Overdue S604 Audit</a>
-                <a href="/api/followup/duplicate_vehicles_audit?format=html" target="_blank" class="top-btn" style="background:#6d28d9; color:#fff; font-size:11.5px; padding:5px 10px; text-decoration:none; border-radius:6px; font-weight:700;" title="Find &amp; safely close duplicate active vehicle cards across CCEs">🧩 Dup Vehicles Audit</a>
-                {% if not is_view_only %}
-                <button type="button" id="btnAutoHealOverdueS604" onclick="runAutoHealOverdueS604()" style="background:#15803d; color:#fff; border:none; border-radius:6px; padding:5px 10px; font-size:11.5px; font-weight:700; cursor:pointer;" title="Auto-close stuck Awaiting S604 / pre-follow-up serviced cards">🧹 Auto-Heal Stuck S604</button>
-                {% endif %}
+                <span id="apptAdminAuditTools" style="display:none; gap:6px; flex-wrap:wrap; align-items:center;">
+                    <a href="/api/followup/overdue_appt_audit?format=html" target="_blank" class="top-btn" style="background:#b45309; color:#fff; font-size:11.5px; padding:5px 10px; text-decoration:none; border-radius:6px; font-weight:700;" title="Open full diagnosis report for all Overdue / Awaiting S604 cards">🔍 Overdue S604 Audit</a>
+                    <a href="/api/followup/duplicate_vehicles_audit?format=html" target="_blank" class="top-btn" style="background:#6d28d9; color:#fff; font-size:11.5px; padding:5px 10px; text-decoration:none; border-radius:6px; font-weight:700;" title="Find &amp; safely close duplicate active vehicle cards across CCEs">🧩 Dup Vehicles Audit</a>
+                    {% if not is_view_only %}
+                    <button type="button" id="btnAutoHealOverdueS604" onclick="runAutoHealOverdueS604()" style="background:#15803d; color:#fff; border:none; border-radius:6px; padding:5px 10px; font-size:11.5px; font-weight:700; cursor:pointer;" title="Auto-close stuck Awaiting S604 / pre-follow-up serviced cards">🧹 Auto-Heal Stuck S604</button>
+                    {% endif %}
+                </span>
             </div>
 
             <!-- PICKUP & DROP TOOLBAR -->
@@ -1843,13 +1845,15 @@
                 </select>
             </div>
             <div id="saOverrideDateWrap" style="display:none; margin-bottom:10px;">
-                <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Schedule Date &amp; Time Slot:</label>
+                <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Schedule Date &amp; Time Slot (Mandatory):</label>
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-                    <input type="date" id="saOverrideDate" class="form-input" onchange="refresh12hSlotsForPair('saOverrideDate','saOverrideSlot','saOverrideHiddenDt')">
+                    <input type="date" id="saOverrideDate" class="form-input" onchange="refreshSaOverrideSlots()">
                     <select id="saOverrideSlot" class="form-input" onchange="sync12hSlotsForPair('saOverrideDate','saOverrideSlot','saOverrideHiddenDt')"></select>
                 </div>
+                <div id="saOverrideSlotNote" style="font-size:11px; color:#0369a1; margin-top:4px; display:none;"></div>
                 <input type="hidden" id="saOverrideHiddenDt" value="">
             </div>
+            <div id="saOverridePdWarn" style="display:none; background:#fff7ed; border:1px solid #fdba74; color:#9a3412; border-radius:6px; padding:7px 10px; font-size:11.5px; font-weight:600; margin-bottom:10px;"></div>
             <div style="margin-bottom:12px;">
                 <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Remarks (Mandatory):</label>
                 <textarea id="saOverrideRemarksInput" class="form-input" rows="2" placeholder="Enter reason / remarks for resetting status..."></textarea>
@@ -2269,7 +2273,15 @@
             } else {
                 syncAll();
             }
-            const obs = new MutationObserver(() => syncAll());
+            let _syncAllTimer = null;
+            function _scheduleSyncAll() {
+                if (_syncAllTimer) return;
+                _syncAllTimer = setTimeout(() => {
+                    _syncAllTimer = null;
+                    syncAll();
+                }, 150);
+            }
+            const obs = new MutationObserver(_scheduleSyncAll);
             if (document.body) obs.observe(document.body, { childList: true, subtree: true });
             else document.addEventListener('DOMContentLoaded', () => obs.observe(document.body, { childList: true, subtree: true }));
         })();
@@ -2318,6 +2330,7 @@
             if (isSun && sunPol.mode === 'closed') {
                 sEl.innerHTML = '<option value="">-- ஞாயிறு விடுமுறை (Sunday Closed) --</option>';
                 sEl.value = '';
+                sEl.disabled = true;
                 sync12hSlotsForPair(dateId, slotId, hiddenId);
                 return;
             }
@@ -2326,9 +2339,17 @@
                 : reschedSlotList;
             const allowed = baseList.filter(lbl => {
                 const mins = _slot12hMinutes(lbl);
-                if (curMin >= 0 && mins < curMin) return false;
+                if (curMin >= 0 && mins <= curMin) return false;
                 return true;
             });
+            if (allowed.length === 0) {
+                sEl.innerHTML = '<option value="">-- காலி நேரம் இல்லை (வேறு தேதி தேர்வு செய்யவும்) --</option>';
+                sEl.value = '';
+                sEl.disabled = true;
+                sync12hSlotsForPair(dateId, slotId, hiddenId);
+                return;
+            }
+            sEl.disabled = false;
             const existingOpts = Array.from(sEl.options || []).slice(1).map(o => o.value);
             const sameOpts = (existingOpts.length === allowed.length) && allowed.every((v, i) => v === existingOpts[i]);
             if (!sameOpts) {
@@ -3276,6 +3297,8 @@
             if (mlBtnAll) mlBtnAll.style.display = (role === 'super_admin') ? 'inline-flex' : 'none';
             const cvBtnAll = document.getElementById('topCallVerifyBtn');
             if (cvBtnAll) cvBtnAll.style.display = ['admin', 'super_admin'].includes(role) ? 'inline-flex' : 'none';
+            const apptAuditToolsEl = document.getElementById('apptAdminAuditTools');
+            if (apptAuditToolsEl) apptAuditToolsEl.style.display = ['admin', 'super_admin'].includes(role) ? 'inline-flex' : 'none';
             const advStkBtnAll = document.getElementById('topAdvStockListBtn');
             if (advStkBtnAll) advStkBtnAll.style.display = ['advisor', 'admin', 'super_admin', 'uploader'].includes(role) ? 'inline-flex' : 'none';
 
@@ -8909,9 +8932,41 @@
             }
         }
 
+        async function refreshSaOverrideSlots() {
+            const dEl = document.getElementById('saOverrideDate');
+            const sEl = document.getElementById('saOverrideSlot');
+            const noteEl = document.getElementById('saOverrideSlotNote');
+            if (!dEl || !sEl) return;
+            const dVal = (dEl.value || '').trim();
+            if (!dVal) {
+                sEl.innerHTML = '<option value="">-- முதலில் தேதி தேர்வு செய்யவும் --</option>';
+                sEl.value = '';
+                sEl.disabled = true;
+                if (noteEl) noteEl.style.display = 'none';
+                sync12hSlotsForPair('saOverrideDate', 'saOverrideSlot', 'saOverrideHiddenDt');
+                return;
+            }
+            if (window.PdScheduling) {
+                const br = (window._saOvCustObj && window._saOvCustObj.branch) || activeCustomerObj?.branch || '';
+                await window.PdScheduling.populateOpenSlots({
+                    dateStr: dVal,
+                    branch: br,
+                    selectEl: sEl,
+                    placeholder: '-- Select Time Slot --',
+                    defaultSlots: reschedSlotList,
+                    forPd: false,
+                    msgEl: noteEl,
+                });
+            } else {
+                refresh12hSlotsForPair('saOverrideDate', 'saOverrideSlot', 'saOverrideHiddenDt');
+            }
+            sync12hSlotsForPair('saOverrideDate', 'saOverrideSlot', 'saOverrideHiddenDt');
+        }
+
         function toggleSaOverrideDateRow() {
             const tgt = (document.getElementById('saOverrideTargetSelect')?.value || '').toLowerCase();
             const wrap = document.getElementById('saOverrideDateWrap');
+            const pdWarn = document.getElementById('saOverridePdWarn');
             if (!wrap) return;
             const needsDt = ['1st call back', '2nd call back', '3rd call back', 'appointment fixed'].includes(tgt);
             wrap.style.display = needsDt ? 'block' : 'none';
@@ -8920,19 +8975,52 @@
                 if (dEl) {
                     const tIso = getTodayIsoLocal();
                     dEl.min = tIso;
-                    if (!dEl.value) dEl.value = getTomorrowDateISO();
+                    if (!dEl.value || dEl.value < tIso) {
+                        const base = new Date();
+                        base.setDate(base.getDate() + 1);
+                        const safeD = (window.PdScheduling && typeof window.PdScheduling.skipSundayIfNeeded === 'function')
+                            ? window.PdScheduling.skipSundayIfNeeded(base, false)
+                            : base;
+                        dEl.value = window.PdScheduling ? window.PdScheduling.toIsoDate(safeD) : getTomorrowDateISO();
+                    }
                 }
-                refresh12hSlotsForPair('saOverrideDate', 'saOverrideSlot', 'saOverrideHiddenDt');
+                refreshSaOverrideSlots();
+            } else {
+                const sEl = document.getElementById('saOverrideSlot');
+                if (sEl) sEl.value = '';
+                const hEl = document.getElementById('saOverrideHiddenDt');
+                if (hEl) hEl.value = '';
+            }
+            if (pdWarn) {
+                const cObj = window._saOvCustObj;
+                const hasPd = Boolean(cObj && (String(cObj.pd_pickup_req || '').trim() || String(cObj.pd_drop_req || '').trim()));
+                const isNonPd = ['follow-up not started', 'pending', '1st call back', '2nd call back', '3rd call back', 'appointment fixed', 'dropped / cancelled'].includes(tgt);
+                if (hasPd && isNonPd) {
+                    pdWarn.textContent = '⚠️ இந்த வண்டிக்கு Pickup & Drop பதிவு உள்ளது. இந்த Override சேவ் செய்தால் அந்த Pickup & Drop பதிவு நீக்கப்படும் (Non-P&D status ஆக மாற்றப்படும்).';
+                    pdWarn.style.display = 'block';
+                } else {
+                    pdWarn.style.display = 'none';
+                }
             }
         }
 
         function openSuperAdminStatusModal(rowIndex, currentStatus) {
             if ((getCurrentRole() !== 'super_admin' && !hasFeaturePerm('status_override')) || !rowIndex) return;
+            window._saOvCustObj = (currentCustomersData || []).find(c => String(c.row_index) === String(rowIndex)) || activeCustomerObj || null;
             document.getElementById('saOvRowIndex').value = rowIndex;
             document.getElementById('saOvCustId').innerText = rowIndex;
             document.getElementById('saOvCurrentStatus').innerText = currentStatus || 'Follow-up Not Started';
             document.getElementById('saOverrideTargetSelect').value = 'Follow-up Not Started';
             document.getElementById('saOverrideRemarksInput').value = '';
+            // Always clean-reset date/slot so a previous card's stale date never gets stuck.
+            const dEl = document.getElementById('saOverrideDate');
+            if (dEl) dEl.value = '';
+            const sEl = document.getElementById('saOverrideSlot');
+            if (sEl) { sEl.innerHTML = '<option value="">-- Select Time Slot --</option>'; sEl.value = ''; sEl.disabled = false; }
+            const hEl = document.getElementById('saOverrideHiddenDt');
+            if (hEl) hEl.value = '';
+            const noteEl = document.getElementById('saOverrideSlotNote');
+            if (noteEl) noteEl.style.display = 'none';
             toggleSaOverrideDateRow();
             document.getElementById('saStatusOverrideModal').style.display = 'flex';
         }
@@ -8941,6 +9029,17 @@
             if (getCurrentRole() !== 'super_admin' && !hasFeaturePerm('status_override')) return;
             const rowIndex = document.getElementById('saOvRowIndex').value;
             const target_status = document.getElementById('saOverrideTargetSelect').value;
+            const tgtLow = String(target_status || '').toLowerCase();
+            const needsDt = ['1st call back', '2nd call back', '3rd call back', 'appointment fixed'].includes(tgtLow);
+            if (needsDt) {
+                sync12hSlotsForPair('saOverrideDate', 'saOverrideSlot', 'saOverrideHiddenDt');
+                const dVal = (document.getElementById('saOverrideDate')?.value || '').trim();
+                const sVal = (document.getElementById('saOverrideSlot')?.value || '').trim();
+                if (!dVal || !sVal) {
+                    alert('தயவுசெய்து தேதி (Date) மற்றும் நேரம் (Time Slot) இரண்டையும் தேர்வு செய்யவும்!');
+                    return;
+                }
+            }
             const target_date = (document.getElementById('saOverrideHiddenDt')?.value || '').trim();
             const reason = (document.getElementById('saOverrideRemarksInput').value || '').trim();
             if (!reason) { alert('Remarks / Reason is mandatory!'); return; }
@@ -11602,7 +11701,7 @@
                     box.innerHTML = `
                         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
                             <div style="font-size:12px; color:#92400e; font-weight:700;">🎯 ${escHtml(dPr.batch_label || '')} · Cutoff: ${escHtml(dPr.cutoff_date || '-')} <span style="color:#64748b; font-weight:600;">(Strict Separation: PSF Re-Follow-up Dissatisfied only — S702 PSF Complaints தனி)</span></div>
-                            <select id="psfReRptBatchSel" class="form-control-select" style="width:auto;" onchange="loadCleanSingleReport()">
+                            <select id="psfReRptBatchSel" class="form-control-select" style="width:auto;" onchange="showSelectedCleanReport()">
                                 <option value="auto" ${bSel==='auto'?'selected':''}>Auto (Current Batch)</option>
                                 <option value="10th" ${bSel==='10th'?'selected':''}>10th Batch (Prev 16–End → 10th)</option>
                                 <option value="25th" ${bSel==='25th'?'selected':''}>25th Batch (Same Month 1–15 → 25th)</option>
@@ -15543,7 +15642,7 @@
                 if (res.ok) {
                     const summary = Object.entries(d.diagnosis_counts || {}).map(([k, v]) => `• ${k}: ${v}`).join('\n');
                     alert(`✅ Auto-Healed: ${d.auto_healed || 0} / Total Checked: ${d.total || 0}\n\n${summary || ''}`);
-                    if (typeof loadCustomerData === 'function') await loadCustomerData();
+                    if (typeof loadCustomersForSource === 'function') await loadCustomersForSource('', document.getElementById('cceSelect')?.value || '', true);
                     else window.location.reload();
                 } else {
                     alert(d.message || 'Auto-Heal failed');

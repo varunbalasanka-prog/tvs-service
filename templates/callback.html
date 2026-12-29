@@ -218,10 +218,33 @@
             const now = new Date();
             const todayIso = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
             const curMin = (dVal === todayIso) ? (now.getHours() * 60 + now.getMinutes()) : -1;
-            const isSun = dVal ? (new Date(dVal + 'T00:00:00').getDay() === 0) : false;
-            const allowed = slotList.filter(s => (!isSun || s.minutes <= 750) && s.minutes >= curMin);
-            tEl.innerHTML = '<option value="">-- Select Time Slot --</option>' +
-                allowed.map(s => `<option value="${s.label}" ${s.label === prev ? 'selected' : ''}>${s.label}</option>`).join('');
+            const isSun = window.PdScheduling ? window.PdScheduling.isSundayDate(dVal) : (dVal ? (new Date(dVal + 'T00:00:00').getDay() === 0) : false);
+            const sunPol = window.PdScheduling ? window.PdScheduling.getPolicy() : { mode: 'half_day', appt_start: '09:00', appt_end: '12:00', workshop_end: '14:00', pd_allowed: false };
+            if (isSun && sunPol.mode === 'closed') {
+                tEl.innerHTML = '<option value="">-- ஞாயிறு விடுமுறை (Sunday Closed) --</option>';
+                tEl.value = '';
+                tEl.disabled = true;
+                if (hEl) hEl.value = '';
+                if (typeof onDone === 'function') onDone();
+                return;
+            }
+            let baseList = slotList.map(s => s.label);
+            if (isSun && window.PdScheduling) {
+                baseList = window.PdScheduling.filterSundaySlots(baseList, false, sunPol);
+            }
+            const allowedLabels = baseList.filter(lbl => {
+                const found = slotList.find(s => s.label === lbl);
+                return !found || curMin < 0 || found.minutes > curMin;
+            });
+            if (allowedLabels.length === 0) {
+                tEl.innerHTML = '<option value="">-- காலி நேரம் இல்லை --</option>';
+                tEl.value = '';
+                tEl.disabled = true;
+            } else {
+                tEl.disabled = false;
+                tEl.innerHTML = '<option value="">-- Select Time Slot --</option>' +
+                    allowedLabels.map(lbl => `<option value="${lbl}" ${lbl === prev ? 'selected' : ''}>${lbl}</option>`).join('');
+            }
             if (hEl) hEl.value = (dVal && tEl.value) ? `${dVal} ${tEl.value}` : '';
             if (typeof onDone === 'function') onDone();
         }

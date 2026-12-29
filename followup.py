@@ -9695,7 +9695,7 @@ def api_super_admin_override_status():
                 cust_row,
                 action_type="super_admin_status_override",
                 actor_name=actor,
-                actor_role="super_admin",
+                actor_role=role or "admin",
                 updates_applied=updates,
                 notes=audit_note,
             )
@@ -11499,6 +11499,9 @@ def api_cherry_pick_audit():
         return jsonify({"status": "success"})
 
     date_f = normalize_date_iso(str(request.args.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
+    sess_role_cp = str(session.get("user_role") or "").strip().lower()
+    if sess_role_cp not in ("admin", "super_admin"):
+        return jsonify({"status": "error", "message": "Admin / Super Admin only"}), 403
     with db_session() as conn:
         rows = conn.execute(
             """
@@ -15372,6 +15375,10 @@ def api_followup_overdue_appt_audit():
     is_vo = str(session.get("access_mode") or "").strip().lower() == "view_only"
     sess_role = str(session.get("user_role") or "").strip().lower()
     sess_name = str(session.get("user_name") or "").strip()
+    if (request.method == "POST" or auto_clean) and sess_role not in ("admin", "super_admin"):
+        return jsonify({"status": "error", "message": "Admin / Super Admin only for Auto-Heal!"}), 403
+    if str(request.args.get("format") or "").strip().lower() == "html" and sess_role not in ("admin", "super_admin"):
+        return jsonify({"status": "error", "message": "Admin / Super Admin only for Overdue S604 Audit!"}), 403
     cleaned_count = 0
     with db_session() as conn:
         audit_sql = """
