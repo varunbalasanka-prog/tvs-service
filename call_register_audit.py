@@ -198,10 +198,10 @@ def _classify_entry_expectation(followup_status, contacted_status, to_stage, act
 
     if at == "appointment_not_contactable":
         return "unreachable"
-    # Explicit unreachable statuses take precedence (even if contacted_status says Call Back)
+    # Explicit unreachable statuses always mean a call attempt (NOT spoken), even if an earlier
+    # cycle left contacted_status='Appointment Fixed' (unless this log entry itself booked an appointment).
     if any(k in fs for k in _UNREACHABLE_KEYWORDS):
-        # Exception: customer called back & appointment was actually fixed
-        if "appointment fixed" in cs:
+        if at in ("inbound_appointment_book", "new_inbound_enquiry"):
             return "spoken"
         return "unreachable"
     if any(k in fs for k in _SPOKEN_KEYWORDS) or any(k in cs for k in _SPOKEN_KEYWORDS):
