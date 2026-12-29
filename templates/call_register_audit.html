@@ -145,8 +145,8 @@
 <body>
     <div class="topbar">
         <div>
-            <h1>🚨 Call Register — தவறுகள் / மிஸ் ஆன வண்டிகள் மட்டும்</h1>
-            <div class="topbar-sub">பேசாம Appointment / Call Back போட்டது &bull; ட்ரை பண்ணாமலே போட்டது — நேரடியாகக் கேள்வி கேட்கும் லிஸ்ட்</div>
+            <h1>🚨 Call Register — தவறுகள் / விடுபட்ட வாகனங்கள் மட்டும்</h1>
+            <div class="topbar-sub">பேசாமல் Appointment / Call Back பதிவு செய்தவை &bull; முயற்சி செய்யாமல் பதிவு செய்தவை — நேரடிச் சரிபார்ப்புப் பட்டியல்</div>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <a href="/dashboard" class="btn btn-slate btn-sm">⬅ Master Dashboard</a>
@@ -188,7 +188,7 @@
 
             <!-- 2. CCE-WISE MISTAKE COUNT ONLY -->
             <div class="card">
-                <h2>CCE வாரியான தவறுகள் (யார் எத்தனை வண்டி மிஸ் பண்ணிருக்காங்க?)</h2>
+                <h2>CCE வாரியான தவறுகள் (யார் எத்தனை வாகனங்கள் தவறவிட்டுள்ளனர்?)</h2>
                 <div class="table-wrap">
                     <table>
                         <thead>
@@ -196,10 +196,10 @@
                                 <th>CCE Name</th>
                                 <th>Matched (Name/Phone)</th>
                                 <th class="num">🚨 மொத்த தவறுகள்</th>
-                                <th class="num">📅 பேசாம Appt/Inb</th>
-                                <th class="num">🔁 பேசாம Call Back</th>
-                                <th class="num">📵 ட்ரை பண்ணல (0 Calls)</th>
-                                <th class="num">⚠️ பேசிட்டு Unreach</th>
+                                <th class="num">📅 பேசாமல் Appt/Inb</th>
+                                <th class="num">🔁 பேசாமல் Call Back</th>
+                                <th class="num">📵 முயற்சி இல்லை (0 Calls)</th>
+                                <th class="num">⚠️ பேசிவிட்டு Unreach</th>
                                 <th class="num">⏱️ &lt;10s Cut Call</th>
                                 <th>Action</th>
                             </tr>
@@ -239,8 +239,8 @@
                                 <th>CCE</th>
                                 <th>வண்டி / கஸ்டமர்</th>
                                 <th>மொபைல் நம்பர்</th>
-                                <th>என்ன என்ட்ரி போட்டாங்க</th>
-                                <th>என்ன தப்பு?</th>
+                                <th>பதிவு செய்த நிலை</th>
+                                <th>என்ன தவறு?</th>
                                 <th>Call Register-ல் உண்மை</th>
                             </tr>
                         </thead>
@@ -319,10 +319,10 @@
                     : `⚠️ பேசாமல் (0s) Call Back!`;
             }
             if (b === 'unr_no_try') {
-                return `📵 ட்ரையே பண்ணல (0 Calls)!`;
+                return `📵 முயற்சி செய்யவில்லை (0 Calls)!`;
             }
             if (b === 'conn_vs_unreach') {
-                return `⚠️ பேசிட்டு Unreachable போட்டது!`;
+                return `⚠️ பேசிவிட்டு Unreachable பதிவு!`;
             }
             if (b === 'short') {
                 const sec = Math.round((Number(x.max_duration_min || 0)) * 60);
@@ -359,7 +359,7 @@
             btn.disabled = true;
             btn.innerText = '⏳ Checking...';
             msg.className = 'msg';
-            msg.innerText = 'தவறான / பேசாமல் போட்ட என்ட்ரிகளைக் கண்டுபிடித்து வருகிறது...';
+            msg.innerText = 'தவறான / பேசாமல் பதிவு செய்த விவரங்களை ஆய்வு செய்கிறது...';
             try {
                 const res = await fetch('/api/call_register_audit/upload', { method: 'POST', body: fd });
                 const d = await res.json();
@@ -408,7 +408,7 @@
             expBtn.style.display = 'inline-flex';
 
             const s = d.summary || {};
-            document.getElementById('resultTitle').innerText = `🚨 தவறான / மிஸ் ஆன வண்டிகள் — ${d.filename || ''}`;
+            document.getElementById('resultTitle').innerText = `🚨 தவறான / விடுபட்ட வாகனங்கள் — ${d.filename || ''}`;
             document.getElementById('resultMeta').innerText = `Dates: ${(s.dates || []).join(', ')} | Sheet: ${s.sheet_used || 'Call register'}`;
 
             const availSr = s.available_showrooms || [];
@@ -446,24 +446,24 @@
 
             document.getElementById('faultGrid').innerHTML = `
                 <div class="fault-card ${_curMode === 'appt_no_talk' ? 'active' : ''}" style="background:#fef2f2; border-color:#ef4444; color:#7f1d1d;" onclick="setMode('appt_no_talk')">
-                    <div class="fc-lbl">📅 பேசாம Appt / Inbound</div>
+                    <div class="fc-lbl">📅 பேசாமல் Appt / Inbound</div>
                     <div class="fc-val">${apptCnt}</div>
-                    <div class="fc-sub">0s / கால் இல்லாமல் Appointment</div>
+                    <div class="fc-sub">0s / அழைப்பின்றி Appointment</div>
                 </div>
                 <div class="fault-card ${_curMode === 'cb_no_talk' ? 'active' : ''}" style="background:#fff7ed; border-color:#f97316; color:#9a3412;" onclick="setMode('cb_no_talk')">
-                    <div class="fc-lbl">🔁 பேசாம Call Back</div>
+                    <div class="fc-lbl">🔁 பேசாமல் Call Back</div>
                     <div class="fc-val">${cbCnt}</div>
-                    <div class="fc-sub">0s / கால் இல்லாமல் Call Back</div>
+                    <div class="fc-sub">0s / அழைப்பின்றி Call Back</div>
                 </div>
                 <div class="fault-card ${_curMode === 'unr_no_try' ? 'active' : ''}" style="background:#fef2f2; border-color:#991b1b; color:#7f1d1d;" onclick="setMode('unr_no_try')">
-                    <div class="fc-lbl">📵 ட்ரையே பண்ணல (0 Calls)</div>
+                    <div class="fc-lbl">📵 முயற்சி இல்லை (0 Calls)</div>
                     <div class="fc-val">${unrCnt}</div>
                     <div class="fc-sub">Unreachable / RNR / Switch Off</div>
                 </div>
                 <div class="fault-card ${_curMode === 'conn_vs_unreach' ? 'active' : ''}" style="background:#fffbeb; border-color:#d97706; color:#92400e;" onclick="setMode('conn_vs_unreach')">
-                    <div class="fc-lbl">⚠️ பேசிட்டு Unreach போட்டது</div>
+                    <div class="fc-lbl">⚠️ பேசிவிட்டு Unreach பதிவு</div>
                     <div class="fc-val">${connUnrCnt}</div>
-                    <div class="fc-sub">Connected கால் இருக்கு, ஆனால் RNR/SO</div>
+                    <div class="fc-sub">Connected அழைப்பு உள்ளது, ஆனால் RNR/SO</div>
                 </div>
                 <div class="fault-card ${_curMode === 'short' ? 'active' : ''}" style="background:#fefce8; border-color:#eab308; color:#854d0e;" onclick="setMode('short')">
                     <div class="fc-lbl">⏱️ Short Cut Call (&lt;10s)</div>
@@ -473,7 +473,7 @@
             `;
 
             document.getElementById('quietNote').innerHTML = `
-                <span>✅ சரியாகப் பண்ணியவை (இங்கே மறைக்கப்பட்டுள்ளது): <b>${okCnt}</b> <button type="button" class="pill pill-muted" style="padding:2px 8px; font-size:10.5px;" onclick="setMode('verified')">View</button></span>
+                <span>✅ சரியாகச் செய்தவை (இங்கே மறைக்கப்பட்டுள்ளது): <b>${okCnt}</b> <button type="button" class="pill pill-muted" style="padding:2px 8px; font-size:10.5px;" onclick="setMode('verified')">View</button></span>
                 <span>⚪ Call Register Data N/A (தவறு அல்ல): <b>${naCnt}</b> <button type="button" class="pill pill-muted" style="padding:2px 8px; font-size:10.5px;" onclick="setMode('data_na')">View</button></span>
             `;
         }
@@ -518,10 +518,10 @@
             const naCnt = det.filter(x => x.verdict === 'data_na').length;
             const pills = [
                 { k: 'all_mistakes', lbl: `🚨 All Mistakes (${cntM})`, cls: '' },
-                { k: 'appt_no_talk', lbl: `📅 பேசாம Appt/Inb (${cntB('appt_no_talk')})`, cls: '' },
-                { k: 'cb_no_talk', lbl: `🔁 பேசாம Call Back (${cntB('cb_no_talk')})`, cls: '' },
-                { k: 'unr_no_try', lbl: `📵 ட்ரையே பண்ணல (${cntB('unr_no_try')})`, cls: '' },
-                { k: 'conn_vs_unreach', lbl: `⚠️ பேசிட்டு Unreach (${cntB('conn_vs_unreach')})`, cls: '' },
+                { k: 'appt_no_talk', lbl: `📅 பேசாமல் Appt/Inb (${cntB('appt_no_talk')})`, cls: '' },
+                { k: 'cb_no_talk', lbl: `🔁 பேசாமல் Call Back (${cntB('cb_no_talk')})`, cls: '' },
+                { k: 'unr_no_try', lbl: `📵 முயற்சி இல்லை (${cntB('unr_no_try')})`, cls: '' },
+                { k: 'conn_vs_unreach', lbl: `⚠️ பேசிவிட்டு Unreach (${cntB('conn_vs_unreach')})`, cls: '' },
                 { k: 'short', lbl: `⏱️ <10s (${cntB('short')})`, cls: '' },
                 { k: 'verified', lbl: `✅ Verified (${okCnt})`, cls: 'pill-muted' },
                 { k: 'data_na', lbl: `⚪ Data N/A (${naCnt})`, cls: 'pill-muted' },
@@ -554,7 +554,7 @@
 
             _lastFilteredRows = filtered;
             const heading = document.getElementById('detailHeading');
-            if (_curMode === 'verified') heading.innerText = '✅ சரியாகக் கால் பண்ணிய வண்டிகள் (Reference)';
+            if (_curMode === 'verified') heading.innerText = '✅ சரியாக அழைப்பு செய்த வாகனங்கள் (Reference)';
             else if (_curMode === 'data_na') heading.innerText = '⚪ Call Register Data N/A வண்டிகள்';
             else heading.innerText = '🚨 வண்டி வாரியான தவறு லிஸ்ட் (கேள்வி கேட்க வேண்டியவை)';
 

@@ -219,10 +219,41 @@
             gap: 6px;
             align-items: center;
             justify-content: flex-start;
-            flex-wrap: nowrap;
-            overflow-x: auto;
-            border-radius: 7px;
+            flex-wrap: wrap;
+            overflow: visible;
+            border-radius: 8px;
+            position: relative;
         }
+        /* Corporate Accordion Sidebar Groups */
+        .sb-group { margin-bottom: 7px; border: 1px solid #d5e0ec; border-radius: 8px; background: #f8fafc; overflow: hidden; }
+        .sb-group-head { width: 100%; display: flex; justify-content: space-between; align-items: center; background: #eef4fb; color: #1e3a5f; border: none; padding: 7px 10px; font-size: 11px; font-weight: 800; letter-spacing: 0.3px; text-transform: uppercase; cursor: pointer; text-align: left; }
+        .sb-group-head:hover { background: #dbeafe; }
+        .sb-group-body { padding: 5px; display: none; }
+        .sb-group.open .sb-group-body { display: block; }
+        .sb-group-arrow { font-size: 10px; transition: transform 0.15s ease; }
+        .sb-group.open .sb-group-arrow { transform: rotate(90deg); }
+        /* Corporate More Tools Dropdown */
+        .more-tools-wrap { position: relative; display: inline-flex; margin-left: auto; }
+        .more-tools-menu { display: none; position: fixed; z-index: 9500; min-width: 245px; max-height: 75vh; overflow-y: auto; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 10px; box-shadow: 0 12px 30px rgba(15, 23, 42, 0.22); padding: 8px; flex-direction: column; gap: 5px; }
+        .more-tools-menu.open { display: flex; }
+        .more-tools-menu .top-btn, .more-tools-menu .top-dissatisfied-btn, .more-tools-menu .top-wrong-btn { width: 100%; justify-content: flex-start; min-height: 32px; padding: 6px 10px; font-size: 12px; }
+        .more-tools-menu #topCceCardLimitWrap { width: 100%; justify-content: space-between; }
+        /* Fix squished Source filter dropdown & prevent overlap across all widths */
+        #topMainFiltersBar { align-items: flex-end; gap: 10px; }
+        #topMainFiltersBar .filter-box { flex-direction: column; align-items: stretch; gap: 3px; min-width: 185px; flex: 1 1 200px; }
+        #topMainFiltersBar .filter-box label { font-size: 11px; color: #475569; }
+        #sourceFilterGroup { min-width: 215px; flex: 1.25 1 230px; }
+        #sourceFilterGroup select { min-width: 0; width: 100%; }
+        #adminCceFilterGroup { min-width: 175px; flex: 1 1 185px; }
+        #adminCceFilterGroup select { min-width: 0; width: 100%; }
+        /* Instant Cross-Section Search Banner */
+        #globalSearchJumpBanner { display: none; background: #f0f9ff; border: 1.5px solid #38bdf8; border-radius: 8px; padding: 9px 12px; margin-bottom: 12px; font-size: 12px; color: #0c4a6e; }
+        .gs-match-pill { display: inline-flex; align-items: center; gap: 6px; background: #ffffff; border: 1px solid #bae6fd; border-radius: 6px; padding: 5px 8px; margin: 3px 5px 3px 0; font-size: 11.5px; }
+        .gs-jump-btn { background: #0369a1; color: #fff; border: none; border-radius: 4px; padding: 2px 7px; font-size: 11px; font-weight: 700; cursor: pointer; }
+        .gs-hist-btn { background: #475569; color: #fff; border: none; border-radius: 4px; padding: 2px 7px; font-size: 11px; font-weight: 700; cursor: pointer; }
+        /* Subtle Corporate Scrollbars */
+        .sidebar::-webkit-scrollbar { width: 5px; }
+        .sidebar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 99px; }
         .top-action-toolbar .top-btn,
         .top-action-toolbar .top-dissatisfied-btn,
         .top-action-toolbar .top-wrong-btn {
@@ -400,224 +431,269 @@
             </div>
 
             <div id="dynamicPipelineNav">
-                <div class="nav-row" id="todayWorksNavRow">
-                    <button type="button" class="nav-item" id="nav-morning_queue" style="background:#fef3c7; border-left:4px solid #d97706; color:#78350f; font-weight:700;" onclick="selectTodayWorkCategory('')">
-                        <span>☀️ Today Works</span>
-                        <span class="count-pill" id="cnt-morning_queue" style="background:#d97706; color:#fff;">0</span>
+                <!-- GROUP 1: TODAY & SCHEDULE -->
+                <div class="sb-group open" id="sbGrp-today">
+                    <button type="button" class="sb-group-head" onclick="toggleSbGroup('sbGrp-today')">
+                        <span>☀️ Today &amp; Schedule</span>
+                        <span class="sb-group-arrow">▸</span>
                     </button>
-                    <button type="button" class="arrow-toggle-btn" id="todayWorksArrowBtn" onclick="toggleTodayWorksSubNav(event)" title="Show Today Works categories">▾</button>
-                </div>
-                <div class="sub-nav-group" id="todayWorksSubNavGroup" style="display:block;">
-                    <button type="button" class="sub-nav-item" id="subnav-tw-callback" onclick="selectTodayWorkCategory('callback')">
-                        <span>Call Back Customer</span>
-                        <span class="count-pill" id="cnt-tw-callback">0</span>
-                    </button>
-                    <button type="button" class="sub-nav-item" id="subnav-tw-in_followup" onclick="selectTodayWorkCategory('in_followup')">
-                        <span>In Follow-up</span>
-                        <span class="count-pill" id="cnt-tw-in_followup">0</span>
-                    </button>
-                    <button type="button" class="sub-nav-item" id="subnav-tw-appointment" onclick="selectTodayWorkCategory('appointment')">
-                        <span>Appointment</span>
-                        <span class="count-pill" id="cnt-tw-appointment">0</span>
-                    </button>
-                    <button type="button" class="sub-nav-item" id="subnav-tw-reschedule" onclick="selectTodayWorkCategory('reschedule')">
-                        <span>Appointment Reschedule</span>
-                        <span class="count-pill" id="cnt-tw-reschedule">0</span>
-                    </button>
-                    <button type="button" class="sub-nav-item" id="subnav-tw-first_msg_due" onclick="selectTodayWorkCategory('first_msg_due')" style="color:#15803d; font-weight:700;">
-                        <span>📩 1st Free SMS/WA (7d)</span>
-                        <span class="count-pill" id="cnt-tw-first_msg_due" style="background:#15803d; color:#fff;">0</span>
-                    </button>
-                </div>
+                    <div class="sb-group-body">
+                        <div class="nav-row" id="todayWorksNavRow">
+                            <button type="button" class="nav-item" id="nav-morning_queue" style="background:#fef3c7; border-left:4px solid #d97706; color:#78350f; font-weight:700;" onclick="selectTodayWorkCategory('')">
+                                <span>☀️ Today Works</span>
+                                <span class="count-pill" id="cnt-morning_queue" style="background:#d97706; color:#fff;">0</span>
+                            </button>
+                            <button type="button" class="arrow-toggle-btn" id="todayWorksArrowBtn" onclick="toggleTodayWorksSubNav(event)" title="Show Today Works categories">▾</button>
+                        </div>
+                        <div class="sub-nav-group" id="todayWorksSubNavGroup">
+                            <button type="button" class="sub-nav-item" id="subnav-tw-callback" onclick="selectTodayWorkCategory('callback')">
+                                <span>Call Back Customer</span>
+                                <span class="count-pill" id="cnt-tw-callback">0</span>
+                            </button>
+                            <button type="button" class="sub-nav-item" id="subnav-tw-in_followup" onclick="selectTodayWorkCategory('in_followup')">
+                                <span>In Follow-up</span>
+                                <span class="count-pill" id="cnt-tw-in_followup">0</span>
+                            </button>
+                            <button type="button" class="sub-nav-item" id="subnav-tw-appointment" onclick="selectTodayWorkCategory('appointment')">
+                                <span>Appointment</span>
+                                <span class="count-pill" id="cnt-tw-appointment">0</span>
+                            </button>
+                            <button type="button" class="sub-nav-item" id="subnav-tw-reschedule" onclick="selectTodayWorkCategory('reschedule')">
+                                <span>Appointment Reschedule</span>
+                                <span class="count-pill" id="cnt-tw-reschedule">0</span>
+                            </button>
+                            <button type="button" class="sub-nav-item" id="subnav-tw-first_msg_due" onclick="selectTodayWorkCategory('first_msg_due')" style="color:#15803d; font-weight:700;">
+                                <span>📩 1st Free SMS/WA (7d)</span>
+                                <span class="count-pill" id="cnt-tw-first_msg_due" style="background:#15803d; color:#fff;">0</span>
+                            </button>
+                        </div>
 
-                <button type="button" class="nav-item" id="nav-next_date_works" style="background:#eff6ff; border-left:4px solid #2563eb; color:#1e3a8a; font-weight:700;" onclick="selectPipelineSection('next_date_works')">
-                    <span>📅 Next Date Works (&gt; Today)</span>
-                    <span class="count-pill" id="cnt-next_date_works" style="background:#2563eb; color:#fff;">0</span>
-                </button>
-
-                <button type="button" class="nav-item active" id="nav-not_started" onclick="selectPipelineSection('not_started')">
-                    <span>Follow-up Not Started</span>
-                    <span class="count-pill" id="cnt-not_started">0</span>
-                </button>
-
-                <button type="button" class="nav-item" id="nav-in_followup" onclick="selectPipelineSection('in_followup')">
-                    <span>In Follow-up / Due</span>
-                    <span class="count-pill" id="cnt-in_followup">0</span>
-                </button>
-
-                <button type="button" class="nav-item" id="nav-callback" onclick="selectPipelineSection('callback')">
-                    <span>Call Back</span>
-                    <span class="count-pill" id="cnt-callback">0</span>
-                </button>
-
-                <!-- APPOINTMENT FIXED WITH SUB-ARROW -->
-                <div class="nav-row">
-                    <button type="button" class="nav-item" id="nav-appointment" onclick="selectPipelineSection('appointment')">
-                        <span>Appointment Fixed</span>
-                        <span class="count-pill" id="cnt-appointment">0</span>
-                    </button>
-                    <button type="button" class="arrow-toggle-btn" id="apptSubArrowBtn" onclick="toggleApptSubNav(event)" title="Show Walk-in, Pickup/Drop & Branch split">▾</button>
-                </div>
-                <div class="sub-nav-group" id="apptSubNavGroup">
-                    <button type="button" class="sub-nav-item" id="subnav-appt_today" onclick="selectAppointmentSubFilter('today')">
-                        <span>Today Appointment</span>
-                        <span class="count-pill" id="cnt-appt-today">0</span>
-                    </button>
-                    <button type="button" class="sub-nav-item" id="subnav-appt_tomorrow" onclick="selectAppointmentSubFilter('tomorrow')">
-                        <span>Tomorrow Appointment</span>
-                        <span class="count-pill" id="cnt-appt-tomorrow">0</span>
-                    </button>
-                    <button type="button" class="sub-nav-item" id="subnav-appt_overdue" onclick="selectAppointmentSubFilter('overdue')">
-                        <span>Overdue / Missed</span>
-                        <span class="count-pill" id="cnt-appt-overdue">0</span>
-                    </button>
-                    <button type="button" class="sub-nav-item" id="subnav-appt_upcoming" onclick="selectAppointmentSubFilter('upcoming')">
-                        <span>Upcoming (&gt; Tomorrow)</span>
-                        <span class="count-pill" id="cnt-appt-upcoming">0</span>
-                    </button>
+                        <button type="button" class="nav-item" id="nav-next_date_works" style="background:#eff6ff; border-left:4px solid #2563eb; color:#1e3a8a; font-weight:700; margin-bottom:0;" onclick="selectPipelineSection('next_date_works')">
+                            <span>📅 Next Date Works (&gt; Today)</span>
+                            <span class="count-pill" id="cnt-next_date_works" style="background:#2563eb; color:#fff;">0</span>
+                        </button>
+                    </div>
                 </div>
 
-                <!-- PICKUP & DROP SECTION WITH SUB-ARROW -->
-                <div class="nav-row">
-                    <button type="button" class="nav-item" id="nav-pickup_drop" onclick="selectPipelineSection('pickup_drop')">
-                        <span>Pickup & Drop</span>
-                        <span class="count-pill" id="cnt-pickup_drop">0</span>
+                <!-- GROUP 2: FOLLOW-UP PIPELINE -->
+                <div class="sb-group open" id="sbGrp-pipeline">
+                    <button type="button" class="sb-group-head" onclick="toggleSbGroup('sbGrp-pipeline')">
+                        <span>📞 Follow-up Pipeline</span>
+                        <span class="sb-group-arrow">▸</span>
                     </button>
-                    <button type="button" class="arrow-toggle-btn" id="pdSubArrowBtn" onclick="togglePdSubNav(event)" title="Show stages">▾</button>
+                    <div class="sb-group-body">
+                        <button type="button" class="nav-item active" id="nav-not_started" onclick="selectPipelineSection('not_started')">
+                            <span>Follow-up Not Started</span>
+                            <span class="count-pill" id="cnt-not_started">0</span>
+                        </button>
+
+                        <button type="button" class="nav-item" id="nav-in_followup" onclick="selectPipelineSection('in_followup')">
+                            <span>In Follow-up / Due</span>
+                            <span class="count-pill" id="cnt-in_followup">0</span>
+                        </button>
+
+                        <button type="button" class="nav-item" id="nav-callback" onclick="selectPipelineSection('callback')">
+                            <span>Call Back</span>
+                            <span class="count-pill" id="cnt-callback">0</span>
+                        </button>
+
+                        <!-- APPOINTMENT FIXED WITH SUB-ARROW -->
+                        <div class="nav-row">
+                            <button type="button" class="nav-item" id="nav-appointment" onclick="selectPipelineSection('appointment')">
+                                <span>Appointment Fixed</span>
+                                <span class="count-pill" id="cnt-appointment">0</span>
+                            </button>
+                            <button type="button" class="arrow-toggle-btn" id="apptSubArrowBtn" onclick="toggleApptSubNav(event)" title="Show Walk-in, Pickup/Drop & Branch split">▾</button>
+                        </div>
+                        <div class="sub-nav-group" id="apptSubNavGroup">
+                            <button type="button" class="sub-nav-item" id="subnav-appt_today" onclick="selectAppointmentSubFilter('today')">
+                                <span>Today Appointment</span>
+                                <span class="count-pill" id="cnt-appt-today">0</span>
+                            </button>
+                            <button type="button" class="sub-nav-item" id="subnav-appt_tomorrow" onclick="selectAppointmentSubFilter('tomorrow')">
+                                <span>Tomorrow Appointment</span>
+                                <span class="count-pill" id="cnt-appt-tomorrow">0</span>
+                            </button>
+                            <button type="button" class="sub-nav-item" id="subnav-appt_overdue" onclick="selectAppointmentSubFilter('overdue')">
+                                <span>Overdue / Missed</span>
+                                <span class="count-pill" id="cnt-appt-overdue">0</span>
+                            </button>
+                            <button type="button" class="sub-nav-item" id="subnav-appt_upcoming" onclick="selectAppointmentSubFilter('upcoming')">
+                                <span>Upcoming (&gt; Tomorrow)</span>
+                                <span class="count-pill" id="cnt-appt-upcoming">0</span>
+                            </button>
+                        </div>
+
+                        <!-- PICKUP & DROP SECTION WITH SUB-ARROW -->
+                        <div class="nav-row">
+                            <button type="button" class="nav-item" id="nav-pickup_drop" onclick="selectPipelineSection('pickup_drop')">
+                                <span>Pickup &amp; Drop</span>
+                                <span class="count-pill" id="cnt-pickup_drop">0</span>
+                            </button>
+                            <button type="button" class="arrow-toggle-btn" id="pdSubArrowBtn" onclick="togglePdSubNav(event)" title="Show stages">▾</button>
+                        </div>
+                        <div class="sub-nav-group" id="pdSubNavGroup">
+                            <button type="button" class="sub-nav-item" id="subnav-waiting_cce" onclick="selectPdStageSubFilter('waiting_cce')">
+                                <span>Waiting for CCE Confirmation</span>
+                                <span class="count-pill" id="cnt-pd-waiting_cce">0</span>
+                            </button>
+                            <button type="button" class="sub-nav-item" id="subnav-today_pickup" onclick="selectPdStageSubFilter('today_pickup')">
+                                <span>📅 Today Pickup</span>
+                                <span class="count-pill" id="cnt-pd-today_pickup">0</span>
+                            </button>
+                            <button type="button" class="sub-nav-item" id="subnav-tomorrow_pickup" onclick="selectPdStageSubFilter('tomorrow_pickup')">
+                                <span>📆 Tomorrow Pickup</span>
+                                <span class="count-pill" id="cnt-pd-tomorrow_pickup">0</span>
+                            </button>
+                            <button type="button" class="sub-nav-item" id="subnav-upcoming_pickup" onclick="selectPdStageSubFilter('upcoming_pickup')">
+                                <span>🗓️ Upcoming Pickup</span>
+                                <span class="count-pill" id="cnt-pd-upcoming_pickup">0</span>
+                            </button>
+                            <button type="button" class="sub-nav-item" id="subnav-overdue_pickup" onclick="selectPdStageSubFilter('overdue_pickup')">
+                                <span>⏳ Overdue / Pending Pickup</span>
+                                <span class="count-pill" id="cnt-pd-overdue_pickup">0</span>
+                            </button>
+                            <button type="button" class="sub-nav-item" id="subnav-pickup_completed" onclick="selectPdStageSubFilter('pickup_completed')">
+                                <span>✅ Pickup Completed (Today)</span>
+                                <span class="count-pill" id="cnt-pd-pickup_completed">0</span>
+                            </button>
+                            <button type="button" class="sub-nav-item" id="subnav-advisor_pending_jc" onclick="selectPdStageSubFilter('advisor_pending_jc')">
+                                <span>Waiting for Job Card</span>
+                                <span class="count-pill" id="cnt-pd-adv-jc">0</span>
+                            </button>
+                            <button type="button" class="sub-nav-item" id="subnav-today_dropping" onclick="selectPdStageSubFilter('today_dropping')">
+                                <span>🚚 Today Dropping</span>
+                                <span class="count-pill" id="cnt-pd-today_dropping">0</span>
+                            </button>
+                            <button type="button" class="sub-nav-item" id="subnav-tomorrow_dropping" onclick="selectPdStageSubFilter('tomorrow_dropping')">
+                                <span>📦 Tomorrow Dropping</span>
+                                <span class="count-pill" id="cnt-pd-tomorrow_dropping">0</span>
+                            </button>
+                            <button type="button" class="sub-nav-item" id="subnav-upcoming_dropping" onclick="selectPdStageSubFilter('upcoming_dropping')">
+                                <span>🗓️ Upcoming Dropping</span>
+                                <span class="count-pill" id="cnt-pd-upcoming_dropping">0</span>
+                            </button>
+                            <button type="button" class="sub-nav-item" id="subnav-overdue_dropping" onclick="selectPdStageSubFilter('overdue_dropping')">
+                                <span>⏳ Overdue / Pending Dropping</span>
+                                <span class="count-pill" id="cnt-pd-overdue_dropping">0</span>
+                            </button>
+                            <button type="button" class="sub-nav-item" id="subnav-dropping_completed" onclick="selectPdStageSubFilter('dropping_completed')">
+                                <span>🏁 Dropping Completed (Today)</span>
+                                <span class="count-pill" id="cnt-pd-dropping_completed">0</span>
+                            </button>
+                        </div>
+
+                        <button type="button" class="nav-item" id="nav-reentry" style="margin-bottom:0;" onclick="selectPipelineSection('reentry')">
+                            <span>Re-entry Appointment</span>
+                            <span class="count-pill" id="cnt-reentry">0</span>
+                        </button>
+                    </div>
                 </div>
-                <div class="sub-nav-group" id="pdSubNavGroup">
-                    <button type="button" class="sub-nav-item" id="subnav-waiting_cce" onclick="selectPdStageSubFilter('waiting_cce')">
-                        <span>Waiting for CCE Confirmation</span>
-                        <span class="count-pill" id="cnt-pd-waiting_cce">0</span>
+
+                <!-- GROUP 3: COMPLETED & COMPLAINTS -->
+                <div class="sb-group" id="sbGrp-closed">
+                    <button type="button" class="sb-group-head" onclick="toggleSbGroup('sbGrp-closed')">
+                        <span>✅ Closed &amp; Complaints</span>
+                        <span class="sb-group-arrow">▸</span>
                     </button>
-                    <button type="button" class="sub-nav-item" id="subnav-today_pickup" onclick="selectPdStageSubFilter('today_pickup')">
-                        <span>📅 Today Pickup</span>
-                        <span class="count-pill" id="cnt-pd-today_pickup">0</span>
-                    </button>
-                    <button type="button" class="sub-nav-item" id="subnav-tomorrow_pickup" onclick="selectPdStageSubFilter('tomorrow_pickup')">
-                        <span>📆 Tomorrow Pickup</span>
-                        <span class="count-pill" id="cnt-pd-tomorrow_pickup">0</span>
-                    </button>
-                    <button type="button" class="sub-nav-item" id="subnav-upcoming_pickup" onclick="selectPdStageSubFilter('upcoming_pickup')">
-                        <span>🗓️ Upcoming Pickup</span>
-                        <span class="count-pill" id="cnt-pd-upcoming_pickup">0</span>
-                    </button>
-                    <button type="button" class="sub-nav-item" id="subnav-overdue_pickup" onclick="selectPdStageSubFilter('overdue_pickup')">
-                        <span>⏳ Overdue / Pending Pickup</span>
-                        <span class="count-pill" id="cnt-pd-overdue_pickup">0</span>
-                    </button>
-                    <button type="button" class="sub-nav-item" id="subnav-pickup_completed" onclick="selectPdStageSubFilter('pickup_completed')">
-                        <span>✅ Pickup Completed (Today)</span>
-                        <span class="count-pill" id="cnt-pd-pickup_completed">0</span>
-                    </button>
-                    <button type="button" class="sub-nav-item" id="subnav-advisor_pending_jc" onclick="selectPdStageSubFilter('advisor_pending_jc')">
-                        <span>Waiting for Job Card</span>
-                        <span class="count-pill" id="cnt-pd-adv-jc">0</span>
-                    </button>
-                    <button type="button" class="sub-nav-item" id="subnav-today_dropping" onclick="selectPdStageSubFilter('today_dropping')">
-                        <span>🚚 Today Dropping</span>
-                        <span class="count-pill" id="cnt-pd-today_dropping">0</span>
-                    </button>
-                    <button type="button" class="sub-nav-item" id="subnav-tomorrow_dropping" onclick="selectPdStageSubFilter('tomorrow_dropping')">
-                        <span>📦 Tomorrow Dropping</span>
-                        <span class="count-pill" id="cnt-pd-tomorrow_dropping">0</span>
-                    </button>
-                    <button type="button" class="sub-nav-item" id="subnav-upcoming_dropping" onclick="selectPdStageSubFilter('upcoming_dropping')">
-                        <span>🗓️ Upcoming Dropping</span>
-                        <span class="count-pill" id="cnt-pd-upcoming_dropping">0</span>
-                    </button>
-                    <button type="button" class="sub-nav-item" id="subnav-overdue_dropping" onclick="selectPdStageSubFilter('overdue_dropping')">
-                        <span>⏳ Overdue / Pending Dropping</span>
-                        <span class="count-pill" id="cnt-pd-overdue_dropping">0</span>
-                    </button>
-                    <button type="button" class="sub-nav-item" id="subnav-dropping_completed" onclick="selectPdStageSubFilter('dropping_completed')">
-                        <span>🏁 Dropping Completed (Today)</span>
-                        <span class="count-pill" id="cnt-pd-dropping_completed">0</span>
-                    </button>
+                    <div class="sb-group-body">
+                        <button type="button" class="nav-item" id="nav-dissatisfied" onclick="selectPipelineSection('dissatisfied')">
+                            <span>Dissatisfied List</span>
+                            <span class="count-pill" id="cnt-dissatisfied">0</span>
+                        </button>
+
+                        <button type="button" class="nav-item" id="nav-psf_cards" style="display:none; background:#fff1f2; border-color:#f43f5e; color:#9f1239; font-weight:700;" onclick="selectPipelineSection('psf_cards')">
+                            <span>📋 Advisor PSF Cards</span>
+                        </button>
+
+                        <button type="button" class="nav-item" id="nav-psf_refollowup" style="display:none; background:#fef3c7; border-color:#f59e0b; color:#92400e; font-weight:700;" onclick="selectPipelineSection('psf_refollowup')">
+                            <span>🎯 PSF Re-Follow-up (NPS)</span>
+                        </button>
+
+                        <button type="button" class="nav-item" id="nav-sd_with_appt" onclick="selectPipelineSection('sd_with_appt')">
+                            <span>Service Done (With Appt)</span>
+                            <span class="count-pill" id="cnt-sd_with_appt">0</span>
+                        </button>
+
+                        <button type="button" class="nav-item" id="nav-sd_no_appt" onclick="selectPipelineSection('sd_without_appt')">
+                            <span>Service Done (Without Appt)</span>
+                            <span class="count-pill" id="cnt-sd_without_appt">0</span>
+                        </button>
+
+                        <button type="button" class="nav-item" id="nav-sd_no_fu" onclick="selectPipelineSection('sd_without_fu')">
+                            <span>Service Done (No Follow-up)</span>
+                            <span class="count-pill" id="cnt-sd_without_fu">0</span>
+                        </button>
+
+                        <button type="button" class="nav-item" id="nav-service_skipped" onclick="selectPipelineSection('service_skipped')">
+                            <span>Service Skipped</span>
+                            <span class="count-pill" id="cnt-service_skipped">0</span>
+                        </button>
+
+                        <button type="button" class="nav-item" id="nav-dropped" onclick="selectPipelineSection('dropped')">
+                            <span>Dropped</span>
+                            <span class="count-pill" id="cnt-dropped">0</span>
+                        </button>
+
+                        <button type="button" class="nav-item" id="nav-closed" style="margin-bottom:0;" onclick="selectPipelineSection('blacklisted')">
+                            <span>Blacklisted</span>
+                            <span class="count-pill" id="cnt-closed">0</span>
+                        </button>
+                    </div>
                 </div>
-
-                <button type="button" class="nav-item" id="nav-reentry" onclick="selectPipelineSection('reentry')">
-                    <span>Re-entry Appointment</span>
-                    <span class="count-pill" id="cnt-reentry">0</span>
-                </button>
-
-                <button type="button" class="nav-item" id="nav-dissatisfied" onclick="selectPipelineSection('dissatisfied')">
-                    <span>Dissatisfied List</span>
-                    <span class="count-pill" id="cnt-dissatisfied">0</span>
-                </button>
-
-                <button type="button" class="nav-item" id="nav-closed" onclick="selectPipelineSection('blacklisted')">
-                    <span>Blacklisted</span>
-                    <span class="count-pill" id="cnt-closed">0</span>
-                </button>
-
-                <button type="button" class="nav-item" id="nav-dropped" onclick="selectPipelineSection('dropped')">
-                    <span>Dropped</span>
-                    <span class="count-pill" id="cnt-dropped">0</span>
-                </button>
-
-                <button type="button" class="nav-item" id="nav-pending_audit" style="display:none; background:#fff1f2; border-color:#f43f5e; color:#9f1239; font-weight:700;" onclick="selectPipelineSection('pending_audit')">
-                    <span>🔍 1st Free Dropping Audit</span>
-                    <span class="count-pill" id="cnt-pending_audit" style="background:#9f1239; color:#fff;">0</span>
-                </button>
-
-                <button type="button" class="nav-item" id="nav-service_skipped" onclick="selectPipelineSection('service_skipped')">
-                    <span>Service Skipped</span>
-                    <span class="count-pill" id="cnt-service_skipped">0</span>
-                </button>
-
-                <button type="button" class="nav-item" id="nav-sd_with_appt" onclick="selectPipelineSection('sd_with_appt')">
-                    <span>Service Done (With Appointment)</span>
-                    <span class="count-pill" id="cnt-sd_with_appt">0</span>
-                </button>
-
-                <button type="button" class="nav-item" id="nav-sd_no_appt" onclick="selectPipelineSection('sd_without_appt')">
-                    <span>Service Done Without Appointment</span>
-                    <span class="count-pill" id="cnt-sd_without_appt">0</span>
-                </button>
-
-                <button type="button" class="nav-item" id="nav-sd_no_fu" onclick="selectPipelineSection('sd_without_fu')">
-                    <span>Service Done Without Follow-up</span>
-                    <span class="count-pill" id="cnt-sd_without_fu">0</span>
-                </button>
             </div>
 
-            <button type="button" class="nav-item" id="nav-wrong_number" onclick="selectPipelineSection('wrong_number')">
-                <span>📱 Mobile &amp; Address Update</span>
-            </button>
+            <!-- GROUP 4: REPORTS & TOOLS -->
+            <div class="sb-group" id="sbGrp-tools">
+                <button type="button" class="sb-group-head" onclick="toggleSbGroup('sbGrp-tools')">
+                    <span>📊 Reports &amp; Tools</span>
+                    <span class="sb-group-arrow">▸</span>
+                </button>
+                <div class="sb-group-body">
+                    <button type="button" class="nav-item" id="nav-business_report" style="background:#ede9fe; border-color:#8b5cf6; color:#4c1d95;" onclick="selectPipelineSection('business_report')">
+                        <span>📊 Reports Center</span>
+                    </button>
 
-            <!-- ADMIN ONLY: OTP LIST SEARCH BY REGN NO / FRAME NO / MOBILE NO -->
-            <button type="button" class="nav-item" id="nav-admin_otp_list" style="display:none; background:#fef3c7; border-color:#f59e0b; color:#78350f;" onclick="selectPipelineSection('admin_otp_list')">
-                <span>🔐 OTP List (Admin)</span>
-            </button>
+                    <button type="button" class="nav-item" id="nav-followup_history" style="background:#f0fdfa; border-color:#0f766e; color:#115e59; font-weight:700;" onclick="selectPipelineSection('followup_history')">
+                        <span>📚 Follow-up History</span>
+                    </button>
 
-            <button type="button" class="nav-item" id="nav-followup_history" style="background:#f0fdfa; border-color:#0f766e; color:#115e59; font-weight:700;" onclick="selectPipelineSection('followup_history')">
-                <span>📚 Follow-up History</span>
-            </button>
+                    <button type="button" class="nav-item" id="nav-wrong_number" onclick="selectPipelineSection('wrong_number')">
+                        <span>📱 Mobile &amp; Address Update</span>
+                    </button>
 
-            <button type="button" class="nav-item" id="nav-business_report" style="background:#ede9fe; border-color:#8b5cf6; color:#4c1d95;" onclick="selectPipelineSection('business_report')">
-                <span>📊 Reports</span>
-            </button>
+                    <button type="button" class="nav-item" id="nav-new_enquiry" style="background:#dcfce7; border-color:#16a34a; color:#14532d; font-weight:800; margin-bottom:0;" onclick="openNewEnquiryModal()">
+                        <span>+ Add New Enquiry</span>
+                    </button>
+                </div>
+            </div>
 
-            <button type="button" class="nav-item" id="nav-psf_cards" style="display:none; background:#fff1f2; border-color:#f43f5e; color:#9f1239; font-weight:700;" onclick="selectPipelineSection('psf_cards')">
-                <span>📋 Advisor PSF Cards</span>
-            </button>
+            <!-- GROUP 5: ADMIN & AUDITS -->
+            <div class="sb-group" id="sbGrp-admin">
+                <button type="button" class="sb-group-head" onclick="toggleSbGroup('sbGrp-admin')">
+                    <span>⚙️ Audits &amp; Admin</span>
+                    <span class="sb-group-arrow">▸</span>
+                </button>
+                <div class="sb-group-body">
+                    <button type="button" class="nav-item" id="nav-pending_audit" style="display:none; background:#fff1f2; border-color:#f43f5e; color:#9f1239; font-weight:700;" onclick="selectPipelineSection('pending_audit')">
+                        <span>🔍 1st Free Dropping Audit</span>
+                        <span class="count-pill" id="cnt-pending_audit" style="background:#9f1239; color:#fff;">0</span>
+                    </button>
 
-            <button type="button" class="nav-item" id="nav-psf_refollowup" style="display:none; background:#fef3c7; border-color:#f59e0b; color:#92400e; font-weight:700;" onclick="selectPipelineSection('psf_refollowup')">
-                <span>🎯 PSF Re-Follow-up (NPS)</span>
-            </button>
+                    <button type="button" class="nav-item" id="nav-blacklist_audit" style="display:none; background:#fef2f2; border-color:#dc2626; color:#991b1b; font-weight:800;" onclick="selectPipelineSection('blacklist_audit')" title="Serviced After Blacklist Audit Queue">
+                        <span>🚨 Blacklisted Serviced</span>
+                    </button>
 
-            <button type="button" class="nav-item" id="nav-new_enquiry" style="background:#dcfce7; border-color:#16a34a; color:#14532d; font-weight:800;" onclick="openNewEnquiryModal()">
-                <span>+ Add New Enquiry</span>
-            </button>
+                    <!-- ADMIN ONLY: OTP LIST SEARCH BY REGN NO / FRAME NO / MOBILE NO -->
+                    <button type="button" class="nav-item" id="nav-admin_otp_list" style="display:none; background:#fef3c7; border-color:#f59e0b; color:#78350f;" onclick="selectPipelineSection('admin_otp_list')">
+                        <span>🔐 OTP List (Admin)</span>
+                    </button>
 
-            <button type="button" class="nav-item" id="nav-blacklist_audit" style="display:none; background:#fef2f2; border-color:#dc2626; color:#991b1b; font-weight:800;" onclick="selectPipelineSection('blacklist_audit')" title="Serviced After Blacklist Audit Queue">
-                <span>🚨 Blacklisted Serviced</span>
-            </button>
-
-            <a href="/user_access" class="nav-item" id="nav-user_access" style="display:none; background:#eef2ff; border-color:#4f46e5; color:#312e81; font-weight:800; text-decoration:none;" title="Super Admin: User-Specific Feature & View Permissions">
-                <span>🔐 User Access &amp; Permissions</span>
-            </a>
+                    <a href="/user_access" class="nav-item" id="nav-user_access" style="display:none; background:#eef2ff; border-color:#4f46e5; color:#312e81; font-weight:800; text-decoration:none; margin-bottom:0;" title="Super Admin: User-Specific Feature & View Permissions">
+                        <span>🔐 User Access &amp; Permissions</span>
+                    </a>
+                </div>
+            </div>
         </aside>
 
         <!-- RIGHT FULL-WIDTH CONTENT -->
@@ -659,56 +735,63 @@
                 <button type="button" class="top-icon-btn" id="topErrorReportBtn" style="background:#b91c1c;" onclick="openFuErrorReportModal()" title="Report Portal Error">
                     <span>🐞</span>
                 </button>
-                <button type="button" class="top-dissatisfied-btn" id="topDissatisfiedBtn" onclick="selectPipelineSection('dissatisfied')" title="View Dissatisfied Complaints">
-                    <span>Dissatisfied List</span>
-                    <span class="top-cnt-badge" id="top-cnt-dissatisfied">0</span>
+                <button type="button" class="top-btn" id="topInboundApptBtn" style="background:#0284c7;" onclick="openInboundApptModal()" title="Book Inbound Appointment for any vehicle (even if allotted to another CCE)">
+                    <span>📞 Inbound Appt</span>
                 </button>
-                <button type="button" class="top-wrong-btn" id="topWrongNumBtn" onclick="selectPipelineSection('wrong_number')" title="Update Mobile Number (Wrong No / Change) or Customer Address">
-                    <span>📱 Mobile &amp; Address</span>
-                </button>
-                <button type="button" class="top-btn" id="topVehicleHistoryBtn" style="background:#0f766e;" onclick="openVehicleHistoryModal()" title="Search 1-Year Service & Follow-up History">
-                    <span>📜 History</span>
+                <button type="button" class="top-btn" id="topApptListBtn" style="background:#4338ca;" onclick="openAppointmentListModal()" title="Generate Date-wise & CCE-wise Appointment / Reschedule Excel">
+                    <span>📋 Appt List</span>
                 </button>
                 <button type="button" class="top-btn" id="topAdvStockListBtn" style="background:#b45309; display:none;" onclick="openAdvisorStockModal()" title="Advisor Completed &amp; Open Delivery Stock List">
                     <span>🛵 Delivery Stock</span>
                     <span class="top-cnt-badge" id="topAdvStockCnt">0</span>
                 </button>
-                <button type="button" class="top-btn" id="topApptListBtn" style="background:#4338ca;" onclick="openAppointmentListModal()" title="Generate Date-wise & CCE-wise Appointment / Reschedule Excel">
-                    <span>📋 Generate Appointment List</span>
-                </button>
-                <button type="button" class="top-btn" id="topInboundApptBtn" style="background:#0284c7;" onclick="openInboundApptModal()" title="Book Inbound Appointment for any vehicle (even if allotted to another CCE)">
-                    <span>📞 Inbound Appt</span>
-                </button>
-                <button type="button" class="top-btn" id="topAuditQueueBtn" style="background:#9f1239; display:none;" onclick="openPendingAuditModal()" title="1st Free Service Drop Audit Queue (Admin / Super Admin / Uploader)">
-                    <span>🔍 1st Free Audit</span>
-                </button>
-                <button type="button" class="top-btn" id="topTransferReqBtn" style="background:#b45309; display:none;" onclick="openTransferRequestsQueueModal()" title="Super Admin: CCE Transfer Request Approval Queue">
-                    <span>🔄 Transfer Requests</span>
-                </button>
-                <button type="button" class="top-btn" id="topUserPermMatrixBtn" style="background:#312e81; display:none;" onclick="openUserPermMatrixModal()" title="Super Admin Only: Per-User Feature Permission Matrix">
-                    <span>🔐 User Access</span>
-                </button>
-                <button type="button" class="top-btn" id="topAmcMasterBtn" style="background:#0f766e; display:none;" onclick="openAmcMasterModal()" title="Admin / Super Admin: Model-wise AMC Service Count Master">
-                    <span>🛡️ AMC Master</span>
-                </button>
-                <a href="/guide" target="_blank" class="top-btn" id="portalGuideBtn" style="background:#0f766e;" title="Open Visual Sample Guide &amp; SOP">📖 Portal Guide / SOP</a>
-                <button type="button" class="top-btn" id="topSelfCheckBtn" style="background:#475569; display:none;" onclick="openSelfCheckModal()" title="Self Error Check (Card View &amp; Stock Difference)">🛠️ Self Check</button>
-                <a href="/call_register_audit" class="top-btn" id="topCallVerifyBtn" style="background:#0f766e; display:none;" title="Admin / Super Admin: Upload Call Register Excel &amp; Verify Genuine Follow-up Calls">📞 Call Verify</a>
-                <button type="button" class="top-btn" id="topMisuseLogBtn" style="background:#7f1d1d; display:none;" onclick="openSuperAdminMisuseLogModal()" title="Super Admin Only: Misuse Attempts &amp; Security Audit Log">🕵️ Misuse Log</button>
-                <div id="topCceCardLimitWrap" style="display:none; align-items:center; gap:5px; background:#0f172a; color:#fff; padding:4px 8px; border-radius:7px; font-size:11.5px; font-weight:700;" title="Super Admin: Control how many pending cards a CCE sees at one time">
-                    <span>🃏 CCE Cards:</span>
-                    <select id="cceVisibleCardsLimitSel" onchange="saveCceVisibleCardsLimit(this.value)" style="border:none; border-radius:5px; padding:2px 6px; font-size:11.5px; font-weight:700; cursor:pointer; background:#fff; color:#0f172a;">
-                        <option value="0">Unlimited (6/pg)</option>
-                        <option value="1">1 Card</option>
-                        <option value="2">2 Cards</option>
-                        <option value="3">3 Cards</option>
-                        <option value="4">4 Cards</option>
-                        <option value="5">5 Cards</option>
-                        <option value="6">6 Cards</option>
-                    </select>
-                </div>
-                <a href="/md_dashboard" class="top-btn" id="mdLiveScreenBtn" style="display:none; background:linear-gradient(135deg,#0f172a,#1e3a8a); color:#fff;" title="Open Executive MD Live & TV Dashboard">📊 MD Live Screen</a>
+                <a href="/guide" target="_blank" class="top-btn" id="portalGuideBtn" style="background:#0f766e;" title="Open Visual Sample Guide &amp; SOP">📖 Guide</a>
+                <a href="/md_dashboard" class="top-btn" id="mdLiveScreenBtn" style="display:none; background:linear-gradient(135deg,#0f172a,#1e3a8a); color:#fff;" title="Open Executive MD Live & TV Dashboard">📊 MD Live</a>
                 <a href="/dashboard" class="top-btn" id="superAdminDashboardBtn" style="display: none;" title="Open Master & Uploads Dashboard">Master Dashboard</a>
+
+                <!-- Corporate Consolidated More Tools Dropdown (keeps every original ID intact for zero side effects!) -->
+                <div class="more-tools-wrap">
+                    <button type="button" class="top-btn top-btn-secondary" id="moreToolsToggleBtn" onclick="toggleMoreToolsMenu(event)">🧰 More Tools ▾</button>
+                    <div class="more-tools-menu" id="moreToolsDropdownMenu">
+                        <button type="button" class="top-dissatisfied-btn" id="topDissatisfiedBtn" onclick="closeMoreToolsMenu(); selectPipelineSection('dissatisfied')" title="View Dissatisfied Complaints">
+                            <span>Dissatisfied List</span>
+                            <span class="top-cnt-badge" id="top-cnt-dissatisfied">0</span>
+                        </button>
+                        <button type="button" class="top-wrong-btn" id="topWrongNumBtn" onclick="closeMoreToolsMenu(); selectPipelineSection('wrong_number')" title="Update Mobile Number (Wrong No / Change) or Customer Address">
+                            <span>📱 Mobile &amp; Address</span>
+                        </button>
+                        <button type="button" class="top-btn" id="topVehicleHistoryBtn" style="background:#0f766e;" onclick="closeMoreToolsMenu(); openVehicleHistoryModal()" title="Search 1-Year Service & Follow-up History">
+                            <span>📜 Vehicle History</span>
+                        </button>
+                        <button type="button" class="top-btn" id="topAuditQueueBtn" style="background:#9f1239; display:none;" onclick="closeMoreToolsMenu(); openPendingAuditModal()" title="1st Free Service Drop Audit Queue (Admin / Super Admin / Uploader)">
+                            <span>🔍 1st Free Audit</span>
+                        </button>
+                        <button type="button" class="top-btn" id="topTransferReqBtn" style="background:#b45309; display:none;" onclick="closeMoreToolsMenu(); openTransferRequestsQueueModal()" title="Super Admin: CCE Transfer Request Approval Queue">
+                            <span>🔄 Transfer Requests</span>
+                        </button>
+                        <button type="button" class="top-btn" id="topAmcMasterBtn" style="background:#0f766e; display:none;" onclick="closeMoreToolsMenu(); openAmcMasterModal()" title="Admin / Super Admin: Model-wise AMC Service Count Master">
+                            <span>🛡️ AMC Master</span>
+                        </button>
+                        <button type="button" class="top-btn" id="topSelfCheckBtn" style="background:#475569; display:none;" onclick="closeMoreToolsMenu(); openSelfCheckModal()" title="Self Error Check (Card View &amp; Stock Difference)">🛠️ Self Check</button>
+                        <a href="/call_register_audit" class="top-btn" id="topCallVerifyBtn" style="background:#0f766e; display:none;" title="Admin / Super Admin: Upload Call Register Excel &amp; Verify Genuine Follow-up Calls">📞 Call Verify</a>
+                        <button type="button" class="top-btn" id="topMisuseLogBtn" style="background:#7f1d1d; display:none;" onclick="closeMoreToolsMenu(); openSuperAdminMisuseLogModal()" title="Super Admin Only: Misuse Attempts &amp; Security Audit Log">🕵️ Misuse Log</button>
+                        <button type="button" class="top-btn" id="topUserPermMatrixBtn" style="background:#312e81; display:none;" onclick="closeMoreToolsMenu(); openUserPermMatrixModal()" title="Super Admin Only: Per-User Feature Permission Matrix">
+                            <span>🔐 User Access</span>
+                        </button>
+                        <div id="topCceCardLimitWrap" style="display:none; align-items:center; gap:5px; background:#0f172a; color:#fff; padding:5px 8px; border-radius:7px; font-size:11.5px; font-weight:700;" title="Super Admin: Control how many pending cards a CCE sees at one time">
+                            <span>🃏 CCE Cards:</span>
+                            <select id="cceVisibleCardsLimitSel" onchange="saveCceVisibleCardsLimit(this.value)" style="border:none; border-radius:5px; padding:2px 6px; font-size:11.5px; font-weight:700; cursor:pointer; background:#fff; color:#0f172a;">
+                                <option value="0">Unlimited (6/pg)</option>
+                                <option value="1">1 Card</option>
+                                <option value="2">2 Cards</option>
+                                <option value="3">3 Cards</option>
+                                <option value="4">4 Cards</option>
+                                <option value="5">5 Cards</option>
+                                <option value="6">6 Cards</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
             </div>
 
             <div class="filters-bar" id="topMainFiltersBar">
@@ -753,6 +836,8 @@
                     <button type="button" class="top-btn" style="background:#64748b;" onclick="resetAllFilters()">↺ Reset</button>
                 </div>
             </div>
+            <!-- INSTANT CROSS-SECTION GLOBAL SEARCH JUMP BANNER -->
+            <div id="globalSearchJumpBanner"></div>
 
             <!-- COMPACT MONTH-WISE SERVICE GAP + VEHICLE AGE FILTER BAR -->
             <div id="serviceGapFilterBar" style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:8px 12px; margin-bottom:12px;">
@@ -908,7 +993,7 @@
                         </div>
                         <div>
                             <label style="font-size:11px; font-weight:700; display:block; margin-bottom:2px;">Branch</label>
-                            <select id="cleanRptBranch" class="form-control-select" style="min-width:150px;">
+                            <select id="cleanRptBranch" class="form-control-select" style="min-width:150px;" onchange="if(document.getElementById('rptBranchFilter')) document.getElementById('rptBranchFilter').value=this.value;">
                                 <option value="">All Branches</option>
                                 <option value="Rathinam Nagar">Rathinam Nagar</option>
                                 <option value="Palanichettipatti">Palanichettipatti</option>
@@ -943,8 +1028,7 @@
                                     <option value="Paid Service">Paid Service</option>
                                 </select>
                             </div>
-                            <div>
-                                <label style="font-size:11px; font-weight:700; display:block; margin-bottom:2px;">Branch</label>
+                            <div style="display:none;">
                                 <select id="rptBranchFilter" class="form-control-select">
                                     <option value="">All Branches</option>
                                     <option value="Rathinam Nagar">Rathinam Nagar</option>
@@ -3379,6 +3463,7 @@
                 document.getElementById('superAdminDashboardBtn').style.display = 'none';
             }
             syncContextFiltersVisibility(currentSection || 'not_started');
+            if (typeof syncSbGroupVisibility === 'function') syncSbGroupVisibility();
 
             return role;
         }
@@ -3668,7 +3753,117 @@
             return false;
         }
 
+        function syncSbGroupVisibility() {
+            document.querySelectorAll('.sb-group').forEach(grp => {
+                const items = grp.querySelectorAll('.sb-group-body > .nav-item, .sb-group-body > .nav-row');
+                if (!items.length) return;
+                let anyVisible = false;
+                items.forEach(it => {
+                    if (it.classList.contains('nav-row')) {
+                        const btn = it.querySelector('.nav-item');
+                        if (it.style.display !== 'none' && (!btn || btn.style.display !== 'none')) anyVisible = true;
+                    } else {
+                        if (it.style.display !== 'none') anyVisible = true;
+                    }
+                });
+                grp.style.display = anyVisible ? 'block' : 'none';
+            });
+        }
+
+        function toggleSbGroup(grpId) {
+            const el = document.getElementById(grpId);
+            if (!el) return;
+            el.classList.toggle('open');
+        }
+        function expandSbGroupForSection(secKey) {
+            const map = {
+                morning_queue: 'sbGrp-today', next_date_works: 'sbGrp-today',
+                not_started: 'sbGrp-pipeline', in_followup: 'sbGrp-pipeline', callback: 'sbGrp-pipeline',
+                appointment: 'sbGrp-pipeline', pickup_drop: 'sbGrp-pipeline', reentry: 'sbGrp-pipeline',
+                dissatisfied: 'sbGrp-closed', psf_cards: 'sbGrp-closed', psf_refollowup: 'sbGrp-closed',
+                sd_with_appt: 'sbGrp-closed', sd_without_appt: 'sbGrp-closed', sd_without_fu: 'sbGrp-closed',
+                service_skipped: 'sbGrp-closed', dropped: 'sbGrp-closed', blacklisted: 'sbGrp-closed', closed: 'sbGrp-closed',
+                business_report: 'sbGrp-tools', followup_history: 'sbGrp-tools', wrong_number: 'sbGrp-tools',
+                pending_audit: 'sbGrp-admin', blacklist_audit: 'sbGrp-admin', admin_otp_list: 'sbGrp-admin',
+            };
+            const gid = map[secKey];
+            if (gid) {
+                const el = document.getElementById(gid);
+                if (el) el.classList.add('open');
+            }
+        }
+        function closeMoreToolsMenu() {
+            const m = document.getElementById('moreToolsDropdownMenu');
+            if (m) m.classList.remove('open');
+        }
+        function toggleMoreToolsMenu(ev) {
+            if (ev) ev.stopPropagation();
+            const m = document.getElementById('moreToolsDropdownMenu');
+            const b = document.getElementById('moreToolsToggleBtn');
+            if (!m || !b) return;
+            const willOpen = !m.classList.contains('open');
+            m.classList.toggle('open', willOpen);
+            if (willOpen) {
+                const r = b.getBoundingClientRect();
+                m.style.top = (r.bottom + 6) + 'px';
+                m.style.right = Math.max(10, window.innerWidth - r.right) + 'px';
+                m.style.left = 'auto';
+            }
+        }
+        document.addEventListener('click', (ev) => {
+            const m = document.getElementById('moreToolsDropdownMenu');
+            const b = document.getElementById('moreToolsToggleBtn');
+            if (m && m.classList.contains('open') && !m.contains(ev.target) && (!b || !b.contains(ev.target))) {
+                m.classList.remove('open');
+            }
+        });
+        window.renderGlobalSearchJumpBanner = function(searchQuery) {
+            const banner = document.getElementById('globalSearchJumpBanner');
+            if (!banner) return;
+            const q = String(searchQuery || '').trim();
+            if (!q || q.length < 2 || !Array.isArray(currentCustomersData) || !currentCustomersData.length) {
+                banner.style.display = 'none';
+                banner.innerHTML = '';
+                return;
+            }
+            const matches = currentCustomersData.filter(c => matchesGlobalSearch(c, q));
+            if (!matches.length) {
+                banner.style.display = 'block';
+                banner.innerHTML = `🔎 <b>"${escHtml(q)}"</b> — தற்போதைய பட்டியலில் எந்தப் பதிவும் கிடைக்கவில்லை. <button type="button" class="gs-hist-btn" onclick="openVehicleHistoryModal('${q.replace(/'/g, "\\'")}')">📜 Full DB History தேடுக</button>`;
+                return;
+            }
+            const secNames = {
+                not_started: 'Follow-up Not Started', in_followup: 'In Follow-up / Due', callback: 'Call Back',
+                appointment: 'Appointment Fixed', pickup_drop: 'Pickup & Drop', reentry: 'Re-entry Appt',
+                dissatisfied: 'Dissatisfied', blacklisted: 'Blacklisted', dropped: 'Dropped',
+                pending_audit: '1st Free Audit', service_skipped: 'Service Skipped',
+                sd_with_appt: 'Service Done (Appt)', sd_without_appt: 'Service Done (No Appt)',
+                sd_without_fu: 'Service Done (No FU)', sd_without_fu_archived: 'Service Done (Archived)',
+                merged_dup: 'Merged Duplicate',
+            };
+            const shown = matches.slice(0, 8);
+            const pills = shown.map(c => {
+                const sec = classifyCustomerSection(c) || 'not_started';
+                const secLbl = secNames[sec] || sec;
+                const veh = escHtml(c.vehicle_id || c.reg_no || ('#' + c.row_index));
+                const nm = escHtml(c.customer_name || '');
+                const cce = escHtml(c.cce_name || '-');
+                const safeVeh = String(c.vehicle_id || c.reg_no || '').replace(/'/g, "\\'");
+                const jumpSec = (sec === 'sd_without_fu_archived') ? 'sd_without_fu' : ((sec === 'merged_dup') ? 'dropped' : sec);
+                return `<span class="gs-match-pill">
+                    <b>${veh}</b> <span style="color:#475569;">${nm}</span>
+                    <span style="background:#e0f2fe; color:#075985; padding:1px 6px; border-radius:4px; font-weight:700;">${escHtml(secLbl)}</span>
+                    <small style="color:#64748b;">CCE: ${cce}</small>
+                    <button type="button" class="gs-jump-btn" onclick="selectPipelineSection('${jumpSec}'); renderActiveView();">Open</button>
+                    <button type="button" class="gs-hist-btn" onclick="openVehicleHistoryModal('${safeVeh}', ${Number(c.row_index || 0)})">History</button>
+                </span>`;
+            }).join('');
+            banner.style.display = 'block';
+            banner.innerHTML = `<div style="margin-bottom:4px;"><b>🔎 "${escHtml(q)}" — ${matches.length} பதிவு(கள்) கண்டறியப்பட்டது</b> (எந்தப் பிரிவில் உள்ளது எனக் கீழே பார்த்து உடனே திறக்கலாம்):</div><div>${pills}${matches.length > 8 ? `<span style="color:#64748b; font-size:11px;"> +${matches.length - 8} மேலும்</span>` : ''}</div>`;
+        };
+
         function selectPipelineSection(secKey) {
+            expandSbGroupForSection(secKey);
             const role = getCurrentRole();
             const canRpt = canCurrentUserOpenReports();
             if (role === 'advisor' && secKey !== 'psf_cards' && secKey !== 'psf_refollowup' && !(secKey === 'business_report' && canRpt)) secKey = 'dissatisfied';
@@ -5007,6 +5202,9 @@
             const searchQuery = (document.getElementById('globalSearchInput').value || '').trim();
             const selectedSource = (document.getElementById('sourceSelect') ? document.getElementById('sourceSelect').value : '').trim().toLowerCase();
             updateSectionCounts(searchQuery);
+            if (typeof window.renderGlobalSearchJumpBanner === 'function') {
+                window.renderGlobalSearchJumpBanner(searchQuery);
+            }
 
             const grid = document.getElementById('cardGridContainer');
             const pageBar = document.getElementById('paginationBar');
@@ -9734,7 +9932,7 @@
             const s2 = document.getElementById(`pdSlot2_${pdId}`)?.value || '';
             const msgEl = document.getElementById(`pdCardMsg_${pdId}`);
             if (!s1) { alert('Slot 1 staff-ஐத் தேர்ந்தெடுக்கவும்!'); return; }
-            if (s2 && s1 === s2) { alert('ஒரே நபரை Slot 1 மற்றும் Slot 2 இரண்டிலும் போட முடியாது!'); return; }
+            if (s2 && s1 === s2) { alert('ஒரே நபரை Slot 1 மற்றும் Slot 2 இரண்டிலும் நியமிக்க இயலாது!'); return; }
             if (msgEl) { msgEl.style.color = '#d97706'; msgEl.innerText = 'Updating...'; }
             try {
                 const res = await fetch('/api/pickup_drop/admin_update_dual_staff', {
@@ -12312,6 +12510,7 @@
             if (blAuditNavBtn && ['uploader', 'admin', 'super_admin'].includes(role)) {
                 blAuditNavBtn.style.display = 'flex';
             }
+            syncSbGroupVisibility();
             loadEffectiveUserPermissions();
             populateFuMasterStaffLists();
             selectCleanReportCategory('overview', document.querySelector('#businessReportPanel .pd-tab-btn'));
@@ -12461,6 +12660,7 @@
                     if (currentSection === 'business_report' && !p.reports) {
                         selectPipelineSection(role === 'advisor' ? 'dissatisfied' : 'not_started');
                     }
+                    syncSbGroupVisibility();
                 }
             } catch (e) {}
         }
@@ -15704,7 +15904,7 @@
                             const safeReg = String(x.reg_no || '').replace(/'/g, "\\'");
                             return `<button type="button" onclick="openReminderVehicle('${safeReg}', ${Number(x.id || 0)})" style="background:#991b1b;color:#fff;border:none;border-radius:4px;padding:2px 7px;font-size:11px;font-weight:700;cursor:pointer;margin:1px 3px 1px 0;" title="Click to open ${safeReg}">${safeReg || ('#' + x.id)}</button>`;
                         }).join('');
-                        parts.push(`↩️ <b>நேத்து Appointment Done போட்ட வண்டி S604-ல் வரவில்லை (${rs.length}):</b> ${pills} — உடனே Re-Follow-up செய்து ஷெட்யூல் செய்யவும்!`);
+                        parts.push(`↩️ <b>நேற்று Appointment Done எனப் பதிவு செய்த வாகனம் S604-ல் வரவில்லை (${rs.length}):</b> ${pills} — உடனே Re-Follow-up செய்து ஷெட்யூல் செய்யவும்!`);
                     }
                     if (m3.length) parts.push(`⏰ <b>3 மணிநேரம் தாண்டிய Appointment Pending: ${m3.length}</b> <button type="button" onclick="openReminderOverdueAppts()" style="background:#dc2626;color:#fff;border:none;border-radius:4px;padding:2px 7px;font-size:11px;cursor:pointer;font-weight:700;">Open Overdue</button>`);
                     if (od.length) parts.push(`🚚 <b>Drop OTP முடியாத பழைய Dropping: ${od.length}</b> <button type="button" onclick="openReminderOverdueDrops()" style="background:#b45309;color:#fff;border:none;border-radius:4px;padding:2px 7px;font-size:11px;cursor:pointer;font-weight:700;">Open Overdue Drops</button>`);

@@ -42,9 +42,21 @@
 
         .nav-tabs { display: flex; gap: 10px; margin-bottom: 20px; border-bottom: 2px solid #e2e8f0; padding-bottom: 10px; flex-wrap: wrap; }
         .tab-btn { background-color: #e2e8f0; color: #2d3748; padding: 7px 12px; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; font-size: 12px; text-decoration: none; display: inline-block; text-align: center; }
-        .tab-btn.active { background-color: #1a365d; color: white; }
-        .followup-nav-btn { background-color: #319795; color: white; }
-        .followup-nav-btn:hover { background-color: #2c7a7b; color: white; }
+        .tab-btn.active { background-color: #1e3a8a !important; color: #ffffff !important; border-color: #1e3a8a !important; }
+        .followup-nav-btn { background-color: #0f766e; color: white; }
+        .followup-nav-btn:hover { background-color: #115e59; color: white; }
+        /* Corporate 4-Group Master Navigation */
+        .dash-cat-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; background: #0f172a; padding: 8px 12px; border-radius: 10px 10px 0 0; margin-top: 8px; }
+        .dash-cat-left { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+        .dash-cat-right { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+        .dash-cat-btn { background: rgba(255,255,255,0.08); color: #e2e8f0; border: 1px solid rgba(255,255,255,0.16); border-radius: 7px; padding: 7px 14px; font-size: 12.5px; font-weight: 700; cursor: pointer; transition: all 0.15s; }
+        .dash-cat-btn:hover { background: rgba(255,255,255,0.18); color: #ffffff; }
+        .dash-cat-btn.active { background: #2563eb; border-color: #60a5fa; color: #ffffff; }
+        .dash-sub-bar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; background: #f1f5f9; border: 1px solid #cbd5e1; border-top: none; border-radius: 0 0 10px 10px; padding: 8px 12px; margin-bottom: 16px; }
+        .dash-sub-bar .tab-btn { background: #ffffff; color: #1e293b; border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 700; margin: 0; }
+        .dash-sub-bar .tab-btn:hover { background: #eff6ff; border-color: #93c5fd; }
+        .dash-sub-bar .tab-btn.cat-hide { display: none !important; }
+        .dash-cat-right .tab-btn { padding: 6px 12px; font-size: 12px; border-radius: 6px; text-decoration: none; font-weight: 700; border: none; margin: 0; }
 
         .tab-content { display: none; }
         .tab-content.active { display: block; }
@@ -188,24 +200,35 @@
             </div>
         </div>
 
-        <div class="nav-tabs" id="mainNavTabs">
-            <button class="tab-btn active" id="tabBtnUpload" onclick="switchTab(event, 'uploadTab')">Smart Upload</button>
-            <button class="tab-btn" id="tabBtnBlacklistAudit" style="background-color:#9f1239; color:white;" onclick="switchTab(event, 'blacklistAuditTab'); loadBlacklistAudit();">🚨 Blacklist</button>
-            <button class="tab-btn" id="tabBtnCce" onclick="switchTab(event, 'cceTab')">CCE Master</button>
-            <button class="tab-btn" id="tabBtnAdvisor" onclick="switchTab(event, 'advisorTab')">Advisor Master</button>
-            <button class="tab-btn" id="tabBtnAdminUser" onclick="switchTab(event, 'adminUserTab')">Admin Master</button>
-            <button class="tab-btn" id="tabBtnUploaderUser" onclick="switchTab(event, 'uploaderUserTab')">Uploader Master</button>
-            <button class="tab-btn" id="tabBtnTech" onclick="switchTab(event, 'techTab')">Tech Master</button>
-            <button class="tab-btn" id="tabBtnPdCharge" onclick="switchTab(event, 'pdChargeTab')">P&amp;D Charge</button>
-            <button class="tab-btn" id="tabBtnBranchMapping" onclick="switchTab(event, 'branchMappingTab'); loadStaffBranchHistory();">🏢 Branch History</button>
-            <button class="tab-btn" id="tabBtnScheduleMaster" style="display:none; background-color:#0f766e; color:white;" onclick="switchTab(event, 'scheduleMasterTab'); loadScheduleMaster();">📅 Schedule Master</button>
-            <button class="tab-btn" id="tabBtnTemplates" style="display:none; background-color:#1d4ed8; color:white;" onclick="switchTab(event, 'templatesTab'); loadMessageTemplates();">💬 SMS/WA Templates</button>
-            <button class="tab-btn" id="tabBtnSecurity" style="display:none; background-color:#991b1b; color:white;" onclick="switchTab(event, 'securityTab'); loadSecurityAuditLogs();">🛡️ Security &amp; Storage</button>
-            <button class="tab-btn" id="tabBtnRoleMatrix" style="display:none; background-color:#4c1d95; color:white;" onclick="switchTab(event, 'roleMatrixTab'); loadRoleMatrix();">🛡 Role Matrix</button>
-            <button class="tab-btn" id="tabBtnDbViewer" style="display:none; background-color:#744210; color:white;" onclick="switchTab(event, 'dbViewerTab'); loadDbViewerData(); loadUploadAuditSummary();">Database</button>
-            <a href="/followup_dashboard" class="tab-btn followup-nav-btn" id="followupNavBtn">Follow-up Dashboard</a>
-            <a href="/call_register_audit" class="tab-btn" id="callRegisterVerifyNavBtn" style="display:none; background-color:#0f766e; color:white;">📞 Call Register Verify</a>
-            <a href="/md_dashboard" class="tab-btn" id="mdDashboardNavBtn" style="display:none; background:linear-gradient(135deg,#0f172a,#1e3a8a); color:#ffffff;">📊 MD Live Screen</a>
+        <!-- CORPORATE 4-GROUP MASTER NAVIGATION (keeps every original tabBtn ID intact!) -->
+        <div class="dash-cat-bar">
+            <div class="dash-cat-left">
+                <button type="button" class="dash-cat-btn active" id="dashCat-upload" onclick="selectDashCategory('upload')">📤 Upload &amp; Verify</button>
+                <button type="button" class="dash-cat-btn" id="dashCat-staff" onclick="selectDashCategory('staff')">👥 Staff &amp; Masters</button>
+                <button type="button" class="dash-cat-btn" id="dashCat-settings" onclick="selectDashCategory('settings')">⚙️ Settings</button>
+                <button type="button" class="dash-cat-btn" id="dashCat-security" onclick="selectDashCategory('security')">🛡️ Security &amp; Audit</button>
+            </div>
+            <div class="dash-cat-right">
+                <a href="/followup_dashboard" class="tab-btn followup-nav-btn" id="followupNavBtn">Follow-up Dashboard</a>
+                <a href="/call_register_audit" class="tab-btn" id="callRegisterVerifyNavBtn" style="display:none; background-color:#0f766e; color:white;">📞 Call Verify</a>
+                <a href="/md_dashboard" class="tab-btn" id="mdDashboardNavBtn" style="display:none; background:linear-gradient(135deg,#1d4ed8,#0f172a); color:#ffffff; border:1px solid rgba(255,255,255,0.2);">📊 MD Live</a>
+            </div>
+        </div>
+        <div class="dash-sub-bar" id="mainNavTabs">
+            <button class="tab-btn active" data-cat="upload" id="tabBtnUpload" onclick="switchTab(event, 'uploadTab')">📤 Smart Upload &amp; DMS Verify</button>
+            <button class="tab-btn" data-cat="staff" id="tabBtnCce" onclick="switchTab(event, 'cceTab')">CCE Master</button>
+            <button class="tab-btn" data-cat="staff" id="tabBtnAdvisor" onclick="switchTab(event, 'advisorTab')">Advisor Master</button>
+            <button class="tab-btn" data-cat="staff" id="tabBtnTech" onclick="switchTab(event, 'techTab')">Tech Master</button>
+            <button class="tab-btn" data-cat="staff" id="tabBtnAdminUser" onclick="switchTab(event, 'adminUserTab')">Admin Master</button>
+            <button class="tab-btn" data-cat="staff" id="tabBtnUploaderUser" onclick="switchTab(event, 'uploaderUserTab')">Uploader Master</button>
+            <button class="tab-btn" data-cat="staff" id="tabBtnBranchMapping" onclick="switchTab(event, 'branchMappingTab'); loadStaffBranchHistory();">🏢 Branch / Bay History</button>
+            <button class="tab-btn" data-cat="settings" id="tabBtnPdCharge" onclick="switchTab(event, 'pdChargeTab')">P&amp;D Charge</button>
+            <button class="tab-btn" data-cat="settings" id="tabBtnScheduleMaster" style="display:none;" onclick="switchTab(event, 'scheduleMasterTab'); loadScheduleMaster();">📅 Schedule Master</button>
+            <button class="tab-btn" data-cat="settings" id="tabBtnTemplates" style="display:none;" onclick="switchTab(event, 'templatesTab'); loadMessageTemplates();">💬 SMS/WA Templates</button>
+            <button class="tab-btn" data-cat="security" id="tabBtnBlacklistAudit" onclick="switchTab(event, 'blacklistAuditTab'); loadBlacklistAudit();">🚨 Blacklist Audit</button>
+            <button class="tab-btn" data-cat="security" id="tabBtnSecurity" style="display:none;" onclick="switchTab(event, 'securityTab'); loadSecurityAuditLogs();">🛡️ Security &amp; Storage</button>
+            <button class="tab-btn" data-cat="security" id="tabBtnRoleMatrix" style="display:none;" onclick="switchTab(event, 'roleMatrixTab'); loadRoleMatrix();">🛡 Role Matrix</button>
+            <button class="tab-btn" data-cat="security" id="tabBtnDbViewer" style="display:none;" onclick="switchTab(event, 'dbViewerTab'); loadDbViewerData(); loadUploadAuditSummary();">Database</button>
         </div>
 
         <!-- 1. SINGLE SMART UPLOAD TAB -->
@@ -1951,6 +1974,23 @@
             }
         }
 
+        let _activeDashCat = 'upload';
+        function applyDashCategoryFilter(cat) {
+            _activeDashCat = cat || 'upload';
+            document.querySelectorAll('.dash-cat-btn').forEach(b => b.classList.remove('active'));
+            const cBtn = document.getElementById('dashCat-' + _activeDashCat);
+            if (cBtn) cBtn.classList.add('active');
+            document.querySelectorAll('#mainNavTabs .tab-btn[data-cat]').forEach(b => {
+                b.classList.toggle('cat-hide', b.getAttribute('data-cat') !== _activeDashCat);
+            });
+        }
+        function selectDashCategory(cat) {
+            applyDashCategoryFilter(cat);
+            const firstVis = Array.from(document.querySelectorAll(`#mainNavTabs .tab-btn[data-cat="${cat}"]`)).find(b => !b.classList.contains('cat-hide') && b.style.display !== 'none');
+            if (firstVis) firstVis.click();
+        }
+        document.addEventListener('DOMContentLoaded', () => applyDashCategoryFilter('upload'));
+
         function switchTab(evt, tabName) {
             let tabs = document.getElementsByClassName("tab-content");
             for (let t of tabs) t.classList.remove("active");
@@ -1961,7 +2001,11 @@
                 }
             }
             document.getElementById(tabName).classList.add("active");
-            evt.currentTarget.classList.add("active");
+            if (evt && evt.currentTarget) {
+                evt.currentTarget.classList.add("active");
+                const btnCat = evt.currentTarget.getAttribute && evt.currentTarget.getAttribute('data-cat');
+                if (btnCat && btnCat !== _activeDashCat) applyDashCategoryFilter(btnCat);
+            }
             if (tabName === 'cceTab') {
                 loadAllocationSummary();
             }
@@ -2881,89 +2925,6 @@
                     if (document.getElementById('shuffleToDate') && !document.getElementById('shuffleToDate').value) document.getElementById('shuffleToDate').value = todayIso;
                 }
             } catch (e) { console.error(e); }
-        }
-
-        async function runCceReshuffle() {
-            const source_cce = document.getElementById('shuffleSourceCce')?.value || '';
-            const mode = document.getElementById('shuffleMode')?.value || 'temporary';
-            const from_date = document.getElementById('shuffleFromDate')?.value || '';
-            const to_date = document.getElementById('shuffleToDate')?.value || '';
-            const reason = document.getElementById('shuffleReason')?.value.trim() || '';
-            const stages = Array.from(document.querySelectorAll('.shuffle-stage-chk:checked')).map(x => x.value);
-            const target_cces = Array.from(document.querySelectorAll('.shuffle-target-chk:checked')).map(x => x.value);
-            const msgEl = document.getElementById('cceShuffleMsg');
-            const res = await fetch('/api/cce/reshuffle', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ source_cce, mode, stages, target_cces, from_date, to_date, reason, actor_name: localStorage.getItem('userName') || 'Admin' })
-            });
-            const d = await res.json();
-            msgEl.style.color = res.ok ? '#047857' : '#dc2626';
-            msgEl.innerText = d.message || 'Done';
-            if (res.ok) await loadCCEs();
-        }
-
-        async function loadUnmappedDmsNames() {
-            const box = document.getElementById('unmappedDmsBox');
-            if (!box) return;
-            box.style.display = 'block';
-            box.innerHTML = 'Checking S604/S605/S702 unmapped names...';
-            const res = await fetch('/api/admin/unmapped_dms_names');
-            const d = await res.json();
-            if (!res.ok) { box.innerText = d.message || 'Error'; return; }
-            const advs = d.unmapped_advisors || [];
-            const techs = d.unmapped_technicians || [];
-            if (!advs.length && !techs.length) {
-                box.innerHTML = '<b style="color:#047857;">✅ All S604/S605/S702 Advisor &amp; Technician names are mapped cleanly!</b>';
-                return;
-            }
-            const advOpts = (cachedUsersByRole.advisor || []).map(a => `<option value="${a.name}">${a.name}</option>`).join('');
-            const techOpts = (cachedUsersByRole.technician || []).map(t => `<option value="${t.name}">${t.name}</option>`).join('');
-            window._lastUnmappedAdvisors = advs.map(u => u.name);
-            window._lastUnmappedTechs = techs.map(u => u.name);
-            box.innerHTML = `
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
-                    <b>Unmapped DMS Advisors (${advs.length}):</b>
-                    ${advs.length ? `<button type="button" class="action-btn" style="background:#0f766e;" onclick="addUnmappedDmsStaff('advisor', window._lastUnmappedAdvisors)">➕ Add All Advisors to Master (${advs.length})</button>` : ''}
-                </div>
-                ${advs.map(u => `<div style="margin:4px 0; display:flex; align-items:center; gap:5px; flex-wrap:wrap;"><span>${u.name} (${u.count})</span> <button type="button" class="action-btn" style="background:#047857;" onclick="addUnmappedDmsStaff('advisor',['${u.name.replace(/'/g,"\\'")}'])">➕ Add to Master</button> <span>→</span> <select id="mapAdv_${u.name.replace(/\W+/g,'_')}"><option value="">-- Select Advisor --</option>${advOpts}</select> <button type="button" class="action-btn" onclick="mapUnmappedDmsAlias('advisor','${u.name.replace(/'/g,"\\'")}','mapAdv_${u.name.replace(/\W+/g,'_')}')">Map &amp; Auto-Sync</button></div>`).join('') || 'None'}
-                <br>
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
-                    <b>Unmapped DMS Technicians (${techs.length}):</b>
-                    ${techs.length ? `<button type="button" class="action-btn" style="background:#0f766e;" onclick="addUnmappedDmsStaff('technician', window._lastUnmappedTechs)">➕ Add All Technicians to Master (${techs.length})</button>` : ''}
-                </div>
-                ${techs.map(u => `<div style="margin:4px 0; display:flex; align-items:center; gap:5px; flex-wrap:wrap;"><span>${u.name} (${u.count})</span> <button type="button" class="action-btn" style="background:#047857;" onclick="addUnmappedDmsStaff('technician',['${u.name.replace(/'/g,"\\'")}'])">➕ Add to Master</button> <span>→</span> <select id="mapTech_${u.name.replace(/\W+/g,'_')}"><option value="">-- Select Tech --</option>${techOpts}</select> <button type="button" class="action-btn" onclick="mapUnmappedDmsAlias('technician','${u.name.replace(/'/g,"\\'")}','mapTech_${u.name.replace(/\W+/g,'_')}')">Map &amp; Auto-Sync</button></div>`).join('') || 'None'}
-            `;
-        }
-
-        async function addUnmappedDmsStaff(staff_role, names) {
-            if (!Array.isArray(names) || !names.length) return;
-            if (names.length > 1 && !confirm(`Add all ${names.length} ${staff_role}(s) to Master?`)) return;
-            const res = await fetch('/api/admin/add_unmapped_dms_staff', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ staff_role, names })
-            });
-            const d = await res.json().catch(() => ({}));
-            alert(d.message || 'Done');
-            if (res.ok) {
-                if (staff_role === 'advisor' && typeof loadAdvisors === 'function') await loadAdvisors();
-                if (staff_role === 'technician' && typeof loadTechniciansMaster === 'function') await loadTechniciansMaster();
-                await loadUnmappedDmsNames();
-            }
-        }
-
-        async function mapUnmappedDmsAlias(staff_role, dms_alias, selId) {
-            const canonical_name = document.getElementById(selId)?.value || '';
-            if (!canonical_name) { alert('Select target staff name!'); return; }
-            const res = await fetch('/api/admin/map_dms_alias', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ staff_role, canonical_name, dms_alias })
-            });
-            const d = await res.json();
-            alert(d.message || 'Mapped');
-            if (res.ok) loadUnmappedDmsNames();
         }
 
         function editAdvisor(name, branch, mobile, loginId, password, pdCat, status) {
