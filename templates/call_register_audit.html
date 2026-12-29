@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="ta">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Call Register Verification Audit</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+            margin: 0;
+            background: #f1f5f9;
+            color: #0f172a;
+        }
+        .topbar {
+            background: linear-gradient(135deg, #0f172a, #1e3a8a);
+            color: #fff;
+            padding: 14px 20px;
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+        }
+        .topbar h1 { margin: 0; font-size: 18px; }
+        .topbar-sub { font-size: 12px; color: #bfdbfe; margin-top: 2px; }
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            border: none;
+            border-radius: 7px;
+            padding: 8px 14px;
+            font-size: 12.5px;
+            font-weight: 700;
+            cursor: pointer;
+            text-decoration: none;
+            color: #fff;
+            background: #2563eb;
+        }
+        .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+        .btn-green { background: #15803d; }
+        .btn-slate { background: #475569; }
+        .btn-dark { background: #0f172a; }
+        .btn-sm { padding: 5px 10px; font-size: 11.5px; }
+        .container { max-width: 1440px; margin: 16px auto; padding: 0 14px 40px; }
+        .card {
+            background: #fff;
+            border: 1px solid #cbd5e1;
+            border-radius: 10px;
+            padding: 16px;
+            margin-bottom: 14px;
+            box-shadow: 0 2px 8px rgba(15,23,42,0.05);
+        }
+        .card h2 { margin: 0 0 10px; font-size: 15px; color: #1e3a8a; }
+        .upload-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            align-items: flex-end;
+        }
+        .field label { display: block; font-size: 11.5px; font-weight: 700; color: #334155; margin-bottom: 4px; }
+        .field input[type="file"], .field select, .field input[type="text"] {
+            padding: 7px 10px;
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            font-size: 12.5px;
+            background: #fff;
+        }
+        .rule-note {
+            margin-top: 10px;
+            padding: 9px 12px;
+            background: #eff6ff;
+            border: 1px solid #bfdbfe;
+            border-radius: 7px;
+            font-size: 12px;
+            color: #1e3a8a;
+            line-height: 1.5;
+        }
+        .kpi-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+            gap: 10px;
+            margin-bottom: 12px;
+        }
+        .kpi {
+            border-radius: 9px;
+            padding: 10px 12px;
+            border: 1px solid #cbd5e1;
+            background: #f8fafc;
+        }
+        .kpi-lbl { font-size: 11px; font-weight: 700; color: #475569; }
+        .kpi-val { font-size: 22px; font-weight: 800; margin-top: 2px; }
+        .kpi-sub { font-size: 10.5px; color: #64748b; margin-top: 2px; }
+        .table-wrap { overflow-x: auto; border: 1px solid #e2e8f0; border-radius: 8px; }
+        table { width: 100%; border-collapse: collapse; font-size: 12px; background: #fff; }
+        th, td { padding: 7px 9px; border-bottom: 1px solid #e2e8f0; text-align: left; vertical-align: top; }
+        th { background: #1e3a8a; color: #fff; font-weight: 700; white-space: nowrap; position: sticky; top: 0; }
+        tr:hover td { background: #f8fafc; }
+        .badge {
+            display: inline-block;
+            padding: 2px 7px;
+            border-radius: 999px;
+            font-size: 10.5px;
+            font-weight: 700;
+            color: #fff;
+            white-space: nowrap;
+        }
+        .pill-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; align-items: center; }
+        .pill {
+            border: 1px solid #cbd5e1;
+            background: #fff;
+            color: #334155;
+            padding: 5px 10px;
+            border-radius: 999px;
+            font-size: 11.5px;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        .pill.active { background: #1e3a8a; color: #fff; border-color: #1e3a8a; }
+        .msg { font-size: 12.5px; font-weight: 700; margin-top: 8px; }
+        .msg-err { color: #b91c1c; }
+        .msg-ok { color: #15803d; }
+        .num { text-align: right; font-variant-numeric: tabular-nums; }
+        .muted { color: #64748b; font-size: 11px; }
+    </style>
+</head>
+<body>
+    <div class="topbar">
+        <div>
+            <h1>📞 Call Register Verification Audit</h1>
+            <div class="topbar-sub">
+                Balasanka Tracker 'Call register' Sheet vs Portal Follow-up Entries — உண்மையான ஃபாலோ-அப் சரிபார்ப்பு
+            </div>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <a href="/dashboard" class="btn btn-slate btn-sm">⬅ Master Dashboard</a>
+            <a href="/followup_dashboard" class="btn btn-dark btn-sm">📋 Follow-up Dashboard</a>
+        </div>
+    </div>
+
+    <div class="container">
+        <div class="card">
+            <h2>1. Call List Excel அப்லோடு (1 நாள் அல்லது 10 நாட்கள் ரிப்போர்ட்)</h2>
+            <div class="upload-row">
+                <div class="field">
+                    <label for="crFileInp">Excel File (.xlsx / .xls)</label>
+                    <input type="file" id="crFileInp" accept=".xlsx,.xls">
+                </div>
+                <div class="field" id="showroomWrap" style="display:none;">
+                    <label for="crShowroomSel">Showroom Filter</label>
+                    <select id="crShowroomSel"><option value="All">All Showrooms</option></select>
+                </div>
+                <button type="button" class="btn" id="btnRunAudit" onclick="uploadAndAudit()">
+                    🔍 Upload &amp; Verify Calls
+                </button>
+                <a id="btnExportXlsx" class="btn btn-green" style="display:none;" target="_blank">
+                    📥 Download Excel Report
+                </a>
+            </div>
+            <div id="uploadMsg" class="msg"></div>
+            <div class="rule-note">
+                <b>சரிபார்ப்பு விதிகள்:</b><br>
+                • <b>Call register</b> என்ற Sheet மட்டும் எடுக்கப்படும் (மற்ற summary சீட்டுகள் குழப்பம் இல்லாமல் தவிர்க்கப்படும்).<br>
+                • முதலில் <b>CCE பெயர்</b> (Name) `Agent` காலத்தில் தேடப்படும் → பெயர் இல்லையென்றால் மட்டுமே நமது சாஃப்ட்வேர் <b>CCE Master மொபைல் நம்பர்</b> தேடப்படும்.<br>
+                • ஃபைலில் இருக்கும் <b>தேதி(கள்) மட்டுமே</b> சரிபார்க்கப்படும் (1 நாள் அல்லது பல நாட்கள்).<br>
+                • ஒரு தேதியில் ஒரு CCE-யின் கால் லிஸ்ட் (பெயர்/நம்பர்) ஃபைலில் இல்லையெனில் <b>Data Not Available</b> எனக் காட்டப்படும் (தவறாக "No Call / Fake" எனக் காட்டப்படாது).
+            </div>
+        </div>
+
+        <div id="resultsWrap" style="display:none;">
+            <div class="card">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                    <h2 style="margin:0;" id="resultTitle">2. ஆய்வு சுருக்கம் (Audit Summary)</h2>
+                    <span class="muted" id="resultMeta"></span>
+                </div>
+                <div class="kpi-grid" id="kpiGrid"></div>
+            </div>
+
+            <div class="card">
+                <h2>3. CCE வாரியான சரிபார்ப்பு (CCE-wise Summary)</h2>
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>CCE Name</th>
+                                <th>Branch</th>
+                                <th>Matched Agent(s)</th>
+                                <th>Match Type</th>
+                                <th>Master Mobile(s)</th>
+                                <th class="num">Entries</th>
+                                <th class="num">Verified Conn</th>
+                                <th class="num">Verified Attempt</th>
+                                <th class="num">Short &lt;10s</th>
+                                <th class="num">Mismatch</th>
+                                <th class="num">No Call Found</th>
+                                <th class="num">Data N/A</th>
+                                <th class="num">Genuine %</th>
+                                <th class="num">Register Calls</th>
+                                <th class="num">Talk (min)</th>
+                            </tr>
+                        </thead>
+                        <tbody id="cceSummaryBody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="card" id="dateSummaryCard" style="display:none;">
+                <h2>4. தேதி வாரியான சுருக்கம் (Date-wise Breakdown)</h2>
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Date</th>
+                                <th class="num">Register Calls</th>
+                                <th class="num">Portal Entries</th>
+                                <th class="num">Verified</th>
+                                <th class="num">Short &lt;10s</th>
+                                <th class="num">Mismatch</th>
+                                <th class="num">No Call Found</th>
+                                <th class="num">Data N/A</th>
+                            </tr>
+                        </thead>
+                        <tbody id="dateSummaryBody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="card">
+                <h2>5. ஒவ்வொரு ஃபாலோ-அப் என்ட்ரியின் விவரம் (Detailed Entry Audit)</h2>
+                <div class="pill-bar" id="verdictPills"></div>
+                <div class="upload-row" style="margin-bottom:10px;">
+                    <div class="field">
+                        <label for="fltCce">CCE Filter</label>
+                        <select id="fltCce" onchange="renderDetailsTable()"><option value="">All CCEs</option></select>
+                    </div>
+                    <div class="field">
+                        <label for="fltDate">Date Filter</label>
+                        <select id="fltDate" onchange="renderDetailsTable()"><option value="">All Dates</option></select>
+                    </div>
+                    <div class="field" style="flex:1; min-width:200px;">
+                        <label for="fltSearch">Search (Customer / Reg / Phone / Remarks)</label>
+                        <input type="text" id="fltSearch" placeholder="Type to search..." oninput="renderDetailsTable()" style="width:100%;">
+                    </div>
+                </div>
+                <div class="muted" id="detailCountNote" style="margin-bottom:6px;"></div>
+                <div class="table-wrap" style="max-height:540px; overflow:auto;">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Date / Time</th>
+                                <th>CCE</th>
+                                <th>Customer / Vehicle</th>
+                                <th>Customer Phone(s)</th>
+                                <th>Portal Status</th>
+                                <th>Verdict</th>
+                                <th>Matched Call(s)</th>
+                                <th>Notes / Remarks</th>
+                            </tr>
+                        </thead>
+                        <tbody id="detailsBody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="card" id="unmappedCard" style="display:none;">
+                <h2>6. Unmapped Call Register Agents (CCE Master-ல் Match ஆகாதவை)</h2>
+                <div class="muted" style="margin-bottom:8px;">இவை Advisors / Spares / Uploader / வேறு எண்களாக இருக்கலாம். CCE ஃபோன் எண்ணாக இருந்தால் CCE Master-ல் அந்த நம்பரை அப்டேட் செய்யவும்.</div>
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Agent (Name / Phone)</th>
+                                <th class="num">Calls</th>
+                                <th class="num">Connected</th>
+                                <th class="num">Unique Numbers</th>
+                                <th>Showroom(s)</th>
+                                <th>Date(s)</th>
+                                <th>Hint</th>
+                            </tr>
+                        </thead>
+                        <tbody id="unmappedBody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>📜 பழைய ஆய்வுகள் (Recent Audit History)</h2>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Uploaded At</th>
+                            <th>File</th>
+                            <th>Dates</th>
+                            <th>Showroom</th>
+                            <th class="num">Calls</th>
+                            <th class="num">Entries</th>
+                            <th class="num">Verified</th>
+                            <th class="num">Short</th>
+                            <th class="num">Mismatch</th>
+                            <th class="num">No Call</th>
+                            <th class="num">Data N/A</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="historyBody"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let _curAudit = null;
+        let _curVerdictFilter = 'all';
+
+        function esc(s) {
+            return String(s == null ? '' : s)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        }
+
+        function matchMethodLabel(m) {
+            if (m === 'name_exact') return 'Name (Exact)';
+            if (m === 'name_first') return 'Name (First)';
+            if (m === 'mobile') return 'Mobile No';
+            if (m === 'not_found') return 'Data N/A';
+            if (m === 'not_in_master') return 'Not in Master';
+            return m || '-';
+        }
+
+        async function uploadAndAudit() {
+            const inp = document.getElementById('crFileInp');
+            const msg = document.getElementById('uploadMsg');
+            const btn = document.getElementById('btnRunAudit');
+            if (!inp.files || !inp.files[0]) {
+                msg.className = 'msg msg-err';
+                msg.innerText = 'முதலில் Call List Excel ஃபைலைத் தேர்வு செய்யவும்.';
+                return;
+            }
+            const fd = new FormData();
+            fd.append('file', inp.files[0]);
+            const srSel = document.getElementById('crShowroomSel');
+            if (srSel && srSel.value && srSel.value !== 'All') {
+                fd.append('showroom', srSel.value);
+            }
+            btn.disabled = true;
+            btn.innerText = '⏳ Verifying...';
+            msg.className = 'msg';
+            msg.innerText = 'Call register சீட்டை வாசித்து போர்ட்டல் என்ட்ரிகளுடன் ஒப்பிட்டு வருகிறது...';
+            try {
+                const res = await fetch('/api/call_register_audit/upload', { method: 'POST', body: fd });
+                const d = await res.json();
+                if (!res.ok || d.status !== 'success') {
+                    msg.className = 'msg msg-err';
+                    msg.innerText = d.message || 'Verification failed.';
+                    return;
+                }
+                msg.className = 'msg msg-ok';
+                msg.innerText = `✅ சரிபார்ப்பு முடிந்தது! (${d.summary.total_calls} கால்கள் | ${d.summary.date_count} நாள்(கள்) | ${d.summary.total_entries} என்ட்ரிகள்)`;
+                renderAudit(d);
+                loadHistory();
+            } catch (e) {
+                msg.className = 'msg msg-err';
+                msg.innerText = 'Network / server error: ' + e;
+            } finally {
+                btn.disabled = false;
+                btn.innerText = '🔍 Upload & Verify Calls';
+            }
+        }
+
+        function renderAudit(d) {
+            _curAudit = d;
+            _curVerdictFilter = 'all';
+            document.getElementById('resultsWrap').style.display = 'block';
+            const expBtn = document.getElementById('btnExportXlsx');
+            expBtn.href = `/api/call_register_audit/export/${d.audit_id}`;
+            expBtn.style.display = 'inline-flex';
+
+            const s = d.summary || {};
+            document.getElementById('resultTitle').innerText = `2. ஆய்வு சுருக்கம் — ${d.filename || ''}`;
+            document.getElementById('resultMeta').innerText = `Sheet: ${s.sheet_used || 'Call register'} | Dates: ${(s.dates || []).join(', ')} | Showroom: ${s.showroom_filter || 'All'} | Uploaded: ${d.uploaded_at || ''} (${d.uploaded_by || ''})`;
+
+            // Showroom dropdown populate if multiple
+            const availSr = s.available_showrooms || [];
+            const srWrap = document.getElementById('showroomWrap');
+            const srSel = document.getElementById('crShowroomSel');
+            if (availSr.length > 1) {
+                srWrap.style.display = 'block';
+                const prev = s.showroom_filter || 'All';
+                srSel.innerHTML = `<option value="All">All Showrooms</option>` + availSr.map(x =>
+                    `<option value="${esc(x.name)}" ${prev === x.name ? 'selected' : ''}>${esc(x.name)} (${x.count})</option>`
+                ).join('');
+            }
+
+            const genTxt = s.genuine_pct != null ? `${s.genuine_pct}%` : 'N/A';
+            document.getElementById('kpiGrid').innerHTML = `
+                <div class="kpi" style="background:#eff6ff; border-color:#bfdbfe;">
+                    <div class="kpi-lbl">Register Calls</div>
+                    <div class="kpi-val" style="color:#1e3a8a;">${s.total_calls || 0}</div>
+                    <div class="kpi-sub">${s.date_count || 0} Day(s)</div>
+                </div>
+                <div class="kpi">
+                    <div class="kpi-lbl">Portal CCE Entries</div>
+                    <div class="kpi-val">${s.total_entries || 0}</div>
+                    <div class="kpi-sub">Auditable: ${s.auditable_entries || 0}</div>
+                </div>
+                <div class="kpi" style="background:#f0fdf4; border-color:#86efac;">
+                    <div class="kpi-lbl">✅ Verified Calls</div>
+                    <div class="kpi-val" style="color:#15803d;">${s.verified_total || 0}</div>
+                    <div class="kpi-sub">Conn: ${s.verified_connected || 0} | Att: ${s.verified_attempted || 0}</div>
+                </div>
+                <div class="kpi" style="background:#fefce8; border-color:#fde047;">
+                    <div class="kpi-lbl">⏱️ Short (&lt;10s)</div>
+                    <div class="kpi-val" style="color:#a16207;">${s.short_call || 0}</div>
+                    <div class="kpi-sub">Connected &lt; 10 sec</div>
+                </div>
+                <div class="kpi" style="background:#fff7ed; border-color:#fdba74;">
+                    <div class="kpi-lbl">⚠️ Status Mismatch</div>
+                    <div class="kpi-val" style="color:#c2410c;">${s.mismatch_total || 0}</div>
+                    <div class="kpi-sub">Conn/Unreach: ${s.mismatch_connected || 0} | 0s: ${s.mismatch_unanswered || 0}</div>
+                </div>
+                <div class="kpi" style="background:#fef2f2; border-color:#fecaca;">
+                    <div class="kpi-lbl">🚨 No Call Found</div>
+                    <div class="kpi-val" style="color:#b91c1c;">${s.no_call_found || 0}</div>
+                    <div class="kpi-sub">CCE list present, 0 calls!</div>
+                </div>
+                <div class="kpi" style="background:#f8fafc;">
+                    <div class="kpi-lbl">⚪ Data N/A</div>
+                    <div class="kpi-val" style="color:#64748b;">${s.data_na || 0}</div>
+                    <div class="kpi-sub">CCE missing in file</div>
+                </div>
+                <div class="kpi" style="background:#ecfeff; border-color:#67e8f9;">
+                    <div class="kpi-lbl">Genuine %</div>
+                    <div class="kpi-val" style="color:#0e7490;">${genTxt}</div>
+                    <div class="kpi-sub">Excludes Data N/A</div>
+                </div>
+            `;
+
+            // CCE summary
+            const cceRows = s.cce_summary || [];
+            document.getElementById('cceSummaryBody').innerHTML = cceRows.length ? cceRows.map(c => `
+                <tr>
+                    <td><b>${esc(c.cce_name)}</b></td>
+                    <td>${esc(c.branch || '-')}</td>
+                    <td>${esc(c.matched_agents)}</td>
+                    <td><span class="badge" style="background:${c.match_method === 'not_found' || c.match_method === 'not_in_master' ? '#64748b' : (c.match_method === 'mobile' ? '#0f766e' : '#1d4ed8')};">${esc(matchMethodLabel(c.match_method))}</span></td>
+                    <td class="muted">${esc(c.mobiles)}</td>
+                    <td class="num"><b>${c.total_entries}</b></td>
+                    <td class="num" style="color:#15803d; font-weight:700;">${c.verified_connected}</td>
+                    <td class="num" style="color:#0f766e; font-weight:700;">${c.verified_attempted}</td>
+                    <td class="num" style="color:#a16207;">${c.short_call}</td>
+                    <td class="num" style="color:#c2410c;">${c.mismatch_connected + c.mismatch_unanswered}</td>
+                    <td class="num" style="color:${c.no_call_found ? '#b91c1c' : '#334155'}; font-weight:800;">${c.no_call_found}</td>
+                    <td class="num" style="color:#64748b;">${c.data_na}</td>
+                    <td class="num"><b>${c.genuine_pct != null ? c.genuine_pct + '%' : 'N/A'}</b></td>
+                    <td class="num">${c.register_calls}</td>
+                    <td class="num">${c.register_talk_min}</td>
+                </tr>
+            `).join('') : '<tr><td colspan="15" style="text-align:center; padding:14px;">Data இல்லை.</td></tr>';
+
+            // Date summary
+            const dtRows = s.date_summary || [];
+            const dtCard = document.getElementById('dateSummaryCard');
+            dtCard.style.display = dtRows.length ? 'block' : 'none';
+            document.getElementById('dateSummaryBody').innerHTML = dtRows.map(x => `
+                <tr>
+                    <td><b>${esc(x.date)}</b></td>
+                    <td class="num">${x.register_calls}</td>
+                    <td class="num">${x.total_entries}</td>
+                    <td class="num" style="color:#15803d; font-weight:700;">${x.verified}</td>
+                    <td class="num" style="color:#a16207;">${x.short_call}</td>
+                    <td class="num" style="color:#c2410c;">${x.mismatch}</td>
+                    <td class="num" style="color:#b91c1c; font-weight:700;">${x.no_call_found}</td>
+                    <td class="num" style="color:#64748b;">${x.data_na}</td>
+                </tr>
+            `).join('');
+
+            // Filters
+            const details = d.details || [];
+            const uniqCces = [...new Set(details.map(x => x.cce_name).filter(Boolean))].sort();
+            const uniqDates = [...new Set(details.map(x => x.date).filter(Boolean))].sort().reverse();
+            document.getElementById('fltCce').innerHTML = `<option value="">All CCEs</option>` + uniqCces.map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('');
+            document.getElementById('fltDate').innerHTML = `<option value="">All Dates</option>` + uniqDates.map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('');
+
+            renderVerdictPills();
+            renderDetailsTable();
+
+            // Unmapped agents
+            const unm = d.unmapped_agents || [];
+            const unmCard = document.getElementById('unmappedCard');
+            unmCard.style.display = unm.length ? 'block' : 'none';
+            document.getElementById('unmappedBody').innerHTML = unm.map(u => `
+                <tr>
+                    <td><b>${esc(u.agent)}</b></td>
+                    <td class="num">${u.calls}</td>
+                    <td class="num">${u.connected}</td>
+                    <td class="num">${u.unique_numbers}</td>
+                    <td>${esc(u.showrooms)}</td>
+                    <td class="muted">${esc(u.dates)}</td>
+                    <td>${u.hint ? `<span class="badge" style="background:#334155;">${esc(u.hint)}</span>` : '-'}</td>
+                </tr>
+            `).join('');
+        }
+
+        function renderVerdictPills() {
+            const det = (_curAudit && _curAudit.details) || [];
+            const cnt = (fn) => det.filter(fn).length;
+            const pills = [
+                { k: 'all', lbl: `All (${det.length})` },
+                { k: 'no_call_found', lbl: `🚨 No Call Found (${cnt(x => x.verdict === 'no_call_found')})` },
+                { k: 'mismatch', lbl: `⚠️ Mismatch (${cnt(x => x.verdict.startsWith('mismatch'))})` },
+                { k: 'short_call', lbl: `⏱️ Short <10s (${cnt(x => x.verdict === 'short_call')})` },
+                { k: 'verified', lbl: `✅ Verified (${cnt(x => x.verdict.startsWith('verified'))})` },
+                { k: 'data_na', lbl: `⚪ Data N/A (${cnt(x => x.verdict === 'data_na')})` },
+            ];
+            document.getElementById('verdictPills').innerHTML = pills.map(p =>
+                `<button type="button" class="pill ${_curVerdictFilter === p.k ? 'active' : ''}" onclick="_curVerdictFilter='${p.k}'; renderVerdictPills(); renderDetailsTable();">${p.lbl}</button>`
+            ).join('');
+        }
+
+        function renderDetailsTable() {
+            const det = (_curAudit && _curAudit.details) || [];
+            const fCce = document.getElementById('fltCce').value;
+            const fDate = document.getElementById('fltDate').value;
+            const q = (document.getElementById('fltSearch').value || '').trim().toLowerCase();
+
+            const filtered = det.filter(x => {
+                if (_curVerdictFilter === 'mismatch' && !x.verdict.startsWith('mismatch')) return false;
+                if (_curVerdictFilter === 'verified' && !x.verdict.startsWith('verified')) return false;
+                if (!['all', 'mismatch', 'verified'].includes(_curVerdictFilter) && x.verdict !== _curVerdictFilter) return false;
+                if (fCce && x.cce_name !== fCce) return false;
+                if (fDate && x.date !== fDate) return false;
+                if (q) {
+                    const hay = `${x.customer_name} ${x.reg_no} ${x.phones} ${x.followup_status} ${x.contacted_status} ${x.remarks} ${x.other_agent_note}`.toLowerCase();
+                    if (!hay.includes(q)) return false;
+                }
+                return true;
+            });
+
+            document.getElementById('detailCountNote').innerText = `Showing ${filtered.length} of ${det.length} entries`;
+            document.getElementById('detailsBody').innerHTML = filtered.length ? filtered.map(x => `
+                <tr style="background:${x.verdict === 'no_call_found' ? '#fef2f2' : (x.verdict.startsWith('mismatch') ? '#fff7ed' : '#fff')};">
+                    <td><b>${esc(x.date)}</b><br><span class="muted">${esc(x.time)}</span></td>
+                    <td><b>${esc(x.cce_name)}</b><br><span class="muted">${esc(x.matched_agent)}</span></td>
+                    <td><b>${esc(x.customer_name || '-')}</b><br><span class="muted">${esc(x.reg_no || '')} ${esc(x.model || '')}</span></td>
+                    <td>${esc(x.phones || '-')}</td>
+                    <td><b>${esc(x.followup_status || x.action_type)}</b>${x.contacted_status ? `<br><span class="muted">${esc(x.contacted_status)}</span>` : ''}${x.to_stage ? `<br><span class="muted">→ ${esc(x.to_stage)}</span>` : ''}</td>
+                    <td><span class="badge" style="background:${esc(x.badge_color || '#475569')};">${esc(x.verdict_label)}</span></td>
+                    <td>${x.call_summary ? esc(x.call_summary) : '<span class="muted">—</span>'}${x.other_agent_note ? `<br><span style="color:#9a3412; font-size:10.5px; font-weight:700;">💡 ${esc(x.other_agent_note)}</span>` : ''}</td>
+                    <td class="muted">${esc(x.remarks || '-')}</td>
+                </tr>
+            `).join('') : '<tr><td colspan="8" style="text-align:center; padding:16px;">தேர்ந்தெடுத்த Filter-க்கு என்ட்ரி இல்லை.</td></tr>';
+        }
+
+        async function loadHistory() {
+            try {
+                const res = await fetch('/api/call_register_audit/history');
+                const d = await res.json();
+                if (!res.ok || d.status !== 'success') return;
+                const rows = d.history || [];
+                document.getElementById('historyBody').innerHTML = rows.length ? rows.map(h => `
+                    <tr>
+                        <td>${esc(h.uploaded_at)}<br><span class="muted">${esc(h.uploaded_by)}</span></td>
+                        <td><b>${esc(h.filename)}</b></td>
+                        <td class="muted">${esc((h.dates || []).join(', '))}</td>
+                        <td>${esc(h.showroom_filter || 'All')}</td>
+                        <td class="num">${h.total_calls}</td>
+                        <td class="num">${h.total_entries}</td>
+                        <td class="num" style="color:#15803d; font-weight:700;">${h.verified_count}</td>
+                        <td class="num" style="color:#a16207;">${h.short_call_count}</td>
+                        <td class="num" style="color:#c2410c;">${h.mismatch_count}</td>
+                        <td class="num" style="color:#b91c1c; font-weight:700;">${h.no_call_count}</td>
+                        <td class="num" style="color:#64748b;">${h.data_na_count}</td>
+                        <td>
+                            <button type="button" class="btn btn-sm" onclick="openAudit(${h.id})">View</button>
+                            <a href="/api/call_register_audit/export/${h.id}" target="_blank" class="btn btn-green btn-sm">Excel</a>
+                        </td>
+                    </tr>
+                `).join('') : '<tr><td colspan="12" style="text-align:center; padding:14px; color:#64748b;">இதுவரை Call Register ஆய்வு எதுவும் அப்லோடு செய்யப்படவில்லை.</td></tr>';
+            } catch (e) {}
+        }
+
+        async function openAudit(id) {
+            try {
+                const res = await fetch(`/api/call_register_audit/view/${id}`);
+                const d = await res.json();
+                if (res.ok && d.status === 'success') {
+                    renderAudit(d);
+                    window.scrollTo({ top: 180, behavior: 'smooth' });
+                }
+            } catch (e) {}
+        }
+
+        document.addEventListener('DOMContentLoaded', loadHistory);
+    </script>
+</body>
+</html>

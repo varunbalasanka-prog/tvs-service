@@ -693,6 +693,7 @@
                 </button>
                 <a href="/guide" target="_blank" class="top-btn" id="portalGuideBtn" style="background:#0f766e;" title="Open Visual Sample Guide &amp; SOP">📖 Portal Guide / SOP</a>
                 <button type="button" class="top-btn" id="topSelfCheckBtn" style="background:#475569; display:none;" onclick="openSelfCheckModal()" title="Self Error Check (Card View &amp; Stock Difference)">🛠️ Self Check</button>
+                <a href="/call_register_audit" class="top-btn" id="topCallVerifyBtn" style="background:#0f766e; display:none;" title="Admin / Super Admin: Upload Call Register Excel &amp; Verify Genuine Follow-up Calls">📞 Call Verify</a>
                 <button type="button" class="top-btn" id="topMisuseLogBtn" style="background:#7f1d1d; display:none;" onclick="openSuperAdminMisuseLogModal()" title="Super Admin Only: Misuse Attempts &amp; Security Audit Log">🕵️ Misuse Log</button>
                 <div id="topCceCardLimitWrap" style="display:none; align-items:center; gap:5px; background:#0f172a; color:#fff; padding:4px 8px; border-radius:7px; font-size:11.5px; font-weight:700;" title="Super Admin: Control how many pending cards a CCE sees at one time">
                     <span>🃏 CCE Cards:</span>
@@ -3263,6 +3264,8 @@
             const scBtnAll = document.getElementById('topSelfCheckBtn');
             const mlBtnAll = document.getElementById('topMisuseLogBtn');
             if (mlBtnAll) mlBtnAll.style.display = (role === 'super_admin') ? 'inline-flex' : 'none';
+            const cvBtnAll = document.getElementById('topCallVerifyBtn');
+            if (cvBtnAll) cvBtnAll.style.display = ['admin', 'super_admin'].includes(role) ? 'inline-flex' : 'none';
             const advStkBtnAll = document.getElementById('topAdvStockListBtn');
             if (advStkBtnAll) advStkBtnAll.style.display = ['advisor', 'admin', 'super_admin', 'uploader'].includes(role) ? 'inline-flex' : 'none';
 

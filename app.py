@@ -29,6 +29,7 @@ from complaint import complaint_bp
 from pickup_drop import pickup_drop_bp
 from technician_otp import tech_otp_bp
 from md_dashboard import md_dashboard_bp
+from call_register_audit import call_register_audit_bp
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -176,6 +177,8 @@ _ROUTE_MIN_ROLE = [
     ('/api/error_report/delete', 'admin'),
     ('/api/error_report/list', 'admin'),
     ('/api/security_audit_logs', 'admin'),
+    ('/api/call_register_audit/', 'admin'),
+    ('/call_register_audit', 'admin'),
     ('/api/upload_excel', 'uploader'),
     ('/api/upload_smart', 'uploader'),
     ('/api/upload_service_vehicles', 'uploader'),
@@ -515,6 +518,7 @@ app.register_blueprint(complaint_bp)
 app.register_blueprint(pickup_drop_bp)
 app.register_blueprint(tech_otp_bp)
 app.register_blueprint(md_dashboard_bp)
+app.register_blueprint(call_register_audit_bp)
 
 
 def get_authenticated_home_redirect():

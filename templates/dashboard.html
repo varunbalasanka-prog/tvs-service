@@ -204,6 +204,7 @@
             <button class="tab-btn" id="tabBtnRoleMatrix" style="display:none; background-color:#4c1d95; color:white;" onclick="switchTab(event, 'roleMatrixTab'); loadRoleMatrix();">🛡 Role Matrix</button>
             <button class="tab-btn" id="tabBtnDbViewer" style="display:none; background-color:#744210; color:white;" onclick="switchTab(event, 'dbViewerTab'); loadDbViewerData(); loadUploadAuditSummary();">Database</button>
             <a href="/followup_dashboard" class="tab-btn followup-nav-btn" id="followupNavBtn">Follow-up Dashboard</a>
+            <a href="/call_register_audit" class="tab-btn" id="callRegisterVerifyNavBtn" style="display:none; background-color:#0f766e; color:white;">📞 Call Register Verify</a>
             <a href="/md_dashboard" class="tab-btn" id="mdDashboardNavBtn" style="display:none; background:linear-gradient(135deg,#0f172a,#1e3a8a); color:#ffffff;">📊 MD Live Screen</a>
         </div>
 
@@ -1515,6 +1516,8 @@
             }
 
             document.getElementById('welcomeUser').innerText = `Welcome back, ${role === 'super_admin' ? 'Super Admin' : 'Admin'} (${savedName})!`;
+            const _crvBtn = document.getElementById('callRegisterVerifyNavBtn');
+            if (_crvBtn) _crvBtn.style.display = 'inline-block';
             if (role === 'super_admin') {
                 const mdBtn = document.getElementById('mdDashboardNavBtn');
                 if (mdBtn) mdBtn.style.display = 'inline-block';

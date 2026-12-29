@@ -148,6 +148,7 @@ TENANT_TABLES = frozenset({
     "booking_links", "cce_overtake_alerts", "misuse_audit_logs",
     "customer_phone_statuses", "wrong_numbers_registry", "phone_audit_history",
     "amc_service_master", "amc_contracts", "psf_refollowup_logs",
+    "call_register_audits",
 })
 
 _TENANT_BYPASS_LOCAL = threading.local()
@@ -1193,6 +1194,28 @@ CREATE TABLE IF NOT EXISTS login_sessions (
 
 CREATE INDEX IF NOT EXISTS idx_ls_session_date ON login_sessions(session_date);
 CREATE INDEX IF NOT EXISTS idx_ls_user_role ON login_sessions(user_role);
+
+CREATE TABLE IF NOT EXISTS call_register_audits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    filename TEXT DEFAULT '',
+    uploaded_by TEXT DEFAULT '',
+    uploaded_at TEXT NOT NULL,
+    showroom_filter TEXT DEFAULT '',
+    dates_json TEXT DEFAULT '[]',
+    total_calls INTEGER DEFAULT 0,
+    total_entries INTEGER DEFAULT 0,
+    verified_count INTEGER DEFAULT 0,
+    short_call_count INTEGER DEFAULT 0,
+    mismatch_count INTEGER DEFAULT 0,
+    no_call_count INTEGER DEFAULT 0,
+    data_na_count INTEGER DEFAULT 0,
+    summary_json TEXT DEFAULT '{}',
+    details_json TEXT DEFAULT '[]',
+    unmapped_agents_json TEXT DEFAULT '[]',
+    dealer_code TEXT DEFAULT 'SMM'
+);
+
+CREATE INDEX IF NOT EXISTS idx_cra_uploaded_at ON call_register_audits(uploaded_at);
 
 CREATE TABLE IF NOT EXISTS error_reports (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
