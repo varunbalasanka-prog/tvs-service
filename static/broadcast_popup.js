@@ -581,15 +581,61 @@
         } catch (e) {}
     }, true);
 
+    async function checkUnallocatedPickupAlert() {
+        const role = (localStorage.getItem('userRole') || '').trim().toLowerCase();
+        const cceName = (localStorage.getItem('userName') || '').trim();
+        if (role !== 'cce' || !cceName) return;
+        const UNALLOC_ID = 'cceUnallocatedPickupOverrideModal';
+        try {
+            const res = await fetch(`/api/cce/unallocated_pickup_alert?cce_name=${encodeURIComponent(cceName)}`);
+            if (!res.ok) return;
+            const d = await res.json();
+            let modal = document.getElementById(UNALLOC_ID);
+            if (!d || !d.show_alert) {
+                if (modal) modal.remove();
+                return;
+            }
+            if (!modal) {
+                modal = document.createElement('div');
+                modal.id = UNALLOC_ID;
+                modal.style.cssText = 'position:fixed;inset:0;z-index:9999998;background:rgba(127,29,29,0.82);display:flex;align-items:center;justify-content:center;padding:18px;font-family:inherit;';
+                document.body.appendChild(modal);
+                playAlertChime();
+            }
+            const itemsHtml = (d.items || []).map(it => `
+                <li style="margin-bottom:4px;"><b>${it.when}</b> — ${it.reg_no} (${it.customer_name}) · ${it.branch}</li>
+            `).join('');
+            const waBtns = (d.admin_contacts || []).map(a => `
+                <a href="${a.wa_url}" target="_blank" style="display:inline-block;padding:7px 12px;background:#15803d;color:#fff;border-radius:6px;text-decoration:none;font-weight:700;font-size:12px;">📲 Inform ${a.name} (WA)</a>
+            `).join(' ');
+            modal.innerHTML = `
+                <div style="background:#fff;color:#0f172a;max-width:480px;width:100%;border-radius:12px;padding:22px;border-top:6px solid #dc2626;box-shadow:0 24px 50px rgba(0,0,0,0.45);">
+                    <div style="font-size:32px;margin-bottom:6px;">🚨</div>
+                    <h3 style="margin:0 0 8px;color:#991b1b;font-size:17px;">Unallocated Pickup Alert (${d.count || 1})</h3>
+                    <p style="margin:0 0 12px;font-size:13.5px;font-weight:700;color:#7f1d1d;">${d.message}</p>
+                    <ul style="margin:0 0 14px;padding-left:18px;font-size:12px;color:#334155;max-height:140px;overflow-y:auto;">${itemsHtml}</ul>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;align-items:center;">
+                        ${waBtns}
+                        <button type="button" onclick="document.getElementById('${UNALLOC_ID}').remove()" style="padding:7px 14px;background:#dc2626;color:#fff;border:none;border-radius:6px;font-weight:700;cursor:pointer;">Acknowledge</button>
+                    </div>
+                </div>
+            `;
+        } catch (e) { /* ignore */ }
+    }
+
     window.addEventListener('DOMContentLoaded', function () {
         checkSessionHeartbeat();
         checkCceOvertakeAlerts();
         checkPendingBroadcast();
         checkGuideUpdateNotice();
+        checkUnallocatedPickupAlert();
         setInterval(() => {
             checkSessionHeartbeat();
             checkCceOvertakeAlerts();
         }, 6000);
-        setInterval(checkPendingBroadcast, 15000);
+        setInterval(() => {
+            checkPendingBroadcast();
+            checkUnallocatedPickupAlert();
+        }, 15000);
     });
 })();
