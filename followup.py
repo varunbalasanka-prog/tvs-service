@@ -6624,8 +6624,15 @@ def api_vehicle_history():
             eff_sale_date = normalize_date_iso(
                 latest_cu.get("sale_date") or latest_sv.get("sale_date")
             ) or str(latest_cu.get("sale_date") or latest_sv.get("sale_date") or "").strip()
-            if not eff_sale_date and (frm_q or latest_cu.get("frame_no") or latest_sv.get("frame_no")):
-                fk_vh = clean_vehicle_id(frm_q or latest_cu.get("frame_no") or latest_sv.get("frame_no")).upper()
+            _sale_frame = (
+                str(latest_cu.get("frame_no") or "").strip()
+                or next((str(c.get("frame_no") or "").strip() for c in matched_cu if str(c.get("frame_no") or "").strip()), "")
+                or str(latest_sv.get("frame_no") or "").strip()
+                or next((str(s.get("frame_no") or "").strip() for s in matched_sv if str(s.get("frame_no") or "").strip()), "")
+                or frm_q
+            )
+            if not eff_sale_date and _sale_frame:
+                fk_vh = clean_vehicle_id(_sale_frame).upper()
                 vs_r = conn.execute("SELECT invoice_date FROM vehicle_sales WHERE UPPER(TRIM(frame_no)) = ?", (fk_vh,)).fetchone()
                 if vs_r and vs_r["invoice_date"]:
                     eff_sale_date = str(vs_r["invoice_date"]).strip()
