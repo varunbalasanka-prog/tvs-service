@@ -3819,13 +3819,21 @@ def reschedule_appointment():
                             conn=conn,
                             cust_row=cust_row,
                         )
-                    if r1_call_iso and r1_call_iso == today_iso_r:
+                    _r1_stat_low = str(cust_row["resched_1_status"] or "").strip().lower()
+                    _r1_was_unreach = any(
+                        tok in _r1_stat_low
+                        for tok in ("not contactable", "not reachable", "switch off", "ringing not response")
+                    )
+                    if r1_call_iso and r1_call_iso == today_iso_r and not _r1_was_unreach:
                         return reject_with_misuse_log(
                             "ஒரே நாளில் 1st Reschedule மற்றும் 2nd Reschedule இரண்டையும் செய்ய முடியாது! Reschedule தேதிக்குப் பிறகு முயற்சிக்கவும்.",
                             "Same-Day 2nd Reschedule Blocked",
                             conn=conn,
                             cust_row=cust_row,
                         )
+                    if r1_call_iso and r1_call_iso == today_iso_r and _r1_was_unreach:
+                        final_rem = f"{final_rem} | [Customer Called Back]".strip(" |") if final_rem else "[Customer Called Back]"
+                        updates["remarks"] = final_rem
             eff_br = pd_branch or str(cust_row["branch"] or "").strip()
             existing_pd_row = get_existing_pickup_row(conn, cust_row) if is_same_day_tc else None
             effective_pd_update = is_pd_flag or bool(existing_pd_row and str(existing_pd_row["booking_confirmation_status"] or "").lower() != "cancelled")
@@ -15596,6 +15604,46 @@ def api_duplicate_vehicles_audit():
         "merged_closed_count": merged_total,
         "groups": groups,
     })
+
+
+@followup_bp.route("/api/pickup_drop/mark_dispatched", methods=["POST"])
+def api_pd_mark_dispatched():
+    """Mark (or undo) a Pickup & Drop card as Tech Dispatched using existing duty_card_shared_at/by fields."""
+    if str(session.get("access_mode") or "").strip().lower() == "view_only":
+        return jsonify({"status": "error", "message": "View-only access cannot update dispatch status."}), 403
+    sess_role = str(session.get("user_role") or "").strip().lower()
+    if sess_role not in ("cce", "admin", "super_admin", "uploader"):
+        return jsonify({"status": "error", "message": "Unauthorized"}), 403
+    data = request.get_json(silent=True) or {}
+    cid = data.get("customer_id") or data.get("row_index")
+    undo = bool(data.get("undo"))
+    if not cid:
+        return jsonify({"status": "error", "message": "Missing customer_id"}), 400
+    init_db()
+    actor = str(session.get("user_name") or data.get("actor_name") or sess_role.upper()).strip()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with db_session() as conn:
+        cust_row = conn.execute("SELECT * FROM customers WHERE id = ?", (int(cid),)).fetchone()
+        if not cust_row:
+            return jsonify({"status": "error", "message": "Customer not found"}), 404
+        sess_dc = str(session.get("dealer_code") or "").strip().upper()
+        cust_dc = str(cust_row["dealer_code"] or "").strip().upper() if "dealer_code" in cust_row.keys() else ""
+        if sess_dc and cust_dc and cust_dc != sess_dc:
+            return jsonify({"status": "error", "message": "Customer belongs to a different dealership."}), 403
+        pd_row = get_existing_pickup_row(conn, cust_row)
+        if not pd_row:
+            return jsonify({"status": "error", "message": "Pickup & Drop record not found"}), 404
+        if undo:
+            conn.execute(
+                "UPDATE pickup_drop SET duty_card_shared_at = '', duty_card_shared_by = '', updated_at = ? WHERE id = ?",
+                (now_str, pd_row["id"]),
+            )
+            return jsonify({"status": "success", "duty_card_shared_at": "", "duty_card_shared_by": ""})
+        conn.execute(
+            "UPDATE pickup_drop SET duty_card_shared_at = ?, duty_card_shared_by = ?, updated_at = ? WHERE id = ?",
+            (now_str, actor, now_str, pd_row["id"]),
+        )
+        return jsonify({"status": "success", "duty_card_shared_at": now_str, "duty_card_shared_by": actor})
 
 
 @followup_bp.route("/api/followup/overdue_appt_audit", methods=["GET", "POST"])

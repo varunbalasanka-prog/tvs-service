@@ -1204,7 +1204,7 @@ def save_calling_status():
                 if prev_stat_str.lower() == "contacted":
                     can_convert_to_appt_or_cb = (
                         f1_status == "Contacted"
-                        and contact_status in ("Appointment Fixed", "Call Back", "Dissatisfied")
+                        and contact_status in ("Appointment Fixed", "Call Back", "Dissatisfied", "Vehicle Given for Service")
                         and not str(cust_row["appointment_date"] or "").strip()
                         and not str(cust_row["cb1_date"] or "").strip()
                     )

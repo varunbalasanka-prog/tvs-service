@@ -236,13 +236,23 @@ def save_callback_status():
                         conn=conn,
                         cust_row=cust_row,
                     )
-                if (not is_cb_same_day_tc) and cb_status != "Appointment Fixed" and prev_cb_iso and prev_cb_iso == today_iso:
+                _prev_cb_unreach = any(
+                    tok in prev_cb_stat.lower()
+                    for tok in ("not contactable", "not reachable", "switch off", "ringing not response", "cut the call")
+                )
+                _allow_same_day_callback_reply = bool(
+                    _prev_cb_unreach
+                    and cb_status in ("Appointment Fixed", "Vehicle Given for Service", "Call Back", "Dissatisfied")
+                )
+                if (not is_cb_same_day_tc) and cb_status != "Appointment Fixed" and (not _allow_same_day_callback_reply) and prev_cb_iso and prev_cb_iso == today_iso:
                     return reject_with_misuse_log(
                         f"ஒரே நாளில் Call Back #{active_cb - 1} மற்றும் Call Back #{active_cb}-ஐ '{cb_status}' செய்ய முடியாது! அடுத்த Call Back தேதியில் முயற்சிக்கவும்.",
                         "Same-Day Call Back Blocked",
                         conn=conn,
                         cust_row=cust_row,
                     )
+                if _allow_same_day_callback_reply and prev_cb_iso and prev_cb_iso == today_iso and cb_status in ("Call Back", "Dissatisfied"):
+                    remarks = f"{remarks} | [Customer Called Back]".strip(" |") if remarks else "[Customer Called Back]"
 
             non_contact_or_drop_cb = cb_status in (
                 "Not Contactable", "Not Reachable", "Switch Off", "Ringing Not Response", "Cut the Call", "Dropped / Cancelled"

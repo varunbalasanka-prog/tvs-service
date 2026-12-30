@@ -1833,13 +1833,17 @@ def _init_db_impl():
                 _new_cols_ok = (_dlr_ok >= 4 and _adm_ok >= 2 and _sv_ok >= 2 and _cra_ok >= 1 and _perf_idx_ok >= 4)
                 if _base_pg_ready and _new_cols_ok:
                     try:
-                        run_safe_db_hygiene(conn)
+                        _hyg_lk = conn.execute("SELECT pg_try_advisory_xact_lock(?) AS ok", (7219049,)).fetchone()
+                        if _hyg_lk and _hyg_lk["ok"]:
+                            run_safe_db_hygiene(conn)
                     except Exception:
                         pass
                     return False
                 if _base_pg_ready:
                     try:
-                        conn.execute("SELECT pg_advisory_xact_lock(?)", (7219041,))
+                        _mig_lk = conn.execute("SELECT pg_try_advisory_xact_lock(?) AS ok", (7219041,)).fetchone()
+                        if not (_mig_lk and _mig_lk["ok"]):
+                            return False
                         try:
                             conn.execute("SET LOCAL lock_timeout = '2000'")
                         except Exception:

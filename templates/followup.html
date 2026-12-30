@@ -919,6 +919,13 @@
                     <button type="button" class="pill-btn" data-pd-tab="dropping_completed" onclick="selectPdStageSubFilter('dropping_completed')" style="background:#047857; color:#fff;">🏁 Dropping Completed Today (<span id="bar-cnt-dropping_completed">0</span>)</button>
                     <button type="button" class="pill-btn" data-pd-tab="waiting_cce" onclick="selectPdStageSubFilter('waiting_cce')" style="background:#475569; color:#fff;">📞 CCE Confirm (<span id="bar-cnt-waiting_cce">0</span>)</button>
                 </div>
+                <div id="pdTodayDispatchBar" style="display:none; align-items:center; gap:6px; flex-wrap:wrap; background:#e0f2fe; border:1px solid #7dd3fc; border-radius:7px; padding:6px 10px;">
+                    <span style="font-size:11.5px; font-weight:800; color:#0c4a6e;">Today Pickup நிலை:</span>
+                    <button type="button" class="pill-btn" id="pdDispBtn-all" onclick="selectTodayPickupDispatchFilter('all')" style="background:#0f172a; color:#fff;">All (<span id="cnt-disp-all">0</span>)</button>
+                    <button type="button" class="pill-btn" id="pdDispBtn-unallocated" onclick="selectTodayPickupDispatchFilter('unallocated')" style="background:#dc2626; color:#fff;">🔴 Tech Pending (<span id="cnt-disp-unallocated">0</span>)</button>
+                    <button type="button" class="pill-btn" id="pdDispBtn-not_sent" onclick="selectTodayPickupDispatchFilter('not_sent')" style="background:#d97706; color:#fff;">🟡 Ready / Not Sent (<span id="cnt-disp-not_sent">0</span>)</button>
+                    <button type="button" class="pill-btn" id="pdDispBtn-dispatched" onclick="selectTodayPickupDispatchFilter('dispatched')" style="background:#1d4ed8; color:#fff;">🔵 Dispatched (<span id="cnt-disp-dispatched">0</span>)</button>
+                </div>
             </div>
 
             <!-- DROPPED BREAKDOWN SUMMARY -->
@@ -2647,7 +2654,8 @@
                     renderActiveView();
                     setTimeout(checkPendingDroppingAlerts, 400);
                     if (!window._pdDroppingAlertInterval) {
-                        window._pdDroppingAlertInterval = setInterval(checkPendingDroppingAlerts, 60000);
+                        if (window._pdDroppingAlertInterval) clearInterval(window._pdDroppingAlertInterval);
+            window._pdDroppingAlertInterval = setInterval(() => { if (!document.hidden) checkPendingDroppingAlerts(); }, 120000);
                     }
                 }
             } catch (e) {}
@@ -3183,6 +3191,15 @@
 
         function selectPdStageSubFilter(stageKey) {
             pdCategoryTab = stageKey || 'today_pickup';
+            if (pdCategoryTab !== 'today_pickup') {
+                window._todayPdDispatchFilter = 'all';
+            } else {
+                const curDisp = window._todayPdDispatchFilter || 'all';
+                ['all', 'unallocated', 'not_sent', 'dispatched'].forEach(k => {
+                    const b = document.getElementById('pdDispBtn-' + k);
+                    if (b) b.style.outline = (curDisp === k) ? '2px solid #0f172a' : 'none';
+                });
+            }
             currentCardPage = 1;
             currentSection = 'pickup_drop';
             sessionStorage.setItem('followupActiveSection', 'pickup_drop');
@@ -4928,8 +4945,17 @@
             setTxt('bar-cnt-upcoming_dropping', upDrpCnt);
             setTxt('bar-cnt-overdue_dropping', ovdDrpCnt);
             setTxt('bar-cnt-dropping_completed', drpCompCnt);
-            setTxt('bar-cnt-overdue_dropping', ovdDrpCnt);
-            setTxt('bar-cnt-dropping_completed', drpCompCnt);
+
+            const todayPkItems = pdAllItems.filter(x => matchesPdCategory(x, 'today_pickup'));
+            const dispUnalloc = todayPkItems.filter(x => getTodayPickupDispatchState(x) === 'unallocated').length;
+            const dispNotSent = todayPkItems.filter(x => getTodayPickupDispatchState(x) === 'not_sent').length;
+            const dispSent = todayPkItems.filter(x => getTodayPickupDispatchState(x) === 'dispatched').length;
+            setTxt('cnt-disp-all', todayPkItems.length);
+            setTxt('cnt-disp-unallocated', dispUnalloc);
+            setTxt('cnt-disp-not_sent', dispNotSent);
+            setTxt('cnt-disp-dispatched', dispSent);
+            const dispBarEl = document.getElementById('pdTodayDispatchBar');
+            if (dispBarEl) dispBarEl.style.display = (currentSection === 'pickup_drop' && pdCategoryTab === 'today_pickup') ? 'flex' : 'none';
 
             updateDroppedBreakdownBanner(searchQuery);
             rebuildDynamicSidebarButtons(searchQuery);
@@ -5059,7 +5085,8 @@
                     renderActiveView();
                     setTimeout(checkPendingDroppingAlerts, 400);
                     if (!window._pdDroppingAlertInterval) {
-                        window._pdDroppingAlertInterval = setInterval(checkPendingDroppingAlerts, 60000);
+                        if (window._pdDroppingAlertInterval) clearInterval(window._pdDroppingAlertInterval);
+            window._pdDroppingAlertInterval = setInterval(() => { if (!document.hidden) checkPendingDroppingAlerts(); }, 120000);
                     }
                 } else {
                     msgEl.style.color = 'red';
@@ -5091,7 +5118,8 @@
                     renderActiveView();
                     setTimeout(checkPendingDroppingAlerts, 400);
                     if (!window._pdDroppingAlertInterval) {
-                        window._pdDroppingAlertInterval = setInterval(checkPendingDroppingAlerts, 60000);
+                        if (window._pdDroppingAlertInterval) clearInterval(window._pdDroppingAlertInterval);
+            window._pdDroppingAlertInterval = setInterval(() => { if (!document.hidden) checkPendingDroppingAlerts(); }, 120000);
                     }
                 } else if (res.status === 409 && data.status === 'conflict') {
                     pendingBranchChangeContext = {
@@ -5271,7 +5299,7 @@
                 }
 
                 if (currentSection === 'pickup_drop') {
-                    return isPickupDropCustomer(c) && matchesPdCategory(c, pdCategoryTab) && matchesPdSource(c, pdSrcFilter);
+                    return isPickupDropCustomer(c) && matchesPdCategory(c, pdCategoryTab) && matchesPdSource(c, pdSrcFilter) && (pdCategoryTab !== 'today_pickup' || !window._todayPdDispatchFilter || window._todayPdDispatchFilter === 'all' || getTodayPickupDispatchState(c) === window._todayPdDispatchFilter);
                 }
 
                 if (classifyCustomerSection(c) !== currentSection) return false;
@@ -5455,6 +5483,16 @@
                     }
                     if (cust.duty_card_shared_at) {
                         pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:700; color:#0369a1; background:#e0f2fe; border:1px solid #bae6fd; padding:2px 6px; border-radius:4px;">📲 Duty Card Shared (${escHtml(cust.duty_card_shared_at)}${cust.duty_card_shared_by ? ' • ' + escHtml(cust.duty_card_shared_by) : ''})</div>`;
+                    }
+                    if (!pickedFlag && pdCategoryTab === 'today_pickup') {
+                        const _ds = getTodayPickupDispatchState(cust);
+                        if (_ds === 'unallocated') {
+                            pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#991b1b; background:#fee2e2; border:1px solid #fca5a5; padding:2px 7px; border-radius:4px; display:inline-block;">🔴 TECH PENDING (இன்னும் நியமிக்கவில்லை)</div>`;
+                        } else if (_ds === 'not_sent') {
+                            pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#92400e; background:#fef3c7; border:1px solid #fcd34d; padding:2px 7px; border-radius:4px; display:inline-block;">🟡 READY — NOT SENT YET (இன்னும் அனுப்பவில்லை)</div>`;
+                        } else {
+                            pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#1e3a8a; background:#dbeafe; border:1px solid #93c5fd; padding:2px 7px; border-radius:4px; display:inline-block;">🔵 DISPATCHED (வண்டி எடுக்க அனுப்பியாச்சு)</div>`;
+                        }
                     }
                 }
 
@@ -5738,6 +5776,8 @@
                         ])}
                         <div class="card-actions-bar" onclick="event.stopPropagation();">
                             ${histBtnHtml}${transferBtnHtml}${transferReqBtnHtml}${firstMsgBtnHtml}${superAdminOverrideBtn}
+                            ${(sec === 'dropped' && getCurrentRole() !== 'advisor') ? `<button type="button" class="pill-btn" style="background:#0284c7; color:#fff;" onclick="event.stopPropagation(); openInboundReopenForVehicle('${escHtml(String(cust.vehicle_id || cust.reg_no || cust.frame_no || '').trim())}')">📞 Re-open Appt</button>` : ''}
+                            ${(isPd && !pickedFlag && pdCategoryTab === 'today_pickup') ? (cust.duty_card_shared_at ? `<button type="button" class="pill-btn" style="background:#475569; color:#fff;" onclick="event.stopPropagation(); togglePdMarkDispatched(${cust.row_index}, true)">↩ Undo Dispatch</button>` : `<button type="button" class="pill-btn" style="background:#1d4ed8; color:#fff;" onclick="event.stopPropagation(); togglePdMarkDispatched(${cust.row_index}, false)">🚀 Mark Dispatched</button>`) : ''}
                         </div>
                     `;
                 }
@@ -5816,7 +5856,8 @@
                     renderActiveView();
                     setTimeout(checkPendingDroppingAlerts, 400);
                     if (!window._pdDroppingAlertInterval) {
-                        window._pdDroppingAlertInterval = setInterval(checkPendingDroppingAlerts, 60000);
+                        if (window._pdDroppingAlertInterval) clearInterval(window._pdDroppingAlertInterval);
+            window._pdDroppingAlertInterval = setInterval(() => { if (!document.hidden) checkPendingDroppingAlerts(); }, 120000);
                     }
                 } else {
                     grid.innerHTML = `<p style="grid-column: 1/-1; text-align: center; color: #b91c1c; font-weight: bold; margin-top: 30px;">${(data && data.message) ? data.message : 'Unable to load customer data. Please refresh or re-login.'}</p>`;
@@ -6516,7 +6557,8 @@
                     renderActiveView();
                     setTimeout(checkPendingDroppingAlerts, 400);
                     if (!window._pdDroppingAlertInterval) {
-                        window._pdDroppingAlertInterval = setInterval(checkPendingDroppingAlerts, 60000);
+                        if (window._pdDroppingAlertInterval) clearInterval(window._pdDroppingAlertInterval);
+            window._pdDroppingAlertInterval = setInterval(() => { if (!document.hidden) checkPendingDroppingAlerts(); }, 120000);
                     }
                 } else if (action === 'unlock') {
                     alert(d.message || 'Unable to unlock OTP send.');
@@ -6943,7 +6985,8 @@
                     renderActiveView();
                     setTimeout(checkPendingDroppingAlerts, 400);
                     if (!window._pdDroppingAlertInterval) {
-                        window._pdDroppingAlertInterval = setInterval(checkPendingDroppingAlerts, 60000);
+                        if (window._pdDroppingAlertInterval) clearInterval(window._pdDroppingAlertInterval);
+            window._pdDroppingAlertInterval = setInterval(() => { if (!document.hidden) checkPendingDroppingAlerts(); }, 120000);
                     }
                 } else {
                     msgEl.style.color = 'red';
@@ -7349,7 +7392,8 @@
                         renderActiveView();
                     setTimeout(checkPendingDroppingAlerts, 400);
                     if (!window._pdDroppingAlertInterval) {
-                        window._pdDroppingAlertInterval = setInterval(checkPendingDroppingAlerts, 60000);
+                        if (window._pdDroppingAlertInterval) clearInterval(window._pdDroppingAlertInterval);
+            window._pdDroppingAlertInterval = setInterval(() => { if (!document.hidden) checkPendingDroppingAlerts(); }, 120000);
                     }
                     }
                     if (data.advisor_message || data.customer_message || data.dropping_person_message || data.customer_delivery_message) {
@@ -10218,6 +10262,7 @@
             const sid = localStorage.getItem('sessionId');
             if (!sid) return;
             setInterval(() => {
+                if (document.hidden) return;
                 fetch('/api/session/heartbeat', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -12521,7 +12566,7 @@
             populateFuMasterStaffLists();
             selectCleanReportCategory('overview', document.querySelector('#businessReportPanel .pd-tab-btn'));
             loadCceLiveTicker();
-            setInterval(loadCceLiveTicker, 60000);
+            setInterval(() => { if (!document.hidden) loadCceLiveTicker(); }, 120000);
             check5pmPdCceReminder();
             checkCceUnallocatedPickupAlert();
         });
@@ -15077,8 +15122,51 @@
             });
             pollPortalWarningsAndAlerts();
         }
+        function getTodayPickupDispatchState(cust) {
+            const tech = String((cust && (cust.pd_allocated_person || cust.pd_allocated_technician)) || '').trim();
+            const shared = String((cust && cust.duty_card_shared_at) || '').trim();
+            if (shared) return 'dispatched';
+            if (!tech || tech.toLowerCase() === 'unassigned') return 'unallocated';
+            return 'not_sent';
+        }
+        function selectTodayPickupDispatchFilter(key) {
+            window._todayPdDispatchFilter = key || 'all';
+            ['all', 'unallocated', 'not_sent', 'dispatched'].forEach(k => {
+                const b = document.getElementById('pdDispBtn-' + k);
+                if (b) b.style.outline = (window._todayPdDispatchFilter === k) ? '2px solid #0f172a' : 'none';
+            });
+            currentCardPage = 1;
+            renderActiveView();
+        }
+        async function togglePdMarkDispatched(cid, undo) {
+            try {
+                const res = await fetch('/api/pickup_drop/mark_dispatched', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ customer_id: cid, undo: !!undo, actor_name: localStorage.getItem('userName') || '' })
+                });
+                const d = await res.json();
+                if (!res.ok || d.status !== 'success') { alert(d.message || 'Dispatch update failed.'); return; }
+                const target = (currentCustomersData || []).find(x => String(x.row_index) === String(cid));
+                if (target) {
+                    target.duty_card_shared_at = d.duty_card_shared_at || '';
+                    target.duty_card_shared_by = d.duty_card_shared_by || '';
+                }
+                renderActiveView();
+            } catch (e) {
+                alert('Network error updating dispatch status.');
+            }
+        }
+        function openInboundReopenForVehicle(vehKey) {
+            openInboundApptModal();
+            const inp = document.getElementById('inboundSearchInput');
+            if (inp && vehKey) {
+                inp.value = vehKey;
+                setTimeout(() => { try { searchInboundVehicle(); } catch (e) {} }, 100);
+            }
+        }
         setTimeout(pollPortalWarningsAndAlerts, 3000);
-        setInterval(pollPortalWarningsAndAlerts, 60000);
+        setInterval(() => { if (!document.hidden) pollPortalWarningsAndAlerts(); }, 120000);
     </script>
     <div id="psfRefollowupModal" class="modal" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.55); z-index:9999; align-items:center; justify-content:center;">
         <div style="background:#fff; border-radius:10px; max-width:520px; width:95%; padding:18px; box-shadow:0 12px 32px rgba(0,0,0,0.25);">

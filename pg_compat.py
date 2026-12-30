@@ -538,7 +538,7 @@ def _is_emaxconn(exc):
 
 def _connect_direct(dsn):
     """Open a short-lived connection that closes immediately on conn.close() (ideal for serverless + port 6543)."""
-    for attempt in range(5):
+    for attempt in range(6):
         try:
             raw = psycopg.connect(dsn, autocommit=True, prepare_threshold=None, connect_timeout=8)
             try:
@@ -552,10 +552,10 @@ def _connect_direct(dsn):
                     pass
                 raise
         except Exception as exc:
-            if attempt < 4 and _is_emaxconn(exc):
+            if attempt < 5 and _is_emaxconn(exc):
                 import random as _r
                 import time as _t
-                _t.sleep(0.2 * (attempt + 1) + _r.uniform(0.0, 0.2))
+                _t.sleep(min(2.0, 0.25 * (attempt + 1)) + _r.uniform(0.0, 0.25))
                 continue
             raise
 
