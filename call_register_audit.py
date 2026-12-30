@@ -568,17 +568,106 @@ def _evaluate_entry(expectation, matched_calls):
     return "verified_attempted", "Tried (Not Connected)", "#0f766e", summary, len(matched_calls), 0, 0.0, direction
 
 
+def _parse_comparable_ts(ts_str, fallback_date=""):
+    """Parse common call-register / portal timestamps into a comparable datetime object."""
+    s = str(ts_str or "").strip()
+    if s:
+        for fmt in (
+            "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M",
+            "%d-%m-%Y %H:%M:%S", "%d-%m-%Y %H:%M", "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M",
+            "%d-%m-%Y %I:%M %p", "%d/%m/%Y %I:%M %p", "%Y-%m-%d %I:%M %p",
+        ):
+            try:
+                return datetime.strptime(s[:22].strip(), fmt)
+            except Exception:
+                pass
+        # Fallback: extract YYYY-MM-DD and HH:MM
+        m = re.match(r"^(\d{4}-\d{2}-\d{2})[ T](\d{1,2}):(\d{2})", s)
+        if m:
+            try:
+                return datetime.strptime(f"{m.group(1)} {int(m.group(2)):02d}:{m.group(3)}", "%Y-%m-%d %H:%M")
+            except Exception:
+                pass
+    fd = str(fallback_date or "").strip()
+    if fd:
+        try:
+            return datetime.strptime(fd[:10], "%Y-%m-%d")
+        except Exception:
+            pass
+    return None
+
+
+def _showroom_matches_dealer(showroom_raw, dealer_code="", dealer_display_name=""):
+    """Match Excel 'Showroom' column values to the active portal dealership."""
+    sr = _norm_text(showroom_raw)
+    if not sr:
+        return False
+    dc = _norm_text(dealer_code)
+    dn = _norm_text(dealer_display_name)
+    ctx = f"{dc} {dn}".strip()
+
+    # Known dealership families
+    is_yamaha_dlr = any(k in ctx for k in ("yasotha", "yasodha", "yasho", "yamaha", "_ymh"))
+    is_sivakasi_dlr = "sivakasi" in ctx
+    is_smm_dlr = ("smm" in dc.split()) or (dc == "smm") or ("murugesan" in ctx and not is_sivakasi_dlr)
+
+    sr_is_yamaha = any(k in sr for k in ("yasotha", "yasodha", "yasho", "yamaha"))
+    sr_is_sivakasi = "sivakasi" in sr
+    sr_is_murugesan = "murugesan" in sr
+
+    if is_yamaha_dlr:
+        return sr_is_yamaha
+    if is_sivakasi_dlr:
+        return sr_is_sivakasi
+    if is_smm_dlr:
+        return sr_is_murugesan and not sr_is_sivakasi and not sr_is_yamaha
+
+    # Generic fallback for any future dealership using distinctive tokens
+    stop = {"tvs", "motor", "motors", "service", "llp", "pvt", "ltd", "shri", "sri", "balasanka", "balasanga", "main", "showroom", "branch", "and", "the", "india"}
+    d_toks = [t for t in re.split(r"[^a-z0-9]+", dn) if len(t) >= 4 and t not in stop]
+    s_toks = set(re.split(r"[^a-z0-9]+", sr))
+    return bool(d_toks and any(t in s_toks for t in d_toks))
+
+
 def run_call_register_audit(conn, parsed, showroom_filter="", dealer_display_name=""):
     """Execute full date-wise verification against followup_activity_logs + customers."""
     all_calls = parsed["calls"]
     dates = parsed["dates"]
     showrooms = parsed["showrooms"]
+    active_dc = get_active_dealer_code()
+    if not dealer_display_name:
+        try:
+            from db import get_dealer_branding
+            dealer_display_name = str((get_dealer_branding(dealer_code=active_dc) or {}).get("display_name") or "")
+        except Exception:
+            dealer_display_name = ""
 
-    # Determine showroom filter (auto-match only if user explicitly passed or exact single showroom)
+    # Determine showroom filter:
+    # - Explicit showroom selected by user -> honor it
+    # - Empty/default ('') -> AUTO-FILTER to the active portal dealership when Showroom column is present
+    #   (so multi-showroom tracker Excel files can be uploaded directly without manually deleting rows!)
     sf = str(showroom_filter or "").strip()
+    auto_filtered_showroom = False
     if sf and sf.lower() != "all":
         calls = [c for c in all_calls if _norm_text(c["showroom"]) == _norm_text(sf)]
         dates = sorted({c["date"] for c in calls}) if calls else dates
+    elif showrooms:
+        matched_sr_names = [s["name"] for s in showrooms if _showroom_matches_dealer(s["name"], active_dc, dealer_display_name)]
+        if matched_sr_names:
+            matched_set = {_norm_text(nm) for nm in matched_sr_names}
+            calls = [c for c in all_calls if _norm_text(c["showroom"]) in matched_set]
+            dates = sorted({c["date"] for c in calls}) if calls else dates
+            sf = ", ".join(matched_sr_names)
+            auto_filtered_showroom = True
+        elif len(showrooms) > 1:
+            avail_txt = ", ".join(s["name"] for s in showrooms[:8])
+            raise ValueError(
+                f"அப்லோடு செய்த ஃபைலில் தற்போதைய ஷோரூம் ('{dealer_display_name or active_dc}')-க்குப் பொருந்தும் Showroom கிடைக்கவில்லை. "
+                f"ஃபைலில் உள்ள Showrooms: {avail_txt}"
+            )
+        else:
+            sf = showrooms[0]["name"]
+            calls = all_calls
     else:
         sf = "All"
         calls = all_calls
@@ -601,6 +690,7 @@ def run_call_register_audit(conn, parsed, showroom_filter="", dealer_display_nam
     #   cce_date_stats[(date, cce_low)] -> {calls, conn, not_ans, talk_min, uniq_nums}
     by_date_cce_phone = defaultdict(list)
     by_date_phone = defaultdict(list)
+    by_phone_all_calls = defaultdict(list)
     cce_date_stats = defaultdict(lambda: {"calls": 0, "connected": 0, "not_answered": 0, "incoming": 0, "outgoing": 0, "missed": 0, "talk_min": 0.0, "uniq_nums": set()})
     cce_has_data_dates = defaultdict(set)
     unmapped_stats = defaultdict(lambda: {"calls": 0, "connected": 0, "uniq_nums": set(), "showrooms": set(), "dates": set()})
@@ -618,6 +708,7 @@ def run_call_register_audit(conn, parsed, showroom_filter="", dealer_display_nam
         p10 = c["cust_p10"]
         if p10:
             by_date_phone[(dt, p10)].append(c)
+            by_phone_all_calls[p10].append(c)
 
         matched_cce = agent_to_cce.get(alow)
         if matched_cce:
@@ -758,6 +849,7 @@ def run_call_register_audit(conn, parsed, showroom_filter="", dealer_display_nam
     }
 
     overall = Counter()
+    walkin_skipped_count = 0
 
     # Seed summary for all CCEs that had calls OR entries
     for clow, info in cce_info.items():
@@ -819,7 +911,20 @@ def run_call_register_audit(conn, parsed, showroom_filter="", dealer_display_nam
             r["to_stage"], r["appointment_through"], r["remarks"],
         )
 
+        # Skip genuine Walk-in / Direct Visit inbound entries so they are NEVER flagged as "0 Calls"
+        _at_low = _norm_text(r["action_type"])
+        _ap_th_low = _norm_text(r["appointment_through"])
+        _rem_low = _norm_text(r["remarks"])
+        if _at_low in ("inbound_appointment_book", "new_inbound_enquiry") and (
+            any(k in _ap_th_low for k in ("walk-in", "walk in", "walkin", "direct visit", "in person"))
+            or any(k in _rem_low for k in ("walk-in", "walk in", "walkin", "direct visit"))
+        ):
+            walkin_skipped_count += 1
+            continue
+
         other_agent_note = ""
+        other_agent_before_entry = False
+        other_agent_before_connected = False
         if not has_cce_reg_today:
             verdict = "data_na"
             label = "Data Not Available (கால் லிஸ்ட் இல்லை)"
@@ -841,15 +946,45 @@ def run_call_register_audit(conn, parsed, showroom_filter="", dealer_display_nam
 
             verdict, label, badge_color, call_sum, c_cnt, conn_cnt, max_dur, call_dir = _evaluate_entry(exp, matched_calls)
 
-            # Helpful note if another agent called this customer on the same date
-            if verdict == "no_call_found" and cust_phones:
-                other_hits = []
+            # Check if ANY OTHER CCE / office number in the SAME showroom called this customer
+            # BEFORE this entry timestamp (same day earlier or earlier date in uploaded file).
+            if verdict in ("no_call_found", "mismatch_unanswered") and cust_phones:
+                my_agents_low = {_norm_text(a) for a in (info["matched_agents"] if info else [])}
+                entry_dt_obj = _parse_comparable_ts(r["event_timestamp"], fallback_date=ev_date)
+                before_conn_hits = []
+                before_try_hits = []
+                after_hits = []
+                seen_other_keys = set()
                 for p10 in cust_phones:
-                    for cr in by_date_phone.get((ev_date, p10), []):
-                        if _norm_text(cr["agent"]) not in {_norm_text(a) for a in (info["matched_agents"] if info else [])}:
-                            other_hits.append(f"{cr['agent']} ({cr['type']} {cr['duration_min']:.1f}m)")
-                if other_hits:
-                    other_agent_note = "Other agent called: " + ", ".join(sorted(set(other_hits))[:3])
+                    for cr in by_phone_all_calls.get(p10, []):
+                        if _norm_text(cr["agent"]) in my_agents_low:
+                            continue
+                        okey = (cr["time"], cr["agent"], cr["type"])
+                        if okey in seen_other_keys:
+                            continue
+                        seen_other_keys.add(okey)
+                        c_dt_obj = _parse_comparable_ts(cr["time"], fallback_date=cr["date"])
+                        d_sec = int(round(float(cr["duration_min"] or 0) * 60))
+                        dur_lbl = f"{cr['duration_min']:.1f}m" if d_sec >= 60 else (f"{d_sec}s" if d_sec > 0 else "0s")
+                        t_disp = cr["time"][:16] if len(cr["time"]) >= 16 else cr["date"]
+                        lbl_o = f"{cr['agent']} ({t_disp} {cr['type']} {dur_lbl})"
+                        is_before = bool(entry_dt_obj and c_dt_obj and c_dt_obj <= entry_dt_obj)
+                        if is_before:
+                            if _is_connected_call(cr):
+                                before_conn_hits.append(lbl_o)
+                            else:
+                                before_try_hits.append(lbl_o)
+                        elif cr["date"] == ev_date:
+                            after_hits.append(lbl_o)
+                if before_conn_hits:
+                    other_agent_before_entry = True
+                    other_agent_before_connected = True
+                    other_agent_note = "Entry-க்கு முன் வேறு Office எண்/CCE பேசியுள்ளது: " + ", ".join(before_conn_hits[:3])
+                elif before_try_hits:
+                    other_agent_before_entry = True
+                    other_agent_note = "Entry-க்கு முன் வேறு Office எண்/CCE முயற்சி: " + ", ".join(before_try_hits[:3])
+                elif after_hits:
+                    other_agent_note = "Entry-க்கு பின் வேறு CCE அழைப்பு: " + ", ".join(after_hits[:3])
 
         cat_st = category_summary[cat]
         cat_st["total"] += 1
@@ -920,6 +1055,8 @@ def run_call_register_audit(conn, parsed, showroom_filter="", dealer_display_nam
             "max_duration_min": round(max_dur, 2),
             "call_summary": call_sum,
             "other_agent_note": other_agent_note,
+            "other_agent_before_entry": other_agent_before_entry,
+            "other_agent_before_connected": other_agent_before_connected,
             "remarks": str(r["remarks"] or "").strip()[:160],
         })
 
@@ -979,6 +1116,8 @@ def run_call_register_audit(conn, parsed, showroom_filter="", dealer_display_nam
     summary = {
         "sheet_used": parsed["sheet_used"],
         "showroom_filter": sf,
+        "auto_filtered_showroom": auto_filtered_showroom,
+        "walkin_skipped_count": walkin_skipped_count,
         "available_showrooms": showrooms,
         "dates": dates,
         "date_count": len(dates),

@@ -409,7 +409,7 @@
 
             const s = d.summary || {};
             document.getElementById('resultTitle').innerText = `🚨 தவறான / விடுபட்ட வாகனங்கள் — ${d.filename || ''}`;
-            document.getElementById('resultMeta').innerText = `Dates: ${(s.dates || []).join(', ')} | Sheet: ${s.sheet_used || 'Call register'}`;
+            document.getElementById('resultMeta').innerText = `Dates: ${(s.dates || []).join(', ')} | Sheet: ${s.sheet_used || 'Call register'}${s.showroom_filter ? ` | Showroom: ${s.showroom_filter}${s.auto_filtered_showroom ? ' (Auto)' : ''}` : ''}${s.walkin_skipped_count ? ` | Walk-in skipped: ${s.walkin_skipped_count}` : ''}`;
 
             const availSr = s.available_showrooms || [];
             const srWrap = document.getElementById('showroomWrap');
@@ -575,7 +575,7 @@
                         <td>${esc(x.phones || '-')}</td>
                         <td><b>${esc(statusTxt)}</b>${x.to_stage ? `<br><span class="muted">Stage: ${esc(x.to_stage)}</span>` : ''}${x.category === 'inbound' ? `<br><span class="badge" style="background:#6d28d9; margin-top:2px;">Inbound</span>` : ''}</td>
                         <td><span class="badge" style="background:${faultColor(x)};">${esc(faultLabelTamil(x))}</span></td>
-                        <td>${truthTxt}${x.other_agent_note ? `<br><span style="color:#9a3412; font-size:10.5px; font-weight:700;">💡 ${esc(x.other_agent_note)}</span>` : ''}</td>
+                        <td>${truthTxt}${x.other_agent_note ? `<br><span style="color:${x.other_agent_before_connected ? '#15803d' : '#9a3412'}; font-size:10.5px; font-weight:700;">${x.other_agent_before_connected ? '✅' : '💡'} ${esc(x.other_agent_note)}</span>` : ''}</td>
                     </tr>
                 `;
             }).join('') : '<tr><td colspan="7" style="text-align:center; padding:18px; color:#15803d; font-weight:700;">இந்தப் பிரிவில் எந்தத் தவறும் இல்லை!</td></tr>';
