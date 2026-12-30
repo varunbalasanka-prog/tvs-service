@@ -189,6 +189,19 @@ def _parse_duration_min(val):
         return 0.0
 
 
+def _next_working_day_iso(base_date_iso):
+    """Return next working day ISO (skipping Sunday) from YYYY-MM-DD."""
+    try:
+        d = datetime.strptime(str(base_date_iso or "")[:10], "%Y-%m-%d").date()
+    except Exception:
+        return ""
+    from datetime import timedelta as _td
+    nxt = d + _td(days=1)
+    if nxt.weekday() == 6:  # Sunday -> Monday
+        nxt = nxt + _td(days=1)
+    return nxt.isoformat()
+
+
 def _classify_entry_expectation(followup_status, contacted_status, to_stage, action_type):
     """Return 'unreachable', 'spoken', or 'either' for a portal activity log entry."""
     fs = _norm_text(followup_status)
@@ -204,6 +217,10 @@ def _classify_entry_expectation(followup_status, contacted_status, to_stage, act
         if at in ("inbound_appointment_book", "new_inbound_enquiry"):
             return "spoken"
         return "unreachable"
+    # Dropped / Cancelled (e.g. after unanswered retries on 2nd/3rd Call Back) must NOT inherit stale
+    # contacted_status='Call Back' or 'Appointment Fixed' as 'spoken' — require any attempt, flag only 0 calls.
+    if "dropped" in fs or "cancelled" in fs:
+        return "either"
     if any(k in fs for k in _SPOKEN_KEYWORDS) or any(k in cs for k in _SPOKEN_KEYWORDS):
         return "spoken"
     if "appointment fixed" in ts or "blacklisted" in ts:
@@ -475,10 +492,14 @@ def _classify_entry_category(action_type, followup_status, contacted_status, to_
         "inbound" in ap_th or "inbound call" in rem or "auto-transferred via inbound" in rem
     ):
         return "inbound"
-    if at in ("reschedule", "low_km_reschedule") or "appointment fixed" in cs or "appointment fixed" in ts:
+    if at in ("reschedule", "low_km_reschedule"):
         return "appointment"
-    if at == "appointment_not_contactable" or (any(k in fs for k in _UNREACHABLE_KEYWORDS) and "appointment fixed" not in cs):
+    if "dropped" in fs or "cancelled" in fs:
         return "unreachable"
+    if at == "appointment_not_contactable" or any(k in fs for k in _UNREACHABLE_KEYWORDS):
+        return "unreachable"
+    if "appointment fixed" in cs or "appointment fixed" in ts:
+        return "appointment"
     return "callback_other"
 
 
@@ -521,10 +542,10 @@ def _category_label(cat):
 
 
 def _evaluate_entry(expectation, matched_calls):
-    """Return (verdict, label, badge_color, best_call_summary, call_count, connected_count, max_dur_min, call_direction)."""
+    """Return (verdict, label, badge_color, best_call_summary, call_count, connected_count, max_dur_min, call_direction, call_list)."""
     direction = _classify_call_direction(matched_calls)
     if not matched_calls:
-        return "no_call_found", "No Call Found (ட்ரையே பண்ணல!)", "#dc2626", "", 0, 0, 0.0, direction
+        return "no_call_found", "No Call Found (ட்ரையே பண்ணல!)", "#dc2626", "", 0, 0, 0.0, direction, []
 
     conn_calls = [x for x in matched_calls if _is_connected_call(x)]
     out_conn = [x for x in conn_calls if "outgoing" in x["type_low"]]
@@ -539,33 +560,33 @@ def _evaluate_entry(expectation, matched_calls):
         ch_s = " WA" if _norm_text(x["channel"]) == "whatsapp" else ""
         return f"{t_part} {x['type']}{ch_s} ({dur_s})"
 
-    shown = sorted(matched_calls, key=lambda x: x["time"], reverse=True)[:3]
-    summary = " | ".join(_fmt_c(x) for x in shown)
-    if len(matched_calls) > 3:
-        summary += f" (+{len(matched_calls) - 3} more)"
+    all_sorted = sorted(matched_calls, key=lambda x: x["time"], reverse=True)
+    call_list = [_fmt_c(x) for x in all_sorted]
+    # Keep ALL calls visible (no hidden "(+1 more)" truncation!)
+    summary = " | ".join(call_list)
 
     if expectation == "unreachable":
         if out_conn and any(float(x["duration_min"]) >= SHORT_CALL_MAX_MIN for x in out_conn):
-            return "mismatch_connected", "Mismatch: பேசிய கால் இருக்கு (ஆனால் Unreachable!)", "#d97706", summary, len(matched_calls), len(conn_calls), max_dur, direction
+            return "mismatch_connected", "Mismatch: பேசிய கால் இருக்கு (ஆனால் Unreachable!)", "#d97706", summary, len(matched_calls), len(conn_calls), max_dur, direction, call_list
         if conn_calls and not any_long_conn:
-            return "short_call", "Short Call (<10s)", "#ca8a04", summary, len(matched_calls), len(conn_calls), max_dur, direction
+            return "short_call", "Short Call (<10s)", "#ca8a04", summary, len(matched_calls), len(conn_calls), max_dur, direction, call_list
         if any_long_conn:
-            return "mismatch_connected", "Mismatch: Connected Call உள்ளது", "#d97706", summary, len(matched_calls), len(conn_calls), max_dur, direction
-        return "verified_attempted", "Tried (Not Connected)", "#0f766e", summary, len(matched_calls), len(conn_calls), max_dur, direction
+            return "mismatch_connected", "Mismatch: Connected Call உள்ளது", "#d97706", summary, len(matched_calls), len(conn_calls), max_dur, direction, call_list
+        return "verified_attempted", "Tried (Not Connected)", "#0f766e", summary, len(matched_calls), len(conn_calls), max_dur, direction, call_list
 
     if expectation == "spoken":
         if any_long_conn:
-            return "verified_connected", f"Spoken ({direction.split(' ')[0]})", "#15803d", summary, len(matched_calls), len(conn_calls), max_dur, direction
+            return "verified_connected", f"Spoken ({direction.split(' ')[0]})", "#15803d", summary, len(matched_calls), len(conn_calls), max_dur, direction, call_list
         if conn_calls:
-            return "short_call", "Short Call (<10s)", "#ca8a04", summary, len(matched_calls), len(conn_calls), max_dur, direction
-        return "mismatch_unanswered", "பேசாமல் 0s (Not Answered Only)", "#ea580c", summary, len(matched_calls), 0, 0.0, direction
+            return "short_call", "Short Call (<10s)", "#ca8a04", summary, len(matched_calls), len(conn_calls), max_dur, direction, call_list
+        return "mismatch_unanswered", "பேசாமல் 0s (Not Answered Only)", "#ea580c", summary, len(matched_calls), 0, 0.0, direction, call_list
 
     # 'either'
     if any_long_conn:
-        return "verified_connected", f"Spoken ({direction.split(' ')[0]})", "#15803d", summary, len(matched_calls), len(conn_calls), max_dur, direction
+        return "verified_connected", f"Spoken ({direction.split(' ')[0]})", "#15803d", summary, len(matched_calls), len(conn_calls), max_dur, direction, call_list
     if conn_calls:
-        return "short_call", "Short Call (<10s)", "#ca8a04", summary, len(matched_calls), len(conn_calls), max_dur, direction
-    return "verified_attempted", "Tried (Not Connected)", "#0f766e", summary, len(matched_calls), 0, 0.0, direction
+        return "short_call", "Short Call (<10s)", "#ca8a04", summary, len(matched_calls), len(conn_calls), max_dur, direction, call_list
+    return "verified_attempted", "Tried (Not Connected)", "#0f766e", summary, len(matched_calls), 0, 0.0, direction, call_list
 
 
 def _parse_comparable_ts(ts_str, fallback_date=""):
@@ -765,7 +786,7 @@ def run_call_register_audit(conn, parsed, showroom_filter="", dealer_display_nam
         SELECT f.id, f.customer_id, f.cce_name, f.actor_name, f.actor_role,
                f.action_type, f.from_stage, f.to_stage, f.followup_status,
                f.contacted_status, f.appointment_date, f.event_timestamp,
-               f.event_date, f.remarks,
+               f.event_date, f.remarks, f.details_json,
                c.customer_name, c.reg_no, c.frame_no, c.model, c.branch,
                c.appointment_through,
                c.mobile_1, c.mobile_2, c.mobile_3, c.mobile_4
@@ -939,6 +960,7 @@ def run_call_register_audit(conn, parsed, showroom_filter="", dealer_display_nam
         other_agent_note = ""
         other_agent_before_entry = False
         other_agent_before_connected = False
+        call_list_out = []
         if not has_cce_reg_today:
             verdict = "data_na"
             label = "Data Not Available (கால் லிஸ்ட் இல்லை)"
@@ -958,7 +980,34 @@ def run_call_register_audit(conn, parsed, showroom_filter="", dealer_display_nam
                         seen_call_ids.add(cid_key)
                         matched_calls.append(cr)
 
-            verdict, label, badge_color, call_sum, c_cnt, conn_cnt, max_dur, call_dir = _evaluate_entry(exp, matched_calls)
+            verdict, label, badge_color, call_sum, c_cnt, conn_cnt, max_dur, call_dir, call_list_out = _evaluate_entry(exp, matched_calls)
+
+            # Fair rule for Call Back -> Call Back:
+            # If the customer was ALREADY in Call Back, the CCE genuinely tried calling (>=1 Not Answered 0s try),
+            # and it rolled to the NEXT WORKING DAY (auto next-day Call Back — NOT a manually chosen future date),
+            # mark it as verified_attempted instead of unfairly accusing the CCE of "பேசாமல் Call Back!".
+            # (If 0 Calls OR user manually picked a future date > next working day, STILL flag it!)
+            if (
+                verdict == "mismatch_unanswered"
+                and _norm_text(r["action_type"]) == "callback_update"
+                and _norm_text(r["from_stage"]) == "call back"
+                and _norm_text(r["to_stage"]) == "call back"
+                and _norm_text(r["followup_status"]) == "call back"
+                and c_cnt > 0
+            ):
+                _is_manual_future_cb = False
+                try:
+                    _dj = json.loads(r["details_json"] or "{}") if r["details_json"] else {}
+                    _tgt_d = str(_dj.get("target_cb_date") or "")[:10]
+                    _nwd = _next_working_day_iso(ev_date)
+                    if _tgt_d and _nwd and _tgt_d > _nwd:
+                        _is_manual_future_cb = True
+                except Exception:
+                    _is_manual_future_cb = False
+                if not _is_manual_future_cb:
+                    verdict = "verified_attempted"
+                    label = "Tried — Auto Next-Day Call Back"
+                    badge_color = "#0f766e"
 
             # Check if ANY OTHER CCE / office number in the SAME showroom called this customer
             # BEFORE this entry timestamp (same day earlier or earlier date in uploaded file).
@@ -1068,6 +1117,7 @@ def run_call_register_audit(conn, parsed, showroom_filter="", dealer_display_nam
             "connected_count": conn_cnt,
             "max_duration_min": round(max_dur, 2),
             "call_summary": call_sum,
+            "call_list": call_list_out,
             "other_agent_note": other_agent_note,
             "other_agent_before_entry": other_agent_before_entry,
             "other_agent_before_connected": other_agent_before_connected,

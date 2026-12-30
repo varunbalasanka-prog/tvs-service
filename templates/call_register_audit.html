@@ -595,10 +595,22 @@
                 const bg = isMistake(x)
                     ? (x.verdict === 'no_call_found' ? '#fef2f2' : '#fff7ed')
                     : '#fff';
-                const statusTxt = [x.followup_status || x.action_type, x.contacted_status].filter(Boolean).join(' → ');
-                const truthTxt = x.call_summary
-                    ? `${x.call_count ? `<b>${x.call_count} try</b> | ` : ''}${esc(x.call_summary)}`
-                    : (x.verdict === 'data_na' ? '<span class="muted">Call list இல்லை</span>' : '<b style="color:#b91c1c;">0 Calls (ஒரு காலும் இல்லை!)</b>');
+                const fsLow = String(x.followup_status || '').toLowerCase();
+                const hideStaleCs = ['not reachable', 'switch off', 'ringing not response', 'not contactable', 'dropped', 'cancelled', 'cut the call', 'wrong number'].some(k => fsLow.includes(k));
+                const statusTxt = hideStaleCs
+                    ? (x.followup_status || x.action_type || '')
+                    : [x.followup_status || x.action_type, x.contacted_status].filter(Boolean).join(' → ');
+                const callList = Array.isArray(x.call_list) && x.call_list.length ? x.call_list : null;
+                let truthTxt = '';
+                if (callList && callList.length > 3) {
+                    const top3 = callList.slice(0, 3).map(esc).join(' | ');
+                    const fullHtml = callList.map((c, ci) => `<div>${ci + 1}. ${esc(c)}</div>`).join('');
+                    truthTxt = `<b>${x.call_count} try</b> | ${top3}<details style="margin-top:3px;"><summary style="cursor:pointer; color:#1d4ed8; font-size:10.5px; font-weight:700;">அனைத்து ${callList.length} அழைப்புகளையும் பார்க்க</summary><div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:4px; padding:4px 7px; margin-top:2px; font-size:10.5px; line-height:1.45;">${fullHtml}</div></details>`;
+                } else {
+                    truthTxt = x.call_summary
+                        ? `${x.call_count ? `<b>${x.call_count} try</b> | ` : ''}${esc(x.call_summary)}`
+                        : (x.verdict === 'data_na' ? '<span class="muted">Call list இல்லை</span>' : '<b style="color:#b91c1c;">0 Calls (ஒரு காலும் இல்லை!)</b>');
+                }
                 return `
                     <tr style="background:${bg};">
                         <td><b>${esc(x.date)}</b><br><span class="muted">${esc(x.time)}</span></td>

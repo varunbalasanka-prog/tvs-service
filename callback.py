@@ -511,6 +511,9 @@ def save_callback_status():
                 f"UPDATE customers SET {set_sql} WHERE id = ?",
                 list(updates.values()) + [cust_row["id"]],
             )
+            _log_details = dict(timing_meta or {})
+            if cb_status == "Call Back" and sub_date:
+                _log_details["target_cb_date"] = normalize_date_iso(sub_date) or str(sub_date)[:10]
             log_followup_transition(
                 conn,
                 cust_row,
@@ -519,7 +522,7 @@ def save_callback_status():
                 actor_role="cce",
                 updates_applied=updates,
                 notes=remarks or cb_status,
-                details=timing_meta,
+                details=_log_details,
             )
 
             # Refresh customer row before creating pickup_drop row (no inbuilt/pre-allocated staff)
