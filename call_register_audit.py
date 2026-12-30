@@ -791,7 +791,7 @@ def run_call_register_audit(conn, parsed, showroom_filter="", dealer_display_nam
                f.contacted_status, f.appointment_date, f.event_timestamp,
                f.event_date, f.remarks, f.details_json,
                c.customer_name, c.reg_no, c.frame_no, c.model, c.branch,
-               c.appointment_through,
+               c.appointment_through, c.cb1_date, c.cb2_date, c.cb3_date,
                c.mobile_1, c.mobile_2, c.mobile_3, c.mobile_4
         FROM followup_activity_logs f
         LEFT JOIN customers c ON c.id = f.customer_id
@@ -999,18 +999,31 @@ def run_call_register_audit(conn, parsed, showroom_filter="", dealer_display_nam
                 and c_cnt > 0
             ):
                 _is_manual_future_cb = False
+                _tgt_d = ""
+                _nwd = _next_working_day_iso(ev_date)
                 try:
                     _dj = json.loads(r["details_json"] or "{}") if r["details_json"] else {}
-                    _tgt_d = str(_dj.get("target_cb_date") or "")[:10]
-                    _nwd = _next_working_day_iso(ev_date)
-                    if _tgt_d and _nwd and _tgt_d > _nwd:
-                        _is_manual_future_cb = True
+                    _tgt_d = normalize_date_iso(str(_dj.get("target_cb_date") or "")) or str(_dj.get("target_cb_date") or "")[:10]
                 except Exception:
-                    _is_manual_future_cb = False
+                    _tgt_d = ""
+                # Fallback for older logs saved before target_cb_date was recorded in details_json:
+                # inspect the customer's next callback date (> event_date).
+                if not _tgt_d:
+                    _cand_cbs = []
+                    for _cb_col in ("cb2_date", "cb3_date", "cb1_date"):
+                        _cd = normalize_date_iso(r[_cb_col]) if _cb_col in r.keys() else ""
+                        if _cd and _cd > ev_date:
+                            _cand_cbs.append(_cd)
+                    if _cand_cbs:
+                        _tgt_d = min(_cand_cbs)
+                if _tgt_d and _nwd and _tgt_d > _nwd:
+                    _is_manual_future_cb = True
                 if not _is_manual_future_cb:
                     verdict = "verified_attempted"
                     label = "Tried — Auto Next-Day Call Back"
                     badge_color = "#0f766e"
+                elif _tgt_d:
+                    label = f"பேசாமல் Call Back (Date: {_tgt_d})"
 
             # Check if ANY OTHER CCE / office number in the SAME showroom called this customer
             # BEFORE this entry timestamp (same day earlier or earlier date in uploaded file).
