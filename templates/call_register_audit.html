@@ -416,10 +416,13 @@
             const srSel = document.getElementById('crShowroomSel');
             if (availSr.length > 1) {
                 srWrap.style.display = 'block';
-                const prev = s.showroom_filter || 'All';
-                srSel.innerHTML = `<option value="All">All Showrooms</option>` + availSr.map(x =>
+                const prev = s.showroom_filter || availSr[0].name;
+                srSel.innerHTML = availSr.map(x =>
                     `<option value="${esc(x.name)}" ${prev === x.name ? 'selected' : ''}>${esc(x.name)} (${x.count})</option>`
                 ).join('');
+            } else {
+                srWrap.style.display = 'none';
+                srSel.innerHTML = `<option value="">Auto</option>`;
             }
 
             const det = d.details || [];
@@ -444,7 +447,24 @@
             const okCnt = det.filter(x => x.verdict === 'verified_connected' || x.verdict === 'verified_attempted').length;
             const naCnt = det.filter(x => x.verdict === 'data_na').length;
 
-            document.getElementById('faultGrid').innerHTML = `
+            const s = (_curAudit && _curAudit.summary) || {};
+            const totalChecked = Number(s.total_entries || 0);
+            const totalRegCalls = Number(s.total_calls || 0);
+            const rawFalOnDates = Number(s.diag_total_fal_on_dates || 0);
+            const zeroWarnHtml = totalChecked === 0
+                ? `<div style="grid-column:1 / -1; background:#fffbeb; border:1.5px solid #f59e0b; color:#92400e; border-radius:8px; padding:9px 12px; font-size:12.5px; font-weight:700;">
+                    ⚠️ இந்தத் தேதி(கள்) (${esc((s.dates || []).join(', '))})-க்கு <b>${totalRegCalls}</b> Call Register அழைப்புகள் உள்ளன, ஆனால் <b>0 Portal CCE என்ட்ரிகள்</b> மட்டுமே கிடைத்துள்ளன.
+                    ${rawFalOnDates > 0 ? `<br><span style="font-weight:600;">குறிப்பு: இந்தத் தேதியில் மொத்தம் ${rawFalOnDates} activity log பதிவுகள் உள்ளன (ஆனால் <code>actor_role='cce'</code> / auditable action உடன் பொருந்தவில்லை).</span>` : '<br><span style="font-weight:600;">எனவே "எல்லோரும் சரியாகச் செய்தனர்" என்று அர்த்தம் அல்ல — அந்த நாளில் CCE பதிவு இல்லை அல்லது தேதி பொருந்தவில்லை.</span>'}
+                   </div>`
+                : '';
+            const statsStripHtml = `<div style="grid-column:1 / -1; display:flex; gap:10px; flex-wrap:wrap; font-size:12px; color:#334155; background:#f8fafc; border:1px solid #cbd5e1; border-radius:7px; padding:6px 10px;">
+                <span>📞 Showroom Calls: <b>${totalRegCalls}</b></span>
+                <span>📋 Portal CCE Entries Checked: <b>${totalChecked}</b></span>
+                <span>✅ Verified: <b>${okCnt}</b></span>
+                <span>🚨 Mistakes: <b>${det.filter(isMistake).length}</b></span>
+                <span>⚪ Data N/A: <b>${naCnt}</b></span>
+            </div>`;
+            document.getElementById('faultGrid').innerHTML = zeroWarnHtml + statsStripHtml + `
                 <div class="fault-card ${_curMode === 'appt_no_talk' ? 'active' : ''}" style="background:#fef2f2; border-color:#ef4444; color:#7f1d1d;" onclick="setMode('appt_no_talk')">
                     <div class="fc-lbl">📅 பேசாமல் Appt / Inbound</div>
                     <div class="fc-val">${apptCnt}</div>
@@ -492,6 +512,7 @@
                 map[k][faultBucket(x)]++;
             });
             const list = Object.values(map).sort((a, b) => b.total - a.total);
+            const totEnt = Number(((_curAudit && _curAudit.summary) || {}).total_entries || 0);
             document.getElementById('cceFaultBody').innerHTML = list.length ? list.map(c => `
                 <tr>
                     <td><b>${esc(c.name)}</b></td>
@@ -507,7 +528,9 @@
                         <button type="button" class="btn btn-wa btn-sm" onclick="copyCceWarning('${esc(c.name).replace(/'/g, "\\'")}')">📋 WA Copy</button>
                     </td>
                 </tr>
-            `).join('') : '<tr><td colspan="9" style="text-align:center; padding:16px; color:#15803d; font-weight:700;">🎉 எந்த CCE-க்கும் தவறான என்ட்ரி இல்லை!</td></tr>';
+            `).join('') : (totEnt === 0
+                ? '<tr><td colspan="9" style="text-align:center; padding:16px; color:#92400e; font-weight:700;">⚠️ இந்தத் தேதியில் ஆய்வு செய்ய போர்ட்டல் CCE என்ட்ரிகள் (0) இல்லை.</td></tr>'
+                : '<tr><td colspan="9" style="text-align:center; padding:16px; color:#15803d; font-weight:700;">🎉 எந்த CCE-க்கும் தவறான என்ட்ரி இல்லை!</td></tr>');
         }
 
         function renderModePills() {

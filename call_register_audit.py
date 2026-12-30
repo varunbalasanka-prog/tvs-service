@@ -742,8 +742,22 @@ def run_call_register_audit(conn, parsed, showroom_filter="", dealer_display_nam
                 us["showrooms"].add(c["showroom"])
             us["dates"].add(dt)
 
+    # Keep ONLY showrooms matching the active portal dealership (do NOT store unrelated
+    # businesses like Tanishq, Zora, CaratLane, warehouse, HR TEAM in DB or dropdown!)
+    matched_sr_only = [s for s in showrooms if _showroom_matches_dealer(s["name"], active_dc, dealer_display_name)]
+    stored_showrooms = matched_sr_only if matched_sr_only else (showrooms if len(showrooms) == 1 else [])
+
     # Fetch followup_activity_logs for ONLY the dates present in Call register
     ph = ",".join("?" for _ in dates)
+    diag_total_fal_on_dates = 0
+    try:
+        _dr = conn.execute(
+            f"SELECT COUNT(*) AS c FROM followup_activity_logs WHERE event_date IN ({ph})",
+            list(dates),
+        ).fetchone()
+        diag_total_fal_on_dates = int((_dr["c"] if _dr else 0) or 0)
+    except Exception:
+        diag_total_fal_on_dates = 0
     at_list = sorted(_AUDITABLE_ACTION_TYPES)
     ph_at = ",".join("?" for _ in at_list)
     fal_rows = conn.execute(
@@ -1118,7 +1132,8 @@ def run_call_register_audit(conn, parsed, showroom_filter="", dealer_display_nam
         "showroom_filter": sf,
         "auto_filtered_showroom": auto_filtered_showroom,
         "walkin_skipped_count": walkin_skipped_count,
-        "available_showrooms": showrooms,
+        "diag_total_fal_on_dates": diag_total_fal_on_dates,
+        "available_showrooms": stored_showrooms,
         "dates": dates,
         "date_count": len(dates),
         "total_calls": len(calls),
