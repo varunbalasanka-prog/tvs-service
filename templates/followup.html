@@ -5538,7 +5538,7 @@
                             } else if (_ds === 'not_sent') {
                                 pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#92400e; background:#fef3c7; border:1px solid #fcd34d; padding:2px 7px; border-radius:4px; display:inline-block;">🟡 ALLOCATED (இன்னும் அனுப்பவில்லை)</div>`;
                             } else {
-                                pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#1e3a8a; background:#dbeafe; border:1px solid #93c5fd; padding:2px 7px; border-radius:4px; display:inline-block;">🔵 DISPATCHED FOR PICKUP (கிளம்பியாச்சு)</div>`;
+                                pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#1e3a8a; background:#dbeafe; border:1px solid #93c5fd; padding:2px 7px; border-radius:4px; display:inline-block;">🔵 DISPATCHED FOR PICKUP (பிக்கப் எடுக்க கிளம்பியாச்சு)</div>`;
                             }
                         }
                     } else if (pdCategoryTab === 'today_dropping' && !isPickupOnlyCustomer(cust)) {
@@ -5553,7 +5553,7 @@
                             } else if (_dds === 'not_sent') {
                                 pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#92400e; background:#fef3c7; border:1px solid #fcd34d; padding:2px 7px; border-radius:4px; display:inline-block;">🟡 ALLOCATED (இன்னும் அனுப்பவில்லை)</div>`;
                             } else {
-                                pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#581c87; background:#f3e8ff; border:1px solid #c084fc; padding:2px 7px; border-radius:4px; display:inline-block;">🔵 DISPATCHED FOR DROP (கிளம்பியாச்சு)</div>`;
+                                pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#581c87; background:#f3e8ff; border:1px solid #c084fc; padding:2px 7px; border-radius:4px; display:inline-block;">🔵 DISPATCHED FOR DROP (டிராப் செய்ய கிளம்பியாச்சு)</div>`;
                             }
                         }
                     }
@@ -11130,6 +11130,7 @@
                 { id: 'cce_hourly', label: '⏰ CCE Hourly Activity (9:00-10:00... Old Pending vs New)', desc: 'Every 1-hour slot (09:00 to 10:00, 10:00 to 11:00...) per CCE: Old Started/Pending (Call Back, Round 2/3, Appt/Resched) vs New Fresh Follow-ups. Click any count to see exact vehicles.' },
                 { id: 'cce_call_discipline', label: '📞 CCE Call Discipline, App Dial (Mobile/System) & Original vs Duplicate', desc: 'Shows Mobile App Call Clicks vs System Call Clicks vs Manual Dialing, Open/Call-to-Save timing seconds, Original vs Suspicious Rapid (<10s / <15s gap) vs Same-Day Duplicate entries & Hourly breakdown.' },
                 { id: 'cce_prod', label: 'CCE Productivity (Tried, Connected, Appt, P&D, Conversion & Rev)', desc: 'Compares calls attempted, connected, appointments created, P&D bookings & conversion rate per CCE.' },
+                { id: 'cce_appt_rev', label: '💰 CCE-wise Appointment Labour & Spares Revenue (Vehicle-wise + CSV)', desc: 'Per-CCE Appointment booked count, arrived count, Labour, Spares, Total & Avg Bill + vehicle-wise list & Excel/CSV download.' },
                 { id: 'cce_appt_effectiveness', label: 'CCE Exact-Date & Reschedule Appointment Effectiveness', desc: 'Checks genuine Appointment adherence: Exact Committed Appt Date vs Rescheduled Exact Date vs Shifted Early/Late vs Missed.' },
                 { id: 'cce_same_day_appt_jc_audit', label: '🚨 Same-Day Appt Creation vs Job Card Audit (Admin)', desc: 'Detects vehicles where Appt Creation Date == Job Card / Service Done Date (including future-date bookings arrived same day) with exact Appt-to-JC time difference.' },
                 { id: 'cce_datewise', label: 'CCE Date-wise Follow-ups (01 to 30/31 + Totals)', desc: 'Day-by-day (01 to 31) follow-up call activity per CCE with Side Total & Bottom Total.' },
@@ -11148,6 +11149,7 @@
             ],
             technician: [
                 { id: 'tech_prod', label: 'Technician Productivity (Job Types, AMC/Non-AMC, Mechanics & Rev)', desc: 'Shows services completed by each Technician across job types, AMC split & revenue.' },
+                { id: 'tech_sdd', label: 'Technician-wise Same-Day Delivery % (S604 + S605)', desc: 'Same-day delivery count, later delivered, pending & Same-Day Delivery % per Technician.' },
                 { id: 'tech_datewise', label: 'Technician Date-wise Services (01 to 30/31 + Totals)', desc: 'Day-by-day (01 to 31) completed services per Technician with Side Total & Bottom Total.' }
             ],
             pd: [
@@ -12335,6 +12337,31 @@
                     const showRev = role !== 'cce';
                     const tSum = tRows.reduce((a, r) => ({ f:a.f+(r['Free Service']||0), p:a.p+(r['Paid Service']||0), rr:a.rr+(r['Running Repair']||0), psf:a.psf+(r.PSF||0), acc:a.acc+(r['Accident Work']||0), tot:a.tot+(r.total||0), amc:a.amc+(r.amc||0), namc:a.namc+(r.non_amc||0), sr:a.sr+(r.spares_rev||0), lr:a.lr+(r.labour_rev||0) }), { f:0, p:0, rr:0, psf:0, acc:0, tot:0, amc:0, namc:0, sr:0, lr:0 });
                     box.innerHTML = `<div style="margin-bottom:6px;"><b>Number of Mechanics:</b> ${tp.num_mechanics||0} | <b>Total Services:</b> ${tp.total_services||0}</div><div style="overflow-x:auto;"><table class="${tblCls}"><thead><tr style="background:#1e3a8a; color:#fff;"><th>Technician</th><th>Free</th><th>Paid</th><th>Running</th><th>PSF</th><th>Accident</th><th>Total</th><th>AMC</th><th>Non-AMC</th>${showRev ? '<th>Spares Rev</th><th>Labour Rev</th>' : ''}</tr></thead><tbody>${tRows.map(r=>`<tr><td><b>${r.technician}</b></td><td>${r['Free Service']}</td><td>${r['Paid Service']}</td><td>${r['Running Repair']}</td><td>${r.PSF}</td><td>${r['Accident Work']}</td><td><b>${r.total}</b></td><td>${r.amc}</td><td>${r.non_amc}</td>${showRev ? `<td>₹${Math.round(r.spares_rev||0)}</td><td>₹${Math.round(r.labour_rev||0)}</td>` : ''}</tr>`).join('')}${tRows.length ? `<tr style="background:#e2e8f0; font-weight:800;"><td>Total</td><td>${tSum.f}</td><td>${tSum.p}</td><td>${tSum.rr}</td><td>${tSum.psf}</td><td>${tSum.acc}</td><td>${tSum.tot}</td><td>${tSum.amc}</td><td>${tSum.namc}</td>${showRev ? `<td>₹${Math.round(tSum.sr)}</td><td>₹${Math.round(tSum.lr)}</td>` : ''}</tr>` : ''}</tbody></table></div>`;
+                } else if (rType === 'cce_appt_rev') {
+                    const car = d.cce_appt_revenue || { rows: [], totals: {}, vehicles: [] };
+                    const rows = car.rows || [];
+                    const tot = car.totals || {};
+                    const vehs = car.vehicles || [];
+                    const showRev = role !== 'cce';
+                    window._lastCceApptRevVehicles = vehs;
+                    window._lastCceApptRevRows = rows;
+                    box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+                            <div><b>Total Appts:</b> ${tot.appt_booked||0} | <b>Arrived:</b> ${tot.arrived_count||0} (${tot.arrival_pct||0}%) | <b>Not Arrived:</b> ${tot.not_arrived||0}${showRev ? ` | <b>Labour:</b> ₹${Math.round(tot.labour_rev||0)} | <b>Spares:</b> ₹${Math.round(tot.spares_rev||0)} | <b>Total:</b> ₹${Math.round(tot.total_rev||0)}` : ''}</div>
+                            <button type="button" class="top-btn" style="background:#047857;padding:5px 12px;font-size:11.5px;" onclick="downloadCceApptRevCsv()">⬇ Download CSV / Excel</button>
+                        </div>
+                        <div style="overflow-x:auto;margin-bottom:12px;"><table class="${tblCls}"><thead><tr style="background:#1e3a8a;color:#fff;"><th>CCE Name</th><th>Appt Booked</th><th>Arrived (S605)</th><th>Not Arrived</th><th>Arrival %</th>${showRev ? '<th>Labour Rev</th><th>Spares Rev</th><th>Total Rev</th><th>Avg Bill</th>' : ''}</tr></thead><tbody>${rows.map(r=>`<tr><td><b>${escHtml(r.cce_name)}</b></td><td>${r.appt_booked}</td><td><b>${r.arrived_count}</b></td><td>${r.not_arrived}</td><td><b>${r.arrival_pct}%</b></td>${showRev ? `<td>₹${Math.round(r.labour_rev||0)}</td><td>₹${Math.round(r.spares_rev||0)}</td><td><b>₹${Math.round(r.total_rev||0)}</b></td><td>₹${Math.round(r.avg_bill||0)}</td>` : ''}</tr>`).join('') || `<tr><td colspan="${showRev?9:5}">No appointment data in selected date range</td></tr>`}${rows.length ? `<tr style="background:#e2e8f0;font-weight:800;"><td>Total</td><td>${tot.appt_booked||0}</td><td>${tot.arrived_count||0}</td><td>${tot.not_arrived||0}</td><td>${tot.arrival_pct||0}%</td>${showRev ? `<td>₹${Math.round(tot.labour_rev||0)}</td><td>₹${Math.round(tot.spares_rev||0)}</td><td>₹${Math.round(tot.total_rev||0)}</td><td>₹${Math.round(tot.avg_bill||0)}</td>` : ''}</tr>` : ''}</tbody></table></div>
+                        <h4 style="margin:6px 0 4px 0;color:#1e3a8a;">Vehicle-wise Appointment Revenue (${vehs.length}${car.total_vehicles_count > vehs.length ? ' of ' + car.total_vehicles_count : ''} vehicles)</h4>
+                        <div style="overflow-x:auto;max-height:380px;"><table class="${tblCls}"><thead><tr style="background:#0f766e;color:#fff;"><th>CCE</th><th>Regn No</th><th>Customer</th><th>Model</th><th>Branch</th><th>Appt Date</th><th>Service Date</th><th>Arrived</th>${showRev ? '<th>Labour</th><th>Spares</th><th>Total</th>' : ''}</tr></thead><tbody>${vehs.map(v=>`<tr><td>${escHtml(v.cce_name)}</td><td><b>${escHtml(v.reg_no)}</b></td><td>${escHtml(v.customer_name)}</td><td>${escHtml(v.model)}</td><td>${escHtml(v.branch)}</td><td>${escHtml(v.appt_date)}</td><td>${escHtml(v.service_date)}</td><td><b style="color:${v.arrived==='Yes'?'#15803d':'#b91c1c'};">${v.arrived}</b></td>${showRev ? `<td>₹${Math.round(v.labour||0)}</td><td>₹${Math.round(v.spares||0)}</td><td><b>₹${Math.round(v.total||0)}</b></td>` : ''}</tr>`).join('') || `<tr><td colspan="${showRev?11:8}">No vehicles found</td></tr>`}</tbody></table></div>`;
+                } else if (rType === 'tech_sdd') {
+                    const sdd = d.same_day_delivery || {};
+                    const tRows = sdd.by_technician || [];
+                    const tSum = tRows.reduce((a, r) => ({ tot:a.tot+(r.total||0), sd:a.sd+(r.same_day||0), lat:a.lat+(r.later_delivered||0), nd:a.nd+(r.not_delivered||0) }), { tot:0, sd:0, lat:0, nd:0 });
+                    window._lastTechSddRows = tRows;
+                    box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+                            <div><b>Workshop Same-Day Delivery %:</b> ${sdd.pct||0}% (${tSum.sd} / ${tSum.tot})</div>
+                            <button type="button" class="top-btn" style="background:#047857;padding:5px 12px;font-size:11.5px;" onclick="downloadTechSddCsv()">⬇ Download CSV / Excel</button>
+                        </div>
+                        <div style="overflow-x:auto;"><table class="${tblCls}"><thead><tr style="background:#0f766e;color:#fff;"><th>Technician</th><th>Total JCs (S604)</th><th>Same-Day Delivered</th><th>Later Delivered</th><th>Pending / Open</th><th>Same-Day %</th></tr></thead><tbody>${tRows.map(r=>`<tr><td><b>${escHtml(r.technician)}</b></td><td>${r.total}</td><td><b style="color:#15803d;">${r.same_day}</b></td><td>${r.later_delivered||0}</td><td>${r.not_delivered||0}</td><td><b>${r.pct}%</b></td></tr>`).join('') || '<tr><td colspan="6">No technician same-day delivery data</td></tr>'}${tRows.length ? `<tr style="background:#e2e8f0;font-weight:800;"><td>Total</td><td>${tSum.tot}</td><td>${tSum.sd}</td><td>${tSum.lat}</td><td>${tSum.nd}</td><td>${tSum.tot ? ((tSum.sd*100)/tSum.tot).toFixed(1) : '0.0'}%</td></tr>` : ''}</tbody></table></div>`;
                 } else if (rType === 'tech_datewise') {
                     box.innerHTML = _renderDatewiseMatrix('#1e3a8a', 'Technician', (d.datewise_reports || {}).technician_services);
                 } else if (rType === 'pd_staff') {
@@ -12373,6 +12400,35 @@
             } catch (e) { box.innerHTML = '<span style="color:red;">Error loading report.</span>'; }
         }
 
+        function _exportRowsAsCsv(filename, headers, rows) {
+            const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+            const csv = [headers.map(esc).join(','), ...rows.map(r => r.map(esc).join(','))].join('\r\n');
+            const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+        }
+        function downloadTechSddCsv() {
+            const rows = window._lastTechSddRows || [];
+            if (!rows.length) { alert('No data to download.'); return; }
+            _exportRowsAsCsv(
+                `technician_same_day_delivery_${getTodayIsoLocal()}.csv`,
+                ['Technician', 'Total JCs', 'Same-Day Delivered', 'Later Delivered', 'Pending / Open', 'Same-Day %'],
+                rows.map(r => [r.technician, r.total, r.same_day, r.later_delivered || 0, r.not_delivered || 0, r.pct])
+            );
+        }
+        function downloadCceApptRevCsv() {
+            const vehs = window._lastCceApptRevVehicles || [];
+            if (!vehs.length) { alert('No vehicle data to download.'); return; }
+            _exportRowsAsCsv(
+                `cce_appointment_revenue_${getTodayIsoLocal()}.csv`,
+                ['CCE Name', 'Regn No', 'Customer', 'Model', 'Branch', 'Appt Date', 'Service Date', 'Arrived', 'Labour', 'Spares', 'Total'],
+                vehs.map(v => [v.cce_name, v.reg_no, v.customer_name, v.model, v.branch, v.appt_date, v.service_date, v.arrived, v.labour, v.spares, v.total])
+            );
+        }
         async function loadAllAdminOtpList() {
             const box = document.getElementById('adminOtpLookupResultBox');
             if (!box) return;

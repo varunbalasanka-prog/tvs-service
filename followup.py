@@ -7458,16 +7458,25 @@ def api_s605_analytics_report():
                 """
                 SELECT jc_no, inflow_date, job_card_date, jc_closed_time, delivery_date, veh_in_time, veh_out_time,
                        service_type, reg_no, frame_no, is_pdi, jc_status, has_s604, has_s605, COALESCE(has_s904, 0) AS has_s904,
-                       sheet_type, advisor_name, resolved_branch, branch
+                       sheet_type, advisor_name, technician_name, resolved_branch, branch
                 FROM service_vehicles
                 WHERE COALESCE(has_s604, 0) = 1 OR COALESCE(has_s904, 0) = 1 OR sheet_type IN ('S604', 'S904')
                 """
             ).fetchall()
+            # Pre-map S605 technician_name by JC no & reg_no as fallback when S604 lacks mechanic name
+            _s605_tech_by_jc = {}
+            for _tr_fb in conn.execute(
+                "SELECT jc_no, technician_name FROM service_vehicles WHERE (COALESCE(has_s605, 0) = 1 OR sheet_type = 'S605') AND TRIM(COALESCE(technician_name, '')) != ''"
+            ).fetchall():
+                _jck = str(_tr_fb["jc_no"] or "").strip().upper()
+                if _jck and _jck not in _s605_tech_by_jc:
+                    _s605_tech_by_jc[_jck] = str(_tr_fb["technician_name"] or "").strip()
             inflow_by_date = {}
             inflow_by_branch = {}
             total_inflow = 0
             same_day_total = same_day_hit = 0
             same_day_by_adv = {}
+            same_day_by_tech = {}
             from db import get_dealer_default_branch
             _def_br_s605, _has_brs_s605 = get_dealer_default_branch(conn)
             br_filter_norm = (normalize_branch_label(branch_filter) if branch_filter else "") if _has_brs_s605 else ""
@@ -7506,6 +7515,29 @@ def api_s605_analytics_report():
                         adv_sd["delivered"] += 1
                     else:
                         adv_sd["not_delivered"] += 1
+
+                _jc_k_fb = str(r["jc_no"] or "").strip().upper()
+                _raw_t604 = str(r["technician_name"] or "").strip() or _s605_tech_by_jc.get(_jc_k_fb, "")
+                tech_604 = _canon_staff(_raw_t604, tech_canon_map)
+                if not staff_filter or staff_filter in tech_604.lower():
+                    t_sd = same_day_by_tech.setdefault(tech_604, {
+                        "technician": tech_604, "total": 0, "same_day": 0, "later_delivered": 0, "not_delivered": 0
+                    })
+                    t_sd["total"] += 1
+                    jc_d_t = normalize_date_iso(r["job_card_date"] or r["inflow_date"])
+                    del_d_t = normalize_date_iso(r["jc_closed_time"] or r["delivery_date"] or r["veh_out_time"])
+                    vin_t = _parse_any_dt_safe(r["veh_in_time"])
+                    vout_t = _parse_any_dt_safe(r["jc_closed_time"]) or _parse_any_dt_safe(r["veh_out_time"])
+                    _is_t_sd = bool(r["has_s605"]) and (
+                        (vin_t and vout_t and vin_t.date() == vout_t.date())
+                        or (jc_d_t and del_d_t and del_d_t == jc_d_t)
+                    )
+                    if _is_t_sd:
+                        t_sd["same_day"] += 1
+                    elif bool(r["has_s605"]):
+                        t_sd["later_delivered"] += 1
+                    else:
+                        t_sd["not_delivered"] += 1
 
             s605_rows = conn.execute(
                 "SELECT * FROM service_vehicles WHERE COALESCE(has_s605, 0) = 1 OR sheet_type = 'S605'"
@@ -7733,6 +7765,12 @@ def api_s605_analytics_report():
                 same_day_adv_list.append(v)
             same_day_adv_list.sort(key=lambda x: (-x["pct"], -x["total"]))
 
+            same_day_tech_list = []
+            for v in same_day_by_tech.values():
+                v["pct"] = round((v["same_day"] * 100.0 / v["total"]), 1) if v["total"] else 0.0
+                same_day_tech_list.append(v)
+            same_day_tech_list.sort(key=lambda x: (-x["pct"], -x["total"]))
+
             # Service Follow-up Complaints vs PSF Complaints (Advisor-wise & Technician-wise)
             def _classify_comp_bucket(status_str, cust_status_str=""):
                 s = f"{status_str or ''} {cust_status_str or ''}".strip().lower()
@@ -7780,6 +7818,7 @@ def api_s605_analytics_report():
                     "same_day_count": same_day_hit,
                     "pct": round((same_day_hit * 100.0 / same_day_total), 1) if same_day_total else 0.0,
                     "by_advisor": same_day_adv_list,
+                    "by_technician": same_day_tech_list,
                 },
                 "same_date_appt_done": {"count": len(same_date_appt_done), "rows": same_date_appt_done[:200]},
                 "appointment_punctuality": punctuality,
@@ -8154,6 +8193,119 @@ def api_s605_analytics_report():
             }
 
             resp["cce_productivity"] = sorted(cce_prod.values(), key=lambda x: (-x["appt_conversion"], -x["tried"]))
+
+            # CCE-wise Appointment Labour & Spares Revenue Report (matched by Appointment Date + S605 arrival bill)
+            _s605_bills_by_key = {}
+            for _sr in s605_rows:
+                if _sr["is_pdi"] or "pdi" in str(_sr["service_type"] or "").lower():
+                    continue
+                _sd_jc = normalize_date_iso(_sr["job_card_date"] or _sr["inflow_date"])
+                _sd_del = normalize_date_iso(_sr["delivery_date"] or _sr["jc_closed_time"] or _sd_jc)
+                _sp = float(_sr["invoiced_parts"] or (_sr["spares_net"] if "spares_net" in _sr.keys() else 0) or 0)
+                _lb = float(_sr["invoiced_labour"] or (_sr["labour_net"] if "labour_net" in _sr.keys() else 0) or 0)
+                _tt = float(_sr["total_bill"] or (_sp + _lb))
+                _bill_rec = {"jc_date": _sd_jc, "del_date": _sd_del, "spares": _sp, "labour": _lb, "total": _tt}
+                for _vk in (clean_vehicle_id(_sr["reg_no"]).lower(), clean_vehicle_id(_sr["frame_no"]).lower()):
+                    if _vk:
+                        _s605_bills_by_key.setdefault(_vk, []).append(_bill_rec)
+            for _vlist in _s605_bills_by_key.values():
+                _vlist.sort(key=lambda x: (x["jc_date"] or "", 0 if x["total"] > 0 else 1, -x["total"]))
+
+            cce_appt_rev_map = {}
+            cce_appt_rev_vehicles = []
+            for cr in cust_sd_rows:
+                _cn_ar = _canon_staff(cr["cce_name"], cce_canon_map, fallback="")
+                if not _cn_ar:
+                    continue
+                if staff_filter and staff_filter not in _cn_ar.lower():
+                    continue
+                _br_ar = normalize_branch_label(cr["branch"] or "") or _def_br_s605
+                if br_filter_norm and _br_ar.lower() != br_filter_norm.lower():
+                    continue
+                _raw_ap = str(cr["resched_2_date"] or cr["resched_1_date"] or cr["appointment_date"] or cr["first_appointment_date"] or "").strip()
+                if not _raw_ap:
+                    continue
+                _ap_iso = normalize_date_iso(_raw_ap)
+                if from_date and (not _ap_iso or _ap_iso < from_date):
+                    continue
+                if to_date and (not _ap_iso or _ap_iso > to_date):
+                    continue
+                _f1_ar = normalize_date_iso(cr["f1_date"]) or normalize_date_iso(cr["first_appointment_date"]) or _ap_iso
+                _matched_bill = None
+                for _vk in (clean_vehicle_id(cr["reg_no"]).lower(), clean_vehicle_id(cr["frame_no"]).lower()):
+                    if not _vk:
+                        continue
+                    for _b in _s605_bills_by_key.get(_vk, []):
+                        if not _f1_ar or not _b["jc_date"] or _b["jc_date"] >= _f1_ar:
+                            _matched_bill = _b
+                            break
+                    if _matched_bill:
+                        break
+                _st_ar_l = str(cr["current_status"] or "").strip().lower()
+                _arrived = bool(_matched_bill) or ("service done" in _st_ar_l and "without follow" not in _st_ar_l)
+                _sp_v = round(_matched_bill["spares"], 2) if _matched_bill else 0.0
+                _lb_v = round(_matched_bill["labour"], 2) if _matched_bill else 0.0
+                _tt_v = round(_matched_bill["total"], 2) if _matched_bill else 0.0
+                _ar_row = cce_appt_rev_map.setdefault(_cn_ar, {
+                    "cce_name": _cn_ar,
+                    "appt_booked": 0,
+                    "arrived_count": 0,
+                    "not_arrived": 0,
+                    "arrival_pct": 0.0,
+                    "labour_rev": 0.0,
+                    "spares_rev": 0.0,
+                    "total_rev": 0.0,
+                    "avg_bill": 0.0,
+                })
+                _ar_row["appt_booked"] += 1
+                if _arrived:
+                    _ar_row["arrived_count"] += 1
+                    _ar_row["labour_rev"] = round(_ar_row["labour_rev"] + _lb_v, 2)
+                    _ar_row["spares_rev"] = round(_ar_row["spares_rev"] + _sp_v, 2)
+                    _ar_row["total_rev"] = round(_ar_row["total_rev"] + _tt_v, 2)
+                else:
+                    _ar_row["not_arrived"] += 1
+                cce_appt_rev_vehicles.append({
+                    "cce_name": _cn_ar,
+                    "reg_no": str(cr["reg_no"] or cr["frame_no"] or "-").strip(),
+                    "customer_name": str(cr["customer_name"] or "-").strip(),
+                    "model": str(cr["model"] or "-").strip(),
+                    "branch": _br_ar,
+                    "appt_date": _ap_iso or "-",
+                    "service_date": (_matched_bill["jc_date"] if _matched_bill else normalize_date_iso(cr["actual_service_date"])) or "-",
+                    "arrived": "Yes" if _arrived else "No",
+                    "labour": _lb_v,
+                    "spares": _sp_v,
+                    "total": _tt_v,
+                })
+
+            _cce_ar_rows = []
+            for _r_ar in cce_appt_rev_map.values():
+                _r_ar["arrival_pct"] = round((_r_ar["arrived_count"] * 100.0 / _r_ar["appt_booked"]), 1) if _r_ar["appt_booked"] else 0.0
+                _r_ar["avg_bill"] = round(_r_ar["total_rev"] / _r_ar["arrived_count"], 0) if _r_ar["arrived_count"] else 0.0
+                _cce_ar_rows.append(_r_ar)
+            _cce_ar_rows.sort(key=lambda x: (-x["total_rev"], -x["arrived_count"], -x["appt_booked"]))
+            _ar_tot_bk = sum(x["appt_booked"] for x in _cce_ar_rows)
+            _ar_tot_av = sum(x["arrived_count"] for x in _cce_ar_rows)
+            _ar_tot_lb = round(sum(x["labour_rev"] for x in _cce_ar_rows), 2)
+            _ar_tot_sp = round(sum(x["spares_rev"] for x in _cce_ar_rows), 2)
+            _ar_tot_tt = round(sum(x["total_rev"] for x in _cce_ar_rows), 2)
+            cce_appt_rev_vehicles.sort(key=lambda x: (x["arrived"] != "Yes", x["cce_name"], x["appt_date"]))
+            resp["cce_appt_revenue"] = {
+                "rows": _cce_ar_rows,
+                "totals": {
+                    "appt_booked": _ar_tot_bk,
+                    "arrived_count": _ar_tot_av,
+                    "not_arrived": _ar_tot_bk - _ar_tot_av,
+                    "arrival_pct": round((_ar_tot_av * 100.0 / _ar_tot_bk), 1) if _ar_tot_bk else 0.0,
+                    "labour_rev": _ar_tot_lb,
+                    "spares_rev": _ar_tot_sp,
+                    "total_rev": _ar_tot_tt,
+                    "avg_bill": round(_ar_tot_tt / _ar_tot_av, 0) if _ar_tot_av else 0.0,
+                },
+                "vehicles": cce_appt_rev_vehicles[:500],
+                "total_vehicles_count": len(cce_appt_rev_vehicles),
+            }
             resp["dropped_reasons"] = sorted(dropped_reasons.items(), key=lambda x: -x[1])
             resp["serviced_before_followup"] = serviced_before_fu[:100]
             resp["advisor_hourly_jc"] = {"slots": [lbl for _, lbl in hour_slots], "rows": list(adv_hourly_grid.values()), "totals": hourly_grand_totals}
