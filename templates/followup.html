@@ -13858,7 +13858,7 @@
                         <b>${r.reg_no || r.frame_no} — ${r.customer_name}</b>
                         <span style="background:#e2e8f0; padding:1px 6px; border-radius:4px; font-size:11px;">Allotted CCE: <b>${r.cce_name || 'Unassigned'}</b></span>
                     </div>
-                    <div style="color:#475569; margin-bottom:6px;">Model: ${r.model || '-'} · Service: <b>${r.service_type || 'Paid Service'}</b> · Mobile(s): ${(r.all_mobiles || []).join(', ') || '-'} · Status: <b>${r.current_status || 'Follow-up Not Started'}</b></div>
+                    <div style="color:#475569; margin-bottom:6px;">Frame: <b>${escHtml(r.frame_no || '-')}</b> · Model: <b>${escHtml(r.model || '-')}</b> · Service: <b>${escHtml(r.service_type || 'Paid Service')}</b> · Mobile(s): ${(r.all_mobiles || []).join(', ') || '-'} · Status: <b>${escHtml(r.current_status || 'Follow-up Not Started')}</b></div>
                     ${r.is_dropped_recovery ? `
                         <div style="background:#fef3c7; border:1px solid #f59e0b; color:#92400e; border-radius:6px; padding:5px 8px; margin-bottom:6px; font-size:11.5px; font-weight:700;">
                             🔒 Follow-up Dropped / Locked (${escHtml(r.dropped_reason || r.current_status)}) — <b>Appointment Only Re-open</b> (F1/F2/F3 Calling திறக்கப்படாது)
@@ -13929,6 +13929,11 @@
                                 <button type="button" onclick="submitInboundApptBooking(${r.id})" style="background:#15803d; color:#fff; border:none; border-radius:4px; padding:5px 10px; font-weight:700; cursor:pointer;">${r.is_dropped_recovery ? '🔄✅ Book Appointment (Re-open)' : '✅ Book Appointment'}</button>
                             </div>
                         </div>
+                    ` : r.is_history_only ? `
+                        <div style="background:#eff6ff; border:1px solid #93c5fd; color:#1e3a8a; border-radius:6px; padding:6px 8px; font-size:11.5px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                            <span>ℹ️ <b>${escHtml(r.block_reason || 'Follow-up பட்டியலில் இல்லை')}</b>${r.advisor_name ? ` · Advisor: <b>${escHtml(r.advisor_name)}</b>` : ''}</span>
+                            ${r.suggest_new_enquiry ? `<button type="button" onclick="openNewEnquiryFromInbound('${escHtml(r.reg_no || '')}','${escHtml(r.frame_no || '')}','${escHtml((r.all_mobiles || [])[0] || '')}')" style="background:#1d4ed8; color:#fff; border:none; border-radius:4px; padding:4px 9px; font-size:11.5px; font-weight:700; cursor:pointer;">➕ Book via New Enquiry</button>` : ''}
+                        </div>
                     ` : `<div style="color:#b91c1c; font-weight:700;">⛔ ${r.block_reason}</div>`}
                 </div>
             `;
@@ -13936,6 +13941,18 @@
             rows.forEach(r => {
                 if (r.can_book) onInboundApptDateChanged(r.id);
             });
+        }
+        function openNewEnquiryFromInbound(regNo, frameNo, mobNo) {
+            const inbM = document.getElementById('inboundApptModal');
+            if (inbM) inbM.style.display = 'none';
+            openNewEnquiryModal();
+            const rEl = document.getElementById('enqLookupReg');
+            const fEl = document.getElementById('enqLookupFrame');
+            const mEl = document.getElementById('enqLookupMobile');
+            if (rEl && regNo) rEl.value = regNo;
+            if (fEl && frameNo) fEl.value = frameNo;
+            if (mEl && !regNo && !frameNo && mobNo) mEl.value = mobNo;
+            setTimeout(() => { try { runEnquiryLookup(); } catch (e) {} }, 120);
         }
         function onInboundApptDateChanged(cid) {
             const dEl = document.getElementById(`inbDate_${cid}`);

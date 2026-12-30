@@ -6420,6 +6420,8 @@ def api_vehicle_history():
                         "branch": sv_eff_br,
                         "reg_no": sr,
                         "frame_no": sf,
+                        "model": str(sv["model"] or "").strip(),
+                        "mobile": str(sv["mobile_1"] or sv["mobile"] or "").strip(),
                         "customer_name": str(sv["customer_name"] or ""),
                         "advisor_name": str(sv["advisor_name"] or ""),
                         "technician_name": str(sv["technician_name"] or ""),
@@ -6712,15 +6714,48 @@ def api_vehicle_history():
                 for cr in matched_cu
             ]
 
+            _real_reg = (
+                str(latest_cu.get("reg_no") or "").strip()
+                or next((str(c.get("reg_no") or "").strip() for c in matched_cu if str(c.get("reg_no") or "").strip()), "")
+                or str(latest_sv.get("reg_no") or "").strip()
+                or next((str(s.get("reg_no") or "").strip() for s in matched_sv if str(s.get("reg_no") or "").strip()), "")
+                or reg_q
+            )
+            _real_frame = (
+                str(latest_cu.get("frame_no") or "").strip()
+                or next((str(c.get("frame_no") or "").strip() for c in matched_cu if str(c.get("frame_no") or "").strip()), "")
+                or str(latest_sv.get("frame_no") or "").strip()
+                or next((str(s.get("frame_no") or "").strip() for s in matched_sv if str(s.get("frame_no") or "").strip()), "")
+            )
+            _real_model = (
+                str(latest_cu.get("model") or "").strip()
+                or next((str(c.get("model") or "").strip() for c in matched_cu if str(c.get("model") or "").strip()), "")
+                or str(latest_sv.get("model") or "").strip()
+                or next((str(s.get("model") or "").strip() for s in matched_sv if str(s.get("model") or "").strip()), "")
+            )
+            if _real_frame and not _real_model:
+                _vs_mod = conn.execute(
+                    "SELECT model_family, model_color FROM vehicle_sales WHERE UPPER(TRIM(frame_no)) = ? LIMIT 1",
+                    (clean_vehicle_id(_real_frame).upper(),),
+                ).fetchone()
+                if _vs_mod:
+                    _real_model = str(_vs_mod["model_family"] or _vs_mod["model_color"] or "").strip()
+            _real_mobile = (
+                str(latest_cu.get("mobile_1") or "").strip()
+                or next((str(c.get("mobile_1") or "").strip() for c in matched_cu if str(c.get("mobile_1") or "").strip()), "")
+                or str(latest_sv.get("mobile") or "").strip()
+                or next((str(s.get("mobile") or "").strip() for s in matched_sv if str(s.get("mobile") or "").strip()), "")
+            )
+
             return jsonify({
                 "status": "success",
                 "vehicle": {
-                    "reg_no": reg_q or str(latest_cu.get("reg_no") or ""),
-                    "frame_no": frm_q or str(latest_cu.get("frame_no") or ""),
+                    "reg_no": _real_reg,
+                    "frame_no": _real_frame,
                     "customer_name": str(latest_cu.get("customer_name") or latest_sv.get("customer_name") or "N/A"),
-                    "model": str(latest_cu.get("model") or ""),
+                    "model": _real_model,
                     "sale_date": eff_sale_date,
-                    "mobile": str(latest_cu.get("mobile_1") or ""),
+                    "mobile": _real_mobile,
                     "service_category": get_service_category(latest_cu.get("service_type") or latest_sv.get("service_type")),
                 },
                 "summary": {
@@ -11191,6 +11226,102 @@ def api_inbound_lookup():
             d["is_dropped_recovery"] = bool(("dropped" in st_low or "pending audit" in st_low) and not has_appt)
             d["dropped_reason"] = str(d.get("dropped_reason") or "").strip()
             out.append(d)
+
+        # Fallback: also surface Service Done / Skipped customers and service_vehicles-only records
+        # so CCEs see real Frame / Model / Last Service info and can book via New Enquiry instead of "No vehicle found".
+        if len(out) < 15:
+            _today_inb = datetime.now().date()
+            _sv_inb_rows = conn.execute(
+                """
+                SELECT id, reg_no, frame_no, customer_name, model, branch, resolved_branch,
+                       mobile, mobile_1, mobile_2, service_type, job_card_date, advisor_name
+                FROM service_vehicles
+                WHERE (
+                    REPLACE(UPPER(COALESCE(reg_no, '')), ' ', '') LIKE ?
+                    OR REPLACE(UPPER(COALESCE(frame_no, '')), ' ', '') LIKE ?
+                    OR (? != '' AND (mobile LIKE ? OR mobile_1 LIKE ? OR mobile_2 LIKE ?))
+                )
+                ORDER BY job_card_date DESC, id DESC LIMIT 15
+                """,
+                (f"%{q_clean}%", f"%{q_clean}%", q_digits, f"%{q_digits}%", f"%{q_digits}%", f"%{q_digits}%"),
+            ).fetchall()
+            for svr in _sv_inb_rows:
+                sv_d = dict(svr)
+                sv_vk = clean_vehicle_id(sv_d.get("reg_no")).upper() or clean_vehicle_id(sv_d.get("frame_no")).upper()
+                if not sv_vk or sv_vk in seen_veh_keys:
+                    continue
+                seen_veh_keys.add(sv_vk)
+                _sv_mod = str(sv_d.get("model") or "").strip()
+                _sv_frm = str(sv_d.get("frame_no") or "").strip()
+                if _sv_frm and not _sv_mod:
+                    _vs_m = conn.execute(
+                        "SELECT model_family, model_color FROM vehicle_sales WHERE UPPER(TRIM(frame_no)) = ? LIMIT 1",
+                        (clean_vehicle_id(_sv_frm).upper(),),
+                    ).fetchone()
+                    if _vs_m:
+                        _sv_mod = str(_vs_m["model_family"] or _vs_m["model_color"] or "").strip()
+                _sv_jc = normalize_date_iso(sv_d.get("job_card_date")) or str(sv_d.get("job_card_date") or "").strip()
+                _sv_jc_dt = parse_date_obj(_sv_jc)
+                _sv_days = max(0, (_today_inb - _sv_jc_dt).days) if _sv_jc_dt else None
+                _sv_mobs = [m for m in [clean_mobile_str(sv_d.get("mobile_1")), clean_mobile_str(sv_d.get("mobile_2")), clean_mobile_str(sv_d.get("mobile"))] if m]
+                _sv_mobs_uniq = list(dict.fromkeys(_sv_mobs))
+                _hist_note = f"Workshop History Only (Active Follow-up பட்டியலில் இல்லை)"
+                if _sv_jc:
+                    _hist_note += f" • Last Service: {_sv_jc}" + (f" ({_sv_days}d ago)" if _sv_days is not None else "")
+                out.append({
+                    "id": 0,
+                    "reg_no": str(sv_d.get("reg_no") or "").strip(),
+                    "frame_no": _sv_frm,
+                    "customer_name": str(sv_d.get("customer_name") or "").strip() or "N/A",
+                    "model": _sv_mod,
+                    "branch": str(sv_d.get("resolved_branch") or sv_d.get("branch") or "").strip(),
+                    "cce_name": "Without Follow-up",
+                    "service_type": str(sv_d.get("service_type") or "Paid Service").strip(),
+                    "current_status": "Workshop History Only",
+                    "all_mobiles": _sv_mobs_uniq,
+                    "last_service_date": _sv_jc,
+                    "days_since_last": _sv_days,
+                    "advisor_name": str(sv_d.get("advisor_name") or "").strip(),
+                    "can_book": False,
+                    "is_history_only": True,
+                    "suggest_new_enquiry": True,
+                    "block_reason": _hist_note,
+                })
+                if len(out) >= 15:
+                    break
+        if len(out) < 15:
+            _term_rows = conn.execute(
+                """
+                SELECT id, reg_no, frame_no, customer_name, model, branch, cce_name,
+                       mobile_1, mobile_2, mobile_3, mobile_4, service_type, last_service_date, current_status
+                FROM customers
+                WHERE (
+                    LOWER(COALESCE(current_status, '')) LIKE '%service done%'
+                    OR LOWER(COALESCE(current_status, '')) LIKE '%skipped%'
+                )
+                  AND (
+                    REPLACE(UPPER(COALESCE(reg_no, '')), ' ', '') LIKE ?
+                    OR REPLACE(UPPER(COALESCE(frame_no, '')), ' ', '') LIKE ?
+                    OR (? != '' AND (mobile_1 LIKE ? OR mobile_2 LIKE ? OR mobile_3 LIKE ? OR mobile_4 LIKE ?))
+                )
+                ORDER BY id DESC LIMIT 10
+                """,
+                (f"%{q_clean}%", f"%{q_clean}%", q_digits, f"%{q_digits}%", f"%{q_digits}%", f"%{q_digits}%", f"%{q_digits}%"),
+            ).fetchall()
+            for tr in _term_rows:
+                td = dict(tr)
+                tvk = clean_vehicle_id(td.get("reg_no")).upper() or clean_vehicle_id(td.get("frame_no")).upper()
+                if not tvk or tvk in seen_veh_keys:
+                    continue
+                seen_veh_keys.add(tvk)
+                td["all_mobiles"] = extract_customer_mobiles(td)
+                td["can_book"] = False
+                td["is_history_only"] = True
+                td["suggest_new_enquiry"] = True
+                td["block_reason"] = f"Status: {td.get('current_status') or 'Service Done'} • Last Service: {td.get('last_service_date') or '-'}"
+                out.append(td)
+                if len(out) >= 15:
+                    break
     return jsonify({"status": "success", "data": out})
 
 
