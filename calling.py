@@ -1067,6 +1067,8 @@ def save_calling_status():
             return jsonify({"status": "error", "message": "Contact Status is required!"}), 400
         if "sold" in norm_c_status and not vehicle_sold_confirmed:
             return jsonify({"status": "error", "message": "Please confirm Vehicle Sold before saving!"}), 400
+        if norm_c_status == "vehicle given for service" and not data.get("vehicle_given_confirmed"):
+            return jsonify({"status": "error", "message": "வண்டி சர்வீஸ்க்கு வந்துவிட்டதா என்பதை உறுதிப்படுத்தவும் (Confirm before saving)!"}), 400
         if norm_c_status == "out of station":
             if oos_type not in ["Permanent", "Temporary"]:
                 return jsonify({"status": "error", "message": "Please select Permanent or Temporary for Out of Station!"}), 400
@@ -1489,6 +1491,24 @@ def save_calling_status():
                     svc_l_c = str(cust_row["service_type"] or "").lower()
                     is_1st_f_c = ("first" in svc_l_c or "1st" in svc_l_c) and ("free" in svc_l_c or "periodic" in svc_l_c)
                     updates["current_status"] = "Pending Audit (Vehicle Sold)" if is_1st_f_c else lbl
+                elif norm_c_status == "vehicle given for service":
+                    from db import find_recent_service_jc_for_customer
+                    updates["blacklist_status"] = ""
+                    updates["contacted_status"] = "Vehicle Given for Service"
+                    _f1_iso_c = normalize_date_iso(cust_row["f1_date"] or "")
+                    _lsd_iso_c = normalize_date_iso(cust_row["last_service_date"] or "")
+                    _min_chk_c = _lsd_iso_c or _f1_iso_c or ""
+                    _sv_hit_c = find_recent_service_jc_for_customer(conn, cust_row, min_date_iso=_min_chk_c)
+                    if _sv_hit_c:
+                        _jc_dt_c = _sv_hit_c["jc_date"]
+                        updates["current_status"] = "Service Done"
+                        updates["actual_service_date"] = _jc_dt_c
+                        updates["last_service_date"] = _jc_dt_c
+                        updates["last_service_type"] = _sv_hit_c["service_type"]
+                        remarks = f"{remarks} | [Auto-verified JC #{_sv_hit_c['jc_no']} ({_jc_dt_c})]".strip(" |")
+                    else:
+                        updates["current_status"] = f"Appointment Done - Awaiting S604 ({today_iso})"
+                        remarks = f"{remarks} | [Vehicle Given for Service - Awaiting S604]".strip(" |")
                 elif "shift" in norm_c_status:
                     lbl = "Blacklisted - Shifting to"
                     updates["blacklist_status"] = lbl
@@ -1529,10 +1549,11 @@ def save_calling_status():
                 list(updates.values()) + [cust_row["id"]],
             )
 
+            _c_action_type = "vehicle_given_awaiting_s604" if (f1_status == "Contacted" and norm_c_status == "vehicle given for service") else f"followup_round_{active_round}"
             log_followup_transition(
                 conn,
                 cust_row,
-                action_type=f"followup_round_{active_round}",
+                action_type=_c_action_type,
                 actor_name=actor_actual,
                 actor_role="cce",
                 updates_applied=updates,

@@ -848,6 +848,7 @@
                         <select id="contactStatusSub" class="form-control" required onchange="handleContactStatusSubChange(this.value)">
                             <option value="">-- Select Contact Status --</option>
                             <option value="Appointment Fixed">Appointment Fixed</option>
+                            <option value="Vehicle Given for Service">Vehicle Given for Service (Awaiting S604)</option>
                             <option value="Call Back">Call Back</option>
                             <option value="Dissatisfied">Dissatisfied</option>
                             <option value="Other Dealer Service">Other Dealer Service</option>
@@ -894,6 +895,19 @@
             const mainBtn = document.getElementById('mainCallingSaveBtn');
             subDiv.innerHTML = "";
             if (mainBtn) mainBtn.style.display = "block";
+
+            if (subVal === "Vehicle Given for Service") {
+                subDiv.innerHTML = `
+                    <div class="warning-confirm-box" style="background:#eff6ff; border-color:#93c5fd; color:#1e3a8a; text-align:left;">
+                        <b>ℹ️ வாகனம் ஏற்கனவே சர்வீஸ்க்கு வந்துவிட்டதா? (Awaiting S604)</b><br>
+                        <div style="font-size:12px; margin-top:4px; line-height:1.5;">
+                            • S604 / S605 அப்லோடில் இந்த வண்டி வந்தவுடன் தானாக <b>Service Done</b> ஆகும்.<br>
+                            • நாளைக் காலைக்குள் S604-ல் வராவிட்டால் தானாகவே உங்கள் பட்டியலுக்கு ரிவர்ஸ் ஆகிவிடும்.
+                        </div>
+                    </div>
+                `;
+                return;
+            }
 
             if (subVal === "Dissatisfied") {
                 if (mainBtn) mainBtn.style.display = "none";
@@ -1597,6 +1611,11 @@
                     return;
                 }
 
+                if (contactStatus === "Vehicle Given for Service") {
+                    const okGiven = confirm("⚠️ கன்ஃபார்மாக வண்டி சர்வீஸ்க்கு வந்துவிட்டதா என்பதை உறுதிப்படுத்திவிட்டீர்களா?\n\n• OK = Awaiting S604-க்கு மாற்றுக (நாளைக் காலை S604-ல் வராவிட்டால் தானாகவே உங்கள் பட்டியலுக்கு ரிவர்ஸ் ஆகும்).\n• Cancel = மாற்றாமல் திரும்பவும்.");
+                    if (!okGiven) return;
+                }
+
                 const todayIso = new Date(Date.now() + (5.5 * 3600000)).toISOString().split('T')[0];
                 const subDtEl = document.getElementById('subDateTime');
                 if (subDtEl) subDate = subDtEl.value;
@@ -1755,6 +1774,7 @@
                         contact_status: contactStatus,
                         out_of_station_type: outOfStationType,
                         vehicle_sold_confirmed: vehicleSoldConfirmed,
+                vehicle_given_confirmed: (statusSelect === "Contacted" && contactStatus === "Vehicle Given for Service"),
                         next_service_willing: nextServiceWilling,
                         other_dealer_service_date: otherDealerServiceDate,
                         local_service_date: localServiceDateVal,

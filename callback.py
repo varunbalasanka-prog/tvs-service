@@ -296,6 +296,34 @@ def save_callback_status():
                 else:
                     updates["cb3_date"] = sub_date
                 updates["current_status"] = f"Call Back #{active_cb} (Time Changed: {sub_date})"
+            elif cb_status == "Vehicle Given for Service":
+                if not data.get("vehicle_given_confirmed"):
+                    return jsonify({"status": "error", "message": "வண்டி சர்வீஸ்க்கு வந்துவிட்டதா என்பதை உறுதிப்படுத்தவும் (Confirm before saving)!"}), 400
+                from db import find_recent_service_jc_for_customer
+                updates["blacklist_status"] = ""
+                updates["contacted_status"] = "Vehicle Given for Service"
+                if not cb1_status or cb1_status.lower() == "nan":
+                    updates["cb1_actual"] = actual_calling_time
+                    updates["cb1_status"] = cb_status
+                elif not cb2_status or cb2_status.lower() == "nan":
+                    updates["cb2_actual"] = actual_calling_time
+                    updates["cb2_status"] = cb_status
+                else:
+                    updates["cb3_actual"] = actual_calling_time
+                    updates["cb3_status"] = cb_status
+                _f1_iso_cb = normalize_date_iso(cust_row["f1_date"] or "")
+                _lsd_iso_cb = normalize_date_iso(cust_row["last_service_date"] or "")
+                _sv_hit_cb = find_recent_service_jc_for_customer(conn, cust_row, min_date_iso=_lsd_iso_cb or _f1_iso_cb or "")
+                if _sv_hit_cb:
+                    _jc_dt_cb = _sv_hit_cb["jc_date"]
+                    updates["current_status"] = "Service Done"
+                    updates["actual_service_date"] = _jc_dt_cb
+                    updates["last_service_date"] = _jc_dt_cb
+                    updates["last_service_type"] = _sv_hit_cb["service_type"]
+                    remarks = f"{remarks} | [Auto-verified JC #{_sv_hit_cb['jc_no']} ({_jc_dt_cb})]".strip(" |")
+                else:
+                    updates["current_status"] = f"Appointment Done - Awaiting S604 ({today_iso})"
+                    remarks = f"{remarks} | [Vehicle Given for Service - Awaiting S604]".strip(" |")
             elif cb_status == "Wrong Number":
                 wn_res = apply_wrong_numbers_from_followup(
                     conn,
@@ -514,10 +542,11 @@ def save_callback_status():
             _log_details = dict(timing_meta or {})
             if cb_status == "Call Back" and sub_date:
                 _log_details["target_cb_date"] = normalize_date_iso(sub_date) or str(sub_date)[:10]
+            _cb_act_type = "same_day_time_change" if is_cb_same_day_tc else ("vehicle_given_awaiting_s604" if cb_status == "Vehicle Given for Service" else "callback_update")
             log_followup_transition(
                 conn,
                 cust_row,
-                action_type="same_day_time_change" if is_cb_same_day_tc else "callback_update",
+                action_type=_cb_act_type,
                 actor_name=actor_actual,
                 actor_role="cce",
                 updates_applied=updates,

@@ -510,9 +510,13 @@
         function renderCceFaultSummary() {
             const det = (_curAudit && _curAudit.details) || [];
             const agentByCce = {};
+            const mobileByCce = {};
             ((_curAudit && _curAudit.summary && _curAudit.summary.cce_summary) || []).forEach(c => {
                 agentByCce[c.cce_name] = c.matched_agents && c.matched_agents !== '-' ? c.matched_agents : 'Data N/A';
+                const rawM = String(c.mobiles || '').split(',')[0].replace(/\D/g, '');
+                if (rawM.length >= 10) mobileByCce[c.cce_name] = rawM.slice(-10);
             });
+            window._cceMobileMap = mobileByCce;
             const map = {};
             det.filter(isMistake).forEach(x => {
                 const k = x.cce_name || 'Unknown';
@@ -535,6 +539,7 @@
                     <td style="white-space:nowrap;">
                         <button type="button" class="btn btn-sm" style="background:#991b1b;" onclick="filterByCceAndMistakes('${esc(c.name).replace(/'/g, "\\'")}')">View List</button>
                         <button type="button" class="btn btn-wa btn-sm" onclick="copyCceWarning('${esc(c.name).replace(/'/g, "\\'")}')">📋 WA Copy</button>
+                        <button type="button" class="btn btn-sm" style="background:#15803d;" onclick="sendCceWarningWa('${esc(c.name).replace(/'/g, "\\'")}')">📲 WA Send</button>
                     </td>
                 </tr>
             `).join('') : (totEnt === 0
@@ -643,6 +648,18 @@
             if (!rows.length) return showToast('தவறுகள் இல்லை');
             const text = _formatWaRows(`Call Register Check — ${cceName}`, rows);
             navigator.clipboard.writeText(text).then(() => showToast(`${cceName} தவறு லிஸ்ட் Copy ஆகிவிட்டது!`)).catch(() => alert(text));
+        }
+
+        function sendCceWarningWa(cceName) {
+            const rows = ((_curAudit && _curAudit.details) || []).filter(x => x.cce_name === cceName && isMistake(x));
+            if (!rows.length) return showToast('தவறுகள் இல்லை');
+            const text = _formatWaRows(`Call Register Check — ${cceName}`, rows);
+            const mob = (window._cceMobileMap && window._cceMobileMap[cceName]) || '';
+            if (!mob) {
+                navigator.clipboard.writeText(text).then(() => showToast(`${cceName} மொபைல் எண் இல்லை — Copy செய்யப்பட்டது!`)).catch(() => alert(text));
+                return;
+            }
+            window.open(`https://wa.me/91${mob}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
         }
 
         function copyCurrentFilteredList() {

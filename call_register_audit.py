@@ -108,6 +108,7 @@ _AUDITABLE_ACTION_TYPES = frozenset({
     "appointment_dropped",
     "inbound_appointment_book",
     "new_inbound_enquiry",
+    "vehicle_given_awaiting_s604",
 })
 
 _UNREACHABLE_KEYWORDS = (
@@ -139,6 +140,8 @@ _SPOKEN_KEYWORDS = (
     "dropped / cancelled",
     "dropped/cancelled",
     "spoken",
+    "vehicle given for service",
+    "awaiting s604",
 )
 
 SHORT_CALL_MAX_MIN = 0.167  # ~10 seconds

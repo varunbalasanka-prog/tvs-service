@@ -8285,6 +8285,12 @@
 
             try {
                 if (statusVal === "Service Done") {
+                    const okSd = confirm("⚠️ கன்ஃபார்மாக வண்டி சர்வீஸ்க்கு வந்துவிட்டதா என்பதை உறுதிப்படுத்திவிட்டீர்களா?\n\n• OK = Awaiting S604-க்கு மாற்றுக (நாளைக் காலை S604-ல் வராவிட்டால் தானாகவே உங்கள் பட்டியலுக்கு ரிவர்ஸ் ஆகும்).\n• Cancel = மாற்றாமல் திரும்பவும்.");
+                    if (!okSd) {
+                        window._savingApptModal = false;
+                        msgDiv.innerText = "";
+                        return;
+                    }
                     const actualDate = document.getElementById('actualServiceDate').value;
                     const res = await fetch('/api/followup/service_done', {
                         method: 'POST',

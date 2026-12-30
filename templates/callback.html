@@ -558,6 +558,7 @@
                     if (currentStage === "3rd") {
                         selectEl.innerHTML += `
                             <option value="Appointment Fixed">Appointment Fixed</option>
+                            <option value="Vehicle Given for Service">Vehicle Given for Service (Awaiting S604)</option>
                             <option value="Same-Day Time Change">Same-Day Time Change (இன்றைய நேர மாற்றம்)</option>
                             <option value="Dropped / Cancelled">Dropped / Cancelled</option>
                             <option value="Dissatisfied">Customer Complaint</option>
@@ -565,6 +566,7 @@
                     } else {
                         selectEl.innerHTML += `
                             <option value="Appointment Fixed">Appointment Fixed</option>
+                            <option value="Vehicle Given for Service">Vehicle Given for Service (Awaiting S604)</option>
                             <option value="Same-Day Time Change">Same-Day Time Change (இன்றைய நேர மாற்றம்)</option>
                             <option value="Call Back">Call Back (Reschedule)</option>
                             <option value="Not Contactable">Not Contactable</option>
@@ -983,6 +985,14 @@
                         <button type="button" class="btn-save" style="background:#c53030; margin-top:4px;" onclick="window.location.href='/complaint/' + rowIndex">Open Complaint Window</button>
                     </div>
                 `;
+            } else if (statusVal === "Vehicle Given for Service") {
+                dynamicDiv.innerHTML = `
+                    <div style="background:#eff6ff; border:1px solid #93c5fd; color:#1e3a8a; border-radius:6px; padding:10px; font-size:12px; line-height:1.5;">
+                        <b>ℹ️ வாகனம் ஏற்கனவே சர்வீஸ்க்கு வந்துவிட்டதா? (Awaiting S604)</b><br>
+                        • சேமித்தவுடன் இன்றைய Call Back பட்டியலிலிருந்து நீங்கும்.<br>
+                        • S604 / S605 அப்லோடில் வந்தால் தானாக <b>Service Done</b> ஆகும்; நாளைக் காலைக்குள் வராவிட்டால் தானாகவே உங்கள் பட்டியலுக்கு ரிவர்ஸ் ஆகிவிடும்.
+                    </div>
+                `;
             } else if (statusVal === "Not Contactable") {
                 dynamicDiv.innerHTML = `
                     <div style="font-size: 12px; color: #2d3748; font-weight: bold; background: #e2e8f0; padding: 8px; border-radius: 4px; margin-bottom:8px;">
@@ -1336,6 +1346,11 @@
                 return;
             }
 
+            if (statusVal === "Vehicle Given for Service") {
+                const okGivenCb = confirm("⚠️ கன்ஃபார்மாக வண்டி சர்வீஸ்க்கு வந்துவிட்டதா என்பதை உறுதிப்படுத்திவிட்டீர்களா?\n\n• OK = Awaiting S604-க்கு மாற்றுக (நாளைக் காலை S604-ல் வராவிட்டால் தானாகவே உங்கள் பட்டியலுக்கு ரிவர்ஸ் ஆகும்).\n• Cancel = மாற்றாமல் திரும்பவும்.");
+                if (!okGivenCb) return;
+            }
+
             const todayIso = new Date(Date.now() + (5.5 * 3600000)).toISOString().split('T')[0];
             let subDate = "";
             const subDtEl = document.getElementById('subDateTime');
@@ -1476,6 +1491,7 @@
                         callback_status: statusVal,
                         dropped_reason: droppedReasonVal,
                         sub_date: subDate,
+                vehicle_given_confirmed: (statusVal === "Vehicle Given for Service"),
                         remarks: remarks,
                         branch: branchVal,
                         pickup_required: pickupRequired,
