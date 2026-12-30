@@ -614,11 +614,13 @@
         }
 
         function _formatWaRows(title, rows) {
-            const lines = [`*${title}* (${rows.length} வண்டிகள்)`];
+            const lines = [`*${title}* (${rows.length} வாகனங்கள்)`];
             rows.slice(0, 60).forEach((x, i) => {
                 const st = [x.followup_status || x.action_type, x.contacted_status].filter(Boolean).join(' / ');
                 const truth = x.call_summary ? x.call_summary : '0 Calls';
-                lines.push(`${i + 1}. ${x.reg_no || '-'} (${x.customer_name || ''}) | ${x.date} | ${st} → ${faultLabelTamil(x)} [${truth}]`);
+                const cceTxt = x.cce_name ? ` | CCE: ${x.cce_name}` : '';
+                const otherTxt = x.other_agent_note ? ` | ${x.other_agent_note}` : '';
+                lines.push(`${i + 1}. ${x.reg_no || '-'} (${x.customer_name || ''})${cceTxt} | ${x.date} | ${st} → ${faultLabelTamil(x)} [${truth}]${otherTxt}`);
             });
             if (rows.length > 60) lines.push(`... (+${rows.length - 60} more in Excel report)`);
             return lines.join('\n');
