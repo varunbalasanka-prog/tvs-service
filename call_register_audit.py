@@ -1164,7 +1164,27 @@ def call_register_audit_page():
             "<h3>Access Denied — Admin / Super Admin only.</h3><a href='/followup_dashboard'>Back</a>",
             403,
         )
-    return render_template("call_register_audit.html")
+    init_db()
+    active_dc = get_active_dealer_code()
+    active_dealer = {"dealer_code": active_dc, "display_name": active_dc}
+    all_dealerships = []
+    try:
+        from db import get_all_dealerships, get_dealer_branding
+        b = get_dealer_branding(dealer_code=active_dc) or {}
+        if b:
+            active_dealer = {
+                "dealer_code": active_dc,
+                "display_name": str(b.get("display_name") or active_dc),
+            }
+        if sess_role == "super_admin":
+            all_dealerships = get_all_dealerships(active_only=True) or []
+    except Exception:
+        pass
+    return render_template(
+        "call_register_audit.html",
+        active_dealer=active_dealer,
+        all_dealerships=all_dealerships,
+    )
 
 
 @call_register_audit_bp.route("/api/call_register_audit/upload", methods=["POST"])

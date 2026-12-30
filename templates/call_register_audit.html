@@ -148,7 +148,16 @@
             <h1>🚨 Call Register — தவறுகள் / விடுபட்ட வாகனங்கள் மட்டும்</h1>
             <div class="topbar-sub">பேசாமல் Appointment / Call Back பதிவு செய்தவை &bull; முயற்சி செய்யாமல் பதிவு செய்தவை — நேரடிச் சரிபார்ப்புப் பட்டியல்</div>
         </div>
-        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            {% if all_dealerships and all_dealerships|length > 1 %}
+            <select id="crDealerSwitcher" onchange="switchAuditDealership(this.value)" style="padding:5px 9px; border-radius:7px; border:1px solid #fcd34d; background:#fef3c7; color:#78350f; font-size:12px; font-weight:800; cursor:pointer;" title="Switch Active Showroom before Uploading">
+                {% for d in all_dealerships %}
+                <option value="{{ d.dealer_code }}" {% if active_dealer and d.dealer_code == active_dealer.dealer_code %}selected{% endif %}>🏢 {{ d.display_name }}</option>
+                {% endfor %}
+            </select>
+            {% elif active_dealer and active_dealer.display_name %}
+            <span style="padding:5px 10px; border-radius:7px; background:#fef3c7; color:#78350f; font-size:12px; font-weight:800;">🏢 {{ active_dealer.display_name }}</span>
+            {% endif %}
             <a href="/dashboard" class="btn btn-slate btn-sm">⬅ Master Dashboard</a>
             <a href="/followup_dashboard" class="btn btn-dark btn-sm">📋 Follow-up Dashboard</a>
         </div>
@@ -662,6 +671,25 @@
                     window.scrollTo({ top: 120, behavior: 'smooth' });
                 }
             } catch (e) {}
+        }
+
+        async function switchAuditDealership(dc) {
+            if (!dc) return;
+            try {
+                const res = await fetch('/api/master/switch_dealership', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ dealer_code: dc }),
+                });
+                if (res.ok) {
+                    window.location.reload();
+                } else {
+                    const d = await res.json().catch(() => ({}));
+                    alert(d.message || 'Showroom மாற்ற இயலவில்லை.');
+                }
+            } catch (e) {
+                alert('Network error switching dealership.');
+            }
         }
 
         document.addEventListener('DOMContentLoaded', async () => {
