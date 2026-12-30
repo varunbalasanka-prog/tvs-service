@@ -4229,7 +4229,24 @@ def _build_cce_business_report(conn, params):
 
     filtered_id_set = {d["id"] for d in filtered_custs}
 
-    log_rows = conn.execute("SELECT * FROM followup_activity_logs ORDER BY id DESC").fetchall()
+    _fal_conds = []
+    _fal_params = []
+    if from_date and to_date:
+        _fal_conds.append("((TRIM(COALESCE(event_date, '')) != '' AND event_date >= ? AND event_date <= ?) OR TRIM(COALESCE(event_date, '')) = '')")
+        _fal_params.extend([from_date, to_date])
+    elif from_date:
+        _fal_conds.append("((TRIM(COALESCE(event_date, '')) != '' AND event_date >= ?) OR TRIM(COALESCE(event_date, '')) = '')")
+        _fal_params.append(from_date)
+    elif to_date:
+        _fal_conds.append("((TRIM(COALESCE(event_date, '')) != '' AND event_date <= ?) OR TRIM(COALESCE(event_date, '')) = '')")
+        _fal_params.append(to_date)
+    if _fal_conds:
+        log_rows = conn.execute(
+            "SELECT * FROM followup_activity_logs WHERE " + " AND ".join(_fal_conds) + " ORDER BY id DESC",
+            _fal_params,
+        ).fetchall()
+    else:
+        log_rows = conn.execute("SELECT * FROM followup_activity_logs ORDER BY id DESC").fetchall()
     matched_logs = []
     logged_cust_dates = set()
     for lr in log_rows:
@@ -4862,7 +4879,26 @@ def _search_existing_records(conn, reg_no="", mobile="", frame_no="", q=""):
 
     cce_mob_map = get_cce_mobile_mapping(conn)
     cust_matches = []
-    for r in conn.execute("SELECT * FROM customers ORDER BY id DESC").fetchall():
+    _srch_conds = []
+    _srch_params = []
+    for _tok in (reg_q, frm_q, raw_q_veh):
+        if _tok and len(_tok) >= 4:
+            _pat = f"%{_tok}%"
+            _srch_conds.append("(LOWER(REPLACE(COALESCE(reg_no, ''), ' ', '')) LIKE ? OR LOWER(REPLACE(COALESCE(frame_no, ''), ' ', '')) LIKE ?)")
+            _srch_params.extend([_pat, _pat])
+    for _mtok in (mob_q, raw_q_mob):
+        if _mtok and len(_mtok) >= 7:
+            _mpat = f"%{_mtok[-7:]}%"
+            _srch_conds.append("(COALESCE(mobile_1, '') LIKE ? OR COALESCE(mobile_2, '') LIKE ? OR COALESCE(mobile_3, '') LIKE ? OR COALESCE(mobile_4, '') LIKE ?)")
+            _srch_params.extend([_mpat, _mpat, _mpat, _mpat])
+    if _srch_conds:
+        _srch_rows = conn.execute(
+            "SELECT * FROM customers WHERE (" + " OR ".join(_srch_conds) + ") ORDER BY id DESC LIMIT 250",
+            _srch_params,
+        ).fetchall()
+    else:
+        _srch_rows = conn.execute("SELECT * FROM customers ORDER BY id DESC").fetchall()
+    for r in _srch_rows:
         if not _matches_row(r["reg_no"], r["frame_no"], [r["mobile_1"], r["mobile_2"], r["mobile_3"], r["mobile_4"]]):
             continue
         stage = derive_customer_stage(r)
@@ -6453,9 +6489,27 @@ def api_vehicle_history():
                 return jsonify({"status": "not_found", "message": "No history found for this vehicle/mobile."}), 404
 
             # Pull matching pickup_drop + followup_activity_logs for complete Advisor / Technician / Follow-up details
-            pd_rows = conn.execute("SELECT * FROM pickup_drop ORDER BY id DESC").fetchall()
-            matched_pd = []
             cust_id_set = {cr.get("id") for cr in matched_cu if cr.get("id")}
+            _pd_conds = []
+            _pd_params = []
+            if cust_id_set:
+                _pd_ph = ", ".join("?" for _ in cust_id_set)
+                _pd_conds.append(f"customer_id IN ({_pd_ph})")
+                _pd_params.extend(list(cust_id_set))
+            if reg_q:
+                _pd_conds.append("UPPER(REPLACE(COALESCE(reg_no, ''), ' ', '')) = ?")
+                _pd_params.append(reg_q.upper())
+            if frm_q:
+                _pd_conds.append("UPPER(REPLACE(COALESCE(frame_no, ''), ' ', '')) = ?")
+                _pd_params.append(frm_q.upper())
+            if _pd_conds:
+                pd_rows = conn.execute(
+                    "SELECT * FROM pickup_drop WHERE (" + " OR ".join(_pd_conds) + ") ORDER BY id DESC LIMIT 100",
+                    _pd_params,
+                ).fetchall()
+            else:
+                pd_rows = []
+            matched_pd = []
             for pr in pd_rows:
                 p_reg = clean_vehicle_id(pr["reg_no"])
                 p_frm = clean_vehicle_id(pr["frame_no"])

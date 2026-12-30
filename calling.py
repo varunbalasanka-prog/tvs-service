@@ -777,7 +777,26 @@ def search_wrong_number_record():
                     """
                 ).fetchall()
             else:
-                rows = conn.execute("SELECT * FROM customers ORDER BY id DESC").fetchall()
+                if len(q_clean) >= 3:
+                    _qp = f"%{q_clean}%"
+                    _qt = f"%{q}%"
+                    rows = conn.execute(
+                        """
+                        SELECT * FROM customers
+                        WHERE LOWER(REPLACE(COALESCE(reg_no, ''), ' ', '')) LIKE ?
+                           OR LOWER(REPLACE(COALESCE(frame_no, ''), ' ', '')) LIKE ?
+                           OR LOWER(COALESCE(customer_name, '')) LIKE ?
+                           OR COALESCE(mobile_1, '') LIKE ?
+                           OR COALESCE(mobile_2, '') LIKE ?
+                           OR COALESCE(mobile_3, '') LIKE ?
+                           OR COALESCE(mobile_4, '') LIKE ?
+                        ORDER BY id DESC
+                        LIMIT 250
+                        """,
+                        (_qp, _qp, _qt, _qp, _qp, _qp, _qp),
+                    ).fetchall()
+                else:
+                    rows = conn.execute("SELECT * FROM customers ORDER BY id DESC").fetchall()
 
             for r in rows:
                 reg = str(r["reg_no"] or "").strip()

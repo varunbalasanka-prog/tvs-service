@@ -19,6 +19,7 @@ from db import (
     auto_revert_expired_temp_cce,
     db_session,
     get_role_permissions_matrix,
+    get_active_dealer_code,
     has_followup_started,
     init_db,
     log_followup_transition,
@@ -1104,18 +1105,22 @@ def admin_db_stats():
         with db_session() as conn:
             counts = _get_table_counts(conn)
             cur_ym = datetime.now().strftime("%Y-%m")
+            _active_dc = get_active_dealer_code()
             m_row = conn.execute(
                 """
                 SELECT COUNT(*) AS cnt FROM (
                     SELECT UPPER(TRIM(COALESCE(NULLIF(TRIM(reg_no), ''), frame_no))) AS veh_key
                     FROM customers
-                    WHERE TRIM(COALESCE(reg_no, '')) != '' OR TRIM(COALESCE(frame_no, '')) != ''
+                    WHERE dealer_code = ?
+                      AND (TRIM(COALESCE(reg_no, '')) != '' OR TRIM(COALESCE(frame_no, '')) != '')
                     UNION
                     SELECT UPPER(TRIM(COALESCE(NULLIF(TRIM(reg_no), ''), frame_no))) AS veh_key
                     FROM service_vehicles
-                    WHERE TRIM(COALESCE(reg_no, '')) != '' OR TRIM(COALESCE(frame_no, '')) != ''
-                )
-                """
+                    WHERE dealer_code = ?
+                      AND (TRIM(COALESCE(reg_no, '')) != '' OR TRIM(COALESCE(frame_no, '')) != '')
+                ) _m_uni
+                """,
+                (_active_dc, _active_dc),
             ).fetchone()
             live_row = conn.execute(
                 """

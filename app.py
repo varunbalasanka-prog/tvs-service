@@ -483,7 +483,7 @@ def compress_response(response):
     raw = response.get_data()
     if len(raw) < 1024:
         return response
-    gz = gzip.compress(raw, compresslevel=5)
+    gz = gzip.compress(raw, compresslevel=1)
     response.set_data(gz)
     response.headers["Content-Encoding"] = "gzip"
     response.headers["Content-Length"] = str(len(gz))

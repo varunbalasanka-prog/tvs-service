@@ -1754,6 +1754,21 @@ def is_owner_row(row):
 _INIT_DB_LOCK = threading.Lock()
 _INIT_DB_DONE = {"path": None}
 
+# Safe idempotent composite (dealer_code, ...) indexes for multi-dealer speed
+_PERF_COMPOSITE_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_customers_dc_status ON customers(dealer_code, current_status)",
+    "CREATE INDEX IF NOT EXISTS idx_customers_dc_cce ON customers(dealer_code, cce_name)",
+    "CREATE INDEX IF NOT EXISTS idx_customers_dc_reg ON customers(dealer_code, reg_no)",
+    "CREATE INDEX IF NOT EXISTS idx_customers_dc_frame ON customers(dealer_code, frame_no)",
+    "CREATE INDEX IF NOT EXISTS idx_fal_dc_evdate ON followup_activity_logs(dealer_code, event_date)",
+    "CREATE INDEX IF NOT EXISTS idx_fal_dc_cust ON followup_activity_logs(dealer_code, customer_id)",
+    "CREATE INDEX IF NOT EXISTS idx_sv_dc_jcdate ON service_vehicles(dealer_code, job_card_date)",
+    "CREATE INDEX IF NOT EXISTS idx_sv_dc_reg ON service_vehicles(dealer_code, reg_no)",
+    "CREATE INDEX IF NOT EXISTS idx_sv_dc_frame ON service_vehicles(dealer_code, frame_no)",
+    "CREATE INDEX IF NOT EXISTS idx_pd_dc_cust ON pickup_drop(dealer_code, customer_id)",
+    "CREATE INDEX IF NOT EXISTS idx_pd_dc_reg ON pickup_drop(dealer_code, reg_no)",
+)
+
 
 def init_db(force=False):
     """Create/migrate schema once per process (it used to run on almost every request)."""
@@ -1803,7 +1818,9 @@ def _init_db_impl():
                         (SELECT COUNT(*) FROM pg_indexes
                          WHERE indexname IN ('uq_psf_cards_dealer_dedup', 'idx_amc_adv')) AS idx_ok,
                         (SELECT COUNT(*) FROM information_schema.tables
-                         WHERE table_name = 'call_register_audits') AS cra_ok
+                         WHERE table_name = 'call_register_audits') AS cra_ok,
+                        (SELECT COUNT(*) FROM pg_indexes
+                         WHERE indexname IN ('idx_customers_dc_status', 'idx_fal_dc_evdate', 'idx_sv_dc_jcdate', 'idx_pd_dc_cust')) AS perf_idx_ok
                     """
                 ).fetchone()
                 _dlr_ok = int(_row_chk["dlr_ok"] or 0)
@@ -1811,9 +1828,14 @@ def _init_db_impl():
                 _sv_ok = int(_row_chk["sv_ok"] or 0)
                 _idx_ok = int(_row_chk["idx_ok"] or 0)
                 _cra_ok = int(_row_chk["cra_ok"] or 0)
+                _perf_idx_ok = int(_row_chk["perf_idx_ok"] or 0)
                 _base_pg_ready = (_dlr_ok >= 1 and _idx_ok >= 2)
-                _new_cols_ok = (_dlr_ok >= 4 and _adm_ok >= 2 and _sv_ok >= 2 and _cra_ok >= 1)
+                _new_cols_ok = (_dlr_ok >= 4 and _adm_ok >= 2 and _sv_ok >= 2 and _cra_ok >= 1 and _perf_idx_ok >= 4)
                 if _base_pg_ready and _new_cols_ok:
+                    try:
+                        run_safe_db_hygiene(conn)
+                    except Exception:
+                        pass
                     return False
                 if _base_pg_ready:
                     try:
@@ -1847,6 +1869,15 @@ def _init_db_impl():
                         conn.execute(
                             "UPDATE dealerships SET brand = 'Yamaha' WHERE (brand IS NULL OR TRIM(brand) = '' OR brand = 'TVS') AND (UPPER(dealer_code) LIKE '%YASOTHA%' OR UPPER(dealer_code) LIKE '%YAMAHA%' OR UPPER(dealer_code) LIKE '%_YMH')"
                         )
+                        for _p_idx_sql in _PERF_COMPOSITE_INDEXES:
+                            try:
+                                conn.execute(_p_idx_sql)
+                            except Exception:
+                                pass
+                        try:
+                            run_safe_db_hygiene(conn)
+                        except Exception:
+                            pass
                     except Exception:
                         pass
                     return False
@@ -1978,6 +2009,11 @@ def _init_db_impl():
         for _idx_tbl in ("customers", "service_vehicles", "pickup_drop", "vehicle_sales", "amc_contracts", "followup_activity_logs", "cces", "advisors", "technicians", "upload_batches"):
             try:
                 conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{_idx_tbl}_dealer_code ON {_idx_tbl}(dealer_code)")
+            except Exception:
+                pass
+        for _p_idx_sql in _PERF_COMPOSITE_INDEXES:
+            try:
+                conn.execute(_p_idx_sql)
             except Exception:
                 pass
 
@@ -4173,8 +4209,9 @@ def _sync_customer_and_pd_mobiles(conn, cust_row, new_active_mobiles, now_str):
 def run_safe_db_hygiene(conn, force=False):
     """
     Throttled (every 6h) safe database & temp-upload cleanup.
-    Only removes expired login_sessions (>7d), old upload_row_logs (>90d),
-    and orphaned temp upload files (>1h). Never touches business tables.
+    Cleans only disposable/expired operational logs & orphaned temp upload files (>1h).
+    Never touches customers, service_vehicles, vehicle_sales, pickup_drop, psf_cards,
+    followup_activity_logs, security_audit_logs, misuse_audit_logs, or error_reports.
     """
     import time as _t
     now_dt = datetime.now()
@@ -4188,15 +4225,46 @@ def run_safe_db_hygiene(conn, force=False):
             except Exception:
                 pass
 
-    log_cutoff = (now_dt - timedelta(days=90)).strftime("%Y-%m-%d %H:%M:%S")
-    del_rej = conn.execute(
+    cutoff_45d = (now_dt - timedelta(days=45)).strftime("%Y-%m-%d %H:%M:%S")
+    cutoff_45d_iso = (now_dt - timedelta(days=45)).strftime("%Y-%m-%d")
+    cutoff_30d = (now_dt - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
+    cutoff_30d_iso = (now_dt - timedelta(days=30)).strftime("%Y-%m-%d")
+    cutoff_14d = (now_dt - timedelta(days=14)).strftime("%Y-%m-%d %H:%M:%S")
+
+    def _safe_del(sql_stmt, params):
+        try:
+            return int(conn.execute(sql_stmt, params).rowcount or 0)
+        except Exception:
+            return 0
+
+    del_rej = _safe_del(
         "DELETE FROM upload_rejected_records WHERE TRIM(COALESCE(created_at, '')) != '' AND created_at < ?",
-        (log_cutoff,),
-    ).rowcount
-    del_sync = conn.execute(
+        (cutoff_45d,),
+    )
+    del_sync = _safe_del(
         "DELETE FROM sync_logs WHERE TRIM(COALESCE(created_at, '')) != '' AND created_at < ?",
-        (log_cutoff,),
-    ).rowcount
+        (cutoff_45d,),
+    )
+    del_sessions = _safe_del(
+        "DELETE FROM login_sessions WHERE TRIM(COALESCE(session_date, '')) != '' AND session_date < ?",
+        (cutoff_30d_iso,),
+    )
+    del_dismissed = _safe_del(
+        "DELETE FROM dismissed_notifications WHERE TRIM(COALESCE(dismissed_at, '')) != '' AND dismissed_at < ?",
+        (cutoff_30d,),
+    )
+    del_overtake = _safe_del(
+        "DELETE FROM cce_overtake_alerts WHERE LOWER(COALESCE(status, '')) != 'pending' AND TRIM(COALESCE(ack_at, '')) != '' AND ack_at < ?",
+        (cutoff_14d,),
+    )
+    del_card_ev = _safe_del(
+        "DELETE FROM card_open_events WHERE TRIM(COALESCE(open_date, '')) != '' AND open_date < ?",
+        (cutoff_45d_iso,),
+    )
+    del_call_clk = _safe_del(
+        "DELETE FROM call_button_clicks WHERE TRIM(COALESCE(click_date, '')) != '' AND click_date < ?",
+        (cutoff_45d_iso,),
+    )
 
     removed_files = 0
     try:
@@ -4215,7 +4283,8 @@ def run_safe_db_hygiene(conn, force=False):
         pass
 
     try:
-        conn.execute("PRAGMA optimize;")
+        if not USE_POSTGRES:
+            conn.execute("PRAGMA optimize;")
     except Exception:
         pass
 
@@ -4227,7 +4296,16 @@ def run_safe_db_hygiene(conn, force=False):
         """,
         (now_dt.strftime("%Y-%m-%d %H:%M:%S"), now_dt.strftime("%Y-%m-%d %H:%M:%S")),
     )
-    return {"deleted_rejected_logs": del_rej, "deleted_sync_logs": del_sync, "removed_temp_files": removed_files}
+    return {
+        "deleted_rejected_logs": del_rej,
+        "deleted_sync_logs": del_sync,
+        "deleted_login_sessions": del_sessions,
+        "deleted_dismissed_notifications": del_dismissed,
+        "deleted_overtake_alerts": del_overtake,
+        "deleted_card_open_events": del_card_ev,
+        "deleted_call_button_clicks": del_call_clk,
+        "removed_temp_files": removed_files,
+    }
 
 
 def record_per_number_call_status(
