@@ -673,60 +673,11 @@ def get_pd_allocation_candidates():
 
 @followup_bp.route("/api/pickup_drop/auto_allocate", methods=["POST"])
 def auto_allocate_pickup_drop():
-    data = request.get_json() or {}
-    target_date = normalize_date_iso(str(data.get("date", "")).strip())
-    branch_filter = str(data.get("branch", "")).strip()
-    selected_staff = data.get("selected_staff", [])
-
-    if not isinstance(selected_staff, list):
-        selected_staff = []
-    cleaned = [str(x).strip() for x in selected_staff if str(x).strip()]
-
-    if not target_date:
-        return jsonify({"status": "error", "message": "Please select a Date!"}), 400
-    if len(cleaned) < 2:
-        return jsonify({"status": "error", "message": "Please select at least 2 staff members (1 pair = 2 persons per pickup/drop)!"}), 400
-
-    init_db()
-    try:
-        pairs = []
-        for i in range(0, len(cleaned), 2):
-            p1 = cleaned[i]
-            p2 = cleaned[i + 1] if (i + 1) < len(cleaned) else cleaned[0]
-            pairs.append(f"{p1}, {p2}" if p1 != p2 else p1)
-
-        pair_ptr = 0
-        allocated_count = 0
-        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        with db_session() as conn:
-            rows = conn.execute("SELECT * FROM pickup_drop ORDER BY id ASC").fetchall()
-            for r in rows:
-                p_br = str(r["branch"] or "").strip()
-                if branch_filter and branch_filter.lower() != "all" and p_br.lower() != branch_filter.lower():
-                    continue
-                if str(r["allocated_technician"] or "").strip():
-                    continue
-                p_req = str(r["pickup_req_time"] or "").strip()
-                d_req = str(r["drop_req_time"] or "").strip()
-                p_d, _ = extract_date_and_slot_12h(p_req)
-                d_d, _ = extract_date_and_slot_12h(d_req)
-                if (target_date == p_d) or (target_date == d_d) or (target_date in p_req) or (target_date in d_req):
-                    pair_label = pairs[pair_ptr % len(pairs)]
-                    pair_ptr += 1
-                    conn.execute(
-                        "UPDATE pickup_drop SET allocated_technician = ?, updated_at = ? WHERE id = ?",
-                        (pair_label, now_str, r["id"]),
-                    )
-                    allocated_count += 1
-
-        return jsonify({
-            "status": "success",
-            "allocated_count": allocated_count,
-            "message": f"Auto-allocated {allocated_count} unallocated Pickup & Drop record(s) for {target_date} in 2-person pairs!",
-        })
-    except Exception as e:
-        return jsonify({"status": "error", "message": str(e)}), 500
-
+    """Disabled: Manual-Only Pickup & Drop mode is enforced across all dealerships."""
+    return jsonify({
+        "status": "error",
+        "message": "Auto-allocation நிறுத்தப்பட்டுள்ளது (Manual-Only mode). P&D Command Center-இல் நேரடியாக ஒவ்வொரு வண்டிக்கும் ஆட்களைத் தேர்வு செய்யவும்.",
+    }), 400
 
 
 @followup_bp.route("/api/followup/change_branch", methods=["POST"])
@@ -972,6 +923,10 @@ def save_pickup_drop_allocation_status():
                                 "message": f"Branch mismatch: '{dname}' belongs to {tbr}, cannot assign drop to {card_branch_norm} vehicle!",
                             }), 400
 
+                if allocated_person or allocated_drop_person:
+                    _alloc_role = str(session.get("user_role") or "").strip().lower().replace(" ", "_")
+                    if _alloc_role not in ("admin", "super_admin", "superadmin", "uploader"):
+                        return jsonify({"status": "error", "message": "Only Admin, Super Admin, or Uploader can assign Pickup/Drop technicians!"}), 403
                 pd_updates = {}
                 if allocated_person:
                     pd_updates["allocated_technician"] = allocated_person
@@ -2137,6 +2092,8 @@ def get_followup_customers():
                     "pd_mode": pd_mode_val,
                     "duty_card_shared_at": str(pr["duty_card_shared_at"] or "").strip() if "duty_card_shared_at" in pr.keys() else "",
                     "duty_card_shared_by": str(pr["duty_card_shared_by"] or "").strip() if "duty_card_shared_by" in pr.keys() else "",
+                    "drop_duty_card_shared_at": str(pr["drop_duty_card_shared_at"] or "").strip() if "drop_duty_card_shared_at" in pr.keys() else "",
+                    "drop_duty_card_shared_by": str(pr["drop_duty_card_shared_by"] or "").strip() if "drop_duty_card_shared_by" in pr.keys() else "",
                     "duty_card_share_targets": raw_share_targets,
                     "pd_pickup_otp": str(pr["pickup_otp"] or "").strip(),
                     "pd_drop_otp": "" if is_p_only else str(pr["drop_otp"] or "").strip(),
@@ -2644,6 +2601,8 @@ def get_followup_customers():
                         "drop_duty_url": f"/tech_duty/{r['id']}?stage=drop&s={d_sig}",
                         "duty_card_shared_at": pd_match.get("duty_card_shared_at", ""),
                         "duty_card_shared_by": pd_match.get("duty_card_shared_by", ""),
+                        "drop_duty_card_shared_at": pd_match.get("drop_duty_card_shared_at", ""),
+                        "drop_duty_card_shared_by": pd_match.get("drop_duty_card_shared_by", ""),
                         "duty_card_share_targets": pd_match.get("duty_card_share_targets") or [],
                         "pd_pickup_otp": pd_match.get("pd_pickup_otp", ""),
                         "pd_drop_otp": "" if is_p_only_final else pd_match.get("pd_drop_otp", ""),
@@ -6061,8 +6020,11 @@ def api_remove_pd_leave():
 
 @followup_bp.route("/api/pickup_drop/command_save_and_allocate", methods=["POST"])
 def api_command_save_and_allocate():
-    """Single-step Save Day List + Immediate Allocation right inside P&D Command Window."""
+    """Manual-Only mode: Save Day P&D Team list ONLY (no auto-allocation) + return 1-hour overlap staffing warning."""
     data = request.get_json() or {}
+    sess_role = str(session.get("user_role") or "").strip().lower().replace(" ", "_")
+    if sess_role not in ("admin", "super_admin", "superadmin", "uploader"):
+        return jsonify({"status": "error", "message": "Only Admin, Super Admin, or Uploader can update P&D team!"}), 403
     target_date = normalize_date_iso(str(data.get("date") or "").strip()) or datetime.now().strftime("%Y-%m-%d")
     branch_filter = str(data.get("branch") or "").strip()
     selected_names = data.get("selected_names") or []
@@ -6074,60 +6036,83 @@ def api_command_save_and_allocate():
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     br_part = (branch_filter or "all").strip().lower()
     scope_key = f"technician:{br_part}:{target_date}"
+    mp_scope_key = f"pd_manpower:{branch_filter or 'All'}:{target_date}"
     try:
         with db_session() as conn:
-            conn.execute(
-                """
-                INSERT INTO allocation_selections (scope_key, list_type, branch, selected_names, updated_at)
-                VALUES (?, 'technician', ?, ?, ?)
-                ON CONFLICT(scope_key) DO UPDATE SET
-                    branch = excluded.branch,
-                    selected_names = excluded.selected_names,
-                    updated_at = excluded.updated_at
-                """,
-                (scope_key, branch_filter or "All", ", ".join(cleaned), now_str),
-            )
-            pairs = []
-            if len(cleaned) >= 2:
-                for i in range(0, len(cleaned), 2):
-                    p1 = cleaned[i]
-                    p2 = cleaned[i + 1] if (i + 1) < len(cleaned) else cleaned[0]
-                    pairs.append((f"{p1}, {p2}" if p1 != p2 else p1, "pair"))
-            else:
-                pairs.append((cleaned[0], "single"))
-
-            rows = conn.execute("SELECT * FROM pickup_drop ORDER BY id ASC").fetchall()
-            ptr = 0
-            allocated_count = 0
-            for r in rows:
-                p_br = str(r["branch"] or "").strip()
-                if branch_filter and branch_filter.lower() != "all" and p_br.lower() != branch_filter.lower():
-                    continue
-                if str(r["allocated_technician"] or "").strip():
-                    continue
-                p_req = str(r["pickup_req_time"] or "").strip()
-                d_req = str(r["drop_req_time"] or "").strip()
-                p_d, _ = extract_date_and_slot_12h(p_req)
-                d_d, _ = extract_date_and_slot_12h(d_req)
-                if (target_date in (p_d, d_d)) or (target_date in p_req) or (target_date in d_req):
-                    chosen_lbl, mode_lbl = pairs[ptr % len(pairs)]
-                    ptr += 1
-                    conn.execute(
-                        "UPDATE pickup_drop SET allocated_technician = ?, pd_mode = ?, updated_at = ? WHERE id = ?",
-                        (chosen_lbl, mode_lbl, now_str, r["id"]),
-                    )
-                    allocated_count += 1
+            for sk, lt in ((scope_key, "technician"), (mp_scope_key, "pd_manpower")):
+                conn.execute(
+                    """
+                    INSERT INTO allocation_selections (scope_key, list_type, branch, selected_names, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(scope_key) DO UPDATE SET
+                        branch = excluded.branch,
+                        selected_names = excluded.selected_names,
+                        updated_at = excluded.updated_at
+                    """,
+                    (sk, lt, branch_filter or "All", ", ".join(cleaned), now_str),
+                )
+            min_staff_req, max_conc = _compute_pd_min_staff_required(conn, target_date, branch_filter)
+        warn_msg = ""
+        if len(cleaned) < min_staff_req:
+            warn_msg = f"⚠️ {target_date}-க்கு ஒரே நேரத்தில் (60 நிமிட இடைவெளிக்குள்) {max_conc} வண்டிகள் உள்ளன — குறைந்தது {min_staff_req} பேர் தேவை (தற்போது {len(cleaned)} பேர் மட்டுமே)!"
 
         return jsonify({
             "status": "success",
             "saved_names": cleaned,
-            "allocated_count": allocated_count,
+            "allocated_count": 0,
+            "manual_only": True,
+            "min_staff_required": min_staff_req,
+            "max_concurrent_trips": max_conc,
+            "min_staff_warning": warn_msg,
             "date": target_date,
-            "message": f"Saved {len(cleaned)} P&D person(s) for {target_date} & auto-allocated {allocated_count} trip(s)!",
+            "message": f"Saved {len(cleaned)} P&D staff for {target_date} (Manual-Only: இப்போது ஒவ்வொரு வண்டிக்கும் நீங்களே ஆட்களைத் தேர்வு செய்யலாம்)." + (f" {warn_msg}" if warn_msg else ""),
         })
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
 
+
+def _compute_pd_min_staff_required(conn, target_date, branch_filter=""):
+    """Compute peak overlapping (< 60 mins) open Pickup/Drop trips on target_date (2 staff per trip)."""
+    br_f = normalize_branch_label(branch_filter or "")
+    events = []
+    rows = conn.execute(
+        """
+        SELECT branch, pickup_req_time, drop_req_time, pickup_status, drop_status,
+               pickup_otp_status, drop_otp_status, type_of_request
+        FROM pickup_drop
+        WHERE SUBSTR(COALESCE(pickup_req_time, ''), 1, 10) = ?
+           OR SUBSTR(COALESCE(drop_req_time, ''), 1, 10) = ?
+        """,
+        (target_date, target_date),
+    ).fetchall()
+    for r in rows:
+        br = normalize_branch_label(r["branch"] or "")
+        if br_f and br and br.lower() != br_f.lower():
+            continue
+        p_st_l = str(r["pickup_status"] or "").strip().lower()
+        d_st_l = str(r["drop_status"] or "").strip().lower()
+        p_otp_l = str(r["pickup_otp_status"] or "").strip().lower()
+        d_otp_l = str(r["drop_otp_status"] or "").strip().lower()
+        is_p_only = "pickup only" in str(r["type_of_request"] or "").lower()
+        p_d, _ = extract_date_and_slot_12h(r["pickup_req_time"])
+        d_d, _ = extract_date_and_slot_12h(r["drop_req_time"])
+        p_closed = any(t in p_st_l for t in ("done", "picked", "complet", "deliver", "cancel")) or p_otp_l == "verified"
+        d_closed = is_p_only or any(t in d_st_l for t in ("done", "deliver", "complet", "cancel", "closed")) or d_otp_l == "verified"
+        if p_d == target_date and not p_closed:
+            pm = _parse_hhmm_minutes(r["pickup_req_time"])
+            if pm is not None:
+                events.append((br.lower(), pm))
+        if d_d == target_date and not d_closed:
+            dm = _parse_hhmm_minutes(r["drop_req_time"])
+            if dm is not None:
+                events.append((br.lower(), dm))
+    max_conc = 1 if events else 0
+    for bi, mi in events:
+        # Half-open interval [t, t + 60): 09:00 pair is FREE at 10:00, so {09:00, 09:30, 10:00} peaks at 2 (needs 4 staff, not 6!)
+        cnt = sum(1 for bj, mj in events if (bi == bj or not bi or not bj) and mj <= mi < (mj + 60))
+        if cnt > max_conc:
+            max_conc = cnt
+    return (max(2, max_conc * 2) if max_conc > 0 else 0), max_conc
 
 
 @followup_bp.route("/api/pickup_drop/admin_override_mode", methods=["POST"])
@@ -9473,7 +9458,7 @@ def api_pd_save_day_manpower():
                     "message": f"Temporary One-Day removal applied for {target_date}. Updated {updated_drops} scheduled Drop(s) after {replace_after_time}.",
                 })
 
-            # Save selected checkboxes & allocate Pickup + Dropping in 2-person pairs for target_date
+            # Manual-Only mode: Save selected checkboxes ONLY (NO auto-allocation / NO round-robin overwrite!)
             conn.execute(
                 """
                 INSERT INTO allocation_selections (scope_key, list_type, branch, selected_names, updated_at)
@@ -9492,133 +9477,44 @@ def api_pd_save_day_manpower():
                 (tech_scope_key, branch_f or "All", ", ".join(selected_names), now_str),
             )
 
-            # Build strictly branch-isolated 2-person pairs (NEVER mix Rathinam Nagar & Palanichettipatti)
-            tech_rows_br = conn.execute("SELECT name, branch FROM technicians WHERE LOWER(COALESCE(status,'Active'))='active'").fetchall()
-            tech_br_lookup = {str(tr["name"] or "").strip().lower(): normalize_branch_label(tr["branch"] or "") for tr in tech_rows_br}
-            names_by_branch = {}
-            for sn in selected_names:
-                sbr = tech_br_lookup.get(sn.lower(), "") or branch_f or "unassigned"
-                names_by_branch.setdefault(sbr.lower(), []).append(sn)
+            min_staff_req, max_conc = _compute_pd_min_staff_required(conn, target_date, branch_f)
+            warn_msg = ""
+            if len(selected_names) < min_staff_req:
+                warn_msg = f"⚠️ {target_date}-க்கு ஒரே நேரத்தில் (60 நிமிட இடைவெளிக்குள்) {max_conc} வண்டிகள் உள்ளன — குறைந்தது {min_staff_req} பேர் தேவை (தற்போது {len(selected_names)} பேர் மட்டுமே தேர்வு செய்யப்பட்டனர்)!"
 
-            def _make_pairs(name_list):
-                out_p = []
-                if len(name_list) >= 2:
-                    for i in range(0, len(name_list), 2):
-                        p1 = name_list[i]
-                        if (i + 1) < len(name_list):
-                            p2 = name_list[i + 1]
-                            out_p.append((f"{p1}, {p2}" if p1.lower() != p2.lower() else p1, "pair" if p1.lower() != p2.lower() else "single"))
-                        else:
-                            # Odd technician count: keep last technician as Single instead of duplicating p1 across two pairs
-                            out_p.append((p1, "single"))
-                elif len(name_list) == 1:
-                    out_p.append((name_list[0], "single"))
-                return out_p
-
-            pairs_by_branch = {bk: _make_pairs(nl) for bk, nl in names_by_branch.items()}
-            flat_pairs = _make_pairs(selected_names) if branch_f else []
-
-            allocated_trips = 0
+            # Collect nearby pickup locations (<= 4 km) for optional visual awareness only
             nearby_candidates = []
-            is_explicit_reshuffle = (action == "reshuffle")
-            is_tomorrow_target = (target_date == next_day_iso)
+            pd_trips = conn.execute(
+                """
+                SELECT id, reg_no, frame_no, customer_name, branch,
+                       pickup_req_time, pickup_status, pickup_otp_status, allocated_technician,
+                       pickup_location, pickup_place_name, pickup_km
+                FROM pickup_drop
+                WHERE SUBSTR(COALESCE(pickup_req_time, ''), 1, 10) = ?
+                ORDER BY id ASC
+                """,
+                (target_date,),
+            ).fetchall()
+            for tr in pd_trips:
+                tr_br = normalize_branch_label(tr["branch"] or "")
+                if branch_f and tr_br and tr_br.lower() != branch_f.lower():
+                    continue
+                p_st_l = str(tr["pickup_status"] or "").strip().lower()
+                p_otp_l = str(tr["pickup_otp_status"] or "").strip().lower()
+                if any(tok in p_st_l for tok in ("done", "picked", "complet", "deliver", "cancel", "drop")) or p_otp_l == "verified":
+                    continue
+                coords = extract_coords_from_location(tr["pickup_location"])
+                nearby_candidates.append({
+                    "pd_id": tr["id"],
+                    "reg_no": tr["reg_no"] or tr["frame_no"] or "-",
+                    "customer_name": tr["customer_name"] or "-",
+                    "pickup_place": str(tr["pickup_place_name"] or "").strip(),
+                    "pickup_km": float(tr["pickup_km"] or 0),
+                    "allocated_technician": str(tr["allocated_technician"] or "").strip(),
+                    "lat": coords[0] if coords else None,
+                    "lng": coords[1] if coords else None,
+                })
 
-            if pairs_by_branch:
-                pd_trips = conn.execute(
-                    """
-                    SELECT id, customer_id, reg_no, frame_no, customer_name, branch,
-                           pickup_req_time, drop_req_time, pickup_status, drop_status,
-                           pickup_otp_status, drop_otp_status, allocated_technician, allocated_drop_person,
-                           pickup_location, pickup_place_name, pickup_km, pd_mode
-                    FROM pickup_drop
-                    WHERE SUBSTR(COALESCE(pickup_req_time, ''), 1, 10) = ?
-                       OR SUBSTR(COALESCE(drop_req_time, ''), 1, 10) = ?
-                    ORDER BY id ASC
-                    """,
-                    (target_date, target_date),
-                ).fetchall()
-                ptr_by_br = {}
-                busy_by_slot = {}
-                for tr in pd_trips:
-                    tr_br = normalize_branch_label(tr["branch"] or "")
-                    if branch_f and tr_br and tr_br.lower() != branch_f.lower():
-                        continue
-                    br_key = (tr_br or branch_f or "unassigned").lower()
-                    br_pairs = pairs_by_branch.get(br_key) or (flat_pairs if branch_f and tr_br.lower() == branch_f.lower() else [])
-                    if not br_pairs:
-                        continue
-                    p_st_l = str(tr["pickup_status"] or "").strip().lower()
-                    d_st_l = str(tr["drop_status"] or "").strip().lower()
-                    p_otp_l = str(tr["pickup_otp_status"] or "").strip().lower()
-                    p_locked = any(tok in p_st_l for tok in ("done", "picked", "complet", "deliver", "cancel", "drop")) or p_otp_l == "verified"
-                    d_locked = any(tok in d_st_l for tok in ("done", "deliver", "complet", "cancel", "drop"))
-
-                    p_dt_iso, p_slot_12 = extract_date_and_slot_12h(tr["pickup_req_time"])
-                    p_dt_iso = p_dt_iso or normalize_date_iso(tr["pickup_req_time"])
-                    d_dt_iso, d_slot_12 = extract_date_and_slot_12h(tr["drop_req_time"])
-                    d_dt_iso = d_dt_iso or normalize_date_iso(tr["drop_req_time"])
-                    existing_tech = str(tr["allocated_technician"] or "").strip()
-
-                    def _pick_non_overlapping_pair(slot_key):
-                        cur_ptr = ptr_by_br.get(br_key, 0)
-                        busy_set = busy_by_slot.get(slot_key, set())
-                        for off in range(len(br_pairs)):
-                            cand_lbl, cand_mode = br_pairs[(cur_ptr + off) % len(br_pairs)]
-                            cand_members = {x.strip().lower() for x in cand_lbl.replace("(Bus)", "").split(",") if x.strip()}
-                            if not (cand_members & busy_set):
-                                ptr_by_br[br_key] = cur_ptr + off + 1
-                                return cand_lbl, cand_mode, cand_members
-                        cand_lbl, cand_mode = br_pairs[cur_ptr % len(br_pairs)]
-                        ptr_by_br[br_key] = cur_ptr + 1
-                        cand_members = {x.strip().lower() for x in cand_lbl.replace("(Bus)", "").split(",") if x.strip()}
-                        return cand_lbl, cand_mode, cand_members
-
-                    if p_dt_iso == target_date and not p_locked:
-                        p_slot_key = (br_key, p_dt_iso, p_slot_12 or str(tr["pickup_req_time"] or "").strip())
-                        # Auto-settle on Tomorrow save, or explicit Reshuffle, or unallocated Today trips
-                        if is_tomorrow_target or is_explicit_reshuffle or not existing_tech:
-                            chosen_lbl, mode_lbl, chosen_members = _pick_non_overlapping_pair(p_slot_key)
-                            busy_by_slot.setdefault(p_slot_key, set()).update(chosen_members)
-                            conn.execute(
-                                "UPDATE pickup_drop SET allocated_technician = ?, allocated_drop_person = ?, pd_mode = ?, updated_at = ? WHERE id = ?",
-                                (chosen_lbl, chosen_lbl if not d_locked else tr["allocated_drop_person"], mode_lbl, now_str, tr["id"]),
-                            )
-                            allocated_trips += 1
-                            existing_tech = chosen_lbl
-                        else:
-                            busy_by_slot.setdefault(p_slot_key, set()).update(
-                                {x.strip().lower() for x in existing_tech.replace("(Bus)", "").split(",") if x.strip()}
-                            )
-                    elif d_dt_iso == target_date and not d_locked:
-                        d_slot_key = (br_key, d_dt_iso, d_slot_12 or str(tr["drop_req_time"] or "").strip())
-                        existing_dp = str(tr["allocated_drop_person"] or "").strip()
-                        if is_tomorrow_target or is_explicit_reshuffle or not existing_dp:
-                            chosen_lbl, mode_lbl, chosen_members = _pick_non_overlapping_pair(d_slot_key)
-                            busy_by_slot.setdefault(d_slot_key, set()).update(chosen_members)
-                            conn.execute(
-                                "UPDATE pickup_drop SET allocated_drop_person = ?, updated_at = ? WHERE id = ?",
-                                (chosen_lbl, now_str, tr["id"]),
-                            )
-                            allocated_trips += 1
-                        else:
-                            busy_by_slot.setdefault(d_slot_key, set()).update(
-                                {x.strip().lower() for x in existing_dp.replace("(Bus)", "").split(",") if x.strip()}
-                            )
-
-                    if p_dt_iso == target_date and not p_locked:
-                        coords = extract_coords_from_location(tr["pickup_location"])
-                        nearby_candidates.append({
-                            "pd_id": tr["id"],
-                            "reg_no": tr["reg_no"] or tr["frame_no"] or "-",
-                            "customer_name": tr["customer_name"] or "-",
-                            "pickup_place": str(tr["pickup_place_name"] or "").strip(),
-                            "pickup_km": float(tr["pickup_km"] or 0),
-                            "allocated_technician": existing_tech,
-                            "lat": coords[0] if coords else None,
-                            "lng": coords[1] if coords else None,
-                        })
-
-            # Detect nearby pickup locations (<= 4 km apart or same place name) for Admin Single/Double suggestion
             nearby_clusters = []
             used_idx = set()
             for i in range(len(nearby_candidates)):
@@ -9644,9 +9540,13 @@ def api_pd_save_day_manpower():
 
         return jsonify({
             "status": "success",
-            "allocated_trips": allocated_trips,
+            "allocated_trips": 0,
+            "manual_only": True,
+            "min_staff_required": min_staff_req,
+            "max_concurrent_trips": max_conc,
+            "min_staff_warning": warn_msg,
             "nearby_clusters": nearby_clusters,
-            "message": f"Saved {len(selected_names)} staff for {target_date} ({branch_f or 'All'}) & auto-allocated {allocated_trips} trip(s) in pairs.",
+            "message": f"Saved {len(selected_names)} staff for {target_date} ({branch_f or 'All'}). கீழே ஒவ்வொரு Pickup / Drop கார்டுக்கும் நீங்களே ஆட்களைத் தேர்வு செய்யவும்." + (f" {warn_msg}" if warn_msg else ""),
         })
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
@@ -11040,56 +10940,25 @@ def api_pd_allocate_dropping():
             if er["staff_name"]:
                 busy_set.add(str(er["staff_name"]).strip().lower())
 
-        # First preference: morning Pickup Technician(s) if free in this dropping slot
-        pickup_tech = str(pd_row["allocated_technician"] or "").strip()
-        chosen_drop_tech = ""
-        if pickup_tech:
-            p_members = [x.strip() for x in pickup_tech.replace("(Bus)", "").split(",") if x.strip()]
-            if p_members and not any(m.lower() in busy_set for m in p_members):
-                chosen_drop_tech = pickup_tech
-
-        # Fallback: free technician(s) from today's Command Window pool (same branch)
-        if not chosen_drop_tech:
-            sel_r = conn.execute(
-                "SELECT selected_names FROM allocation_selections WHERE scope_key = ?",
-                (f"pd_manpower:{eff_br}:{d_dt_iso}",),
-            ).fetchone()
-            if not sel_r:
-                sel_r = conn.execute(
-                    "SELECT selected_names FROM allocation_selections WHERE scope_key = ?",
-                    (f"pd_manpower:All:{d_dt_iso}",),
-                ).fetchone()
-            pool_names = _parse_saved_names_raw(sel_r["selected_names"]) if sel_r else []
-            tech_rows = conn.execute("SELECT name, branch, status FROM technicians WHERE LOWER(COALESCE(status,'Active'))='active' ORDER BY id ASC").fetchall()
-            tech_br_map = {str(t["name"] or "").strip().lower(): normalize_branch_label(t["branch"] or "") for t in tech_rows}
-            free_candidates = [
-                nm for nm in pool_names
-                if nm.strip().lower() not in busy_set
-                and (not tech_br_map.get(nm.strip().lower()) or tech_br_map[nm.strip().lower()].lower() == eff_br.lower())
-            ]
-            if not free_candidates:
-                free_candidates = [
-                    str(t["name"]).strip()
-                    for t in tech_rows
-                    if str(t["name"] or "").strip()
-                    and str(t["name"]).strip().lower() not in busy_set
-                    and (not t["branch"] or normalize_branch_label(t["branch"]).lower() == eff_br.lower())
-                ]
-            if len(free_candidates) >= 2 and str(pd_row["pd_mode"] or "pair").lower() == "pair":
-                chosen_drop_tech = f"{free_candidates[0]}, {free_candidates[1]}"
-            elif free_candidates:
-                chosen_drop_tech = free_candidates[0]
-            elif pickup_tech:
-                chosen_drop_tech = pickup_tech
+        # Manual-Only mode: NEVER auto-assign random drop staff!
+        can_assign_drop = actor_role.replace(" ", "_") in ("admin", "super_admin", "superadmin", "uploader")
+        manual_drop = str(data.get("allocated_drop_person") or "").strip()
+        if not manual_drop and data.get("drop_staff_1"):
+            ds1 = str(data.get("drop_staff_1") or "").strip()
+            ds2 = str(data.get("drop_staff_2") or "").strip()
+            manual_drop = f"{ds1}, {ds2}" if (ds2 and ds2.lower() != ds1.lower()) else ds1
+        existing_drop_tech = str(pd_row["allocated_drop_person"] or "").strip()
+        chosen_drop_tech = manual_drop if (can_assign_drop and manual_drop) else existing_drop_tech
 
         drop_otp = str(pd_row["drop_otp"] or "").strip() or generate_4digit_otp()
         upd = {
-            "allocated_drop_person": chosen_drop_tech,
             "drop_otp": drop_otp,
             "drop_otp_status": "Generated",
             "drop_req_time": eff_drop_req,
             "drop_commitment_time": format_commitment_window(eff_drop_req),
         }
+        if can_assign_drop and manual_drop:
+            upd["allocated_drop_person"] = chosen_drop_tech
         if reason:
             old_dl = str(pd_row["delay_reason"] or "").strip()
             upd["delay_reason"] = f"{old_dl} | {reason}".strip(" |") if old_dl else reason
@@ -14542,7 +14411,7 @@ def api_cce_unallocated_pickup_alert():
 
 @followup_bp.route("/api/pickup_drop/day_cards", methods=["GET"])
 def api_pd_day_cards():
-    """Return P&D cards for a given date (Today/Tomorrow) with split Slot 1 / Slot 2 staff and lock status."""
+    """Return P&D cards for a given date (Today/Tomorrow) sorted by time slot with separate Pickup & Drop allocation/dispatch fields."""
     target_date = normalize_date_iso(str(request.args.get("date") or "").strip()) or today_ist_date().strftime("%Y-%m-%d")
     branch_f = normalize_branch_label(str(request.args.get("branch") or "").strip())
     sess_role_dc = str(session.get("user_role") or request.args.get("role") or "").strip().lower()
@@ -14553,10 +14422,17 @@ def api_pd_day_cards():
             rows = conn.execute(
                 """
                 SELECT pd.id, pd.customer_id, pd.reg_no, pd.frame_no, pd.customer_name, pd.model, pd.branch,
+                       pd.mobile_1, pd.mobile_2, pd.mobile_3, pd.mobile_4, pd.confirmed_pickup_phone,
+                       pd.address, pd.landmark, pd.total_pd_charge, pd.duty_link_token,
                        pd.type_of_request, pd.pickup_req_time, pd.drop_req_time,
+                       pd.pickup_commitment_time, pd.drop_commitment_time,
                        pd.pickup_status, pd.drop_status, pd.pickup_otp_status, pd.drop_otp_status,
+                       pd.drop_closed_without_otp,
                        pd.allocated_technician, pd.allocated_drop_person, pd.allocated_advisor,
-                       pd.pickup_location, pd.pickup_place_name, pd.pickup_km, pd.pd_mode,
+                       pd.pickup_location, pd.dropping_location, pd.pickup_place_name, pd.drop_place_name,
+                       pd.pickup_km, pd.drop_km, pd.pd_mode,
+                       pd.duty_card_shared_at, pd.duty_card_shared_by,
+                       pd.drop_duty_card_shared_at, pd.drop_duty_card_shared_by,
                        pd.source, pd.revised_created_through
                 FROM pickup_drop pd
                 LEFT JOIN customers c ON c.id = pd.customer_id
@@ -14573,10 +14449,17 @@ def api_pd_day_cards():
             rows = conn.execute(
                 """
                 SELECT id, customer_id, reg_no, frame_no, customer_name, model, branch,
+                       mobile_1, mobile_2, mobile_3, mobile_4, confirmed_pickup_phone,
+                       address, landmark, total_pd_charge, duty_link_token,
                        type_of_request, pickup_req_time, drop_req_time,
+                       pickup_commitment_time, drop_commitment_time,
                        pickup_status, drop_status, pickup_otp_status, drop_otp_status,
+                       drop_closed_without_otp,
                        allocated_technician, allocated_drop_person, allocated_advisor,
-                       pickup_location, pickup_place_name, pickup_km, pd_mode,
+                       pickup_location, dropping_location, pickup_place_name, drop_place_name,
+                       pickup_km, drop_km, pd_mode,
+                       duty_card_shared_at, duty_card_shared_by,
+                       drop_duty_card_shared_at, drop_duty_card_shared_by,
                        source, revised_created_through
                 FROM pickup_drop
                 WHERE SUBSTR(COALESCE(pickup_req_time, ''), 1, 10) = ?
@@ -14585,15 +14468,23 @@ def api_pd_day_cards():
                 """,
                 (target_date, target_date),
             ).fetchall()
+        min_staff_req, max_conc = _compute_pd_min_staff_required(conn, target_date, branch_f)
         cards = []
         for r in rows:
             br = normalize_branch_label(r["branch"] or "")
             if branch_f and br and br.lower() != branch_f.lower():
                 continue
+            rk = r.keys()
             p_st_l = str(r["pickup_status"] or "").strip().lower()
             p_otp_l = str(r["pickup_otp_status"] or "").strip().lower()
-            is_locked = any(tok in p_st_l for tok in ("done", "picked", "complet", "deliver", "cancel", "drop")) or p_otp_l == "verified"
+            d_st_l = str(r["drop_status"] or "").strip().lower()
+            d_otp_l = str(r["drop_otp_status"] or "").strip().lower()
+            is_p_only = "pickup only" in str(r["type_of_request"] or "").lower()
+            d_closed_no_otp = bool(int(r["drop_closed_without_otp"] or 0)) if "drop_closed_without_otp" in rk else False
+            is_locked = any(tok in p_st_l for tok in ("done", "picked", "complet", "deliver", "cancel")) or p_otp_l == "verified"
+            is_drop_locked = is_p_only or d_closed_no_otp or any(tok in d_st_l for tok in ("done", "deliver", "complet", "cancel", "closed")) or d_otp_l == "verified"
             tech_parts = [x.strip() for x in str(r["allocated_technician"] or "").replace("(Bus)", "").split(",") if x.strip()]
+            drop_parts = [x.strip() for x in str(r["allocated_drop_person"] or "").replace("(Bus)", "").split(",") if x.strip()]
             raw_src = str(r["revised_created_through"] or r["source"] or "").strip()
             src_low = raw_src.lower()
             if "online" in src_low or "customer" in src_low or "web" in src_low:
@@ -14607,45 +14498,114 @@ def api_pd_day_cards():
                 raw_p_place = get_place_display_for_location(r["pickup_location"], allow_external=False)
                 if not raw_p_place or re.fullmatch(r"[\d.\s,-]+", raw_p_place):
                     raw_p_place = "Map Location" if str(r["pickup_location"] or "").strip() else "-"
+            raw_d_place = str(r["drop_place_name"] or "").strip() if "drop_place_name" in rk else ""
+            if not is_p_only and (not raw_d_place or raw_d_place == "-" or re.fullmatch(r"[\d.\s,-]+", raw_d_place)):
+                raw_d_place = get_place_display_for_location(r["dropping_location"] if "dropping_location" in rk else "", allow_external=False)
+                if not raw_d_place or re.fullmatch(r"[\d.\s,-]+", raw_d_place):
+                    raw_d_place = raw_p_place
+            p_dt_iso, _ = extract_date_and_slot_12h(r["pickup_req_time"])
+            d_dt_iso, _ = extract_date_and_slot_12h(r["drop_req_time"])
+            p_shared_at = str(r["duty_card_shared_at"] or "").strip() if "duty_card_shared_at" in rk else ""
+            p_shared_by = str(r["duty_card_shared_by"] or "").strip() if "duty_card_shared_by" in rk else ""
+            d_shared_at = str(r["drop_duty_card_shared_at"] or "").strip() if "drop_duty_card_shared_at" in rk else ""
+            d_shared_by = str(r["drop_duty_card_shared_by"] or "").strip() if "drop_duty_card_shared_by" in rk else ""
+            p_state = "completed" if is_locked else ("dispatched" if p_shared_at else ("allocated" if tech_parts else "waiting"))
+            d_state = "completed" if is_drop_locked else ("dispatched" if d_shared_at else ("allocated" if drop_parts else "waiting"))
+            tc_bundle = extract_tech_contacts(conn, r["allocated_technician"] or "", r["allocated_drop_person"] or "")
+            cid_val = r["customer_id"]
+            d_sig = build_pd_duty_sig(dict(r), cid_val, cust_branch=br) if cid_val else ""
+            mobs_list = [clean_mobile_str(r[mk]) for mk in ("confirmed_pickup_phone", "mobile_1", "mobile_2", "mobile_3", "mobile_4") if mk in rk and clean_mobile_str(r[mk])]
+            dedup_mobs = list(dict.fromkeys(mobs_list))
             cards.append({
                 "pd_id": r["id"],
-                "customer_id": r["customer_id"],
+                "customer_id": cid_val,
                 "reg_no": r["reg_no"] or r["frame_no"] or "-",
                 "customer_name": r["customer_name"] or "-",
+                "mobile": dedup_mobs[0] if dedup_mobs else "",
+                "mobiles": dedup_mobs,
+                "address": str(r["address"] or "").strip() if "address" in rk else "",
+                "landmark": str(r["landmark"] or "").strip() if "landmark" in rk else "",
+                "total_pd_charge": round_charge_clean(r["total_pd_charge"] or 0) if "total_pd_charge" in rk else 0,
                 "model": r["model"] or "-",
                 "branch": br or "-",
+                "type_of_request": str(r["type_of_request"] or "Pickup & Drop").strip(),
+                "is_pickup_only": is_p_only,
                 "pickup_req_time": r["pickup_req_time"] or "-",
+                "drop_req_time": "" if is_p_only else (r["drop_req_time"] or "-"),
+                "pickup_date": p_dt_iso or normalize_date_iso(r["pickup_req_time"]),
+                "drop_date": "" if is_p_only else (d_dt_iso or normalize_date_iso(r["drop_req_time"])),
+                "pickup_mins": _parse_hhmm_minutes(r["pickup_req_time"]),
+                "drop_mins": None if is_p_only else _parse_hhmm_minutes(r["drop_req_time"]),
+                "pickup_commitment": str(r["pickup_commitment_time"] or "").strip() if "pickup_commitment_time" in rk else "",
+                "drop_commitment": "" if is_p_only else (str(r["drop_commitment_time"] or "").strip() if "drop_commitment_time" in rk else ""),
+                "pickup_location": str(r["pickup_location"] or "").strip(),
+                "dropping_location": "" if is_p_only else (str(r["dropping_location"] or "").strip() if "dropping_location" in rk else ""),
                 "pickup_place_name": raw_p_place,
+                "drop_place_name": "" if is_p_only else raw_d_place,
                 "pickup_km": round_km_half_up(r["pickup_km"] or 0),
+                "drop_km": 0 if is_p_only else round_km_half_up(r["drop_km"] or 0 if "drop_km" in rk else 0),
                 "pickup_status": r["pickup_status"] or "Pending",
+                "drop_status": "N/A" if is_p_only else (r["drop_status"] or "Pending"),
+                "pickup_dispatch_state": p_state,
+                "drop_dispatch_state": d_state,
+                "duty_card_shared_at": p_shared_at,
+                "duty_card_shared_by": p_shared_by,
+                "drop_duty_card_shared_at": d_shared_at,
+                "drop_duty_card_shared_by": d_shared_by,
+                "pickup_duty_url": f"/tech_duty/{cid_val}?stage=pickup&s={d_sig}" if cid_val else "",
+                "drop_duty_url": f"/tech_duty/{cid_val}?stage=drop&s={d_sig}" if (cid_val and not is_p_only) else "",
                 "pd_mode": r["pd_mode"] or "pair",
                 "slot1": tech_parts[0] if len(tech_parts) >= 1 else "",
                 "slot2": tech_parts[1] if len(tech_parts) >= 2 else "",
+                "drop_slot1": drop_parts[0] if len(drop_parts) >= 1 else "",
+                "drop_slot2": drop_parts[1] if len(drop_parts) >= 2 else "",
                 "allocated_technician": r["allocated_technician"] or "",
+                "allocated_drop_person": "" if is_p_only else (r["allocated_drop_person"] or ""),
+                "tech_contacts": tc_bundle["pickup"],
+                "drop_tech_contacts": tc_bundle["drop"],
                 "allocated_advisor": r["allocated_advisor"] or "-",
                 "booking_source": bk_src,
                 "raw_source": raw_src,
                 "is_locked": is_locked,
+                "is_drop_locked": is_drop_locked,
+                "has_pickup_today": (p_dt_iso or normalize_date_iso(r["pickup_req_time"])) == target_date,
+                "has_drop_today": (not is_p_only) and ((d_dt_iso or normalize_date_iso(r["drop_req_time"])) == target_date),
             })
-    return jsonify({"status": "success", "date": target_date, "cards": cards})
+        cards.sort(key=lambda c: (
+            c["pickup_mins"] if (c["has_pickup_today"] and c["pickup_mins"] is not None) else 9999,
+            c["drop_mins"] if (c["has_drop_today"] and c["drop_mins"] is not None) else 9999,
+            c["pd_id"],
+        ))
+    return jsonify({
+        "status": "success",
+        "date": target_date,
+        "cards": cards,
+        "min_staff_required": min_staff_req,
+        "max_concurrent_trips": max_conc,
+    })
 
 
 @followup_bp.route("/api/pickup_drop/admin_update_dual_staff", methods=["POST"])
 def api_pd_admin_update_dual_staff():
     """
-    Admin Card-Level Dual Staff Edit + Auto-Swap / Rebalance:
-    - Allows editing BOTH Slot 1 & Slot 2 on any open P&D card.
-    - Blocks duplicate staff in both slots of the same card.
-    - Blocks editing Completed / Picked / Delivered / Locked cards.
-    - Auto-swaps / rebalances if chosen staff is already allotted on another open card on the same date.
+    Manual-Only Card-Level Dual Staff Edit (Admin / Super Admin / Uploader):
+    - Supports stage='pickup' (default) or stage='drop'.
+    - NO auto-swap / rebalancing (never silently alters other cards!).
+    - Strict 60-minute cooldown per staff member across ALL open Pickup & Drop trips on same date & branch.
+    - Blocks duplicate staff in both slots & strict branch isolation.
     - Logs changes into sync_logs audit log.
     """
     data = request.get_json(silent=True) or {}
-    role = str(session.get("user_role") or data.get("role") or "").strip().lower()
-    if role not in ("super_admin", "super admin", "admin"):
-        return jsonify({"status": "error", "message": "Only Admin / Super Admin can edit card staff!"}), 403
+    role = str(session.get("user_role") or data.get("role") or "").strip().lower().replace(" ", "_")
+    if str(session.get("access_mode") or "").strip().lower() == "view_only":
+        return jsonify({"status": "error", "message": "View-only access cannot update card staff!"}), 403
+    if role not in ("super_admin", "superadmin", "admin", "uploader"):
+        return jsonify({"status": "error", "message": "Only Admin, Super Admin, or Uploader can edit card staff!"}), 403
 
     pd_id = data.get("pd_id")
+    stage = str(data.get("stage") or "pickup").strip().lower()
+    if stage not in ("pickup", "drop"):
+        stage = "pickup"
     staff_1 = str(data.get("staff_1") or "").strip()
     staff_2 = str(data.get("staff_2") or "").strip()
     actor = str(session.get("user_name") or data.get("actor_name") or "Admin").strip()
@@ -14661,17 +14621,29 @@ def api_pd_admin_update_dual_staff():
         if not target_row:
             return jsonify({"status": "error", "message": "Pickup & Drop card not found!"}), 404
 
-        p_st_l = str(target_row["pickup_status"] or "").strip().lower()
-        p_otp_l = str(target_row["pickup_otp_status"] or "").strip().lower()
-        if any(tok in p_st_l for tok in ("done", "picked", "complet", "deliver", "cancel", "drop")) or p_otp_l == "verified":
-            return jsonify({"status": "error", "message": "Cannot edit a Completed / Picked / Delivered / Locked card!"}), 400
+        if stage == "drop":
+            if "pickup only" in str(target_row["type_of_request"] or "").lower():
+                return jsonify({"status": "error", "message": "Pickup Only request-க்கு Dropping Allocation இல்லை!"}), 400
+            d_st_l = str(target_row["drop_status"] or "").strip().lower()
+            d_otp_l = str(target_row["drop_otp_status"] or "").strip().lower()
+            if any(tok in d_st_l for tok in ("done", "deliver", "complet", "cancel", "closed")) or d_otp_l == "verified":
+                return jsonify({"status": "error", "message": "Cannot edit a Completed / Delivered / Cancelled Drop card!"}), 400
+            target_time_raw = str(target_row["drop_req_time"] or "").strip()
+            old_raw = str(target_row["allocated_drop_person"] or "")
+        else:
+            p_st_l = str(target_row["pickup_status"] or "").strip().lower()
+            p_otp_l = str(target_row["pickup_otp_status"] or "").strip().lower()
+            if any(tok in p_st_l for tok in ("done", "picked", "complet", "deliver", "cancel")) or p_otp_l == "verified":
+                return jsonify({"status": "error", "message": "Cannot edit a Completed / Picked / Delivered / Cancelled Pickup card!"}), 400
+            target_time_raw = str(target_row["pickup_req_time"] or "").strip()
+            old_raw = str(target_row["allocated_technician"] or "")
 
-        target_date = normalize_date_iso(target_row["pickup_req_time"]) or normalize_date_iso(target_row["drop_req_time"]) or datetime.now().strftime("%Y-%m-%d")
+        target_date = normalize_date_iso(target_time_raw) or datetime.now().strftime("%Y-%m-%d")
+        target_mins = _parse_hhmm_minutes(target_time_raw)
         br_norm = normalize_branch_label(target_row["branch"] or "")
-        old_parts = [x.strip() for x in str(target_row["allocated_technician"] or "").replace("(Bus)", "").split(",") if x.strip()]
+        old_parts = [x.strip() for x in old_raw.replace("(Bus)", "").split(",") if x.strip()]
         new_parts = [staff_1] + ([staff_2] if staff_2 else [])
 
-        # Strict branch validation: NEVER allow other-branch technicians on this card
         tech_rows_all = conn.execute("SELECT name, branch, status FROM technicians WHERE LOWER(COALESCE(status,'Active'))='active' ORDER BY id ASC").fetchall()
         tech_br_map = {str(t["name"] or "").strip().lower(): normalize_branch_label(t["branch"] or "") for t in tech_rows_all}
         if br_norm:
@@ -14683,97 +14655,79 @@ def api_pd_admin_update_dual_staff():
                         "message": f"Strict Branch Rule: '{sp}' belongs to {sbr} and cannot be assigned to {br_norm}!",
                     }), 400
 
+        # Strict 60-minute cooldown across ALL open Pickup & Drop trips on same date & branch (NO auto-swap!)
+        if target_mins is not None:
+            new_low = {n.lower(): n for n in new_parts}
+            other_rows = conn.execute(
+                """
+                SELECT id, reg_no, branch, type_of_request,
+                       pickup_req_time, drop_req_time,
+                       pickup_status, drop_status, pickup_otp_status, drop_otp_status,
+                       allocated_technician, allocated_drop_person
+                FROM pickup_drop
+                WHERE SUBSTR(COALESCE(pickup_req_time, ''), 1, 10) = ?
+                   OR SUBSTR(COALESCE(drop_req_time, ''), 1, 10) = ?
+                """,
+                (target_date, target_date),
+            ).fetchall()
+            for otr in other_rows:
+                otr_br = normalize_branch_label(otr["branch"] or "")
+                if br_norm and otr_br and otr_br.lower() != br_norm.lower():
+                    continue
+                is_same_card = (int(otr["id"]) == int(pd_id))
+                if not (is_same_card and stage == "pickup"):
+                    op_st = str(otr["pickup_status"] or "").strip().lower()
+                    op_otp = str(otr["pickup_otp_status"] or "").strip().lower()
+                    op_d, _ = extract_date_and_slot_12h(otr["pickup_req_time"])
+                    op_m = _parse_hhmm_minutes(otr["pickup_req_time"])
+                    if op_d == target_date and op_m is not None and not any(t in op_st for t in ("done", "picked", "complet", "deliver", "cancel")) and op_otp != "verified":
+                        if abs(op_m - target_mins) < 60:
+                            op_parts = [x.strip().lower() for x in str(otr["allocated_technician"] or "").replace("(Bus)", "").split(",") if x.strip()]
+                            for nm_l in op_parts:
+                                if nm_l in new_low:
+                                    return jsonify({
+                                        "status": "error",
+                                        "message": f"60-Minute Cooldown: '{new_low[nm_l]}' ஏற்கனவே {otr['reg_no']} Pickup ({otr['pickup_req_time']}) வண்டியில் உள்ளார்! குறைந்தது 1 மணி நேரம் கழித்து மட்டுமே நியமிக்க முடியும்.",
+                                    }), 409
+                if not (is_same_card and stage == "drop") and "pickup only" not in str(otr["type_of_request"] or "").lower():
+                    od_st = str(otr["drop_status"] or "").strip().lower()
+                    od_otp = str(otr["drop_otp_status"] or "").strip().lower()
+                    od_d, _ = extract_date_and_slot_12h(otr["drop_req_time"])
+                    od_m = _parse_hhmm_minutes(otr["drop_req_time"])
+                    if od_d == target_date and od_m is not None and not any(t in od_st for t in ("done", "deliver", "complet", "cancel", "closed")) and od_otp != "verified":
+                        if abs(od_m - target_mins) < 60:
+                            od_parts = [x.strip().lower() for x in str(otr["allocated_drop_person"] or "").replace("(Bus)", "").split(",") if x.strip()]
+                            for nm_l in od_parts:
+                                if nm_l in new_low:
+                                    return jsonify({
+                                        "status": "error",
+                                        "message": f"60-Minute Cooldown: '{new_low[nm_l]}' ஏற்கனவே {otr['reg_no']} Drop ({otr['drop_req_time']}) வண்டியில் உள்ளார்! குறைந்தது 1 மணி நேரம் கழித்து மட்டுமே நியமிக்க முடியும்.",
+                                    }), 409
+
         new_label = ", ".join(new_parts)
         new_mode = "pair" if len(new_parts) == 2 else "single"
-
-        # Displaced staff from this card (only same-branch staff are eligible to rebalance onto other cards)
-        displaced = [
-            p for p in old_parts
-            if p.lower() not in {n.lower() for n in new_parts}
-            and (not br_norm or not tech_br_map.get(p.lower(), "") or tech_br_map.get(p.lower(), "").lower() == br_norm.lower())
-        ]
-
-        # Load eligible presentees strictly for this date/branch for fallback rebalancing
-        scope_k = f"pd_manpower:{br_norm or 'All'}:{target_date}"
-        sel_r = conn.execute("SELECT selected_names FROM allocation_selections WHERE scope_key = ?", (scope_k,)).fetchone()
-        raw_pool = _parse_saved_names_raw(sel_r["selected_names"]) if sel_r else []
-        pool_names = [
-            pn for pn in raw_pool
-            if not br_norm or not tech_br_map.get(pn.lower(), "") or tech_br_map.get(pn.lower(), "").lower() == br_norm.lower()
-        ]
-        if not pool_names:
-            pool_names = [
-                str(t["name"]).strip()
-                for t in tech_rows_all
-                if str(t["name"] or "").strip() and (not br_norm or not t["branch"] or normalize_branch_label(t["branch"]).lower() == br_norm.lower())
-            ]
-
-        # Auto-swap / Rebalance other open cards STRICTLY within the SAME branch on the same date
-        other_rows = conn.execute(
-            """
-            SELECT id, reg_no, branch, pickup_req_time, pickup_status, pickup_otp_status, allocated_technician
-            FROM pickup_drop
-            WHERE id != ?
-              AND SUBSTR(COALESCE(pickup_req_time, ''), 1, 10) = ?
-            ORDER BY id ASC
-            """,
-            (int(pd_id), target_date),
-        ).fetchall()
-
-        swaps = []
-        for otr in other_rows:
-            otr_br = normalize_branch_label(otr["branch"] or "")
-            if br_norm and otr_br and otr_br.lower() != br_norm.lower():
-                continue
-            o_st_l = str(otr["pickup_status"] or "").strip().lower()
-            o_otp_l = str(otr["pickup_otp_status"] or "").strip().lower()
-            if any(tok in o_st_l for tok in ("done", "picked", "complet", "deliver", "cancel", "drop")) or o_otp_l == "verified":
-                continue
-            o_parts = [x.strip() for x in str(otr["allocated_technician"] or "").replace("(Bus)", "").split(",") if x.strip()]
-            if not o_parts:
-                continue
-            changed_other = False
-            updated_other = list(o_parts)
-            for idx_p, op in enumerate(updated_other):
-                if op.lower() in {n.lower() for n in new_parts}:
-                    other_slot_lower = {x.lower() for i2, x in enumerate(updated_other) if i2 != idx_p}
-                    repl = next((d for d in displaced if d.lower() not in other_slot_lower), None)
-                    if repl:
-                        displaced.remove(repl)
-                    else:
-                        repl = next((pn for pn in pool_names if pn.lower() not in other_slot_lower and pn.lower() not in {n.lower() for n in new_parts}), None)
-                    if repl:
-                        swaps.append(f"Card #{otr['id']} ({otr['reg_no']}): {op} -> {repl}")
-                        updated_other[idx_p] = repl
-                        changed_other = True
-            if changed_other:
-                # Deduplicate just in case
-                dedup_o = []
-                for x in updated_other:
-                    if x.lower() not in {y.lower() for y in dedup_o}:
-                        dedup_o.append(x)
-                o_lbl = ", ".join(dedup_o)
-                o_mode = "pair" if len(dedup_o) >= 2 else "single"
-                conn.execute(
-                    "UPDATE pickup_drop SET allocated_technician = ?, allocated_drop_person = ?, pd_mode = ?, updated_at = ? WHERE id = ?",
-                    (o_lbl, o_lbl, o_mode, now_str, otr["id"]),
-                )
-
-        conn.execute(
-            "UPDATE pickup_drop SET allocated_technician = ?, allocated_drop_person = ?, pd_mode = ?, updated_at = ? WHERE id = ?",
-            (new_label, new_label, new_mode, now_str, int(pd_id)),
-        )
-        summary = f"Admin ({actor}) updated Card #{pd_id} ({target_row['reg_no']}): '{', '.join(old_parts)}' -> '{new_label}'"
-        if swaps:
-            summary += " | Auto-Swapped: " + "; ".join(swaps)
+        if stage == "drop":
+            conn.execute(
+                "UPDATE pickup_drop SET allocated_drop_person = ?, updated_at = ? WHERE id = ?",
+                (new_label, now_str, int(pd_id)),
+            )
+        else:
+            conn.execute(
+                "UPDATE pickup_drop SET allocated_technician = ?, pd_mode = ?, updated_at = ? WHERE id = ?",
+                (new_label, new_mode, now_str, int(pd_id)),
+            )
+        st_lbl = "Drop" if stage == "drop" else "Pickup"
+        summary = f"{actor} updated {st_lbl} Card #{pd_id} ({target_row['reg_no']}): '{', '.join(old_parts)}' -> '{new_label}' (Manual-Only)"
         conn.execute(
             "INSERT INTO sync_logs (action_type, status, summary, details_json, created_at) VALUES ('pd_dual_staff_edit', 'success', ?, ?, ?)",
-            (summary, json.dumps({"pd_id": pd_id, "old": old_parts, "new": new_parts, "swaps": swaps}), now_str),
+            (summary, json.dumps({"pd_id": pd_id, "stage": stage, "old": old_parts, "new": new_parts}), now_str),
         )
     return jsonify({
         "status": "success",
+        "stage": stage,
+        "allocated_label": new_label,
         "message": summary,
-        "swaps": swaps,
+        "swaps": [],
     })
 
 
@@ -15608,15 +15562,18 @@ def api_duplicate_vehicles_audit():
 
 @followup_bp.route("/api/pickup_drop/mark_dispatched", methods=["POST"])
 def api_pd_mark_dispatched():
-    """Mark (or undo) a Pickup & Drop card as Tech Dispatched using existing duty_card_shared_at/by fields."""
+    """Mark (or undo) a Pickup or Drop card as Tech Dispatched (Admin / Super Admin / Uploader only)."""
     if str(session.get("access_mode") or "").strip().lower() == "view_only":
         return jsonify({"status": "error", "message": "View-only access cannot update dispatch status."}), 403
-    sess_role = str(session.get("user_role") or "").strip().lower()
-    if sess_role not in ("cce", "admin", "super_admin", "uploader"):
-        return jsonify({"status": "error", "message": "Unauthorized"}), 403
+    sess_role = str(session.get("user_role") or "").strip().lower().replace(" ", "_")
+    if sess_role not in ("admin", "super_admin", "superadmin", "uploader"):
+        return jsonify({"status": "error", "message": "Only Admin, Super Admin, or Uploader can mark dispatched!"}), 403
     data = request.get_json(silent=True) or {}
     cid = data.get("customer_id") or data.get("row_index")
     undo = bool(data.get("undo"))
+    stage = str(data.get("stage") or "pickup").strip().lower()
+    if stage not in ("pickup", "drop"):
+        stage = "pickup"
     if not cid:
         return jsonify({"status": "error", "message": "Missing customer_id"}), 400
     init_db()
@@ -15633,17 +15590,37 @@ def api_pd_mark_dispatched():
         pd_row = get_existing_pickup_row(conn, cust_row)
         if not pd_row:
             return jsonify({"status": "error", "message": "Pickup & Drop record not found"}), 404
+        col_at = "drop_duty_card_shared_at" if stage == "drop" else "duty_card_shared_at"
+        col_by = "drop_duty_card_shared_by" if stage == "drop" else "duty_card_shared_by"
         if undo:
             conn.execute(
-                "UPDATE pickup_drop SET duty_card_shared_at = '', duty_card_shared_by = '', updated_at = ? WHERE id = ?",
+                f"UPDATE pickup_drop SET {col_at} = '', {col_by} = '', updated_at = ? WHERE id = ?",
                 (now_str, pd_row["id"]),
             )
-            return jsonify({"status": "success", "duty_card_shared_at": "", "duty_card_shared_by": ""})
+            return jsonify({
+                "status": "success",
+                "stage": stage,
+                col_at: "",
+                col_by: "",
+                "duty_card_shared_at": "" if stage == "pickup" else (pd_row["duty_card_shared_at"] or ""),
+                "duty_card_shared_by": "" if stage == "pickup" else (pd_row["duty_card_shared_by"] or ""),
+                "drop_duty_card_shared_at": "" if stage == "drop" else (pd_row["drop_duty_card_shared_at"] or ""),
+                "drop_duty_card_shared_by": "" if stage == "drop" else (pd_row["drop_duty_card_shared_by"] or ""),
+            })
         conn.execute(
-            "UPDATE pickup_drop SET duty_card_shared_at = ?, duty_card_shared_by = ?, updated_at = ? WHERE id = ?",
+            f"UPDATE pickup_drop SET {col_at} = ?, {col_by} = ?, updated_at = ? WHERE id = ?",
             (now_str, actor, now_str, pd_row["id"]),
         )
-        return jsonify({"status": "success", "duty_card_shared_at": now_str, "duty_card_shared_by": actor})
+        return jsonify({
+            "status": "success",
+            "stage": stage,
+            col_at: now_str,
+            col_by: actor,
+            "duty_card_shared_at": now_str if stage == "pickup" else (pd_row["duty_card_shared_at"] or ""),
+            "duty_card_shared_by": actor if stage == "pickup" else (pd_row["duty_card_shared_by"] or ""),
+            "drop_duty_card_shared_at": now_str if stage == "drop" else (pd_row["drop_duty_card_shared_at"] or ""),
+            "drop_duty_card_shared_by": actor if stage == "drop" else (pd_row["drop_duty_card_shared_by"] or ""),
+        })
 
 
 @followup_bp.route("/api/followup/overdue_appt_audit", methods=["GET", "POST"])

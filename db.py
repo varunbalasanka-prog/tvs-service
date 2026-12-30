@@ -1047,6 +1047,8 @@ CREATE TABLE IF NOT EXISTS pickup_drop (
     duty_link_token TEXT DEFAULT '',
     duty_card_shared_at TEXT DEFAULT '',
     duty_card_shared_by TEXT DEFAULT '',
+    drop_duty_card_shared_at TEXT DEFAULT '',
+    drop_duty_card_shared_by TEXT DEFAULT '',
     duty_card_share_targets_json TEXT DEFAULT '',
     pickup_otp_msg_sent INTEGER DEFAULT 0,
     pickup_otp_msg_sent_at TEXT DEFAULT '',
@@ -1815,6 +1817,8 @@ def _init_db_impl():
                          WHERE table_name = 'admins' AND column_name IN ('access_mode', 'allowed_dealers_json')) AS adm_ok,
                         (SELECT COUNT(*) FROM information_schema.columns
                          WHERE table_name = 'service_vehicles' AND column_name IN ('service_bay', 'spares_net')) AS sv_ok,
+                        (SELECT COUNT(*) FROM information_schema.columns
+                         WHERE table_name = 'pickup_drop' AND column_name IN ('drop_duty_card_shared_at', 'drop_duty_card_shared_by')) AS pd_drop_ok,
                         (SELECT COUNT(*) FROM pg_indexes
                          WHERE indexname IN ('uq_psf_cards_dealer_dedup', 'idx_amc_adv')) AS idx_ok,
                         (SELECT COUNT(*) FROM information_schema.tables
@@ -1826,11 +1830,12 @@ def _init_db_impl():
                 _dlr_ok = int(_row_chk["dlr_ok"] or 0)
                 _adm_ok = int(_row_chk["adm_ok"] or 0)
                 _sv_ok = int(_row_chk["sv_ok"] or 0)
+                _pd_drop_ok = int(_row_chk["pd_drop_ok"] or 0)
                 _idx_ok = int(_row_chk["idx_ok"] or 0)
                 _cra_ok = int(_row_chk["cra_ok"] or 0)
                 _perf_idx_ok = int(_row_chk["perf_idx_ok"] or 0)
                 _base_pg_ready = (_dlr_ok >= 1 and _idx_ok >= 2)
-                _new_cols_ok = (_dlr_ok >= 4 and _adm_ok >= 2 and _sv_ok >= 2 and _cra_ok >= 1 and _perf_idx_ok >= 4)
+                _new_cols_ok = (_dlr_ok >= 4 and _adm_ok >= 2 and _sv_ok >= 2 and _pd_drop_ok >= 2 and _cra_ok >= 1 and _perf_idx_ok >= 4)
                 if _base_pg_ready and _new_cols_ok:
                     try:
                         _hyg_lk = conn.execute("SELECT pg_try_advisory_xact_lock(?) AS ok", (7219049,)).fetchone()
@@ -1868,6 +1873,8 @@ def _init_db_impl():
                             "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS bill_items_json TEXT DEFAULT ''",
                             "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS invoice_no TEXT DEFAULT ''",
                             "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS invoice_date TEXT DEFAULT ''",
+                            "ALTER TABLE pickup_drop ADD COLUMN IF NOT EXISTS drop_duty_card_shared_at TEXT DEFAULT ''",
+                            "ALTER TABLE pickup_drop ADD COLUMN IF NOT EXISTS drop_duty_card_shared_by TEXT DEFAULT ''",
                         ):
                             conn.execute(_ddl)
                         conn.execute(
@@ -1911,6 +1918,10 @@ def _init_db_impl():
             conn.execute("ALTER TABLE pickup_drop ADD COLUMN duty_card_shared_at TEXT DEFAULT ''")
         if "duty_card_shared_by" not in pd_cols:
             conn.execute("ALTER TABLE pickup_drop ADD COLUMN duty_card_shared_by TEXT DEFAULT ''")
+        if "drop_duty_card_shared_at" not in pd_cols:
+            conn.execute("ALTER TABLE pickup_drop ADD COLUMN drop_duty_card_shared_at TEXT DEFAULT ''")
+        if "drop_duty_card_shared_by" not in pd_cols:
+            conn.execute("ALTER TABLE pickup_drop ADD COLUMN drop_duty_card_shared_by TEXT DEFAULT ''")
         if "duty_card_share_targets_json" not in pd_cols:
             conn.execute("ALTER TABLE pickup_drop ADD COLUMN duty_card_share_targets_json TEXT DEFAULT ''")
         if "confirmed_pickup_phone" not in pd_cols:
@@ -5185,7 +5196,7 @@ def sync_pickup_drop_row(conn, cust_row, updates, pd_charge_config=None, allow_e
         "revised_created_through", "revised_request_type", "revised_created_time",
         "revised_pickup_req_date", "revised_pickup_commitment_date", "revised_pickup_status",
         "delay_reason", "mobile_4", "confirmed_pickup_phone", "duty_link_token",
-        "duty_card_shared_at", "duty_card_shared_by", "duty_card_share_targets_json",
+        "duty_card_shared_at", "duty_card_shared_by", "drop_duty_card_shared_at", "drop_duty_card_shared_by", "duty_card_share_targets_json",
         "pickup_otp_msg_sent", "pickup_otp_msg_sent_at", "pickup_otp_msg_sent_by",
         "drop_otp_msg_sent", "drop_otp_msg_sent_at", "drop_otp_msg_sent_by",
     )

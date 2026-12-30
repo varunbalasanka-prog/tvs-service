@@ -82,6 +82,7 @@
                 <span id="pdPagePairWaWrap" style="display:inline-flex; gap:6px; flex-wrap:wrap;"></span>
                 <a id="adminLinkWaBtn" href="#" target="_blank" class="btn-wa">Admin Direct Link (WA)</a>
                 <span id="pdPageShareBadge" style="display:none; font-size:11px; font-weight:700; color:#047857; background:#ecfdf5; border:1px solid #a7f3d0; padding:4px 8px; border-radius:5px;"></span>
+                <span id="pdPageDropShareBadge" style="display:none; font-size:11px; font-weight:700; color:#6d28d9; background:#f3e8ff; border:1px solid #d8b4fe; padding:4px 8px; border-radius:5px;"></span>
             </div>
 
             <div class="sheet-box">
@@ -609,13 +610,20 @@
                 const res = await fetch('/api/pickup_drop/log_duty_share', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ row_index: rowIndex, channel: 'whatsapp', targets: [{ name: techName, mobile: digits, slot: slotLabel }] })
+                    body: JSON.stringify({ row_index: rowIndex, stage: stage === 'drop' ? 'drop' : 'pickup', channel: 'whatsapp', targets: [{ name: techName, mobile: digits, slot: slotLabel }] })
                 });
                 const d = await res.json();
-                if (res.ok && d.duty_card_shared_at) {
-                    pdData.duty_card_shared_at = d.duty_card_shared_at;
-                    pdData.duty_card_shared_by = d.duty_card_shared_by || '';
+                if (res.ok && d.status === 'success') {
+                    if (stage === 'drop') {
+                        pdData.drop_duty_card_shared_at = d.drop_duty_card_shared_at || '';
+                        pdData.drop_duty_card_shared_by = d.drop_duty_card_shared_by || '';
+                    } else {
+                        pdData.duty_card_shared_at = d.duty_card_shared_at || '';
+                        pdData.duty_card_shared_by = d.duty_card_shared_by || '';
+                    }
                     updatePdPageShareBadge();
+                } else if (!res.ok) {
+                    alert(d.message || 'Only Admin, Super Admin, or Uploader can send technician duty links.');
                 }
             } catch (e) {}
             return false;
@@ -623,12 +631,22 @@
 
         function updatePdPageShareBadge() {
             const b = document.getElementById('pdPageShareBadge');
-            if (!b) return;
-            if (pdData.duty_card_shared_at) {
-                b.style.display = 'inline-block';
-                b.innerText = `✅ Duty Card Shared: ${pdData.duty_card_shared_at}${pdData.duty_card_shared_by ? ' by ' + pdData.duty_card_shared_by : ''}`;
-            } else {
-                b.style.display = 'none';
+            if (b) {
+                if (pdData.duty_card_shared_at) {
+                    b.style.display = 'inline-block';
+                    b.innerText = `✅ Pickup Link Sent: ${pdData.duty_card_shared_at}${pdData.duty_card_shared_by ? ' by ' + pdData.duty_card_shared_by : ''}`;
+                } else {
+                    b.style.display = 'none';
+                }
+            }
+            const db = document.getElementById('pdPageDropShareBadge');
+            if (db) {
+                if (pdData.drop_duty_card_shared_at) {
+                    db.style.display = 'inline-block';
+                    db.innerText = `🚚 Drop Link Sent: ${pdData.drop_duty_card_shared_at}${pdData.drop_duty_card_shared_by ? ' by ' + pdData.drop_duty_card_shared_by : ''}`;
+                } else {
+                    db.style.display = 'none';
+                }
             }
         }
 
@@ -644,6 +662,11 @@
             const btn = document.getElementById('sendToTechWaBtn');
             const pairWrap = document.getElementById('pdPagePairWaWrap');
             if (!btn) return;
+            const _pdRole = String(localStorage.getItem('userRole') || '').trim().toLowerCase().replace(/\s+/g, '_');
+            const _canDispatchPd = ['admin', 'super_admin', 'superadmin', 'uploader'].includes(_pdRole);
+            btn.style.display = _canDispatchPd ? '' : 'none';
+            if (pairWrap) pairWrap.style.display = _canDispatchPd ? 'inline-flex' : 'none';
+            if (!_canDispatchPd) { updatePdPageShareBadge(); return; }
             const msg = buildPdDutyShareMsg('pickup');
             const contacts = Array.isArray(pdData.tech_contacts) && pdData.tech_contacts.length ? pdData.tech_contacts : [];
             const rawTechMob = (contacts[0]?.mobile || pdData.first_tech_mobile || '').replace(/\D/g, '');

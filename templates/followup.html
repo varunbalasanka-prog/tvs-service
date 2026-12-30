@@ -920,11 +920,18 @@
                     <button type="button" class="pill-btn" data-pd-tab="waiting_cce" onclick="selectPdStageSubFilter('waiting_cce')" style="background:#475569; color:#fff;">📞 CCE Confirm (<span id="bar-cnt-waiting_cce">0</span>)</button>
                 </div>
                 <div id="pdTodayDispatchBar" style="display:none; align-items:center; gap:6px; flex-wrap:wrap; background:#e0f2fe; border:1px solid #7dd3fc; border-radius:7px; padding:6px 10px;">
-                    <span style="font-size:11.5px; font-weight:800; color:#0c4a6e;">Today Pickup நிலை:</span>
+                    <span style="font-size:11.5px; font-weight:800; color:#0c4a6e;">Today Pickup நிலை (நேர வரிசைப்படி):</span>
                     <button type="button" class="pill-btn" id="pdDispBtn-all" onclick="selectTodayPickupDispatchFilter('all')" style="background:#0f172a; color:#fff;">All (<span id="cnt-disp-all">0</span>)</button>
-                    <button type="button" class="pill-btn" id="pdDispBtn-unallocated" onclick="selectTodayPickupDispatchFilter('unallocated')" style="background:#dc2626; color:#fff;">🔴 Tech Pending (<span id="cnt-disp-unallocated">0</span>)</button>
-                    <button type="button" class="pill-btn" id="pdDispBtn-not_sent" onclick="selectTodayPickupDispatchFilter('not_sent')" style="background:#d97706; color:#fff;">🟡 Ready / Not Sent (<span id="cnt-disp-not_sent">0</span>)</button>
-                    <button type="button" class="pill-btn" id="pdDispBtn-dispatched" onclick="selectTodayPickupDispatchFilter('dispatched')" style="background:#1d4ed8; color:#fff;">🔵 Dispatched (<span id="cnt-disp-dispatched">0</span>)</button>
+                    <button type="button" class="pill-btn" id="pdDispBtn-unallocated" onclick="selectTodayPickupDispatchFilter('unallocated')" style="background:#dc2626; color:#fff;">🔴 Waiting for Pickup (<span id="cnt-disp-unallocated">0</span>)</button>
+                    <button type="button" class="pill-btn" id="pdDispBtn-not_sent" onclick="selectTodayPickupDispatchFilter('not_sent')" style="background:#d97706; color:#fff;">🟡 Allocated (<span id="cnt-disp-not_sent">0</span>)</button>
+                    <button type="button" class="pill-btn" id="pdDispBtn-dispatched" onclick="selectTodayPickupDispatchFilter('dispatched')" style="background:#1d4ed8; color:#fff;">🔵 Dispatched for Pickup (<span id="cnt-disp-dispatched">0</span>)</button>
+                </div>
+                <div id="pdTodayDropDispatchBar" style="display:none; align-items:center; gap:6px; flex-wrap:wrap; background:#f3e8ff; border:1px solid #d8b4fe; border-radius:7px; padding:6px 10px;">
+                    <span style="font-size:11.5px; font-weight:800; color:#581c87;">Today Dropping நிலை (நேர வரிசைப்படி):</span>
+                    <button type="button" class="pill-btn" id="pdDropDispBtn-all" onclick="selectTodayDropDispatchFilter('all')" style="background:#0f172a; color:#fff;">All (<span id="cnt-drop-disp-all">0</span>)</button>
+                    <button type="button" class="pill-btn" id="pdDropDispBtn-unallocated" onclick="selectTodayDropDispatchFilter('unallocated')" style="background:#dc2626; color:#fff;">🔴 Waiting for Drop (<span id="cnt-drop-disp-unallocated">0</span>)</button>
+                    <button type="button" class="pill-btn" id="pdDropDispBtn-not_sent" onclick="selectTodayDropDispatchFilter('not_sent')" style="background:#d97706; color:#fff;">🟡 Allocated (<span id="cnt-drop-disp-not_sent">0</span>)</button>
+                    <button type="button" class="pill-btn" id="pdDropDispBtn-dispatched" onclick="selectTodayDropDispatchFilter('dispatched')" style="background:#7c3aed; color:#fff;">🔵 Dispatched for Drop (<span id="cnt-drop-disp-dispatched">0</span>)</button>
                 </div>
             </div>
 
@@ -1974,11 +1981,12 @@
             <span class="close-btn" onclick="closeModal('pickupDropModal')">&times;</span>
             <div class="modal-title" id="pdModalTitleText">Pickup & Drop Confirmation & Allocation</div>
 
-            <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items:center; margin-bottom: 10px;">
+            <div id="pdModalTechWaBar" style="display: flex; gap: 8px; flex-wrap: wrap; align-items:center; margin-bottom: 10px;">
                 <button type="button" class="pdf-btn" onclick="printPickupDropPdf()" title="Download or Print Mechanic Pickup Duty Card PDF">🖨️ Download / Print Pickup Duty Card</button>
-                <a id="pdTechSendWaBtn" href="#" target="_blank" onclick="return handleModalTechWaClick(event)" class="wa-btn" style="background:#0f766e; padding: 6px 12px; font-size: 12px;" title="Send Pickup Duty Details via WhatsApp">📲 Send to Technician (WA)</a>
+                <a id="pdTechSendWaBtn" href="#" target="_blank" onclick="return handleModalTechWaClick(event)" class="wa-btn" style="background:#0f766e; padding: 6px 12px; font-size: 12px;" title="Send Pickup Duty Details via WhatsApp">📲 Send Pickup Duty (WA)</a>
                 <span id="pdModalTechShareBtns" style="display:inline-flex; gap:6px; flex-wrap:wrap; align-items:center;"></span>
                 <span id="pdModalShareStatusBadge" style="display:none; font-size:11px; font-weight:700; color:#047857; background:#ecfdf5; border:1px solid #a7f3d0; padding:3px 8px; border-radius:4px;"></span>
+                <span id="pdModalDropShareStatusBadge" style="display:none; font-size:11px; font-weight:700; color:#6d28d9; background:#f3e8ff; border:1px solid #d8b4fe; padding:3px 8px; border-radius:4px;"></span>
             </div>
 
             <div id="pdDetailsSummary" class="history-box"></div>
@@ -2552,7 +2560,9 @@
         }
 
         function canManagePd() {
-            return isSuperAdmin() || (getCurrentRole() === 'admin' && (hasUserPerm('manage_pd_command') || hasUserPerm('manage_pd') || hasUserPerm('all')));
+            const r = getCurrentRole();
+            if (isSuperAdmin() || r === 'uploader') return true;
+            return r === 'admin' && (hasUserPerm('manage_pd_command') || hasUserPerm('manage_pd') || hasUserPerm('all'));
         }
 
         function toggleMobileSidebar() {
@@ -3126,7 +3136,7 @@
             const advNm = (cust.pd_allocated_advisor || '').trim();
             const advMob = (cust.pd_advisor_mobile || '').trim();
             const pickedOrVerified = isPickupDoneOrOtpVerified(cust);
-            if (!pickedOrVerified && !advNm) return '';
+            if (!pickedOrVerified) return '';
 
             const cNm = cust.customer_name || 'Customer';
             const mNm = cust.model || 'Vehicle';
@@ -3198,6 +3208,15 @@
                 ['all', 'unallocated', 'not_sent', 'dispatched'].forEach(k => {
                     const b = document.getElementById('pdDispBtn-' + k);
                     if (b) b.style.outline = (curDisp === k) ? '2px solid #0f172a' : 'none';
+                });
+            }
+            if (pdCategoryTab !== 'today_dropping') {
+                window._todayDropDispatchFilter = 'all';
+            } else {
+                const curDropDisp = window._todayDropDispatchFilter || 'all';
+                ['all', 'unallocated', 'not_sent', 'dispatched'].forEach(k => {
+                    const b = document.getElementById('pdDropDispBtn-' + k);
+                    if (b) b.style.outline = (curDropDisp === k) ? '2px solid #0f172a' : 'none';
                 });
             }
             currentCardPage = 1;
@@ -4957,6 +4976,17 @@
             const dispBarEl = document.getElementById('pdTodayDispatchBar');
             if (dispBarEl) dispBarEl.style.display = (currentSection === 'pickup_drop' && pdCategoryTab === 'today_pickup') ? 'flex' : 'none';
 
+            const todayDrpItems = pdAllItems.filter(x => matchesPdCategory(x, 'today_dropping'));
+            const dUnalloc = todayDrpItems.filter(x => getTodayDropDispatchState(x) === 'unallocated').length;
+            const dNotSent = todayDrpItems.filter(x => getTodayDropDispatchState(x) === 'not_sent').length;
+            const dSent = todayDrpItems.filter(x => getTodayDropDispatchState(x) === 'dispatched').length;
+            setTxt('cnt-drop-disp-all', todayDrpItems.length);
+            setTxt('cnt-drop-disp-unallocated', dUnalloc);
+            setTxt('cnt-drop-disp-not_sent', dNotSent);
+            setTxt('cnt-drop-disp-dispatched', dSent);
+            const dropDispBarEl = document.getElementById('pdTodayDropDispatchBar');
+            if (dropDispBarEl) dropDispBarEl.style.display = (currentSection === 'pickup_drop' && pdCategoryTab === 'today_dropping') ? 'flex' : 'none';
+
             updateDroppedBreakdownBanner(searchQuery);
             rebuildDynamicSidebarButtons(searchQuery);
         }
@@ -5299,7 +5329,9 @@
                 }
 
                 if (currentSection === 'pickup_drop') {
-                    return isPickupDropCustomer(c) && matchesPdCategory(c, pdCategoryTab) && matchesPdSource(c, pdSrcFilter) && (pdCategoryTab !== 'today_pickup' || !window._todayPdDispatchFilter || window._todayPdDispatchFilter === 'all' || getTodayPickupDispatchState(c) === window._todayPdDispatchFilter);
+                    const pOk = (pdCategoryTab !== 'today_pickup' || !window._todayPdDispatchFilter || window._todayPdDispatchFilter === 'all' || getTodayPickupDispatchState(c) === window._todayPdDispatchFilter);
+                    const dOk = (pdCategoryTab !== 'today_dropping' || !window._todayDropDispatchFilter || window._todayDropDispatchFilter === 'all' || getTodayDropDispatchState(c) === window._todayDropDispatchFilter);
+                    return isPickupDropCustomer(c) && matchesPdCategory(c, pdCategoryTab) && matchesPdSource(c, pdSrcFilter) && pOk && dOk;
                 }
 
                 if (classifyCustomerSection(c) !== currentSection) return false;
@@ -5344,6 +5376,10 @@
                     const db = (getNextDateSchedule(b, todayIso)?.dateIso) || '9999-12-31';
                     return da.localeCompare(db);
                 });
+            }
+            if (currentSection === 'pickup_drop' && ['today_pickup', 'tomorrow_pickup', 'today_dropping', 'tomorrow_dropping'].includes(pdCategoryTab)) {
+                const stSort = pdCategoryTab.includes('dropping') ? 'drop' : 'pickup';
+                matchingItems.sort((a, b) => _getPdSortMinutes(a, stSort) - _getPdSortMinutes(b, stSort));
             }
 
             if (matchingItems.length === 0) {
@@ -5481,17 +5517,39 @@
                     if (cust.pd_drop_closed_without_otp) {
                         pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:700; color:#047857; background:#ecfdf5; border:1px solid #a7f3d0; padding:2px 6px; border-radius:4px;">✅ Closed Without OTP: ${escHtml(cust.pd_drop_close_reason || 'Self-Pickup')}</div>`;
                     }
-                    if (cust.duty_card_shared_at) {
-                        pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:700; color:#0369a1; background:#e0f2fe; border:1px solid #bae6fd; padding:2px 6px; border-radius:4px;">📲 Duty Card Shared (${escHtml(cust.duty_card_shared_at)}${cust.duty_card_shared_by ? ' • ' + escHtml(cust.duty_card_shared_by) : ''})</div>`;
+                    if (cust.duty_card_shared_at && pdCategoryTab !== 'today_dropping') {
+                        pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:700; color:#0369a1; background:#e0f2fe; border:1px solid #bae6fd; padding:2px 6px; border-radius:4px;">📲 Pickup Link Shared (${escHtml(cust.duty_card_shared_at)}${cust.duty_card_shared_by ? ' • ' + escHtml(cust.duty_card_shared_by) : ''})</div>`;
                     }
-                    if (!pickedFlag && pdCategoryTab === 'today_pickup') {
-                        const _ds = getTodayPickupDispatchState(cust);
-                        if (_ds === 'unallocated') {
-                            pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#991b1b; background:#fee2e2; border:1px solid #fca5a5; padding:2px 7px; border-radius:4px; display:inline-block;">🔴 TECH PENDING (இன்னும் நியமிக்கவில்லை)</div>`;
-                        } else if (_ds === 'not_sent') {
-                            pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#92400e; background:#fef3c7; border:1px solid #fcd34d; padding:2px 7px; border-radius:4px; display:inline-block;">🟡 READY — NOT SENT YET (இன்னும் அனுப்பவில்லை)</div>`;
+                    if (cust.drop_duty_card_shared_at && !isPickupOnlyCustomer(cust)) {
+                        pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:700; color:#581c87; background:#f3e8ff; border:1px solid #d8b4fe; padding:2px 6px; border-radius:4px;">🚚 Drop Link Shared (${escHtml(cust.drop_duty_card_shared_at)}${cust.drop_duty_card_shared_by ? ' • ' + escHtml(cust.drop_duty_card_shared_by) : ''})</div>`;
+                    }
+                    if (pdCategoryTab === 'today_pickup') {
+                        if (pickedFlag) {
+                            pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#166534; background:#dcfce7; border:1px solid #86efac; padding:2px 7px; border-radius:4px; display:inline-block;">🟢 PICKUP COMPLETED</div>`;
                         } else {
-                            pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#1e3a8a; background:#dbeafe; border:1px solid #93c5fd; padding:2px 7px; border-radius:4px; display:inline-block;">🔵 DISPATCHED (வண்டி எடுக்க அனுப்பியாச்சு)</div>`;
+                            const _ds = getTodayPickupDispatchState(cust);
+                            if (_ds === 'unallocated') {
+                                pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#991b1b; background:#fee2e2; border:1px solid #fca5a5; padding:2px 7px; border-radius:4px; display:inline-block;">🔴 WAITING FOR PICKUP (ஆள் நியமிக்கவில்லை)</div>`;
+                            } else if (_ds === 'not_sent') {
+                                pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#92400e; background:#fef3c7; border:1px solid #fcd34d; padding:2px 7px; border-radius:4px; display:inline-block;">🟡 ALLOCATED (இன்னும் அனுப்பவில்லை)</div>`;
+                            } else {
+                                pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#1e3a8a; background:#dbeafe; border:1px solid #93c5fd; padding:2px 7px; border-radius:4px; display:inline-block;">🔵 DISPATCHED FOR PICKUP (கிளம்பியாச்சு)</div>`;
+                            }
+                        }
+                    } else if (pdCategoryTab === 'today_dropping' && !isPickupOnlyCustomer(cust)) {
+                        const _dDone = String(cust.pd_drop_status || '').toLowerCase();
+                        const isDropDone = _dDone.includes('done') || _dDone.includes('deliver') || _dDone.includes('complet') || Boolean(cust.pd_drop_closed_without_otp);
+                        if (isDropDone) {
+                            pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#166534; background:#dcfce7; border:1px solid #86efac; padding:2px 7px; border-radius:4px; display:inline-block;">🟢 DROP COMPLETED</div>`;
+                        } else {
+                            const _dds = getTodayDropDispatchState(cust);
+                            if (_dds === 'unallocated') {
+                                pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#991b1b; background:#fee2e2; border:1px solid #fca5a5; padding:2px 7px; border-radius:4px; display:inline-block;">🔴 WAITING FOR DROP (ஆள் நியமிக்கவில்லை)</div>`;
+                            } else if (_dds === 'not_sent') {
+                                pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#92400e; background:#fef3c7; border:1px solid #fcd34d; padding:2px 7px; border-radius:4px; display:inline-block;">🟡 ALLOCATED (இன்னும் அனுப்பவில்லை)</div>`;
+                            } else {
+                                pdExtraHtml += `<div style="margin-top:4px; font-size:10.5px; font-weight:800; color:#581c87; background:#f3e8ff; border:1px solid #c084fc; padding:2px 7px; border-radius:4px; display:inline-block;">🔵 DISPATCHED FOR DROP (கிளம்பியாச்சு)</div>`;
+                            }
                         }
                     }
                 }
@@ -5777,7 +5835,9 @@
                         <div class="card-actions-bar" onclick="event.stopPropagation();">
                             ${histBtnHtml}${transferBtnHtml}${transferReqBtnHtml}${firstMsgBtnHtml}${superAdminOverrideBtn}
                             ${(sec === 'dropped' && getCurrentRole() !== 'advisor') ? `<button type="button" class="pill-btn" style="background:#0284c7; color:#fff;" onclick="event.stopPropagation(); openInboundReopenForVehicle('${escHtml(String(cust.vehicle_id || cust.reg_no || cust.frame_no || '').trim())}')">📞 Re-open Appt</button>` : ''}
-                            ${(isPd && !pickedFlag && pdCategoryTab === 'today_pickup') ? (cust.duty_card_shared_at ? `<button type="button" class="pill-btn" style="background:#475569; color:#fff;" onclick="event.stopPropagation(); togglePdMarkDispatched(${cust.row_index}, true)">↩ Undo Dispatch</button>` : `<button type="button" class="pill-btn" style="background:#1d4ed8; color:#fff;" onclick="event.stopPropagation(); togglePdMarkDispatched(${cust.row_index}, false)">🚀 Mark Dispatched</button>`) : ''}
+                            ${(isPd && canManagePd() && !pickedFlag && pdCategoryTab === 'today_pickup') ? (cust.duty_card_shared_at ? `<button type="button" class="pill-btn" style="background:#475569; color:#fff;" onclick="event.stopPropagation(); togglePdMarkDispatched(${cust.row_index}, true, 'pickup')">↩ Undo Pickup</button>` : `<button type="button" class="pill-btn" style="background:#1d4ed8; color:#fff;" onclick="event.stopPropagation(); togglePdMarkDispatched(${cust.row_index}, false, 'pickup')">🚀 Dispatch Pickup</button>`) : ''}
+                            ${(isPd && canManagePd() && !isPickupOnlyCustomer(cust) && !cust.pd_drop_closed_without_otp && pdCategoryTab === 'today_dropping') ? (cust.drop_duty_card_shared_at ? `<button type="button" class="pill-btn" style="background:#475569; color:#fff;" onclick="event.stopPropagation(); togglePdMarkDispatched(${cust.row_index}, true, 'drop')">↩ Undo Drop</button>` : `<button type="button" class="pill-btn" style="background:#7c3aed; color:#fff;" onclick="event.stopPropagation(); togglePdMarkDispatched(${cust.row_index}, false, 'drop')">🚀 Dispatch Drop</button>`) : ''}
+                            ${(isPd && canManagePd() && !isPickupOnlyCustomer(cust) && !cust.pd_drop_closed_without_otp && (pdCategoryTab === 'today_dropping' || pdCategoryTab === 'tomorrow_dropping' || pickedFlag)) ? `<button type="button" class="pill-btn" style="background:#6d28d9; color:#fff;" onclick="event.stopPropagation(); sendDropDutyFromCard(${cust.row_index})">🚚 Drop Link (WA)</button>` : ''}
                         </div>
                     `;
                 }
@@ -6806,15 +6866,24 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         row_index: cust.row_index,
+                        stage: stage === 'drop' ? 'drop' : 'pickup',
                         channel: 'whatsapp',
-                        targets: [{ name: techName || cust.pd_allocated_person || 'Technician', mobile: digits, slot: slotLabel || stage }]
+                        targets: [{ name: techName || (stage === 'drop' ? (cust.pd_allocated_drop_person || cust.pd_allocated_person) : cust.pd_allocated_person) || 'Technician', mobile: digits, slot: slotLabel || stage }]
                     })
                 });
                 const d = await res.json();
-                if (res.ok && d.duty_card_shared_at) {
-                    cust.duty_card_shared_at = d.duty_card_shared_at;
-                    cust.duty_card_shared_by = d.duty_card_shared_by || '';
+                if (res.ok && d.status === 'success') {
+                    if (stage === 'drop') {
+                        cust.drop_duty_card_shared_at = d.drop_duty_card_shared_at || '';
+                        cust.drop_duty_card_shared_by = d.drop_duty_card_shared_by || '';
+                    } else {
+                        cust.duty_card_shared_at = d.duty_card_shared_at || '';
+                        cust.duty_card_shared_by = d.duty_card_shared_by || '';
+                    }
                     updateDutyShareStatusBadge(cust);
+                    if (typeof renderActiveView === 'function') renderActiveView();
+                } else if (!res.ok) {
+                    alert(d.message || 'Unable to log duty link dispatch.');
                 }
             } catch (e) {}
             return false;
@@ -6822,13 +6891,24 @@
 
         function updateDutyShareStatusBadge(cust) {
             const b = document.getElementById('pdModalShareStatusBadge');
-            if (!b) return;
-            if (cust && cust.duty_card_shared_at) {
-                b.style.display = 'inline-block';
-                b.innerText = `✅ Duty Card Shared: ${cust.duty_card_shared_at}${cust.duty_card_shared_by ? ' by ' + cust.duty_card_shared_by : ''}`;
-            } else {
-                b.style.display = 'none';
-                b.innerText = '';
+            if (b) {
+                if (cust && cust.duty_card_shared_at) {
+                    b.style.display = 'inline-block';
+                    b.innerText = `✅ Pickup Link Sent: ${cust.duty_card_shared_at}${cust.duty_card_shared_by ? ' by ' + cust.duty_card_shared_by : ''}`;
+                } else {
+                    b.style.display = 'none';
+                    b.innerText = '';
+                }
+            }
+            const db = document.getElementById('pdModalDropShareStatusBadge');
+            if (db) {
+                if (cust && cust.drop_duty_card_shared_at) {
+                    db.style.display = 'inline-block';
+                    db.innerText = `🚚 Drop Link Sent: ${cust.drop_duty_card_shared_at}${cust.drop_duty_card_shared_by ? ' by ' + cust.drop_duty_card_shared_by : ''}`;
+                } else {
+                    db.style.display = 'none';
+                    db.innerText = '';
+                }
             }
         }
 
@@ -7068,8 +7148,10 @@
             if (allocWrap) allocWrap.style.display = canEditPd ? 'block' : 'none';
             if (dropAllocWrap) dropAllocWrap.style.display = canEditPd ? 'block' : 'none';
             if (modeWrap) modeWrap.style.display = canEditPd ? 'block' : 'none';
+            const techWaBar = document.getElementById('pdModalTechWaBar');
+            if (techWaBar) techWaBar.style.display = canEditPd ? 'flex' : 'none';
 
-            refreshTechShareLink(cust);
+            if (canEditPd) refreshTechShareLink(cust);
 
             const isConfirmed = ((cust.pd_booking_confirmation_status || '').toLowerCase() === 'confirmed') && Boolean(existingPLoc);
             const pCommitText = cust.pd_pickup_commitment || (isConfirmed ? buildCommitmentWindowFromDateTime(cust.pd_pickup_req || cust['Appointment Date']) : 'Pending CCE Confirmation');
@@ -9951,44 +10033,40 @@
                 alert('Select at least 1 active staff member!');
                 return;
             }
-            if (actionType === 'reshuffle' && !confirm('Available list-படி Today open P&D cards-ஐ reshuffle செய்யலாமா?')) {
-                return;
-            }
-            if (stEl) { stEl.style.color = '#d97706'; stEl.innerText = actionType === 'reshuffle' ? 'Reshuffling...' : 'Saving & Allocating...'; }
+            if (stEl) { stEl.style.color = '#d97706'; stEl.innerText = 'Saving Team List...'; }
             try {
                 const res = await fetch('/api/pickup_drop/save_day_manpower', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ date: targetDate, branch: br, action: actionType, selected_names: selectedNames })
+                    body: JSON.stringify({ date: targetDate, branch: br, action: 'save', selected_names: selectedNames })
                 });
                 const d = await res.json();
                 if (stEl) {
-                    stEl.style.color = res.ok ? '#047857' : '#b91c1c';
-                    stEl.innerText = res.ok ? (d.message || '✅ Saved & Allocated!') : (d.message || 'Save failed');
+                    stEl.style.color = res.ok ? (d.min_staff_warning ? '#b45309' : '#047857') : '#b91c1c';
+                    stEl.innerText = res.ok ? (d.message || '✅ Team Saved (Manual-Only)!') : (d.message || 'Save failed');
                 }
                 if (res.ok) {
+                    if (d.min_staff_warning) alert(d.min_staff_warning);
                     await loadPdCommandCenter();
-                    if (d.nearby_clusters && d.nearby_clusters.length > 0 && canManagePd()) {
-                        showPdNearbySuggestionModal(d.nearby_clusters);
-                    }
                 }
             } catch (e) {
                 if (stEl) { stEl.style.color = '#b91c1c'; stEl.innerText = 'Network error'; }
             }
         }
 
-        async function saveCardDualStaff(pdId, targetDate) {
-            const s1 = document.getElementById(`pdSlot1_${pdId}`)?.value || '';
-            const s2 = document.getElementById(`pdSlot2_${pdId}`)?.value || '';
-            const msgEl = document.getElementById(`pdCardMsg_${pdId}`);
+        async function saveCardDualStaff(pdId, targetDate, stage = 'pickup') {
+            const prefix = stage === 'drop' ? 'pdDropSlot' : 'pdSlot';
+            const s1 = document.getElementById(`${prefix}1_${pdId}`)?.value || '';
+            const s2 = document.getElementById(`${prefix}2_${pdId}`)?.value || '';
+            const msgEl = document.getElementById(stage === 'drop' ? `pdDropCardMsg_${pdId}` : `pdCardMsg_${pdId}`);
             if (!s1) { alert('Slot 1 staff-ஐத் தேர்ந்தெடுக்கவும்!'); return; }
             if (s2 && s1 === s2) { alert('ஒரே நபரை Slot 1 மற்றும் Slot 2 இரண்டிலும் நியமிக்க இயலாது!'); return; }
-            if (msgEl) { msgEl.style.color = '#d97706'; msgEl.innerText = 'Updating...'; }
+            if (msgEl) { msgEl.style.color = '#d97706'; msgEl.innerText = 'Saving...'; }
             try {
                 const res = await fetch('/api/pickup_drop/admin_update_dual_staff', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ pd_id: pdId, target_date: targetDate, staff_1: s1, staff_2: s2 })
+                    body: JSON.stringify({ pd_id: pdId, target_date: targetDate, stage: stage, staff_1: s1, staff_2: s2 })
                 });
                 const d = await res.json();
                 if (!res.ok || d.status !== 'success') {
@@ -10116,8 +10194,7 @@
                             </div>
                             ${canEditPd ? `
                                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                                    <button type="button" class="top-btn" style="background:${accentColor}; padding:7px 14px;" onclick="savePdDaySelection('${dateIso}', '.${clsName}', '${statusId}', 'save')">${isTodayPanel ? '💾 Save Today Availability' : '💾 Save & Auto-Allocate Tomorrow'}</button>
-                                    ${isTodayPanel ? `<button type="button" class="top-btn" style="background:#b45309; padding:7px 12px;" onclick="savePdDaySelection('${dateIso}', '.${clsName}', '${statusId}', 'reshuffle')">🔄 Reshuffle Today</button>` : ''}
+                                    <button type="button" class="top-btn" style="background:${accentColor}; padding:7px 14px;" onclick="savePdDaySelection('${dateIso}', '.${clsName}', '${statusId}', 'save')">${isTodayPanel ? '💾 Save Today Team (Manual-Only)' : '💾 Save Tomorrow Team (Manual-Only)'}</button>
                                     <span id="${statusId}" style="font-size:11.5px; font-weight:700;"></span>
                                 </div>
                             ` : ''}
@@ -10155,58 +10232,128 @@
                     `;
                 }).join('') || '<tr><td colspan="3" style="padding:8px; text-align:center;">No Advisors found.</td></tr>';
 
-                const todayCardsList = (todayCardsData.cards || []).map(c => ({...c, dayLabel: 'Today', pool: getUniquePool(todayMp, c.branch), targetDate: todayIso}));
-                const tomCardsList = (tomCardsData.cards || []).map(c => ({...c, dayLabel: 'Tomorrow', pool: getUniquePool(tomMp, c.branch), targetDate: tomIso}));
-                const renderCardTable = (rowsList, emptyMsg) => {
+                window._pdCmdCardsCache = {};
+                const todayCardsRaw = (todayCardsData.cards || []).map(c => ({...c, dayLabel: 'Today', pool: getUniquePool(todayMp, c.branch), targetDate: todayIso}));
+                const tomCardsRaw = (tomCardsData.cards || []).map(c => ({...c, dayLabel: 'Tomorrow', pool: getUniquePool(tomMp, c.branch), targetDate: tomIso}));
+                [...todayCardsRaw, ...tomCardsRaw].forEach(c => { window._pdCmdCardsCache[c.pd_id] = c; });
+
+                const _checkedCount = (mpObj) => {
+                    const all = [...(mpObj.pd_staff || []), ...(mpObj.assistant_techs || []), ...((mpObj.add_pools && mpObj.add_pools.step3_tech) || [])];
+                    return new Set(all.filter(s => s && s.checked).map(s => String(s.name || '').toLowerCase())).size;
+                };
+                const buildMinStaffWarn = (lbl, cardsResp, mpObj) => {
+                    const req = Number(cardsResp.min_staff_required || 0);
+                    const conc = Number(cardsResp.max_concurrent_trips || 0);
+                    const have = _checkedCount(mpObj);
+                    if (req > 0 && have < req) {
+                        return `<div style="background:#fef3c7; border:1px solid #f59e0b; color:#92400e; padding:8px 11px; border-radius:7px; font-size:12px; font-weight:700; margin-bottom:10px;">⚠️ ${lbl}: ஒரே நேரத்தில் (60 நிமிட இடைவெளிக்குள்) ${conc} வண்டிகள் உள்ளன — <b>குறைந்தது ${req} பேர் தேவை</b> (தற்போது ${have} பேர் மட்டுமே). Mechanic / Technician / Assistant / P&D டீமிலிருந்து இன்னும் தேர்வு செய்யவும்!</div>`;
+                    }
+                    return '';
+                };
+                const warnBannerHtml = buildMinStaffWarn('Today', todayCardsData, todayMp) + buildMinStaffWarn('Tomorrow', tomCardsData, tomMp);
+
+                const renderStageBadge = (state, stage) => {
+                    if (state === 'completed') return `<span style="font-size:10.5px;font-weight:800;padding:2px 6px;border-radius:4px;background:#dcfce7;color:#166534;">🟢 ${stage==='drop'?'Drop':'Pickup'} Completed</span>`;
+                    if (state === 'dispatched') return `<span style="font-size:10.5px;font-weight:800;padding:2px 6px;border-radius:4px;background:${stage==='drop'?'#f3e8ff':'#dbeafe'};color:${stage==='drop'?'#581c87':'#1e3a8a'};">🔵 Dispatched for ${stage==='drop'?'Drop':'Pickup'}</span>`;
+                    if (state === 'allocated') return `<span style="font-size:10.5px;font-weight:800;padding:2px 6px;border-radius:4px;background:#fef3c7;color:#92400e;">🟡 Allocated</span>`;
+                    return `<span style="font-size:10.5px;font-weight:800;padding:2px 6px;border-radius:4px;background:#fee2e2;color:#991b1b;">🔴 Waiting for ${stage==='drop'?'Drop':'Pickup'}</span>`;
+                };
+
+                const renderStageTable = (allDayCards, stage, emptyMsg) => {
+                    const isDrop = (stage === 'drop');
+                    const rowsList = allDayCards.filter(c => isDrop ? c.has_drop_today : c.has_pickup_today).slice().sort((a, b) => {
+                        const ma = isDrop ? (a.drop_mins ?? 9999) : (a.pickup_mins ?? 9999);
+                        const mb = isDrop ? (b.drop_mins ?? 9999) : (b.pickup_mins ?? 9999);
+                        return ma - mb || (a.pd_id - b.pd_id);
+                    });
                     if (!rowsList.length) return `<div style="font-size:12px; color:#64748b; padding:6px 0;">${emptyMsg}</div>`;
+
+                    const getBusySetForCard = (c) => {
+                        const busy = new Set();
+                        const cMins = isDrop ? c.drop_mins : c.pickup_mins;
+                        if (cMins === null || cMins === undefined) return busy;
+                        const cBr = _normBrJs(c.branch);
+                        allDayCards.forEach(o => {
+                            const oBr = _normBrJs(o.branch);
+                            if (cBr && oBr && oBr !== cBr) return;
+                            // Check open Pickup on same day (< 60 min overlap)
+                            if (!(o.pd_id === c.pd_id && !isDrop) && o.has_pickup_today && !o.is_locked && o.pickup_mins !== null && o.pickup_mins !== undefined) {
+                                if (Math.abs(o.pickup_mins - cMins) < 60) {
+                                    if (o.slot1) busy.add(o.slot1.toLowerCase());
+                                    if (o.slot2) busy.add(o.slot2.toLowerCase());
+                                }
+                            }
+                            // Check open Drop on same day (< 60 min overlap)
+                            if (!(o.pd_id === c.pd_id && isDrop) && o.has_drop_today && !o.is_drop_locked && o.drop_mins !== null && o.drop_mins !== undefined) {
+                                if (Math.abs(o.drop_mins - cMins) < 60) {
+                                    if (o.drop_slot1) busy.add(o.drop_slot1.toLowerCase());
+                                    if (o.drop_slot2) busy.add(o.drop_slot2.toLowerCase());
+                                }
+                            }
+                        });
+                        return busy;
+                    };
+
                     return `<div style="overflow-x:auto;">
                         <table style="width:100%; border-collapse:collapse; font-size:12px;">
                             <thead>
                                 <tr style="background:#f8fafc; text-align:left; border-bottom:1px solid #e2e8f0;">
-                                    <th style="padding:7px;">Time / Type</th>
+                                    <th style="padding:7px;">Time</th>
                                     <th style="padding:7px;">Vehicle / Customer</th>
                                     <th style="padding:7px;">Location</th>
-                                    <th style="padding:7px;">Status</th>
-                                    <th style="padding:7px;">Person 1 (Slot 1)</th>
-                                    <th style="padding:7px;">Person 2 (Slot 2)</th>
-                                    <th style="padding:7px;">Action</th>
+                                    <th style="padding:7px;">4-Stage Status</th>
+                                    <th style="padding:7px;">Person 1</th>
+                                    <th style="padding:7px;">Person 2</th>
+                                    <th style="padding:7px;">Save &amp; Dispatch</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 ${rowsList.map(c => {
-                                    const busyAtSameSlot = new Set();
-                                    rowsList.forEach(o => {
-                                        if (o.pd_id === c.pd_id || o.is_locked) return;
-                                        if ((o.pickup_req_time || '').trim() && (o.pickup_req_time || '').trim() === (c.pickup_req_time || '').trim()) {
-                                            if (o.slot1) busyAtSameSlot.add(o.slot1.toLowerCase());
-                                            if (o.slot2) busyAtSameSlot.add(o.slot2.toLowerCase());
-                                        }
-                                    });
-                                    const avail1 = c.pool.filter(n => n === c.slot1 || (!busyAtSameSlot.has(n.toLowerCase()) && n !== c.slot2));
-                                    const avail2 = c.pool.filter(n => n === c.slot2 || (!busyAtSameSlot.has(n.toLowerCase()) && n !== c.slot1));
-                                    const opts1 = ['<option value="">-- Select --</option>', ...avail1.map(n => `<option value="${escHtml(n)}" ${c.slot1 === n ? 'selected' : ''}>${escHtml(n)}</option>`)].join('');
-                                    const opts2 = ['<option value="">-- None (Single) --</option>', ...avail2.map(n => `<option value="${escHtml(n)}" ${c.slot2 === n ? 'selected' : ''}>${escHtml(n)}</option>`)].join('');
+                                    const locked = isDrop ? c.is_drop_locked : c.is_locked;
+                                    const s1Val = isDrop ? (c.drop_slot1 || '') : (c.slot1 || '');
+                                    const s2Val = isDrop ? (c.drop_slot2 || '') : (c.slot2 || '');
+                                    const stateVal = isDrop ? c.drop_dispatch_state : c.pickup_dispatch_state;
+                                    const sharedAt = isDrop ? c.drop_duty_card_shared_at : c.duty_card_shared_at;
+                                    const timeLbl = isDrop ? c.drop_req_time : c.pickup_req_time;
+                                    const placeLbl = isDrop ? (c.drop_place_name || c.pickup_place_name || '-') : (c.pickup_place_name || '-');
+                                    const kmVal = isDrop ? c.drop_km : c.pickup_km;
+                                    const busy = getBusySetForCard(c);
+                                    const avail1 = c.pool.filter(n => n === s1Val || (!busy.has(n.toLowerCase()) && n !== s2Val));
+                                    const avail2 = c.pool.filter(n => n === s2Val || (!busy.has(n.toLowerCase()) && n !== s1Val));
+                                    const opts1 = ['<option value="">-- Select --</option>', ...avail1.map(n => `<option value="${escHtml(n)}" ${s1Val === n ? 'selected' : ''}>${escHtml(n)}</option>`)].join('');
+                                    const opts2 = ['<option value="">-- None (Single) --</option>', ...avail2.map(n => `<option value="${escHtml(n)}" ${s2Val === n ? 'selected' : ''}>${escHtml(n)}</option>`)].join('');
+                                    const pfx = isDrop ? 'pdDropSlot' : 'pdSlot';
+                                    const msgId = isDrop ? `pdDropCardMsg_${c.pd_id}` : `pdCardMsg_${c.pd_id}`;
+                                    const waBg = isDrop ? '#7c3aed' : '#0f766e';
                                     return `<tr style="border-bottom:1px solid #f1f5f9;">
-                                        <td style="padding:7px;"><span style="font-weight:700; color:${c.dayLabel==='Today'?'#0f766e':'#1d4ed8'};">${c.dayLabel}</span><br><span style="font-size:11px; color:#64748b;">${escHtml(c.pickup_req_time || '-')}</span></td>
-                                        <td style="padding:7px;"><b>${escHtml(c.reg_no || '')}</b><br><span style="font-size:11px; color:#475569;">${escHtml(c.customer_name || '')}</span><br><span style="font-size:10px; font-weight:700; color:#6d28d9;">${escHtml(c.booking_source || 'CCE Booking')} | ${escHtml(c.branch || '')}</span></td>
-                                        <td style="padding:7px;">${escHtml(c.pickup_place_name || '-')} ${c.pickup_km ? `(${c.pickup_km} km)` : ''}</td>
-                                        <td style="padding:7px;"><span style="font-size:11px; font-weight:700; padding:2px 6px; border-radius:4px; background:${c.is_locked ? '#fef3c7' : '#e0f2fe'}; color:${c.is_locked ? '#92400e' : '#0369a1'};">${escHtml(c.pickup_status || 'Pending')}${c.is_locked ? ' 🔒' : ''}</span></td>
-                                        <td style="padding:7px;"><select id="pdSlot1_${c.pd_id}" ${(!canEditPd || c.is_locked) ? 'disabled' : ''} style="padding:4px 6px; border:1px solid #cbd5e1; border-radius:5px;">${opts1}</select></td>
-                                        <td style="padding:7px;"><select id="pdSlot2_${c.pd_id}" ${(!canEditPd || c.is_locked) ? 'disabled' : ''} style="padding:4px 6px; border:1px solid #cbd5e1; border-radius:5px;">${opts2}</select></td>
-                                        <td style="padding:7px;">${(!canEditPd || c.is_locked) ? '<span style="font-size:11px; color:#94a3b8;">Locked</span>' : `<button type="button" class="top-btn" style="background:#0f766e; padding:4px 10px; font-size:11px;" onclick="saveCardDualStaff(${c.pd_id}, '${c.targetDate}')">💾 Save & Swap</button><div id="pdCardMsg_${c.pd_id}" style="font-size:10.5px; margin-top:2px;"></div>`}</td>
+                                        <td style="padding:7px; white-space:nowrap;"><b style="color:${isDrop?'#6d28d9':'#0f766e'};">${escHtml(timeLbl || '-')}</b></td>
+                                        <td style="padding:7px;"><b>${escHtml(c.reg_no || '')}</b><br><span style="font-size:11px; color:#475569;">${escHtml(c.customer_name || '')}</span><br><span style="font-size:10px; font-weight:700; color:#6d28d9;">${escHtml(c.branch || '')}</span></td>
+                                        <td style="padding:7px;">${escHtml(placeLbl)} ${kmVal ? `(${kmVal} km)` : ''}</td>
+                                        <td style="padding:7px;">${renderStageBadge(stateVal, stage)}${sharedAt ? `<div style="font-size:10px;color:#475569;margin-top:2px;">Sent: ${escHtml(sharedAt)}</div>` : ''}</td>
+                                        <td style="padding:7px;"><select id="${pfx}1_${c.pd_id}" ${(!canEditPd || locked) ? 'disabled' : ''} style="padding:4px 6px; border:1px solid #cbd5e1; border-radius:5px;">${opts1}</select></td>
+                                        <td style="padding:7px;"><select id="${pfx}2_${c.pd_id}" ${(!canEditPd || locked) ? 'disabled' : ''} style="padding:4px 6px; border:1px solid #cbd5e1; border-radius:5px;">${opts2}</select></td>
+                                        <td style="padding:7px; white-space:nowrap;">${(!canEditPd || locked) ? '<span style="font-size:11px; color:#94a3b8;">Completed / Locked</span>' : `<div style="display:flex;gap:4px;flex-wrap:wrap;"><button type="button" class="top-btn" style="background:#0f766e; padding:4px 8px; font-size:11px;" onclick="saveCardDualStaff(${c.pd_id}, '${c.targetDate}', '${stage}')">💾 Save</button><button type="button" class="top-btn" style="background:${waBg}; padding:4px 8px; font-size:11px;" onclick="sendCmdDutyWa(${c.pd_id}, '${stage}')">📲 ${isDrop?'Drop Link':'Pickup Link'}</button>${sharedAt ? `<button type="button" class="top-btn" style="background:#475569; padding:4px 8px; font-size:11px;" onclick="togglePdMarkDispatched(${c.customer_id}, true, '${stage}', true)">↩ Undo</button>` : `<button type="button" class="top-btn" style="background:#1d4ed8; padding:4px 8px; font-size:11px;" onclick="togglePdMarkDispatched(${c.customer_id}, false, '${stage}', true)">🚀 Dispatched</button>`}</div><div id="${msgId}" style="font-size:10.5px; margin-top:2px;"></div>`}</td>
                                     </tr>`;
                                 }).join('')}
                             </tbody>
                         </table>
                     </div>`;
                 };
+
                 const cardsEditorHtml = `
+                    ${warnBannerHtml}
                     <div id="pdDualCardEditorBox" style="background:#fff; border:1px solid #cbd5e1; border-radius:10px; padding:12px; margin-bottom:14px;">
-                        <div style="font-size:13px; font-weight:800; color:#0f766e; margin-bottom:6px;">📅 Today P&amp;D Cards (${todayIso}) — ${todayCardsList.length} cards</div>
-                        ${renderCardTable(todayCardsList, `Today (${todayIso}) P&D cards எதுவும் இல்லை.`)}
+                        <div style="font-size:13px; font-weight:800; color:#0f766e; margin-bottom:6px;">📅 Today Pickup Allocation (${todayIso}) — நேர வரிசைப்படி (60m Cooldown)</div>
+                        ${renderStageTable(todayCardsRaw, 'pickup', `Today (${todayIso}) Pickups எதுவும் இல்லை.`)}
                         <hr style="border:none; border-top:1px dashed #cbd5e1; margin:12px 0;">
-                        <div style="font-size:13px; font-weight:800; color:#1d4ed8; margin-bottom:6px;">📆 Tomorrow P&amp;D Cards (${tomIso}) — ${tomCardsList.length} cards</div>
-                        ${renderCardTable(tomCardsList, `Tomorrow (${tomIso}) P&D cards எதுவும் இல்லை.`)}
+                        <div style="font-size:13px; font-weight:800; color:#6d28d9; margin-bottom:6px;">🚚 Today Dropping Allocation (${todayIso}) — தனி Dropping Link &amp; 60m Cooldown</div>
+                        ${renderStageTable(todayCardsRaw, 'drop', `Today (${todayIso}) Droppings எதுவும் இல்லை.`)}
+                        <hr style="border:none; border-top:1px dashed #cbd5e1; margin:12px 0;">
+                        <div style="font-size:13px; font-weight:800; color:#1d4ed8; margin-bottom:6px;">📆 Tomorrow Pickup Allocation (${tomIso})</div>
+                        ${renderStageTable(tomCardsRaw, 'pickup', `Tomorrow (${tomIso}) Pickups எதுவும் இல்லை.`)}
+                        <hr style="border:none; border-top:1px dashed #cbd5e1; margin:12px 0;">
+                        <div style="font-size:13px; font-weight:800; color:#7c3aed; margin-bottom:6px;">📦 Tomorrow Dropping Allocation (${tomIso})</div>
+                        ${renderStageTable(tomCardsRaw, 'drop', `Tomorrow (${tomIso}) Droppings எதுவும் இல்லை.`)}
                     </div>
                 `;
                 bodyEl.innerHTML = `
@@ -15122,9 +15269,28 @@
             });
             pollPortalWarningsAndAlerts();
         }
+        function _getPdSortMinutes(cust, stage = 'pickup') {
+            const raw = stage === 'drop' ? (cust && (cust.pd_drop_req || cust.pd_drop_commitment)) : (cust && (cust.pd_pickup_req || cust['Appointment Date'] || cust.pd_pickup_commitment));
+            const s = String(raw || '').toUpperCase();
+            const m = s.match(/(\d{1,2}):(\d{2})\s*(AM|PM)?/);
+            if (!m) return 9999;
+            let hr = parseInt(m[1], 10);
+            const mn = parseInt(m[2], 10);
+            const ap = m[3] || '';
+            if (ap === 'PM' && hr < 12) hr += 12;
+            if (ap === 'AM' && hr === 12) hr = 0;
+            return hr * 60 + mn;
+        }
         function getTodayPickupDispatchState(cust) {
             const tech = String((cust && (cust.pd_allocated_person || cust.pd_allocated_technician)) || '').trim();
             const shared = String((cust && cust.duty_card_shared_at) || '').trim();
+            if (shared) return 'dispatched';
+            if (!tech || tech.toLowerCase() === 'unassigned') return 'unallocated';
+            return 'not_sent';
+        }
+        function getTodayDropDispatchState(cust) {
+            const tech = String((cust && (cust.pd_allocated_drop_person || cust.pd_allocated_person)) || '').trim();
+            const shared = String((cust && cust.drop_duty_card_shared_at) || '').trim();
             if (shared) return 'dispatched';
             if (!tech || tech.toLowerCase() === 'unassigned') return 'unallocated';
             return 'not_sent';
@@ -15138,12 +15304,22 @@
             currentCardPage = 1;
             renderActiveView();
         }
-        async function togglePdMarkDispatched(cid, undo) {
+        function selectTodayDropDispatchFilter(key) {
+            window._todayDropDispatchFilter = key || 'all';
+            ['all', 'unallocated', 'not_sent', 'dispatched'].forEach(k => {
+                const b = document.getElementById('pdDropDispBtn-' + k);
+                if (b) b.style.outline = (window._todayDropDispatchFilter === k) ? '2px solid #0f172a' : 'none';
+            });
+            currentCardPage = 1;
+            renderActiveView();
+        }
+        async function togglePdMarkDispatched(cid, undo, stage = 'pickup', refreshCmd = false) {
             try {
+                const st = stage === 'drop' ? 'drop' : 'pickup';
                 const res = await fetch('/api/pickup_drop/mark_dispatched', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ customer_id: cid, undo: !!undo, actor_name: localStorage.getItem('userName') || '' })
+                    body: JSON.stringify({ customer_id: cid, undo: !!undo, stage: st, actor_name: localStorage.getItem('userName') || '' })
                 });
                 const d = await res.json();
                 if (!res.ok || d.status !== 'success') { alert(d.message || 'Dispatch update failed.'); return; }
@@ -15151,11 +15327,59 @@
                 if (target) {
                     target.duty_card_shared_at = d.duty_card_shared_at || '';
                     target.duty_card_shared_by = d.duty_card_shared_by || '';
+                    target.drop_duty_card_shared_at = d.drop_duty_card_shared_at || '';
+                    target.drop_duty_card_shared_by = d.drop_duty_card_shared_by || '';
                 }
+                if (refreshCmd && typeof loadPdCommandCenter === 'function') await loadPdCommandCenter();
                 renderActiveView();
             } catch (e) {
                 alert('Network error updating dispatch status.');
             }
+        }
+        async function sendDropDutyFromCard(cid) {
+            const cust = (currentCustomersData || []).find(x => String(x.row_index) === String(cid));
+            if (!cust) return;
+            const dropContacts = (Array.isArray(cust.pd_drop_tech_contacts) && cust.pd_drop_tech_contacts.length)
+                ? cust.pd_drop_tech_contacts
+                : (Array.isArray(cust.pd_tech_contacts) ? cust.pd_tech_contacts : []);
+            const dMob = dropContacts[0]?.mobile || cust.pd_drop_person_mobile || '';
+            const dNm = dropContacts[0]?.name || cust.pd_allocated_drop_person || cust.pd_allocated_person || 'Drop Tech';
+            await triggerDutyCardWhatsAppShare(cust, dMob, dNm, 'Drop Duty', 'drop');
+        }
+        async function sendCmdDutyWa(pdId, stage = 'pickup') {
+            const c = window._pdCmdCardsCache && window._pdCmdCardsCache[pdId];
+            if (!c || !c.customer_id) return;
+            const isDrop = stage === 'drop';
+            const contacts = isDrop ? (c.drop_tech_contacts || c.tech_contacts || []) : (c.tech_contacts || []);
+            const tMob = contacts[0]?.mobile || '';
+            const tNm = contacts[0]?.name || (isDrop ? c.allocated_drop_person : c.allocated_technician) || 'Technician';
+            const fakeCust = {
+                row_index: c.customer_id,
+                branch: c.branch,
+                customer_name: c.customer_name,
+                mobile: c.mobile,
+                mobiles: c.mobiles,
+                model: c.model,
+                vehicle_id: c.reg_no,
+                address: c.address,
+                landmark: c.landmark,
+                pd_mode: c.pd_mode,
+                pd_allocated_person: c.allocated_technician,
+                pd_allocated_drop_person: c.allocated_drop_person,
+                pd_pickup_commitment: c.pickup_commitment || c.pickup_req_time,
+                pd_drop_commitment: c.drop_commitment || c.drop_req_time,
+                pd_pickup_place_label: c.pickup_place_name,
+                pd_drop_place_label: c.drop_place_name || c.pickup_place_name,
+                pd_pickup_location: c.pickup_location,
+                pd_dropping_location: c.dropping_location,
+                pd_total_charge: c.total_pd_charge,
+                pickup_duty_url: c.pickup_duty_url,
+                drop_duty_url: c.drop_duty_url,
+                pd_tech_contacts: c.tech_contacts || [],
+                pd_drop_tech_contacts: c.drop_tech_contacts || []
+            };
+            await triggerDutyCardWhatsAppShare(fakeCust, tMob, tNm, isDrop ? 'Drop Duty' : 'Pickup Duty', stage);
+            if (typeof loadPdCommandCenter === 'function') await loadPdCommandCenter();
         }
         function openInboundReopenForVehicle(vehKey) {
             openInboundApptModal();

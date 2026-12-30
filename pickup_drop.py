@@ -231,6 +231,8 @@ def get_pickup_drop_details():
                     "drop_tech_contacts": tech_contacts_bundle["drop"],
                     "duty_card_shared_at": str(pr.get("duty_card_shared_at") or "").strip(),
                     "duty_card_shared_by": str(pr.get("duty_card_shared_by") or "").strip(),
+                    "drop_duty_card_shared_at": str(pr.get("drop_duty_card_shared_at") or "").strip(),
+                    "drop_duty_card_shared_by": str(pr.get("drop_duty_card_shared_by") or "").strip(),
                     "duty_card_share_targets": raw_share_targets,
                     "allocated_advisor": alloc_adv_str,
                     "advisor_mobile": adv_mob,
@@ -302,6 +304,8 @@ def get_pickup_drop_details():
                     "drop_tech_contacts": [],
                     "duty_card_shared_at": "",
                     "duty_card_shared_by": "",
+                    "drop_duty_card_shared_at": "",
+                    "drop_duty_card_shared_by": "",
                     "duty_card_share_targets": [],
                     "allocated_advisor": "",
                     "advisor_mobile": "",
@@ -741,17 +745,25 @@ def update_pickup_drop_record():
 
 @pickup_drop_bp.route("/api/pickup_drop/log_duty_share", methods=["POST"])
 def log_duty_card_whatsapp_share():
-    """Log WhatsApp Duty Card share timestamp, actor, and target technician(s)."""
+    """Log WhatsApp Duty Card share timestamp, actor, stage (pickup|drop), and target technician(s). Admin/Super Admin/Uploader only."""
     import json as _json
     data = request.get_json() or {}
     row_index = data.get("row_index")
     targets = data.get("targets") or []
     channel = str(data.get("channel") or "whatsapp").strip()
+    stage = str(data.get("stage") or "pickup").strip().lower()
+    if stage not in ("pickup", "drop"):
+        stage = "pickup"
+    sess_role = str(session.get("user_role") or data.get("actor_role") or "").strip().lower().replace(" ", "_")
+    if str(session.get("access_mode") or "").strip().lower() == "view_only":
+        return jsonify({"status": "error", "message": "View-only access cannot dispatch duty cards."}), 403
+    if sess_role not in ("admin", "super_admin", "superadmin", "uploader"):
+        return jsonify({"status": "error", "message": "Only Admin, Super Admin, or Uploader can send Technician duty links!"}), 403
     if not row_index:
         return jsonify({"status": "error", "message": "row_index is required!"}), 400
 
     actor_name = str(session.get("user_name") or data.get("actor_name") or "Staff").strip()
-    actor_role = str(session.get("user_role") or data.get("actor_role") or "staff").strip()
+    actor_role = sess_role or "admin"
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     init_db()
@@ -768,7 +780,8 @@ def log_duty_card_whatsapp_share():
                         targets_clean.append({
                             "name": str(t.get("name") or "").strip(),
                             "mobile": str(t.get("mobile") or "").strip(),
-                            "slot": str(t.get("slot") or "").strip(),
+                            "slot": str(t.get("slot") or stage).strip(),
+                            "stage": stage,
                             "channel": channel,
                             "shared_at": now_str,
                         })
@@ -780,39 +793,63 @@ def log_duty_card_whatsapp_share():
                         prev_targets = []
                 except Exception:
                     prev_targets = []
-            merged_targets = (prev_targets + targets_clean)[-15:]
+            merged_targets = (prev_targets + targets_clean)[-20:]
+
+            out_p_at = str(pd_row["duty_card_shared_at"] or "").strip() if (pd_row and "duty_card_shared_at" in pd_row.keys()) else ""
+            out_p_by = str(pd_row["duty_card_shared_by"] or "").strip() if (pd_row and "duty_card_shared_by" in pd_row.keys()) else ""
+            out_d_at = str(pd_row["drop_duty_card_shared_at"] or "").strip() if (pd_row and "drop_duty_card_shared_at" in pd_row.keys()) else ""
+            out_d_by = str(pd_row["drop_duty_card_shared_by"] or "").strip() if (pd_row and "drop_duty_card_shared_by" in pd_row.keys()) else ""
 
             if pd_row:
-                conn.execute(
-                    """
-                    UPDATE pickup_drop
-                    SET duty_card_shared_at = ?,
-                        duty_card_shared_by = ?,
-                        duty_card_share_targets_json = ?,
-                        updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (now_str, actor_name, _json.dumps(merged_targets), now_str, pd_row["id"]),
-                )
+                if stage == "drop":
+                    conn.execute(
+                        """
+                        UPDATE pickup_drop
+                        SET drop_duty_card_shared_at = ?,
+                            drop_duty_card_shared_by = ?,
+                            duty_card_share_targets_json = ?,
+                            updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (now_str, actor_name, _json.dumps(merged_targets), now_str, pd_row["id"]),
+                    )
+                    out_d_at, out_d_by = now_str, actor_name
+                else:
+                    conn.execute(
+                        """
+                        UPDATE pickup_drop
+                        SET duty_card_shared_at = ?,
+                            duty_card_shared_by = ?,
+                            duty_card_share_targets_json = ?,
+                            updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (now_str, actor_name, _json.dumps(merged_targets), now_str, pd_row["id"]),
+                    )
+                    out_p_at, out_p_by = now_str, actor_name
 
             target_desc = ", ".join(
                 f"{t.get('name') or 'Tech'}{(' (' + t.get('mobile') + ')') if t.get('mobile') else ''}"
                 for t in targets_clean
             ) or "WhatsApp"
+            stage_lbl = "Drop" if stage == "drop" else "Pickup"
             log_followup_transition(
                 conn,
                 cust_row,
                 action_type="duty_card_whatsapp_share",
                 actor_name=actor_name,
                 actor_role=actor_role,
-                updates_applied={"duty_card_shared_at": now_str, "targets": targets_clean},
-                notes=f"Duty Card shared via WhatsApp to {target_desc}",
+                updates_applied={("drop_duty_card_shared_at" if stage == "drop" else "duty_card_shared_at"): now_str, "stage": stage, "targets": targets_clean},
+                notes=f"{stage_lbl} Duty Card shared via WhatsApp to {target_desc}",
             )
 
         return jsonify({
             "status": "success",
-            "duty_card_shared_at": now_str,
-            "duty_card_shared_by": actor_name,
+            "stage": stage,
+            "duty_card_shared_at": out_p_at,
+            "duty_card_shared_by": out_p_by,
+            "drop_duty_card_shared_at": out_d_at,
+            "drop_duty_card_shared_by": out_d_by,
             "duty_card_share_targets": merged_targets,
         })
     except Exception as e:
