@@ -893,11 +893,23 @@ def save_pickup_drop_allocation_status():
             customer_msg = ""
 
             if pd_row or allocated_person or allocated_drop_person or updated_pickup_loc or updated_drop_loc or reschedule_dt or pd_mode in ("single", "pair"):
-                # Strict branch & duplicate validation for card-level staff selection
+                # Compare incoming allocation against existing row so CCE can freely reschedule / edit location / remarks / status!
+                old_tech_str = str((pd_row["allocated_technician"] if pd_row else "") or "").strip()
+                old_drop_str = str((pd_row["allocated_drop_person"] if pd_row else "") or "").strip()
+                old_mode_str = str((pd_row["pd_mode"] if pd_row else "") or "").strip().lower()
+                _norm_staff_cmp = lambda v: ", ".join(sorted(x.strip().lower() for x in str(v or "").replace("(Bus)", "").split(",") if x.strip()))
+                alloc_changed = bool(allocated_person) and (_norm_staff_cmp(allocated_person) != _norm_staff_cmp(old_tech_str))
+                drop_alloc_changed = bool(allocated_drop_person) and (_norm_staff_cmp(allocated_drop_person) != _norm_staff_cmp(old_drop_str))
+                _alloc_role = str(session.get("user_role") or "").strip().lower().replace(" ", "_")
+                _can_edit_pd_staff = _alloc_role in ("admin", "super_admin", "superadmin", "uploader")
+                if (alloc_changed or drop_alloc_changed) and not _can_edit_pd_staff:
+                    return jsonify({"status": "error", "message": "Only Admin, Super Admin, or Uploader can change Pickup/Drop technicians!"}), 403
+
+                # Strict branch & duplicate validation ONLY when staff is actually being changed
                 card_branch_norm = normalize_branch_label(
                     (pd_row["branch"] if pd_row else "") or cust_row["branch"] or ""
                 )
-                if allocated_person:
+                if alloc_changed:
                     p_parts = [x.strip() for x in allocated_person.replace("(Bus)", "").split(",") if x.strip()]
                     if len(p_parts) >= 2 and p_parts[0].lower() == p_parts[1].lower():
                         return jsonify({"status": "error", "message": "Same person cannot be selected in both Slot 1 and Slot 2!"}), 400
@@ -911,7 +923,7 @@ def save_pickup_drop_allocation_status():
                                     "status": "error",
                                     "message": f"Branch mismatch: '{pname}' belongs to {tbr}, cannot assign to {card_branch_norm} vehicle!",
                                 }), 400
-                if allocated_drop_person and card_branch_norm:
+                if drop_alloc_changed and card_branch_norm:
                     d_parts = [x.strip() for x in allocated_drop_person.replace("(Bus)", "").split(",") if x.strip()]
                     tech_br_rows = conn.execute("SELECT name, branch FROM technicians").fetchall()
                     tech_br_map = {str(tr["name"] or "").strip().lower(): normalize_branch_label(tr["branch"] or "") for tr in tech_br_rows}
@@ -923,16 +935,12 @@ def save_pickup_drop_allocation_status():
                                 "message": f"Branch mismatch: '{dname}' belongs to {tbr}, cannot assign drop to {card_branch_norm} vehicle!",
                             }), 400
 
-                if allocated_person or allocated_drop_person:
-                    _alloc_role = str(session.get("user_role") or "").strip().lower().replace(" ", "_")
-                    if _alloc_role not in ("admin", "super_admin", "superadmin", "uploader"):
-                        return jsonify({"status": "error", "message": "Only Admin, Super Admin, or Uploader can assign Pickup/Drop technicians!"}), 403
                 pd_updates = {}
-                if allocated_person:
+                if alloc_changed and _can_edit_pd_staff:
                     pd_updates["allocated_technician"] = allocated_person
-                if allocated_drop_person:
+                if drop_alloc_changed and _can_edit_pd_staff:
                     pd_updates["allocated_drop_person"] = allocated_drop_person
-                if pd_mode in ("single", "pair"):
+                if pd_mode in ("single", "pair") and _can_edit_pd_staff and pd_mode != old_mode_str:
                     pd_updates["pd_mode"] = pd_mode
                 if allow_revised:
                     pd_updates["allow_revised"] = allow_revised
@@ -1005,12 +1013,26 @@ def save_pickup_drop_allocation_status():
                         pd_updates["resched_1_pickup_date"] = reschedule_dt
                         pd_updates["resched_1_pickup_commitment"] = p_comm
                         pd_updates["resched_1_pickup_status"] = "Pending"
+                    old_p_date_iso, _ = extract_date_and_slot_12h(str((pd_row["pickup_req_time"] if pd_row else "") or ""))
+                    old_d_date_iso, _ = extract_date_and_slot_12h(str((pd_row["drop_req_time"] if pd_row else "") or ""))
                     pd_updates["pickup_req_time"] = reschedule_dt
                     pd_updates["pickup_commitment_time"] = p_comm
+                    # When moved to a new date, reset stale tech dispatch so today's tech is freed & tomorrow starts clean as Waiting for Pickup!
+                    if p_d_v and old_p_date_iso and p_d_v != old_p_date_iso:
+                        pd_updates["duty_card_shared_at"] = ""
+                        pd_updates["duty_card_shared_by"] = ""
+                        if not alloc_changed:
+                            pd_updates["allocated_technician"] = ""
                     final_drop_resched = drop_resched_dt or auto_shifted_drop_str
                     if final_drop_resched:
+                        new_d_date_iso, _ = extract_date_and_slot_12h(final_drop_resched)
                         pd_updates["drop_req_time"] = final_drop_resched
                         pd_updates["drop_commitment_time"] = format_commitment_window(final_drop_resched)
+                        if new_d_date_iso and old_d_date_iso and new_d_date_iso != old_d_date_iso:
+                            pd_updates["drop_duty_card_shared_at"] = ""
+                            pd_updates["drop_duty_card_shared_by"] = ""
+                            if not drop_alloc_changed:
+                                pd_updates["allocated_drop_person"] = ""
                     conn.execute(
                         "UPDATE customers SET appointment_date = ? WHERE id = ?",
                         (reschedule_dt, cust_row["id"]),
@@ -1047,7 +1069,7 @@ def save_pickup_drop_allocation_status():
                 if "done" in drop_status.lower() or "delivered" in drop_status.lower():
                     pd_updates["actual_drop_time"] = now_str
 
-                if allocated_drop_person and not (pd_row and str(pd_row["drop_otp"] or "").strip()):
+                if drop_alloc_changed and _can_edit_pd_staff and not (pd_row and str(pd_row["drop_otp"] or "").strip()):
                     pd_updates["drop_otp"] = generate_4digit_otp()
                     pd_updates["drop_otp_status"] = "Generated"
 
@@ -1079,15 +1101,26 @@ def save_pickup_drop_allocation_status():
                     conn,
                     cust_row,
                     action_type="pd_allocation_update",
-                    actor_role="admin",
+                    actor_name=str(session.get("user_name") or "").strip(),
+                    actor_role=str(session.get("user_role") or "staff").strip(),
                     updates_applied=cust_updates,
                     notes=remarks or pickup_status or drop_status or "P&D allocation updated",
                 )
 
+        _sp = locals().get("saved_pd") or {}
         return jsonify({
             "status": "success",
             "message": "Pickup allocation / location / status updated!",
             "reschedule_stage": resched_stage,
+            "allocated_technician": str(_sp.get("allocated_technician") or "") if _sp else "",
+            "allocated_drop_person": str(_sp.get("allocated_drop_person") or "") if _sp else "",
+            "pd_mode": str(_sp.get("pd_mode") or "") if _sp else "",
+            "pickup_req_time": str(_sp.get("pickup_req_time") or "") if _sp else "",
+            "drop_req_time": str(_sp.get("drop_req_time") or "") if _sp else "",
+            "duty_card_shared_at": str(_sp.get("duty_card_shared_at") or "") if _sp else "",
+            "duty_card_shared_by": str(_sp.get("duty_card_shared_by") or "") if _sp else "",
+            "drop_duty_card_shared_at": str(_sp.get("drop_duty_card_shared_at") or "") if _sp else "",
+            "drop_duty_card_shared_by": str(_sp.get("drop_duty_card_shared_by") or "") if _sp else "",
             "allocated_advisor": assigned_adv_name,
             "advisor_mobile": assigned_adv_mob,
             "advisor_message": advisor_msg,
@@ -14920,6 +14953,10 @@ def api_pickup_drop_cancel_defer():
                 UPDATE pickup_drop
                 SET allocated_technician = '',
                     allocated_drop_person = '',
+                    duty_card_shared_at = '',
+                    duty_card_shared_by = '',
+                    drop_duty_card_shared_at = '',
+                    drop_duty_card_shared_by = '',
                     pickup_status = 'Cancelled / Deferred',
                     drop_status = CASE WHEN LOWER(COALESCE(type_of_request,'')) = 'pickup only' THEN '' ELSE 'Cancelled / Deferred' END,
                     booking_confirmation_status = 'Cancelled',

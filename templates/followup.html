@@ -5374,12 +5374,17 @@
                 matchingItems.sort((a, b) => {
                     const da = (getNextDateSchedule(a, todayIso)?.dateIso) || '9999-12-31';
                     const db = (getNextDateSchedule(b, todayIso)?.dateIso) || '9999-12-31';
-                    return da.localeCompare(db);
+                    return da.localeCompare(db) || (_getPdSortMinutes(a, 'pickup') - _getPdSortMinutes(b, 'pickup'));
                 });
-            }
-            if (currentSection === 'pickup_drop' && ['today_pickup', 'tomorrow_pickup', 'today_dropping', 'tomorrow_dropping'].includes(pdCategoryTab)) {
-                const stSort = pdCategoryTab.includes('dropping') ? 'drop' : 'pickup';
-                matchingItems.sort((a, b) => _getPdSortMinutes(a, stSort) - _getPdSortMinutes(b, stSort));
+            } else if (currentSection === 'pickup_drop') {
+                const stSort = String(pdCategoryTab || '').includes('dropping') ? 'drop' : 'pickup';
+                matchingItems.sort((a, b) => {
+                    const da = _extractIsoDatePrefix(stSort === 'drop' ? (a.pd_drop_req || a.pd_drop_date || '') : (a.pd_pickup_req || a.pd_pickup_date || a['Appointment Date'] || '')) || '9999-12-31';
+                    const db = _extractIsoDatePrefix(stSort === 'drop' ? (b.pd_drop_req || b.pd_drop_date || '') : (b.pd_pickup_req || b.pd_pickup_date || b['Appointment Date'] || '')) || '9999-12-31';
+                    return da.localeCompare(db) || (_getPdSortMinutes(a, stSort) - _getPdSortMinutes(b, stSort));
+                });
+            } else if (['callback', 'today_works', 'appointment', 'in_followup', 'not_started'].includes(currentSection)) {
+                matchingItems.sort((a, b) => _compareCardsBySeniority(a, b, currentSection, todayIso));
             }
 
             if (matchingItems.length === 0) {
@@ -7148,6 +7153,10 @@
             if (allocWrap) allocWrap.style.display = canEditPd ? 'block' : 'none';
             if (dropAllocWrap) dropAllocWrap.style.display = canEditPd ? 'block' : 'none';
             if (modeWrap) modeWrap.style.display = canEditPd ? 'block' : 'none';
+            const savePdBtn = document.querySelector('#pickupDropModal button[onclick="savePickupDropAllocation()"]');
+            if (savePdBtn) {
+                savePdBtn.innerText = canEditPd ? 'Save Allocation, Location & Status' : 'Save Location, Reschedule & Status';
+            }
             const techWaBar = document.getElementById('pdModalTechWaBar');
             if (techWaBar) techWaBar.style.display = canEditPd ? 'flex' : 'none';
 
@@ -7419,35 +7428,39 @@
                 return;
             }
 
+            const _canEditStaffNow = canManagePd();
             const pModeVal = document.getElementById('pdModeSelect')?.value || 'pair';
             const s1Val = document.getElementById('pdAllocatedPersonInput').value.trim();
             const s2Val = pModeVal === 'pair' ? (document.getElementById('pdAllocatedPerson2Input')?.value.trim() || '') : '';
-            if (s1Val && s2Val && s1Val.toLowerCase() === s2Val.toLowerCase()) {
+            if (_canEditStaffNow && s1Val && s2Val && s1Val.toLowerCase() === s2Val.toLowerCase()) {
                 msgEl.style.color = 'red';
                 msgEl.innerText = 'ஒரே நபரை Slot 1 மற்றும் Slot 2 இரண்டிலும் தேர்ந்தெடுக்க முடியாது!';
                 return;
             }
             const combinedAllocPerson = s2Val ? `${s1Val}, ${s2Val}` : s1Val;
+            const savePayload = {
+                row_index: activeRowIndex,
+                pickup_location: pLoc,
+                dropping_location: dLoc,
+                role: getCurrentRole(),
+                permissions: getUserPermissionsList(),
+                allow_revised_pickup_drop: document.getElementById('pdAllowRevisedSelect').value,
+                pickup_status: document.getElementById('pdPickupStatusSelect').value,
+                drop_status: isPickupOnly ? '' : document.getElementById('pdDropStatusSelect').value,
+                reschedule_dt: resDtVal,
+                remarks: document.getElementById('pdRemarksInput').value.trim()
+            };
+            if (_canEditStaffNow) {
+                savePayload.allocated_person = combinedAllocPerson;
+                savePayload.allocated_drop_person = document.getElementById('pdAllocatedDropPersonInput')?.value.trim() || '';
+                savePayload.pd_mode = pModeVal;
+            }
 
             try {
                 const res = await fetch('/api/pickup_drop/save_allocation_status', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        row_index: activeRowIndex,
-                        pickup_location: pLoc,
-                        dropping_location: dLoc,
-                        allocated_person: combinedAllocPerson,
-                        allocated_drop_person: document.getElementById('pdAllocatedDropPersonInput')?.value.trim() || '',
-                        pd_mode: pModeVal,
-                        role: getCurrentRole(),
-                        permissions: getUserPermissionsList(),
-                        allow_revised_pickup_drop: document.getElementById('pdAllowRevisedSelect').value,
-                        pickup_status: document.getElementById('pdPickupStatusSelect').value,
-                        drop_status: isPickupOnly ? '' : document.getElementById('pdDropStatusSelect').value,
-                        reschedule_dt: resDtVal,
-                        remarks: document.getElementById('pdRemarksInput').value.trim()
-                    })
+                    body: JSON.stringify(savePayload)
                 });
                 const data = await res.json();
                 msgEl.style.color = res.ok ? 'green' : 'red';
@@ -7455,22 +7468,38 @@
                 if (res.ok) {
                     if (activeCustomerObj) {
                         activeCustomerObj.pd_pickup_status = document.getElementById('pdPickupStatusSelect').value;
-                        activeCustomerObj.pd_allocated_person = data.allocated_technician || combinedAllocPerson || '';
-                        activeCustomerObj.pd_allocated_drop_person = data.allocated_drop_person || document.getElementById('pdAllocatedDropPersonInput')?.value.trim() || '';
-                        activeCustomerObj.pd_mode = data.pd_mode || document.getElementById('pdModeSelect')?.value || 'pair';
+                        if (data.allocated_technician !== undefined) activeCustomerObj.pd_allocated_person = data.allocated_technician || '';
+                        else if (_canEditStaffNow) activeCustomerObj.pd_allocated_person = combinedAllocPerson || '';
+                        if (data.allocated_drop_person !== undefined) activeCustomerObj.pd_allocated_drop_person = data.allocated_drop_person || '';
+                        else if (_canEditStaffNow) activeCustomerObj.pd_allocated_drop_person = document.getElementById('pdAllocatedDropPersonInput')?.value.trim() || '';
+                        activeCustomerObj.pd_mode = data.pd_mode || activeCustomerObj.pd_mode || 'pair';
                         if (data.drop_otp) activeCustomerObj.pd_drop_otp = data.drop_otp;
                         if (!isPickupOnly) {
                             activeCustomerObj.pd_drop_status = document.getElementById('pdDropStatusSelect').value;
                         }
                         if (resDtVal) {
                             activeCustomerObj['Appointment Date'] = resDtVal;
+                            activeCustomerObj.pd_pickup_req = data.pickup_req_time || resDtVal;
+                            activeCustomerObj.pd_pickup_date = (data.pickup_req_time || resDtVal).split(/[T\s]/)[0];
+                            if (data.drop_req_time) {
+                                activeCustomerObj.pd_drop_req = data.drop_req_time;
+                                activeCustomerObj.pd_drop_date = data.drop_req_time.split(/[T\s]/)[0];
+                            }
                             activeCustomerObj.current_status = `${data.reschedule_stage || '1st'} Reschedule (P&D: ${resDtVal})`;
                             if (data.reschedule_stage === '2nd') activeCustomerObj['2nd Reschedule Date'] = resDtVal;
                             else activeCustomerObj['1st Reschedule Date'] = resDtVal;
                         }
+                        if (data.duty_card_shared_at !== undefined) {
+                            activeCustomerObj.duty_card_shared_at = data.duty_card_shared_at || '';
+                            activeCustomerObj.duty_card_shared_by = data.duty_card_shared_by || '';
+                        }
+                        if (data.drop_duty_card_shared_at !== undefined) {
+                            activeCustomerObj.drop_duty_card_shared_at = data.drop_duty_card_shared_at || '';
+                            activeCustomerObj.drop_duty_card_shared_by = data.drop_duty_card_shared_by || '';
+                        }
                         if (data.allocated_advisor) activeCustomerObj.pd_allocated_advisor = data.allocated_advisor;
                         if (data.advisor_mobile) activeCustomerObj.pd_advisor_mobile = data.advisor_mobile;
-                        refreshTechShareLink(activeCustomerObj);
+                        if (_canEditStaffNow) refreshTechShareLink(activeCustomerObj);
                         renderActiveView();
                     setTimeout(checkPendingDroppingAlerts, 400);
                     if (!window._pdDroppingAlertInterval) {
@@ -15269,8 +15298,7 @@
             });
             pollPortalWarningsAndAlerts();
         }
-        function _getPdSortMinutes(cust, stage = 'pickup') {
-            const raw = stage === 'drop' ? (cust && (cust.pd_drop_req || cust.pd_drop_commitment)) : (cust && (cust.pd_pickup_req || cust['Appointment Date'] || cust.pd_pickup_commitment));
+        function _extractTimeMinutesAny(raw) {
             const s = String(raw || '').toUpperCase();
             const m = s.match(/(\d{1,2}):(\d{2})\s*(AM|PM)?/);
             if (!m) return 9999;
@@ -15280,6 +15308,40 @@
             if (ap === 'PM' && hr < 12) hr += 12;
             if (ap === 'AM' && hr === 12) hr = 0;
             return hr * 60 + mn;
+        }
+        function _getCardSeniorityInfo(c, sec, todayIso) {
+            if (!c) return { dateIso: '9999-12-31', mins: 9999 };
+            if (sec === 'callback') {
+                const rawCb = String(c['3rd Call Back Date'] || c['2nd Call Back Date'] || c['1st Call Back Date'] || '').trim();
+                return { dateIso: _extractIsoDatePrefix(rawCb) || '9999-12-31', mins: _extractTimeMinutesAny(rawCb) };
+            }
+            if (sec === 'appointment') {
+                const rawAp = String(c['2nd Reschedule Date'] || c['1st Reschedule Date'] || c['Appointment Date'] || '').trim();
+                return { dateIso: _extractIsoDatePrefix(rawAp) || '9999-12-31', mins: _extractTimeMinutesAny(rawAp) };
+            }
+            if (sec === 'today_works') {
+                const rawTw = String(
+                    c['2nd Reschedule Date'] || c['1st Reschedule Date'] || c['Appointment Date'] ||
+                    c['3rd Call Back Date'] || c['2nd Call Back Date'] || c['1st Call Back Date'] ||
+                    c['Service Due Date'] || c.service_due_date || ''
+                ).trim();
+                return { dateIso: _extractIsoDatePrefix(rawTw) || todayIso || '9999-12-31', mins: _extractTimeMinutesAny(rawTw) };
+            }
+            if (sec === 'in_followup') {
+                const rawFu = String(c['Service Due Date'] || c.service_due_date || c['3rd Follow-up Date'] || c['2nd Follow-up Date'] || c['1st Follow-up Date'] || '').trim();
+                return { dateIso: _extractIsoDatePrefix(rawFu) || '9999-12-31', mins: _extractTimeMinutesAny(rawFu) };
+            }
+            const rawDue = String(c['Service Due Date'] || c.service_due_date || c.next_service_due || '').trim();
+            return { dateIso: _extractIsoDatePrefix(rawDue) || '9999-12-31', mins: 9999 };
+        }
+        function _compareCardsBySeniority(a, b, sec, todayIso) {
+            const ka = _getCardSeniorityInfo(a, sec, todayIso);
+            const kb = _getCardSeniorityInfo(b, sec, todayIso);
+            return ka.dateIso.localeCompare(kb.dateIso) || (ka.mins - kb.mins) || (Number(a.row_index || 0) - Number(b.row_index || 0));
+        }
+        function _getPdSortMinutes(cust, stage = 'pickup') {
+            const raw = stage === 'drop' ? (cust && (cust.pd_drop_req || cust.pd_drop_commitment)) : (cust && (cust.pd_pickup_req || cust['Appointment Date'] || cust.pd_pickup_commitment));
+            return _extractTimeMinutesAny(raw);
         }
         function getTodayPickupDispatchState(cust) {
             const tech = String((cust && (cust.pd_allocated_person || cust.pd_allocated_technician)) || '').trim();
