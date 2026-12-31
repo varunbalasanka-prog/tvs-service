@@ -2017,6 +2017,11 @@ def get_followup_customers():
             pd_sv_reg, pd_sv_frame = _build_sv_pd_jc_maps(conn)
             pd_rows = conn.execute("SELECT * FROM pickup_drop ORDER BY id ASC").fetchall()
             for pr in pd_rows:
+                _p_st_chk = str(pr["pickup_status"] or "").strip().lower()
+                _b_cs_chk = str(pr["booking_confirmation_status"] or "").strip().lower()
+                # Converted P&D -> Self Walk-in Appointment: keep DB row for audit, but do NOT attach as active P&D card!
+                if _b_cs_chk == "cancelled" and "walk-in" in _p_st_chk:
+                    continue
                 raw_src = str(pr["revised_created_through"] or pr["source"] or "").strip()
                 conf_st = str(pr["booking_confirmation_status"] or ("Confirmed" if "cce" in raw_src.lower() else "Pending")).strip()
                 req_t_raw = str(pr["revised_request_type"] or pr["type_of_request"] or "Pickup & Drop").strip()
@@ -11526,6 +11531,7 @@ def api_followup_low_km_hold():
                 current_status = ?,
                 f1_date = COALESCE(NULLIF(TRIM(f1_date), ''), ?),
                 f1_status = COALESCE(NULLIF(TRIM(f1_status), ''), 'Contacted'),
+                contacted_status = 'Low KM Hold',
                 remarks = ?,
                 updated_at = ?
             WHERE id = ?

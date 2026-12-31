@@ -2154,20 +2154,14 @@
                             </div>
                             <div>
                                 <label style="display:block; font-size:11.5px; font-weight:700; color:#1e3a8a; margin-bottom:3px;">New Appt Date (Optional):</label>
-                                <input type="date" id="pdWalkinDateInp" class="form-input">
+                                <input type="date" id="pdWalkinDateInp" class="form-input" onchange="refresh12hSlotsForPair('pdWalkinDateInp','pdWalkinTimeSel','pdWalkinHiddenDt')">
                             </div>
                         </div>
                         <div class="profile-grid-2" style="margin-bottom:6px;">
-                            <select id="pdWalkinTimeSel" class="form-input">
+                            <select id="pdWalkinTimeSel" class="form-input" onfocus="if(this.options.length<=1) refresh12hSlotsForPair('pdWalkinDateInp','pdWalkinTimeSel','pdWalkinHiddenDt')">
                                 <option value="">-- Same / Keep Time --</option>
-                                <option value="09:00 AM">09:00 AM</option><option value="09:30 AM">09:30 AM</option>
-                                <option value="10:00 AM">10:00 AM</option><option value="10:30 AM">10:30 AM</option>
-                                <option value="11:00 AM">11:00 AM</option><option value="11:30 AM">11:30 AM</option>
-                                <option value="12:00 PM">12:00 PM</option><option value="02:00 PM">02:00 PM</option>
-                                <option value="02:30 PM">02:30 PM</option><option value="03:00 PM">03:00 PM</option>
-                                <option value="03:30 PM">03:30 PM</option><option value="04:00 PM">04:00 PM</option>
-                                <option value="04:30 PM">04:30 PM</option><option value="05:00 PM">05:00 PM</option>
                             </select>
+                            <input type="hidden" id="pdWalkinHiddenDt" value="">
                             <input type="text" id="pdWalkinNoteInp" class="form-input" placeholder="Extra remark (optional)...">
                         </div>
                         <button type="button" class="top-btn" style="width:100%; background:#0369a1;" onclick="submitPdConvertToWalkin()">✅ Cancel P&amp;D Only &amp; Continue as Walk-in Appt (Same CCE)</button>
@@ -4516,7 +4510,11 @@
         }
 
         function isPickupDropCustomer(cust) {
-            return Boolean(cust.has_pickup_drop);
+            if (!cust || !cust.has_pickup_drop) return false;
+            const bcs = String(cust.pd_booking_confirmation_status || '').trim().toLowerCase();
+            const pst = String(cust.pd_pickup_status || '').trim().toLowerCase();
+            if (bcs === 'cancelled' && pst.includes('walk-in')) return false;
+            return true;
         }
 
         function isPdCompletedCustomer(cust) {
@@ -7784,6 +7782,11 @@
 
             const allMobsTxt = (cust.all_mobiles && cust.all_mobiles.length) ? cust.all_mobiles.join(', ') : (cust.mobile || 'N/A');
             document.getElementById('apptCustInfo').innerHTML = `<b>Customer:</b> ${cust.customer_name} | <b>Mobile(s):</b> ${allMobsTxt} | <b>Vehicle:</b> ${cust.model} (${cust.vehicle_id || 'N/A'}) | <b>கிளை:</b> ${cust.branch || 'N/A'}`;
+            const _lkmBox = document.getElementById('lowKmCalcBox');
+            if (_lkmBox) {
+                const _lkmSec = classifyCustomerSection(cust);
+                _lkmBox.style.display = ['not_started', 'sd_with_appt', 'sd_without_appt', 'sd_without_fu', 'sd_without_fu_archived', 'dropped', 'blacklisted', 'service_skipped', 'merged_dup'].includes(_lkmSec) ? 'none' : 'block';
+            }
             const has1stResched = cust['1st Reschedule Date'] && cust['1st Reschedule Date'] !== 'N/A';
             const has2ndResched = cust['2nd Reschedule Date'] && cust['2nd Reschedule Date'] !== 'N/A';
             isSecondRescheduleMode = Boolean(has1stResched);
@@ -8350,7 +8353,7 @@
                     if (ap === 'AM' && h === 12) h = 0;
                     return h * 60 + mn;
                 };
-                const futureSlotsTc = (typeof reschedSlotList !== 'undefined' ? reschedSlotList : ['09:00 AM','10:00 AM','11:00 AM','12:00 PM','01:00 PM','02:00 PM','03:00 PM','04:00 PM','05:00 PM'])
+                const futureSlotsTc = (typeof reschedSlotList !== 'undefined' ? reschedSlotList : ['08:00 AM','08:30 AM','09:00 AM','09:30 AM','10:00 AM','10:30 AM','11:00 AM','11:30 AM','12:00 PM','12:30 PM','01:00 PM','01:30 PM','02:00 PM','02:30 PM','03:00 PM','03:30 PM','04:00 PM','04:30 PM','05:00 PM','05:30 PM','06:00 PM','06:30 PM','07:00 PM'])
                     .filter(s => parseSlotMins(s) > curTimeMin);
                 const futureOptsTc = futureSlotsTc.length
                     ? futureSlotsTc.map(s => `<option value="${s}">${s}</option>`).join('')
@@ -9042,7 +9045,7 @@
                 const now = new Date();
                 minMins = now.getHours() * 60 + now.getMinutes();
             }
-            const slots = (typeof reschedSlotList !== 'undefined' ? reschedSlotList : ['09:00 AM','09:30 AM','10:00 AM','10:30 AM','11:00 AM','11:30 AM','12:00 PM','12:30 PM','01:00 PM','01:30 PM','02:00 PM','02:30 PM','03:00 PM','03:30 PM','04:00 PM','04:30 PM','05:00 PM']).filter(lbl => {
+            const slots = (typeof reschedSlotList !== 'undefined' ? reschedSlotList : ['08:00 AM','08:30 AM','09:00 AM','09:30 AM','10:00 AM','10:30 AM','11:00 AM','11:30 AM','12:00 PM','12:30 PM','01:00 PM','01:30 PM','02:00 PM','02:30 PM','03:00 PM','03:30 PM','04:00 PM','04:30 PM','05:00 PM','05:30 PM','06:00 PM','06:30 PM','07:00 PM']).filter(lbl => {
                 if (minMins === null) return true;
                 const m = String(lbl).match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
                 if (!m) return true;
@@ -16561,20 +16564,14 @@
                 </div>
                 <div>
                     <label style="display:block; font-size:11.5px; font-weight:700; margin-bottom:3px;">Next-Day Date:</label>
-                    <input type="date" id="wsApptDate" class="form-input">
+                    <input type="date" id="wsApptDate" class="form-input" onchange="refresh12hSlotsForPair('wsApptDate','wsApptTime','wsApptHiddenDt')">
                 </div>
             </div>
             <div class="profile-grid-2" style="margin-bottom:8px;">
                 <div>
-                    <label style="display:block; font-size:11.5px; font-weight:700; margin-bottom:3px;">Time Slot:</label>
-                    <select id="wsApptTime" class="form-input">
-                        <option value="09:00 AM">09:00 AM</option><option value="09:30 AM">09:30 AM</option>
-                        <option value="10:00 AM">10:00 AM</option><option value="10:30 AM">10:30 AM</option>
-                        <option value="11:00 AM">11:00 AM</option><option value="11:30 AM">11:30 AM</option>
-                        <option value="12:00 PM">12:00 PM</option><option value="02:00 PM">02:00 PM</option>
-                        <option value="02:30 PM">02:30 PM</option><option value="03:00 PM">03:00 PM</option>
-                        <option value="03:30 PM">03:30 PM</option><option value="04:00 PM">04:00 PM</option>
-                    </select>
+                    <label style="display:block; font-size:11.5px; font-weight:700; margin-bottom:3px;">Time Slot (Opening Hours):</label>
+                    <select id="wsApptTime" class="form-input" onchange="sync12hSlotsForPair('wsApptDate','wsApptTime','wsApptHiddenDt')"></select>
+                    <input type="hidden" id="wsApptHiddenDt" value="">
                 </div>
                 <div>
                     <label style="display:block; font-size:11.5px; font-weight:700; margin-bottom:3px;">Remarks:</label>
@@ -16592,6 +16589,7 @@
             p.style.display = (p.style.display === 'none' || !p.style.display) ? 'block' : 'none';
             const dInp = document.getElementById('pdWalkinDateInp');
             if (dInp) dInp.min = getTodayIsoLocal();
+            refresh12hSlotsForPair('pdWalkinDateInp', 'pdWalkinTimeSel', 'pdWalkinHiddenDt');
         }
         async function submitPdConvertToWalkin() {
             if (!activeRowIndex) return;
@@ -16665,6 +16663,7 @@
             document.getElementById('wsApptNewCustBox').style.display = 'none';
             const dInp = document.getElementById('wsApptDate');
             if (dInp) { const tmr = getTomorrowDateISO(); dInp.min = tmr; dInp.value = tmr; }
+            refresh12hSlotsForPair('wsApptDate', 'wsApptTime', 'wsApptHiddenDt');
             const brSel = document.getElementById('wsApptBranch');
             if (brSel && window.ACTIVE_DEALER && Array.isArray(window.ACTIVE_DEALER.effective_branches) && window.ACTIVE_DEALER.effective_branches.length) {
                 brSel.innerHTML = window.ACTIVE_DEALER.effective_branches.map(b => `<option value="${escHtml(b.name)}">${escHtml(b.name)}</option>`).join('');

@@ -114,18 +114,6 @@
                     <input type="text" id="callbackRemarks" class="form-control" placeholder="Enter remarks">
                 </div>
 
-                
-                <div style="margin:12px 0; padding:10px; background:#f0f9ff; border:1px dashed #38bdf8; border-radius:8px; font-size:12px;">
-                    <div style="font-weight:700; color:#0c4a6e; margin-bottom:5px;">⏸️ Low KM / வண்டி ஓடவில்லை? (No KM Given — Hold &amp; Auto-Return):</div>
-                    <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:6px;">
-                        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" class="lowkm-m-chk" value="1" onclick="document.querySelectorAll('.lowkm-m-chk').forEach(x=>{if(x!==this)x.checked=false;})"> <b>1 Month (30d)</b></label>
-                        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" class="lowkm-m-chk" value="2" onclick="document.querySelectorAll('.lowkm-m-chk').forEach(x=>{if(x!==this)x.checked=false;})"> <b>2 Months (60d)</b></label>
-                        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" class="lowkm-m-chk" value="3" onclick="document.querySelectorAll('.lowkm-m-chk').forEach(x=>{if(x!==this)x.checked=false;})"> <b>3 Months (90d)</b></label>
-                        <button type="button" onclick="applyQuickLowKmHold()" style="background:#0369a1; color:#fff; border:none; border-radius:5px; padding:5px 10px; font-weight:700; cursor:pointer;">⏸️ Apply Hold</button>
-                    </div>
-                    <input type="text" id="quickLowKmRem" class="form-control" placeholder="Low KM / Idle remark (optional)" style="margin-bottom:4px;">
-                    <div id="quickLowKmMsg" style="font-weight:700;"></div>
-                </div>
                 <button class="btn-save" onclick="saveCallbackStatus()">Save Call Back Status</button>
                 <div id="pipelineMsg"></div>
             </div>
@@ -571,6 +559,7 @@
                         selectEl.innerHTML += `
                             <option value="Appointment Fixed">Appointment Fixed</option>
                             <option value="Vehicle Given for Service">Vehicle Given for Service (Awaiting S604)</option>
+                            <option value="Low KM Hold">Low KM / Vehicle Idle (Hold 1M / 2M / 3M)</option>
                             <option value="Same-Day Time Change">Same-Day Time Change (இன்றைய நேர மாற்றம்)</option>
                             <option value="Dropped / Cancelled">Dropped / Cancelled</option>
                             <option value="Dissatisfied">Customer Complaint</option>
@@ -579,6 +568,7 @@
                         selectEl.innerHTML += `
                             <option value="Appointment Fixed">Appointment Fixed</option>
                             <option value="Vehicle Given for Service">Vehicle Given for Service (Awaiting S604)</option>
+                            <option value="Low KM Hold">Low KM / Vehicle Idle (Hold 1M / 2M / 3M)</option>
                             <option value="Same-Day Time Change">Same-Day Time Change (இன்றைய நேர மாற்றம்)</option>
                             <option value="Call Back">Call Back (Reschedule)</option>
                             <option value="Not Contactable">Not Contactable</option>
@@ -997,6 +987,23 @@
                         <button type="button" class="btn-save" style="background:#c53030; margin-top:4px;" onclick="window.location.href='/complaint/' + rowIndex">Open Complaint Window</button>
                     </div>
                 `;
+            } else if (statusVal === "Low KM Hold") {
+                dynamicDiv.innerHTML = `
+                    <div style="background:#f0f9ff; border:1px solid #7dd3fc; border-radius:6px; padding:10px; font-size:12px;">
+                        <div style="font-weight:700; color:#0c4a6e; margin-bottom:6px;">⏸️ கஸ்டமர் வண்டி கம்மியாக ஓடியுள்ளது / ஓடவில்லை (1M / 2M / 3M தேர்வு):</div>
+                        <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-bottom:6px;">
+                            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" class="lowkm-m-chk" value="1" onclick="document.querySelectorAll('.lowkm-m-chk').forEach(x=>{if(x!==this)x.checked=false;})"> <b>1 Month (30d)</b></label>
+                            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" class="lowkm-m-chk" value="2" onclick="document.querySelectorAll('.lowkm-m-chk').forEach(x=>{if(x!==this)x.checked=false;})"> <b>2 Months (60d)</b></label>
+                            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" class="lowkm-m-chk" value="3" onclick="document.querySelectorAll('.lowkm-m-chk').forEach(x=>{if(x!==this)x.checked=false;})"> <b>3 Months (90d)</b></label>
+                        </div>
+                        <select id="lowKmSubReason" class="form-control" style="margin-bottom:4px;">
+                            <option value="Low Usage / No KM Given">Low Usage / No KM Given</option>
+                            <option value="Vehicle Idle at Home">Vehicle Idle at Home</option>
+                            <option value="Out of Station Temporarily">Out of Station Temporarily</option>
+                        </select>
+                        <div style="font-size:11px; color:#475569;">சேவ் செய்தவுடன் Call Back rounds வீணாகாமல் அந்தத் தேதி வரை Hold ஆகி, திரும்பி அதே தேதியில் தானாக Follow-up-க்கு வரும்!</div>
+                    </div>
+                `;
             } else if (statusVal === "Vehicle Given for Service") {
                 dynamicDiv.innerHTML = `
                     <div style="background:#eff6ff; border:1px solid #93c5fd; color:#1e3a8a; border-radius:6px; padding:10px; font-size:12px; line-height:1.5;">
@@ -1369,6 +1376,25 @@
                 return;
             }
 
+            if (statusVal === "Low KM Hold") {
+                const chk = document.querySelector('.lowkm-m-chk:checked');
+                if (!chk) {
+                    msgDiv.style.color = "red";
+                    msgDiv.innerText = "முதலில் 1, 2 அல்லது 3 Month தேர்வு செய்யவும்!";
+                    return;
+                }
+                const remVal = document.getElementById('callbackRemarks')?.value || '';
+                const rsnVal = document.getElementById('lowKmSubReason')?.value || 'Low Usage / No KM Given';
+                const resH = await fetch('/api/followup/low_km_hold', {
+                    method: 'POST', headers: {'Content-Type':'application/json'},
+                    body: JSON.stringify({ customer_id: rowIndex, hold_months: Number(chk.value), reason: rsnVal, remarks: remVal, actor_name: localStorage.getItem('userName') || 'CCE' })
+                });
+                const dH = await resH.json();
+                msgDiv.style.color = resH.ok ? "green" : "red";
+                msgDiv.innerText = dH.message || '';
+                if (resH.ok) setTimeout(() => returnToFollowupDashboard(), 800);
+                return;
+            }
             if (statusVal === "Vehicle Given for Service") {
                 const okGivenCb = confirm("⚠️ கன்ஃபார்மாக வண்டி சர்வீஸ்க்கு வந்துவிட்டதா என்பதை உறுதிப்படுத்திவிட்டீர்களா?\n\n• OK = Awaiting S604-க்கு மாற்றுக (நாளைக் காலை S604-ல் வராவிட்டால் தானாகவே உங்கள் பட்டியலுக்கு ரிவர்ஸ் ஆகும்).\n• Cancel = மாற்றாமல் திரும்பவும்.");
                 if (!okGivenCb) return;
