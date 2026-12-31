@@ -9019,6 +9019,36 @@ def api_get_psf_cards():
                 d["cust_appt_msg"] = render_template_placeholders(tpl_ap, ctx) if tpl_ap else ""
                 d["technician_wa_message"] = d["technician_wa_complaint_msg"]
                 cards.append(d)
+
+            # Batch-fetch PSF follow-up history logs in ONE query (zero N+1!)
+            psf_hist_map = {}
+            card_ids = [int(c["id"]) for c in cards if c.get("id")]
+            if card_ids:
+                try:
+                    for idx_c in range(0, len(card_ids), 200):
+                        chunk = card_ids[idx_c:idx_c + 200]
+                        ph = ",".join("?" for _ in chunk)
+                        for lg in conn.execute(
+                            f"SELECT id, psf_card_id, action_type, status_after, reason, remarks, scheduled_date, actor_name, actor_role, created_at FROM psf_activity_logs WHERE psf_card_id IN ({ph}) ORDER BY created_at DESC, id DESC",
+                            chunk,
+                        ).fetchall():
+                            psf_hist_map.setdefault(int(lg["psf_card_id"]), []).append({
+                                "id": lg["id"],
+                                "action_type": str(lg["action_type"] or ""),
+                                "status_after": str(lg["status_after"] or ""),
+                                "reason": str(lg["reason"] or ""),
+                                "remarks": str(lg["remarks"] or ""),
+                                "scheduled_date": str(lg["scheduled_date"] or ""),
+                                "actor_name": str(lg["actor_name"] or ""),
+                                "actor_role": str(lg["actor_role"] or ""),
+                                "created_at": str(lg["created_at"] or ""),
+                            })
+                except Exception:
+                    psf_hist_map = {}
+            for c in cards:
+                hist_list = psf_hist_map.get(int(c["id"]), [])
+                c["followup_history"] = hist_list
+                c["followup_attempts"] = max(len(hist_list), int(c.get("not_contacted_count") or 0))
         return jsonify({"status": "success", "cards": cards, "advisors": sorted(adv_names_set), "status_counts": status_counts})
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
@@ -9044,6 +9074,7 @@ def api_psf_card_action():
 
         if action == "not_contacted":
             nc_reason = str(data.get("reason") or "Not Reachable").strip()
+            nc_rem = str(data.get("remarks") or "").strip()
             if "wrong" in nc_reason.lower():
                 return jsonify({"status": "error", "message": "Wrong Number is not allowed in PSF Flow!"}), 400
             last_psf_dt = parse_dt_flexible(c_dict.get("last_followup_at"))
@@ -9051,15 +9082,19 @@ def api_psf_card_action():
                 return jsonify({"status": "error", "message": "PSF Not Contacted already saved moments ago! Please wait at least 2 minutes before retrying."}), 400
             new_cnt = int(c_dict.get("not_contacted_count") or 0) + 1
             new_st = f"Not Contacted ({nc_reason}) - #{new_cnt}"
+            old_rem_nc = str(c_dict.get("remarks") or "").strip()
+            upd_rem_nc = (f"{old_rem_nc} | {nc_rem}".strip(" |") if (old_rem_nc and nc_rem) else (nc_rem or old_rem_nc))
             conn.execute(
                 """
                 UPDATE psf_cards
-                SET not_contacted_count = ?, not_contacted_reason = ?, status = ?,
+                SET not_contacted_count = ?, not_contacted_reason = ?, status = ?, remarks = ?,
                     first_followup_at = ?, last_followup_at = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (new_cnt, nc_reason, new_st, first_fu, now_str, now_str, int(card_id)),
+                (new_cnt, nc_reason, new_st, upd_rem_nc, first_fu, now_str, now_str, int(card_id)),
             )
+            from db import log_psf_activity
+            log_psf_activity(conn, card_id, "not_contacted", status_after=new_st, reason=nc_reason, remarks=nc_rem, actor_name=actor, actor_role=str(session.get("user_role") or "advisor"), created_at=now_str)
             return jsonify({"status": "success", "message": f"PSF marked {new_st} (No auto-close)."})
 
         if action == "callback":
@@ -9083,6 +9118,8 @@ def api_psf_card_action():
                 """,
                 (cb_dt, new_st, rem, first_fu, now_str, now_str, int(card_id)),
             )
+            from db import log_psf_activity
+            log_psf_activity(conn, card_id, "callback", status_after=new_st, remarks=rem, scheduled_date=cb_dt, actor_name=actor, actor_role=str(session.get("user_role") or "advisor"), created_at=now_str)
             return jsonify({"status": "success", "message": f"PSF Call Back scheduled for {cb_dt}."})
 
         if action == "psf_appointment":
@@ -9179,6 +9216,8 @@ def api_psf_card_action():
                 """,
                 (appt_dt, pd_req, pd_id_val, assigned_cce, eff_br, new_st, rem, first_fu, now_str, now_str, int(card_id)),
             )
+            from db import log_psf_activity
+            log_psf_activity(conn, card_id, "psf_appointment", status_after=new_st, reason=("Free P&D" if pd_req in ("Yes", "ஆம்") else "Walk-in"), remarks=rem, scheduled_date=appt_dt, actor_name=actor, actor_role=str(session.get("user_role") or "advisor"), created_at=now_str)
             return jsonify({"status": "success", "message": f"PSF Appointment saved! Free P&D CCE: {assigned_cce or 'N/A'}"})
 
         if action == "request_rare_close":
@@ -9195,6 +9234,8 @@ def api_psf_card_action():
                 """,
                 (c_reason, c_rem, first_fu, now_str, now_str, int(card_id)),
             )
+            from db import log_psf_activity
+            log_psf_activity(conn, card_id, "request_rare_close", status_after="Pending Admin Close Approval", reason=c_reason, remarks=c_rem, actor_name=actor, actor_role=str(session.get("user_role") or "advisor"), created_at=now_str)
             return jsonify({"status": "success", "message": "Rare-case closure request sent to Admin / Super Admin for approval!"})
 
         if action == "final_close":
@@ -9213,6 +9254,8 @@ def api_psf_card_action():
                 """,
                 (rem, first_fu, now_str, now_str, int(card_id)),
             )
+            from db import log_psf_activity
+            log_psf_activity(conn, card_id, "final_close", status_after="Closed - Resolved", reason=f"Rework JC #{c_dict.get('rework_jc_no')}", remarks=rem, actor_name=actor, actor_role=str(session.get("user_role") or "advisor"), created_at=now_str)
             return jsonify({"status": "success", "message": f"PSF Card #{card_id} Final Closed (Resolved)!"})
 
         return jsonify({"status": "error", "message": f"Unsupported action '{action}'"}), 400
@@ -9246,6 +9289,8 @@ def api_psf_admin_close_action():
                 """,
                 (actor, f"Closed - {cr}", now_str, int(card_id)),
             )
+            from db import log_psf_activity
+            log_psf_activity(conn, card_id, "admin_approve_close", status_after=f"Closed - {cr}", reason=cr, remarks=str(card["closure_remarks"] or ""), actor_name=actor, actor_role=role, created_at=now_str)
             return jsonify({"status": "success", "message": f"PSF Card #{card_id} approved & closed ({cr})."})
         conn.execute(
             """
@@ -9256,6 +9301,8 @@ def api_psf_admin_close_action():
             """,
             (actor, now_str, int(card_id)),
         )
+        from db import log_psf_activity
+        log_psf_activity(conn, card_id, "admin_reject_close", status_after="Open", reason="Admin Rejected Rare Close", actor_name=actor, actor_role=role, created_at=now_str)
     return jsonify({"status": "success", "message": f"PSF Card #{card_id} rejected & returned to Advisor."})
 
 

@@ -147,7 +147,7 @@ TENANT_TABLES = frozenset({
     "message_templates", "vehicle_free_service_overrides", "portal_settings",
     "booking_links", "cce_overtake_alerts", "misuse_audit_logs",
     "customer_phone_statuses", "wrong_numbers_registry", "phone_audit_history",
-    "amc_service_master", "amc_contracts", "psf_refollowup_logs",
+    "amc_service_master", "amc_contracts", "psf_refollowup_logs", "psf_activity_logs",
     "call_register_audits",
 })
 
@@ -1392,6 +1392,21 @@ CREATE INDEX IF NOT EXISTS idx_psf_advisor ON psf_cards(advisor_name);
 CREATE INDEX IF NOT EXISTS idx_psf_status ON psf_cards(status);
 CREATE INDEX IF NOT EXISTS idx_psf_reg ON psf_cards(reg_no);
 
+CREATE TABLE IF NOT EXISTS psf_activity_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    psf_card_id INTEGER NOT NULL,
+    action_type TEXT DEFAULT '',
+    status_after TEXT DEFAULT '',
+    reason TEXT DEFAULT '',
+    remarks TEXT DEFAULT '',
+    scheduled_date TEXT DEFAULT '',
+    actor_name TEXT DEFAULT '',
+    actor_role TEXT DEFAULT '',
+    created_at TEXT DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_psf_act_card ON psf_activity_logs(psf_card_id);
+
 CREATE TABLE IF NOT EXISTS pd_daily_exclusions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     staff_name TEXT NOT NULL,
@@ -1823,6 +1838,8 @@ def _init_db_impl():
                          WHERE indexname IN ('uq_psf_cards_dealer_dedup', 'idx_amc_adv')) AS idx_ok,
                         (SELECT COUNT(*) FROM information_schema.tables
                          WHERE table_name = 'call_register_audits') AS cra_ok,
+                        (SELECT COUNT(*) FROM information_schema.tables
+                         WHERE table_name = 'psf_activity_logs') AS psf_act_ok,
                         (SELECT COUNT(*) FROM pg_indexes
                          WHERE indexname IN ('idx_customers_dc_status', 'idx_fal_dc_evdate', 'idx_sv_dc_jcdate', 'idx_pd_dc_cust')) AS perf_idx_ok
                     """
@@ -1833,9 +1850,10 @@ def _init_db_impl():
                 _pd_drop_ok = int(_row_chk["pd_drop_ok"] or 0)
                 _idx_ok = int(_row_chk["idx_ok"] or 0)
                 _cra_ok = int(_row_chk["cra_ok"] or 0)
+                _psf_act_ok = int(_row_chk["psf_act_ok"] or 0)
                 _perf_idx_ok = int(_row_chk["perf_idx_ok"] or 0)
                 _base_pg_ready = (_dlr_ok >= 1 and _idx_ok >= 2)
-                _new_cols_ok = (_dlr_ok >= 4 and _adm_ok >= 2 and _sv_ok >= 2 and _pd_drop_ok >= 2 and _cra_ok >= 1 and _perf_idx_ok >= 4)
+                _new_cols_ok = (_dlr_ok >= 4 and _adm_ok >= 2 and _sv_ok >= 2 and _pd_drop_ok >= 2 and _cra_ok >= 1 and _psf_act_ok >= 1 and _perf_idx_ok >= 4)
                 if _base_pg_ready and _new_cols_ok:
                     try:
                         _hyg_lk = conn.execute("SELECT pg_try_advisory_xact_lock(?) AS ok", (7219049,)).fetchone()
@@ -1875,6 +1893,8 @@ def _init_db_impl():
                             "ALTER TABLE service_vehicles ADD COLUMN IF NOT EXISTS invoice_date TEXT DEFAULT ''",
                             "ALTER TABLE pickup_drop ADD COLUMN IF NOT EXISTS drop_duty_card_shared_at TEXT DEFAULT ''",
                             "ALTER TABLE pickup_drop ADD COLUMN IF NOT EXISTS drop_duty_card_shared_by TEXT DEFAULT ''",
+                            "CREATE TABLE IF NOT EXISTS psf_activity_logs (id BIGSERIAL PRIMARY KEY, dealer_code TEXT DEFAULT 'SMM', psf_card_id BIGINT NOT NULL, action_type TEXT DEFAULT '', status_after TEXT DEFAULT '', reason TEXT DEFAULT '', remarks TEXT DEFAULT '', scheduled_date TEXT DEFAULT '', actor_name TEXT DEFAULT '', actor_role TEXT DEFAULT '', created_at TEXT DEFAULT '')",
+                            "CREATE INDEX IF NOT EXISTS idx_psf_act_card ON psf_activity_logs(psf_card_id)",
                         ):
                             conn.execute(_ddl)
                         conn.execute(
@@ -8682,6 +8702,45 @@ def run_auto_portal_cleanup(conn, skip_full_backfill=False):
         "reversed_manual_service_done": reversed_manual_sd,
         "reversed_ev_6m": reversed_ev_6m,
     }
+
+
+def log_psf_activity(conn, psf_card_id, action_type, status_after="", reason="", remarks="", scheduled_date="", actor_name="", actor_role="", created_at=""):
+    """Append a chronological Advisor/Admin follow-up attempt record for a PSF card."""
+    ts = str(created_at or "").strip() or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS psf_activity_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            psf_card_id INTEGER NOT NULL,
+            action_type TEXT DEFAULT '',
+            status_after TEXT DEFAULT '',
+            reason TEXT DEFAULT '',
+            remarks TEXT DEFAULT '',
+            scheduled_date TEXT DEFAULT '',
+            actor_name TEXT DEFAULT '',
+            actor_role TEXT DEFAULT '',
+            created_at TEXT DEFAULT ''
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO psf_activity_logs
+            (psf_card_id, action_type, status_after, reason, remarks, scheduled_date, actor_name, actor_role, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            int(psf_card_id),
+            str(action_type or "").strip(),
+            str(status_after or "").strip(),
+            str(reason or "").strip(),
+            str(remarks or "").strip(),
+            str(scheduled_date or "").strip(),
+            str(actor_name or "").strip(),
+            str(actor_role or "").strip(),
+            ts,
+        ),
+    )
 
 
 def ensure_psf_refollowup_table(conn):
