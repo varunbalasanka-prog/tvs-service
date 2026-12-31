@@ -8306,6 +8306,97 @@ def api_s605_analytics_report():
                 "vehicles": cce_appt_rev_vehicles[:500],
                 "total_vehicles_count": len(cce_appt_rev_vehicles),
             }
+            # Source-wise Appointment Conversion Report (Phone Follow-up / Inbound / Workshop / Online / Walk-in)
+            _src_conv_map = {}
+            _ws_adv_map = {}
+            _low_km_hold_rows = []
+            for cr in cust_sd_rows:
+                _st_sc_l = str(cr["current_status"] or "").strip().lower()
+                if "low km hold" in _st_sc_l:
+                    _low_km_hold_rows.append({
+                        "id": cr["id"],
+                        "reg_no": str(cr["reg_no"] or cr["frame_no"] or "-").strip(),
+                        "customer_name": str(cr["customer_name"] or "-").strip(),
+                        "model": str(cr["model"] or "-").strip(),
+                        "branch": normalize_branch_label(cr["branch"] or "") or _def_br_s605,
+                        "cce_name": _canon_staff(cr["cce_name"], cce_canon_map, fallback="Unassigned"),
+                        "hold_until": normalize_date_iso(cr["service_due_date"]) or "-",
+                        "status": str(cr["current_status"] or ""),
+                        "remarks": str(cr["remarks"] or "")[-180:],
+                    })
+                _br_sc = normalize_branch_label(cr["branch"] or "") or _def_br_s605
+                if br_filter_norm and _br_sc.lower() != br_filter_norm.lower():
+                    continue
+                _raw_ap_sc = str(cr["resched_2_date"] or cr["resched_1_date"] or cr["appointment_date"] or cr["first_appointment_date"] or "").strip()
+                if not _raw_ap_sc:
+                    continue
+                _ap_iso_sc = normalize_date_iso(_raw_ap_sc)
+                if from_date and (not _ap_iso_sc or _ap_iso_sc < from_date):
+                    continue
+                if to_date and (not _ap_iso_sc or _ap_iso_sc > to_date):
+                    continue
+                _thr_l = f"{cr['appointment_through'] or ''} {cr['source'] or ''}".strip().lower()
+                if "workshop appointment" in _thr_l:
+                    _src_lbl = "Workshop Appointment"
+                elif "inbound" in _thr_l:
+                    _src_lbl = "Inbound Appointment"
+                elif "online" in _thr_l or "web" in _thr_l:
+                    _src_lbl = "Online Booking"
+                elif "walk" in _thr_l:
+                    _src_lbl = "Walk-in / Other"
+                else:
+                    _src_lbl = "Phone Follow-up"
+
+                _f1_sc = normalize_date_iso(cr["f1_date"]) or normalize_date_iso(cr["first_appointment_date"]) or _ap_iso_sc
+                _mb_sc = None
+                for _vk in (clean_vehicle_id(cr["reg_no"]).lower(), clean_vehicle_id(cr["frame_no"]).lower()):
+                    if not _vk:
+                        continue
+                    for _b in _s605_bills_by_key.get(_vk, []):
+                        if not _f1_sc or not _b["jc_date"] or _b["jc_date"] >= _f1_sc:
+                            _mb_sc = _b
+                            break
+                    if _mb_sc:
+                        break
+                _arr_sc = bool(_mb_sc) or ("service done" in _st_sc_l and "without follow" not in _st_sc_l)
+                _sr_b = _src_conv_map.setdefault(_src_lbl, {
+                    "source": _src_lbl, "booked": 0, "arrived": 0, "not_arrived": 0,
+                    "conversion_pct": 0.0, "labour_rev": 0.0, "spares_rev": 0.0, "total_rev": 0.0,
+                })
+                _sr_b["booked"] += 1
+                if _arr_sc:
+                    _sr_b["arrived"] += 1
+                    _sr_b["labour_rev"] = round(_sr_b["labour_rev"] + (float(_mb_sc["labour"]) if _mb_sc else 0.0), 2)
+                    _sr_b["spares_rev"] = round(_sr_b["spares_rev"] + (float(_mb_sc["spares"]) if _mb_sc else 0.0), 2)
+                    _sr_b["total_rev"] = round(_sr_b["total_rev"] + (float(_mb_sc["total"]) if _mb_sc else 0.0), 2)
+                else:
+                    _sr_b["not_arrived"] += 1
+
+                if _src_lbl == "Workshop Appointment":
+                    _m_adv = re.search(r"created by\s+(?:Advisor|Admin|Super_Admin|Super Admin|Uploader)?\s*([^->|\n]+)", str(cr["remarks"] or ""), flags=re.I)
+                    _adv_nm_ws = (_m_adv.group(1).strip() if _m_adv else "Workshop Staff") or "Workshop Staff"
+                    _aw = _ws_adv_map.setdefault(_adv_nm_ws, {"advisor": _adv_nm_ws, "booked": 0, "arrived": 0, "conversion_pct": 0.0})
+                    _aw["booked"] += 1
+                    if _arr_sc:
+                        _aw["arrived"] += 1
+
+            _src_rows = []
+            for _sv_r in _src_conv_map.values():
+                _sv_r["conversion_pct"] = round((_sv_r["arrived"] * 100.0 / _sv_r["booked"]), 1) if _sv_r["booked"] else 0.0
+                _src_rows.append(_sv_r)
+            _src_rows.sort(key=lambda x: (-x["booked"], -x["arrived"]))
+            _ws_adv_rows = []
+            for _aw_r in _ws_adv_map.values():
+                _aw_r["conversion_pct"] = round((_aw_r["arrived"] * 100.0 / _aw_r["booked"]), 1) if _aw_r["booked"] else 0.0
+                _ws_adv_rows.append(_aw_r)
+            _ws_adv_rows.sort(key=lambda x: (-x["booked"], -x["arrived"]))
+            _low_km_hold_rows.sort(key=lambda x: x["hold_until"])
+            resp["cce_source_conversion"] = {
+                "rows": _src_rows,
+                "workshop_by_advisor": _ws_adv_rows,
+            }
+            resp["low_km_hold_list"] = _low_km_hold_rows[:300]
+
             resp["dropped_reasons"] = sorted(dropped_reasons.items(), key=lambda x: -x[1])
             resp["serviced_before_followup"] = serviced_before_fu[:100]
             resp["advisor_hourly_jc"] = {"slots": [lbl for _, lbl in hour_slots], "rows": list(adv_hourly_grid.values()), "totals": hourly_grand_totals}
@@ -11282,6 +11373,391 @@ def api_recalculate_low_km():
             calc["applied"] = True
             calc["message"] = f"Follow-up rescheduled to {new_due} (Current {calc['current_km']} km, ~{calc['km_per_day']} km/day)!"
         return jsonify(calc)
+
+
+@followup_bp.route("/api/pickup_drop/convert_to_walkin", methods=["POST"])
+def api_pd_convert_to_walkin():
+    """Cancel Pickup & Drop ONLY while continuing the SAME vehicle as a Self Walk-in Appointment under the SAME CCE owner."""
+    data = request.get_json(silent=True) or {}
+    row_index = data.get("row_index") or data.get("customer_id")
+    new_appt_date = str(data.get("appointment_date") or "").strip()
+    new_appt_time = str(data.get("appointment_time") or "").strip()
+    reason = str(data.get("reason") or "Customer Will Bring Vehicle Directly").strip()
+    extra_note = str(data.get("remarks") or "").strip()
+    if not row_index:
+        return jsonify({"status": "error", "message": "row_index is required!"}), 400
+    actor = str(session.get("user_name") or data.get("actor_name") or "Staff").strip()
+    actor_role = str(session.get("user_role") or data.get("actor_role") or "cce").strip()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    init_db()
+    with db_session() as conn:
+        cust_row = get_customer_by_ref(conn, row_index)
+        if not cust_row:
+            return jsonify({"status": "error", "message": "Customer record not found!"}), 404
+        pd_row = get_existing_pickup_row(conn, cust_row)
+        if not pd_row:
+            return jsonify({"status": "error", "message": "No active Pickup & Drop record found for this vehicle."}), 404
+        p_st_l = str(pd_row["pickup_status"] or "").strip().lower()
+        p_otp_l = str(pd_row["pickup_otp_status"] or "").strip().lower()
+        d_st_l = str(pd_row["drop_status"] or "").strip().lower()
+        d_no_otp_l = int(pd_row["drop_closed_without_otp"] or 0) if "drop_closed_without_otp" in pd_row.keys() else 0
+        if d_no_otp_l == 1 or any(tok in d_st_l for tok in ("closed", "delivered", "done", "completed")):
+            return jsonify({"status": "error", "message": "Cannot convert: இந்த வாகனத்தின் Delivery / Drop ஏற்கனவே முடிந்துவிட்டது!"}), 400
+        if any(tok in p_st_l for tok in ("done", "picked", "complet", "deliver")) or p_otp_l == "verified":
+            return jsonify({"status": "error", "message": "Cannot convert: Vehicle is already Picked Up / OTP Verified!"}), 400
+
+        eff_appt = ""
+        if new_appt_date:
+            eff_appt = f"{new_appt_date} {new_appt_time}".strip()
+            ok_bd, err_bd = validate_not_backdated(eff_appt, "Appointment Date")
+            if not ok_bd:
+                return jsonify({"status": "error", "message": err_bd}), 400
+        else:
+            eff_appt = str(cust_row["appointment_date"] or pd_row["pickup_req_time"] or "").strip()
+
+        released_staff = str(pd_row["allocated_technician"] or pd_row["allocated_drop_person"] or "").strip()
+        import secrets as _sec_wi
+        conn.execute(
+            """
+            UPDATE pickup_drop
+            SET allocated_technician = '',
+                allocated_drop_person = '',
+                duty_card_shared_at = '',
+                duty_card_shared_by = '',
+                drop_duty_card_shared_at = '',
+                drop_duty_card_shared_by = '',
+                pickup_status = 'Cancelled (Walk-in Appt)',
+                drop_status = CASE WHEN LOWER(COALESCE(type_of_request,'')) = 'pickup only' THEN '' ELSE 'Cancelled (Walk-in Appt)' END,
+                booking_confirmation_status = 'Cancelled',
+                duty_link_token = ?,
+                pickup_otp = '',
+                pickup_otp_status = '',
+                drop_otp = '',
+                drop_otp_status = '',
+                delay_reason = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (_sec_wi.token_hex(6), f"Converted to Walk-in: {reason}", now_str, pd_row["id"]),
+        )
+        old_rem = str(cust_row["remarks"] or "").strip()
+        conv_note = (
+            f"[{now_str}] P&D Cancelled Only -> Self Walk-in Appointment ({eff_appt or 'Same Date'})"
+            f" | Reason: {reason}"
+            + (f" | {extra_note}" if extra_note else "")
+            + (f" | Released Tech: {released_staff}" if released_staff else "")
+        )
+        final_rem = f"{old_rem} | {conv_note}".strip(" |")
+        # IMPORTANT: Do NOT include words 'cancel' or 'dropped' in current_status so classifyCustomerSection keeps it in Appointment Fixed!
+        new_st = f"Appointment Fixed ({eff_appt}) - Self Walk-in" if eff_appt else "Appointment Fixed (Self Walk-in)"
+        conn.execute(
+            """
+            UPDATE customers
+            SET current_status = ?,
+                contacted_status = 'Appointment Fixed',
+                appointment_date = ?,
+                appointment_status = 'Pending',
+                remarks = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (new_st, eff_appt, final_rem, now_str, cust_row["id"]),
+        )
+        log_followup_transition(
+            conn,
+            cust_row,
+            action_type="pd_converted_to_walkin",
+            actor_name=actor,
+            actor_role=actor_role,
+            updates_applied={"current_status": new_st, "appointment_date": eff_appt, "released_technician": released_staff},
+            to_stage_override="Appointment Fixed",
+            notes=conv_note,
+        )
+    return jsonify({
+        "status": "success",
+        "current_status": new_st,
+        "appointment_date": eff_appt,
+        "released_technician": released_staff,
+        "cce_name": str(cust_row["cce_name"] or ""),
+        "message": f"P&D மட்டும் கேன்சல் செய்யப்பட்டு, அதே CCE ({cust_row['cce_name'] or '-'}) பெயரில் Self Walk-in Appointment ஆக மாற்றப்பட்டது ({eff_appt or 'Same Date'})!",
+    })
+
+
+@followup_bp.route("/api/followup/low_km_hold", methods=["POST"])
+def api_followup_low_km_hold():
+    """Hold a Low KM / Idle vehicle for 1, 2, or 3 months (30/60/90d) without polluting Call Back rounds; auto-returns on due date."""
+    data = request.get_json(silent=True) or {}
+    cid = data.get("customer_id") or data.get("row_index")
+    try:
+        hold_months = int(data.get("hold_months") or 1)
+    except Exception:
+        hold_months = 1
+    if hold_months not in (1, 2, 3):
+        return jsonify({"status": "error", "message": "Choose 1, 2, or 3 Months only."}), 400
+    reason = str(data.get("reason") or "Low KM / Vehicle Idle (No KM Given)").strip()
+    remarks = str(data.get("remarks") or "").strip()
+    actor = str(session.get("user_name") or data.get("actor_name") or "CCE").strip()
+    actor_role = str(session.get("user_role") or data.get("actor_role") or "cce").strip()
+    if not cid:
+        return jsonify({"status": "error", "message": "customer_id is required"}), 400
+
+    init_db()
+    hold_days = hold_months * 30
+    target_dt = datetime.now().date() + timedelta(days=hold_days)
+    if target_dt.weekday() == 6:
+        target_dt += timedelta(days=1)
+    hold_until = target_dt.isoformat()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with db_session() as conn:
+        cust_row = get_customer_by_ref(conn, cid)
+        if not cust_row:
+            return jsonify({"status": "error", "message": "Customer not found"}), 404
+        ok_mut, err_mut = check_card_mutable(cust_row)
+        if not ok_mut:
+            return jsonify({"status": "error", "message": err_mut}), 400
+        old_rem = str(cust_row["remarks"] or "").strip()
+        note = f"[Low KM Hold: +{hold_months}M ({hold_days}d) -> {hold_until} | {reason}]" + (f" {remarks}" if remarks else "")
+        new_rem = f"{old_rem} | {note}".strip(" |")
+        new_st = f"Low KM Hold (Until {hold_until}) - {hold_months}M"
+        conn.execute(
+            """
+            UPDATE customers
+            SET service_due_date = ?,
+                current_status = ?,
+                f1_date = COALESCE(NULLIF(TRIM(f1_date), ''), ?),
+                f1_status = COALESCE(NULLIF(TRIM(f1_status), ''), 'Contacted'),
+                remarks = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (hold_until, new_st, now_str, new_rem, now_str, cust_row["id"]),
+        )
+        log_followup_transition(
+            conn,
+            cust_row,
+            action_type="low_km_hold",
+            actor_name=actor,
+            actor_role=actor_role,
+            updates_applied={"service_due_date": hold_until, "current_status": new_st, "hold_months": hold_months},
+            to_stage_override="Low KM Hold",
+            notes=note,
+        )
+    return jsonify({
+        "status": "success",
+        "hold_until": hold_until,
+        "hold_months": hold_months,
+        "current_status": new_st,
+        "message": f"Low KM Hold (+{hold_months} Month) சேமிக்கப்பட்டது! {hold_until} அன்று தானாகவே Follow-up-க்குத் திரும்ப வரும்.",
+    })
+
+
+@followup_bp.route("/api/workshop/book_appointment", methods=["POST"])
+def api_workshop_book_appointment():
+    """
+    Advisor / Admin / Uploader Next-Day Overflow Workshop Appointment:
+    - Handles ALL 6 vehicle states (Active Appt, Not Started, In Follow-up/CB, Dropped, Service Done/SV-only, New Customer).
+    - NEVER assigns the appointment to the Advisor — keeps existing active CCE or auto Round-Robin assigns an active CCE.
+    - Tags appointment_through = 'Workshop Appointment' + records Advisor name & timestamp in remarks/logs.
+    """
+    sess_role = str(session.get("user_role") or "").strip().lower().replace(" ", "_")
+    if str(session.get("access_mode") or "").strip().lower() == "view_only":
+        return jsonify({"status": "error", "message": "View-only access cannot book appointments."}), 403
+    if sess_role not in ("advisor", "admin", "super_admin", "superadmin", "uploader"):
+        return jsonify({"status": "error", "message": "Only Advisor, Admin, Super Admin, or Uploader can book Workshop Overflow Appointments."}), 403
+
+    data = request.get_json(silent=True) or {}
+    cid_in = data.get("customer_id") or data.get("row_index")
+    branch_val = str(data.get("branch") or "").strip()
+    appt_date = str(data.get("appointment_date") or "").strip()
+    appt_time = str(data.get("appointment_time") or "").strip()
+    remarks_in = str(data.get("remarks") or "").strip()
+    confirm_resched = bool(data.get("confirm_reschedule"))
+    actor_name = str(session.get("user_name") or data.get("actor_name") or sess_role.upper()).strip()
+
+    if not appt_date:
+        return jsonify({"status": "error", "message": "Appointment Date (நாளை / அடுத்த தேதி) கட்டாயம்!"}), 400
+    appt_iso = normalize_date_iso(appt_date) or appt_date[:10]
+    today_iso = datetime.now().strftime("%Y-%m-%d")
+    if appt_iso <= today_iso:
+        return jsonify({"status": "error", "message": "Workshop Overflow Appointment இன்றைய தேதிக்குப் போட முடியாது! நாளை அல்லது அடுத்த தேதியைத் தேர்ந்தெடுக்கவும்."}), 400
+    appt_full = f"{appt_iso} {appt_time}".strip()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    init_db()
+    with db_session() as conn:
+        from db import get_dealer_branding
+        _binfo = get_dealer_branding(conn)
+        _eff_brs = [str(b.get("name") or "").strip() for b in (_binfo.get("effective_branches") or []) if isinstance(b, dict) and b.get("name")]
+        eff_branch = normalize_branch_label(branch_val or (_eff_brs[0] if _eff_brs else "Rathinam Nagar")) or "Rathinam Nagar"
+
+        def _is_active_cce(nm):
+            if not nm:
+                return False
+            return bool(conn.execute(
+                "SELECT 1 FROM cces WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND COALESCE(is_left, 0) = 0 LIMIT 1",
+                (nm,),
+            ).fetchone())
+
+        def _pick_rr_cce(svc_t="Paid Service"):
+            rr = pick_next_cce_round_robin(conn, branch=eff_branch, service_type=svc_t)
+            if rr:
+                return rr["name"], rr.get("mobile", "")
+            any_c = conn.execute("SELECT name, COALESCE(NULLIF(TRIM(official_mobile),''), mobile) AS mob FROM cces WHERE COALESCE(is_left,0)=0 ORDER BY id ASC LIMIT 1").fetchone()
+            return (str(any_c["name"]).strip(), clean_mobile_str(any_c["mob"])) if any_c else ("", "")
+
+        adv_note = f"[{now_str}] Workshop Appt ({eff_branch}) created by {sess_role.title()} {actor_name} -> {appt_full}" + (f" | {remarks_in}" if remarks_in else "")
+
+        cust_row = None
+        if cid_in and str(cid_in).isdigit() and int(cid_in) > 0:
+            cust_row = conn.execute("SELECT * FROM customers WHERE id = ?", (int(cid_in),)).fetchone()
+
+        # State 1..5: Existing customer row found
+        if cust_row:
+            cur_st_l = str(cust_row["current_status"] or "").strip().lower()
+            is_closed_sd = "service done" in cur_st_l
+            is_active_appt = (
+                not is_closed_sd
+                and "dropped" not in cur_st_l
+                and "cancel" not in cur_st_l
+                and ("appointment" in cur_st_l or "reschedule" in cur_st_l or "re-entry" in cur_st_l)
+            )
+            orig_cce = str(cust_row["cce_name"] or "").strip()
+
+            # State 1: Already has Active Appointment -> block duplicate unless Advisor explicitly confirms reschedule!
+            if is_active_appt:
+                if not confirm_resched:
+                    return jsonify({
+                        "status": "duplicate_active",
+                        "require_confirm": True,
+                        "customer_id": cust_row["id"],
+                        "existing_cce": orig_cce or "Unassigned",
+                        "existing_date": str(cust_row["appointment_date"] or cust_row["resched_1_date"] or "-"),
+                        "existing_status": str(cust_row["current_status"] or ""),
+                        "message": f"இந்த வண்டிக்கு ஏற்கனவே CCE '{orig_cce or '-'}' பெயரில் Active Appointment ({cust_row['appointment_date'] or '-'}) உள்ளது! அதே CCE பெயரில் நாளைக்கு Reschedule செய்யலாமா?",
+                    }), 409
+                old_rem = str(cust_row["remarks"] or "").strip()
+                new_rem = f"{old_rem} | {adv_note} (Moved existing Appt)".strip(" |")
+                new_st = f"1st Reschedule ({appt_full}) - Workshop Appt" if not str(cust_row["resched_1_date"] or "").strip() else f"2nd Reschedule ({appt_full}) - Workshop Appt"
+                r_col = "resched_1_date" if not str(cust_row["resched_1_date"] or "").strip() else "resched_2_date"
+                conn.execute(
+                    f"UPDATE customers SET appointment_date = ?, {r_col} = ?, current_status = ?, remarks = ?, updated_at = ? WHERE id = ?",
+                    (appt_full, appt_full, new_st, new_rem, now_str, cust_row["id"]),
+                )
+                log_followup_transition(
+                    conn, cust_row, action_type="workshop_appointment",
+                    actor_name=actor_name, actor_role=sess_role,
+                    updates_applied={"appointment_date": appt_full, "current_status": new_st},
+                    to_stage_override="Appointment Fixed", notes=adv_note,
+                )
+                return jsonify({
+                    "status": "success", "customer_id": cust_row["id"], "cce_name": orig_cce,
+                    "state": "rescheduled_existing",
+                    "message": f"ஏற்கனவே இருந்த Appointment (CCE: {orig_cce}) {appt_full}-க்கு மாற்றப்பட்டது!",
+                })
+
+            # State 5: Previous cycle is Service Done -> create a fresh customer record with Round-Robin CCE!
+            if is_closed_sd:
+                reg_v = str(cust_row["reg_no"] or "").strip()
+                frm_v = str(cust_row["frame_no"] or "").strip()
+                name_v = str(cust_row["customer_name"] or "").strip()
+                mob_v = str(cust_row["mobile_1"] or "").strip()
+                mod_v = str(cust_row["model"] or "").strip()
+                svc_v = str(cust_row["service_type"] or "Paid Service").strip()
+                rr_cce, rr_mob = _pick_rr_cce(svc_v)
+                new_st = f"Appointment Fixed ({appt_full}) - Workshop Appointment"
+                cur_n = conn.execute(
+                    """
+                    INSERT INTO customers (reg_no, frame_no, customer_name, mobile_1, model, branch, service_type,
+                        cce_name, cce_mobile, f1_date, f1_status, contacted_status,
+                        first_appointment_date, first_appt_created_at, appointment_calling_date,
+                        appointment_date, appointment_through, appointment_status,
+                        current_status, source, remarks, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Contacted', 'Appointment Fixed', ?, ?, ?, ?, 'Workshop Appointment', 'Pending', ?, 'Workshop Appointment', ?, ?, ?)
+                    """,
+                    (reg_v, frm_v, name_v, mob_v, mod_v, eff_branch, svc_v, rr_cce, rr_mob, now_str, appt_full, now_str, now_str, appt_full, new_st, adv_note, now_str, now_str),
+                )
+                new_cid = cur_n.lastrowid
+                return jsonify({
+                    "status": "success", "customer_id": new_cid, "cce_name": rr_cce,
+                    "state": "new_cycle_after_sd",
+                    "message": f"புதிய Workshop Appointment ({appt_full}) CCE '{rr_cce}' பெயரில் பதிவு செய்யப்பட்டது (Created by {actor_name})!",
+                })
+
+            # State 2, 3, 4: Not Started / In Follow-up / Call Back / Not Reachable / Dropped -> KEEP active CCE (else Round-Robin)!
+            final_cce = orig_cce if _is_active_cce(orig_cce) else ""
+            final_mob = str(cust_row["cce_mobile"] or "").strip()
+            if not final_cce:
+                final_cce, final_mob = _pick_rr_cce(str(cust_row["service_type"] or "Paid Service"))
+            old_rem = str(cust_row["remarks"] or "").strip()
+            new_rem = f"{old_rem} | {adv_note}".strip(" |")
+            new_st = f"Appointment Fixed ({appt_full}) - Workshop Appointment"
+            conn.execute(
+                """
+                UPDATE customers
+                SET branch = ?, cce_name = ?, cce_mobile = ?,
+                    contacted_status = 'Appointment Fixed',
+                    appointment_date = ?,
+                    first_appointment_date = COALESCE(NULLIF(TRIM(first_appointment_date), ''), ?),
+                    first_appt_created_at = COALESCE(NULLIF(TRIM(first_appt_created_at), ''), ?),
+                    appointment_calling_date = COALESCE(NULLIF(TRIM(appointment_calling_date), ''), ?),
+                    appointment_through = 'Workshop Appointment',
+                    appointment_status = 'Pending',
+                    dropped_reason = '',
+                    f1_date = COALESCE(NULLIF(TRIM(f1_date), ''), ?),
+                    f1_status = COALESCE(NULLIF(TRIM(f1_status), ''), 'Contacted'),
+                    current_status = ?,
+                    remarks = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (eff_branch, final_cce, final_mob, appt_full, appt_full, now_str, now_str, now_str, new_st, new_rem, now_str, cust_row["id"]),
+            )
+            log_followup_transition(
+                conn, cust_row, action_type="workshop_appointment",
+                actor_name=actor_name, actor_role=sess_role,
+                updates_applied={"appointment_date": appt_full, "appointment_through": "Workshop Appointment", "cce_name": final_cce},
+                to_stage_override="Appointment Fixed", notes=adv_note,
+            )
+            return jsonify({
+                "status": "success", "customer_id": cust_row["id"], "cce_name": final_cce,
+                "state": "converted_existing",
+                "message": f"Workshop Appointment ({appt_full}) CCE '{final_cce}' பெயரில் பதிவு செய்யப்பட்டது (Created by {actor_name})!",
+            })
+
+        # State 6: Brand New Customer (or service_vehicles-only record)
+        reg_v = clean_vehicle_id(data.get("reg_no") or "").upper()
+        frm_v = clean_vehicle_id(data.get("frame_no") or "").upper()
+        name_v = str(data.get("customer_name") or "").strip()
+        mob_v = clean_mobile_str(data.get("mobile") or "")
+        mod_v = str(data.get("model") or "TVS").strip()
+        if not (reg_v or frm_v) or not mob_v:
+            return jsonify({"status": "error", "message": "புதிய வண்டிக்கு Regn No / Frame No மற்றும் 10-digit Mobile கட்டாயம்!"}), 400
+        rr_cce, rr_mob = _pick_rr_cce("Paid Service")
+        new_st = f"Appointment Fixed ({appt_full}) - Workshop Appointment"
+        cur_new = conn.execute(
+            """
+            INSERT INTO customers (reg_no, frame_no, customer_name, mobile_1, model, branch, service_type,
+                cce_name, cce_mobile, f1_date, f1_status, contacted_status,
+                first_appointment_date, first_appt_created_at, appointment_calling_date,
+                appointment_date, appointment_through, appointment_status,
+                current_status, source, remarks, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'Paid Service', ?, ?, ?, 'Contacted', 'Appointment Fixed', ?, ?, ?, ?, 'Workshop Appointment', 'Pending', ?, 'Workshop Appointment', ?, ?, ?)
+            """,
+            (reg_v, frm_v, name_v or "Walk-in Customer", mob_v, mod_v, eff_branch, rr_cce, rr_mob, now_str, appt_full, now_str, now_str, appt_full, new_st, adv_note, now_str, now_str),
+        )
+        new_id = cur_new.lastrowid
+        new_row = conn.execute("SELECT * FROM customers WHERE id = ?", (new_id,)).fetchone()
+        log_followup_transition(
+            conn, new_row, action_type="workshop_appointment",
+            actor_name=actor_name, actor_role=sess_role,
+            updates_applied={"appointment_date": appt_full, "appointment_through": "Workshop Appointment", "cce_name": rr_cce},
+            to_stage_override="Appointment Fixed", notes=adv_note,
+        )
+        return jsonify({
+            "status": "success", "customer_id": new_id, "cce_name": rr_cce,
+            "state": "created_new",
+            "message": f"புதிய Workshop Appointment ({appt_full}) CCE '{rr_cce}' பெயரில் பதிவு செய்யப்பட்டது (Created by {actor_name})!",
+        })
 
 
 @followup_bp.route("/api/followup/inbound_lookup", methods=["GET"])

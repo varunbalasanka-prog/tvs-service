@@ -124,6 +124,18 @@
 
                 <div id="dynamicFields"></div>
 
+                
+                <div style="margin:12px 0; padding:10px; background:#f0f9ff; border:1px dashed #38bdf8; border-radius:8px; font-size:12px;">
+                    <div style="font-weight:700; color:#0c4a6e; margin-bottom:5px;">⏸️ Low KM / வண்டி ஓடவில்லை? (No KM Given — Hold &amp; Auto-Return):</div>
+                    <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:6px;">
+                        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" class="lowkm-m-chk" value="1" onclick="document.querySelectorAll('.lowkm-m-chk').forEach(x=>{if(x!==this)x.checked=false;})"> <b>1 Month (30d)</b></label>
+                        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" class="lowkm-m-chk" value="2" onclick="document.querySelectorAll('.lowkm-m-chk').forEach(x=>{if(x!==this)x.checked=false;})"> <b>2 Months (60d)</b></label>
+                        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" class="lowkm-m-chk" value="3" onclick="document.querySelectorAll('.lowkm-m-chk').forEach(x=>{if(x!==this)x.checked=false;})"> <b>3 Months (90d)</b></label>
+                        <button type="button" onclick="applyQuickLowKmHold()" style="background:#0369a1; color:#fff; border:none; border-radius:5px; padding:5px 10px; font-weight:700; cursor:pointer;">⏸️ Apply Hold</button>
+                    </div>
+                    <input type="text" id="quickLowKmRem" class="form-control" placeholder="Low KM / Idle remark (optional)" style="margin-bottom:4px;">
+                    <div id="quickLowKmMsg" style="font-weight:700;"></div>
+                </div>
                 <button class="btn-save" id="mainCallingSaveBtn" onclick="saveFollowupStatus()">Save Follow-up Status</button>
                 <div id="pipelineMsg"></div>
             </div>
@@ -1570,6 +1582,17 @@
             }
         }
 
+                async function applyQuickLowKmHold() {
+            const chk = document.querySelector('.lowkm-m-chk:checked');
+            const msgEl = document.getElementById('quickLowKmMsg');
+            if (!chk) { if (msgEl) { msgEl.style.color='red'; msgEl.innerText='முதலில் 1, 2 அல்லது 3 Month தேர்வு செய்யவும்!'; } return; }
+            const res = await fetch('/api/followup/low_km_hold', {
+                method: 'POST', headers: {'Content-Type':'application/json'},
+                body: JSON.stringify({ customer_id: rowIndex, hold_months: Number(chk.value), reason: 'Low KM / Vehicle Idle (No KM Given)', remarks: document.getElementById('quickLowKmRem')?.value || '', actor_name: localStorage.getItem('userName') || 'CCE' })
+            });
+            const d = await res.json();
+            if (msgEl) { msgEl.style.color = res.ok ? 'green' : 'red'; msgEl.innerText = d.message || ''; }
+        }
         async function saveFollowupStatus() {
             const statusSelect = document.getElementById('followupStatusSelect').value;
             const msgDiv = document.getElementById('pipelineMsg');

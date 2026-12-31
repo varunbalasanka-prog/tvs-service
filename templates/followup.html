@@ -738,6 +738,9 @@
                 <button type="button" class="top-btn" id="topInboundApptBtn" style="background:#0284c7;" onclick="openInboundApptModal()" title="Book Inbound Appointment for any vehicle (even if allotted to another CCE)">
                     <span>📞 Inbound Appt</span>
                 </button>
+                <button type="button" class="top-btn" id="topWorkshopApptBtn" style="background:#7c3aed; display:none;" onclick="openWorkshopApptModal()" title="Book Next-Day Workshop Overflow Appointment (routes to CCE, never to Advisor)">
+                    <span>⏭️ Workshop Appt</span>
+                </button>
                 <button type="button" class="top-btn" id="topApptListBtn" style="background:#4338ca;" onclick="openAppointmentListModal()" title="Generate Date-wise & CCE-wise Appointment / Reschedule Excel">
                     <span>📋 Appt List</span>
                 </button>
@@ -2134,10 +2137,47 @@
 
                 <button type="button" class="top-btn" style="width:100%; padding:10px;" onclick="savePickupDropAllocation()">Save Allocation, Location & Status</button>
 
-                <div style="margin-top:10px; border:1px dashed #fca5a5; background:#fef2f2; border-radius:8px; padding:10px;">
-                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-                        <b style="font-size:12px; color:#991b1b;">🚫 Customer Not Ready Today? (Before Technician Dispatch)</b>
-                        <button type="button" class="top-btn" style="background:#dc2626; font-size:11.5px; padding:5px 10px;" onclick="togglePdCancelDeferPanel()">🚫 Cancel / Defer Pickup</button>
+                <div style="margin-top:10px; border:1px dashed #93c5fd; background:#eff6ff; border-radius:8px; padding:10px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <b style="font-size:12px; color:#1e3a8a;">🛵 கஸ்டமர் நேரடியாக வண்டியைக் கொண்டு வருகிறாரா? (P&amp;D Only Cancel)</b>
+                        <button type="button" class="top-btn" style="background:#0284c7; font-size:11.5px; padding:5px 10px;" onclick="togglePdWalkinPanel()">🛵 Cancel P&amp;D Only (Keep Appt)</button>
+                    </div>
+                    <div id="pdWalkinConvertPanel" style="display:none; margin-top:8px; padding-top:8px; border-top:1px solid #bfdbfe;">
+                        <div class="profile-grid-2" style="margin-bottom:6px;">
+                            <div>
+                                <label style="display:block; font-size:11.5px; font-weight:700; color:#1e3a8a; margin-bottom:3px;">Reason:</label>
+                                <select id="pdWalkinReasonSel" class="form-input">
+                                    <option value="Tech Visited & Customer Will Bring Directly">Tech Visited &amp; Customer Will Bring Directly</option>
+                                    <option value="Customer Will Bring Directly (Before Dispatch)">Customer Will Bring Directly (Before Dispatch)</option>
+                                    <option value="Customer Changed Mind to Walk-in">Customer Changed Mind to Walk-in</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label style="display:block; font-size:11.5px; font-weight:700; color:#1e3a8a; margin-bottom:3px;">New Appt Date (Optional):</label>
+                                <input type="date" id="pdWalkinDateInp" class="form-input">
+                            </div>
+                        </div>
+                        <div class="profile-grid-2" style="margin-bottom:6px;">
+                            <select id="pdWalkinTimeSel" class="form-input">
+                                <option value="">-- Same / Keep Time --</option>
+                                <option value="09:00 AM">09:00 AM</option><option value="09:30 AM">09:30 AM</option>
+                                <option value="10:00 AM">10:00 AM</option><option value="10:30 AM">10:30 AM</option>
+                                <option value="11:00 AM">11:00 AM</option><option value="11:30 AM">11:30 AM</option>
+                                <option value="12:00 PM">12:00 PM</option><option value="02:00 PM">02:00 PM</option>
+                                <option value="02:30 PM">02:30 PM</option><option value="03:00 PM">03:00 PM</option>
+                                <option value="03:30 PM">03:30 PM</option><option value="04:00 PM">04:00 PM</option>
+                                <option value="04:30 PM">04:30 PM</option><option value="05:00 PM">05:00 PM</option>
+                            </select>
+                            <input type="text" id="pdWalkinNoteInp" class="form-input" placeholder="Extra remark (optional)...">
+                        </div>
+                        <button type="button" class="top-btn" style="width:100%; background:#0369a1;" onclick="submitPdConvertToWalkin()">✅ Cancel P&amp;D Only &amp; Continue as Walk-in Appt (Same CCE)</button>
+                    </div>
+                </div>
+
+                <div style="margin-top:8px; border:1px dashed #fca5a5; background:#fef2f2; border-radius:8px; padding:10px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <b style="font-size:12px; color:#991b1b;">🚫 Customer Not Ready / Cancel Both P&amp;D &amp; Appointment?</b>
+                        <button type="button" class="top-btn" style="background:#dc2626; font-size:11.5px; padding:5px 10px;" onclick="togglePdCancelDeferPanel()">❌ Cancel P&amp;D &amp; Appt (Call Back)</button>
                     </div>
                     <div id="pdCancelDeferPanel" style="display:none; margin-top:8px; padding-top:8px; border-top:1px solid #fecaca;">
                         <div class="profile-grid-2" style="margin-bottom:6px;">
@@ -2206,6 +2246,22 @@
                     <button type="button" id="lowKmApplyBtn" onclick="calculateLowKmReschedule(true)" style="display:none; background:#15803d; color:#fff; border:none; border-radius:4px; padding:5px 10px; font-weight:700; cursor:pointer;">📅 Apply Reschedule</button>
                 </div>
                 <div id="lowKmCalcResult" style="margin-top:5px; color:#0f172a;"></div>
+                <div style="margin-top:8px; padding-top:8px; border-top:1px dashed #7dd3fc;">
+                    <div style="font-weight:700; color:#0c4a6e; margin-bottom:5px;">⏸️ KM தெரியவில்லை / வண்டி ஓடவில்லை? (Hold &amp; Auto-Return):</div>
+                    <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:6px;">
+                        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" class="lowkm-m-chk" value="1" onclick="pickSingleLowKmChk(this,'lowkm-m-chk')"> <b>1 Month (30d)</b></label>
+                        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" class="lowkm-m-chk" value="2" onclick="pickSingleLowKmChk(this,'lowkm-m-chk')"> <b>2 Months (60d)</b></label>
+                        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" class="lowkm-m-chk" value="3" onclick="pickSingleLowKmChk(this,'lowkm-m-chk')"> <b>3 Months (90d)</b></label>
+                        <select id="lowKmHoldReason" class="form-input" style="width:auto; padding:3px 6px; font-size:11.5px;">
+                            <option value="Low Usage / No KM Given">Low Usage / No KM Given</option>
+                            <option value="Vehicle Idle at Home">Vehicle Idle at Home</option>
+                            <option value="Out of Station Temporarily">Out of Station Temporarily</option>
+                        </select>
+                        <button type="button" onclick="submitLowKmHoldModal()" style="background:#0369a1; color:#fff; border:none; border-radius:4px; padding:5px 10px; font-weight:700; cursor:pointer;">⏸️ Apply Hold</button>
+                    </div>
+                    <input type="text" id="lowKmHoldRem" class="form-input" placeholder="Optional remark..." style="padding:4px 8px; font-size:11.5px;">
+                    <div id="lowKmHoldMsg" style="margin-top:4px; font-weight:700; font-size:11.5px;"></div>
+                </div>
             </div>
 
             <div style="margin-bottom: 12px;">
@@ -3403,6 +3459,8 @@
             const navRptBtn = document.getElementById('nav-business_report');
             if (navRptBtn) {
                 navRptBtn.style.display = canCurrentUserOpenReports() ? 'flex' : 'none';
+            const _wsBtn = document.getElementById('topWorkshopApptBtn');
+            if (_wsBtn) _wsBtn.style.display = ['advisor', 'admin', 'super_admin', 'uploader'].includes(getCurrentRole()) ? 'inline-flex' : 'none';
             }
             const topRptBtnUi = document.getElementById('topBusinessReportBtn');
             if (topRptBtnUi) {
@@ -4204,6 +4262,11 @@
                 if (curSt.includes('re-entry')) return 'reentry';
                 return 'dropped';
             }
+            if (curSt.includes('low km hold')) {
+                const _hDt = _extractIsoDatePrefix(rawSt) || _extractIsoDatePrefix(cust['Service Due Date'] || cust.service_due_date || '');
+                const _tNow = getTodayIsoLocal();
+                return (_hDt && _hDt > _tNow) ? 'low_km_hold' : 'in_followup';
+            }
             if (curSt.includes('re-entry')) return 'reentry';
             if (curSt.includes('appointment fixed') || cSt.includes('appointment fixed') || curSt.includes('reschedule')) return 'appointment';
             if (curSt.includes('call back') || curSt.includes('callback')) return 'callback';
@@ -4620,6 +4683,10 @@
             const rs2D = _extractIsoDatePrefix(cust['2nd Reschedule Date']);
             const reD = _extractIsoDatePrefix(cust['Re Entry Appointment Due Date']);
 
+            if (sec === 'low_km_hold' || curSt.includes('low km hold')) {
+                const _hd = _extractIsoDatePrefix(cust['current_status']) || _extractIsoDatePrefix(cust['Service Due Date'] || cust.service_due_date || '');
+                return _hd ? { category: 'in_followup', dateIso: _hd, label: 'Low KM Hold Return', futureLabel: 'Low KM Hold', rawDt: _hd } : null;
+            }
             if (sec === 'reentry' || curSt.includes('re-entry') || curSt.includes('re entry')) {
                 return (reD && _isOpenStageStatus(cust['Re Entry Appointment Status']))
                     ? { category: 'reschedule', dateIso: reD, label: 'Re-Entry Appointment', rawDt: cust['Re Entry Appointment Due Date'] }
@@ -11145,6 +11212,8 @@
                 { id: 'cce_call_discipline', label: '📞 CCE Call Discipline, App Dial (Mobile/System) & Original vs Duplicate', desc: 'Shows Mobile App Call Clicks vs System Call Clicks vs Manual Dialing, Open/Call-to-Save timing seconds, Original vs Suspicious Rapid (<10s / <15s gap) vs Same-Day Duplicate entries & Hourly breakdown.' },
                 { id: 'cce_prod', label: 'CCE Productivity (Tried, Connected, Appt, P&D, Conversion & Rev)', desc: 'Compares calls attempted, connected, appointments created, P&D bookings & conversion rate per CCE.' },
                 { id: 'cce_appt_rev', label: '💰 CCE-wise Appointment Labour & Spares Revenue (Vehicle-wise + CSV)', desc: 'Per-CCE Appointment booked count, arrived count, Labour, Spares, Total & Avg Bill + vehicle-wise list & Excel/CSV download.' },
+                { id: 'cce_source_conv', label: '📊 Source-wise Appointment Conversion (Phone / Inbound / Workshop / Online)', desc: 'Appointments & conversions split by Phone Follow-up, Inbound, Workshop Overflow (Advisor-wise), Online & Walk-in + Revenue & CSV.' },
+                { id: 'cce_low_km_hold', label: '⏸️ Low KM Hold List (1M / 2M / 3M Audit)', desc: 'Shows vehicles deferred for 1, 2, or 3 months due to Low KM / Idle usage with return date & CCE name.' },
                 { id: 'cce_appt_effectiveness', label: 'CCE Exact-Date & Reschedule Appointment Effectiveness', desc: 'Checks genuine Appointment adherence: Exact Committed Appt Date vs Rescheduled Exact Date vs Shifted Early/Late vs Missed.' },
                 { id: 'cce_same_day_appt_jc_audit', label: '🚨 Same-Day Appt Creation vs Job Card Audit (Admin)', desc: 'Detects vehicles where Appt Creation Date == Job Card / Service Done Date (including future-date bookings arrived same day) with exact Appt-to-JC time difference.' },
                 { id: 'cce_datewise', label: 'CCE Date-wise Follow-ups (01 to 30/31 + Totals)', desc: 'Day-by-day (01 to 31) follow-up call activity per CCE with Side Total & Bottom Total.' },
@@ -12366,6 +12435,28 @@
                         <div style="overflow-x:auto;margin-bottom:12px;"><table class="${tblCls}"><thead><tr style="background:#1e3a8a;color:#fff;"><th>CCE Name</th><th>Appt Booked</th><th>Arrived (S605)</th><th>Not Arrived</th><th>Arrival %</th>${showRev ? '<th>Labour Rev</th><th>Spares Rev</th><th>Total Rev</th><th>Avg Bill</th>' : ''}</tr></thead><tbody>${rows.map(r=>`<tr><td><b>${escHtml(r.cce_name)}</b></td><td>${r.appt_booked}</td><td><b>${r.arrived_count}</b></td><td>${r.not_arrived}</td><td><b>${r.arrival_pct}%</b></td>${showRev ? `<td>₹${Math.round(r.labour_rev||0)}</td><td>₹${Math.round(r.spares_rev||0)}</td><td><b>₹${Math.round(r.total_rev||0)}</b></td><td>₹${Math.round(r.avg_bill||0)}</td>` : ''}</tr>`).join('') || `<tr><td colspan="${showRev?9:5}">No appointment data in selected date range</td></tr>`}${rows.length ? `<tr style="background:#e2e8f0;font-weight:800;"><td>Total</td><td>${tot.appt_booked||0}</td><td>${tot.arrived_count||0}</td><td>${tot.not_arrived||0}</td><td>${tot.arrival_pct||0}%</td>${showRev ? `<td>₹${Math.round(tot.labour_rev||0)}</td><td>₹${Math.round(tot.spares_rev||0)}</td><td>₹${Math.round(tot.total_rev||0)}</td><td>₹${Math.round(tot.avg_bill||0)}</td>` : ''}</tr>` : ''}</tbody></table></div>
                         <h4 style="margin:6px 0 4px 0;color:#1e3a8a;">Vehicle-wise Appointment Revenue (${vehs.length}${car.total_vehicles_count > vehs.length ? ' of ' + car.total_vehicles_count : ''} vehicles)</h4>
                         <div style="overflow-x:auto;max-height:380px;"><table class="${tblCls}"><thead><tr style="background:#0f766e;color:#fff;"><th>CCE</th><th>Regn No</th><th>Customer</th><th>Model</th><th>Branch</th><th>Appt Date</th><th>Service Date</th><th>Arrived</th>${showRev ? '<th>Labour</th><th>Spares</th><th>Total</th>' : ''}</tr></thead><tbody>${vehs.map(v=>`<tr><td>${escHtml(v.cce_name)}</td><td><b>${escHtml(v.reg_no)}</b></td><td>${escHtml(v.customer_name)}</td><td>${escHtml(v.model)}</td><td>${escHtml(v.branch)}</td><td>${escHtml(v.appt_date)}</td><td>${escHtml(v.service_date)}</td><td><b style="color:${v.arrived==='Yes'?'#15803d':'#b91c1c'};">${v.arrived}</b></td>${showRev ? `<td>₹${Math.round(v.labour||0)}</td><td>₹${Math.round(v.spares||0)}</td><td><b>₹${Math.round(v.total||0)}</b></td>` : ''}</tr>`).join('') || `<tr><td colspan="${showRev?11:8}">No vehicles found</td></tr>`}</tbody></table></div>`;
+                } else if (rType === 'cce_source_conv') {
+                    const sc = d.cce_source_conversion || { rows: [], workshop_by_advisor: [] };
+                    const rows = sc.rows || [];
+                    const wsRows = sc.workshop_by_advisor || [];
+                    const showRev = role !== 'cce';
+                    const sum = rows.reduce((a, r) => ({ b:a.b+(r.booked||0), ar:a.ar+(r.arrived||0), na:a.na+(r.not_arrived||0), lb:a.lb+(r.labour_rev||0), sp:a.sp+(r.spares_rev||0), tt:a.tt+(r.total_rev||0) }), { b:0, ar:0, na:0, lb:0, sp:0, tt:0 });
+                    window._lastSourceConvRows = rows;
+                    box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+                            <div><b>Total Appointments:</b> ${sum.b} | <b>Arrived:</b> ${sum.ar} (${sum.b?((sum.ar*100)/sum.b).toFixed(1):'0.0'}%)</div>
+                            <button type="button" class="top-btn" style="background:#047857;padding:5px 12px;font-size:11.5px;" onclick="downloadSourceConvCsv()">⬇ Download CSV / Excel</button>
+                        </div>
+                        <div style="overflow-x:auto;margin-bottom:12px;"><table class="${tblCls}"><thead><tr style="background:#1e3a8a;color:#fff;"><th>Source</th><th>Booked</th><th>Arrived (S605)</th><th>Not Arrived</th><th>Conv %</th>${showRev ? '<th>Labour Rev</th><th>Spares Rev</th><th>Total Rev</th>' : ''}</tr></thead><tbody>${rows.map(r=>`<tr><td><b>${escHtml(r.source)}</b></td><td>${r.booked}</td><td><b style="color:#15803d;">${r.arrived}</b></td><td>${r.not_arrived}</td><td><b>${r.conversion_pct}%</b></td>${showRev ? `<td>₹${Math.round(r.labour_rev||0)}</td><td>₹${Math.round(r.spares_rev||0)}</td><td><b>₹${Math.round(r.total_rev||0)}</b></td>` : ''}</tr>`).join('') || `<tr><td colspan="${showRev?8:5}">No appointment source data</td></tr>`}${rows.length ? `<tr style="background:#e2e8f0;font-weight:800;"><td>Total</td><td>${sum.b}</td><td>${sum.ar}</td><td>${sum.na}</td><td>${sum.b?((sum.ar*100)/sum.b).toFixed(1):'0.0'}%</td>${showRev ? `<td>₹${Math.round(sum.lb)}</td><td>₹${Math.round(sum.sp)}</td><td>₹${Math.round(sum.tt)}</td>` : ''}</tr>` : ''}</tbody></table></div>
+                        <h4 style="margin:6px 0 4px 0;color:#6d28d9;">Workshop Overflow Appointments — Advisor-wise</h4>
+                        <div style="overflow-x:auto;"><table class="${tblCls}"><thead><tr style="background:#6d28d9;color:#fff;"><th>Created By (Advisor/Staff)</th><th>Booked</th><th>Arrived</th><th>Conv %</th></tr></thead><tbody>${wsRows.map(w=>`<tr><td><b>${escHtml(w.advisor)}</b></td><td>${w.booked}</td><td>${w.arrived}</td><td><b>${w.conversion_pct}%</b></td></tr>`).join('') || '<tr><td colspan="4">No Workshop Appointments yet in selected date range.</td></tr>'}</tbody></table></div>`;
+                } else if (rType === 'cce_low_km_hold') {
+                    const hRows = d.low_km_hold_list || [];
+                    window._lastLowKmHoldRows = hRows;
+                    box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+                            <div><b>Total Vehicles on Low KM Hold:</b> ${hRows.length}</div>
+                            <button type="button" class="top-btn" style="background:#047857;padding:5px 12px;font-size:11.5px;" onclick="downloadLowKmHoldCsv()">⬇ Download CSV / Excel</button>
+                        </div>
+                        <div style="overflow-x:auto;"><table class="${tblCls}"><thead><tr style="background:#0369a1;color:#fff;"><th>Regn No</th><th>Customer</th><th>Model</th><th>Branch</th><th>CCE</th><th>Return Date</th><th>Status</th><th>Remarks</th></tr></thead><tbody>${hRows.map(r=>`<tr><td><b>${escHtml(r.reg_no)}</b></td><td>${escHtml(r.customer_name)}</td><td>${escHtml(r.model)}</td><td>${escHtml(r.branch)}</td><td>${escHtml(r.cce_name)}</td><td><b>${escHtml(r.hold_until)}</b></td><td>${escHtml(r.status)}</td><td style="font-size:11px;">${escHtml(r.remarks)}</td></tr>`).join('') || '<tr><td colspan="8">No vehicles currently on Low KM Hold.</td></tr>'}</tbody></table></div>`;
                 } else if (rType === 'tech_sdd') {
                     const sdd = d.same_day_delivery || {};
                     const tRows = sdd.by_technician || [];
@@ -16433,6 +16524,223 @@
                 document.body.appendChild(b);
             }
         })();
+    </script>
+
+    <!-- WORKSHOP OVERFLOW APPOINTMENT MODAL (Advisor / Admin / Uploader -> Routes to CCE, NEVER to Advisor) -->
+    <div id="workshopApptModal" class="modal" style="z-index:10050;">
+        <div class="modal-content" style="max-width:580px; width:96%;">
+            <span class="close-btn" onclick="closeModal('workshopApptModal')">&times;</span>
+            <div class="modal-title" style="color:#6d28d9;">⏭️ Workshop Overflow Appointment (Next Day)</div>
+            <div style="font-size:11.5px; color:#475569; margin-bottom:10px; background:#f5f3ff; border:1px solid #ddd6fe; border-radius:6px; padding:7px 9px;">
+                11:00 AM+ அதிக வண்டி வரும்போது நாளை/அடுத்த தேதிக்கு அப்பாயின்ட்மென்ட் பதிவு செய்யவும். <b>இது Advisor பெயரில் சேராது</b> — ஏற்கனவே உள்ள CCE (அல்லது Auto Round-Robin CCE) பெயரில் <b>Workshop Appointment</b> ஆகப் பதிவாகும்.
+            </div>
+            <div style="display:flex; gap:6px; margin-bottom:8px;">
+                <input type="text" id="wsApptSearchInp" class="form-input" placeholder="Search Regn No / Frame No / Mobile..." style="flex:1;">
+                <button type="button" class="top-btn" style="background:#6d28d9;" onclick="searchWorkshopApptVehicle()">🔍 Search</button>
+            </div>
+            <div id="wsApptSearchRes" style="margin-bottom:8px; font-size:12px;"></div>
+            <input type="hidden" id="wsApptCustId" value="">
+            <div id="wsApptNewCustBox" style="display:none; background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:8px; margin-bottom:8px;">
+                <div style="font-weight:700; font-size:12px; margin-bottom:6px; color:#0f172a;">புதிய வாகனம் / கஸ்டமர் விவரம்:</div>
+                <div class="profile-grid-2" style="margin-bottom:5px;">
+                    <input type="text" id="wsNewReg" class="form-input" placeholder="Regn No (e.g. TN67AB1234)">
+                    <input type="text" id="wsNewMob" class="form-input" placeholder="10-digit Mobile">
+                </div>
+                <div class="profile-grid-2">
+                    <input type="text" id="wsNewName" class="form-input" placeholder="Customer Name">
+                    <input type="text" id="wsNewModel" class="form-input" placeholder="Model (e.g. Jupiter)">
+                </div>
+            </div>
+            <div class="profile-grid-2" style="margin-bottom:8px;">
+                <div>
+                    <label style="display:block; font-size:11.5px; font-weight:700; margin-bottom:3px;">Branch:</label>
+                    <select id="wsApptBranch" class="form-input">
+                        <option value="Rathinam Nagar">Rathinam Nagar</option>
+                        <option value="Palanichettipatti">Palanichettipatti</option>
+                    </select>
+                </div>
+                <div>
+                    <label style="display:block; font-size:11.5px; font-weight:700; margin-bottom:3px;">Next-Day Date:</label>
+                    <input type="date" id="wsApptDate" class="form-input">
+                </div>
+            </div>
+            <div class="profile-grid-2" style="margin-bottom:8px;">
+                <div>
+                    <label style="display:block; font-size:11.5px; font-weight:700; margin-bottom:3px;">Time Slot:</label>
+                    <select id="wsApptTime" class="form-input">
+                        <option value="09:00 AM">09:00 AM</option><option value="09:30 AM">09:30 AM</option>
+                        <option value="10:00 AM">10:00 AM</option><option value="10:30 AM">10:30 AM</option>
+                        <option value="11:00 AM">11:00 AM</option><option value="11:30 AM">11:30 AM</option>
+                        <option value="12:00 PM">12:00 PM</option><option value="02:00 PM">02:00 PM</option>
+                        <option value="02:30 PM">02:30 PM</option><option value="03:00 PM">03:00 PM</option>
+                        <option value="03:30 PM">03:30 PM</option><option value="04:00 PM">04:00 PM</option>
+                    </select>
+                </div>
+                <div>
+                    <label style="display:block; font-size:11.5px; font-weight:700; margin-bottom:3px;">Remarks:</label>
+                    <input type="text" id="wsApptRemarks" class="form-input" placeholder="Overflow / Reason...">
+                </div>
+            </div>
+            <button type="button" class="top-btn" style="width:100%; background:#6d28d9; padding:10px;" onclick="submitWorkshopAppt(false)">✅ Book Next-Day Workshop Appointment</button>
+            <div id="wsApptMsg" style="margin-top:8px; font-size:12px; font-weight:700;"></div>
+        </div>
+    </div>
+    <script>
+        function togglePdWalkinPanel() {
+            const p = document.getElementById('pdWalkinConvertPanel');
+            if (!p) return;
+            p.style.display = (p.style.display === 'none' || !p.style.display) ? 'block' : 'none';
+            const dInp = document.getElementById('pdWalkinDateInp');
+            if (dInp) dInp.min = getTodayIsoLocal();
+        }
+        async function submitPdConvertToWalkin() {
+            if (!activeRowIndex) return;
+            const reason = document.getElementById('pdWalkinReasonSel')?.value || 'Customer Will Bring Directly';
+            const dt = (document.getElementById('pdWalkinDateInp')?.value || '').trim();
+            const tm = (document.getElementById('pdWalkinTimeSel')?.value || '').trim();
+            const rem = (document.getElementById('pdWalkinNoteInp')?.value || '').trim();
+            const msgEl = document.getElementById('pdManageMsg');
+            if (!confirm(`P&D மட்டும் கேன்சல் செய்து, அதே CCE பெயரில் Self Walk-in Appointment ஆகத் தொடரலாமா?\n\nReason: ${reason}${dt ? ' | New Date: ' + dt + ' ' + tm : ''}`)) return;
+            try {
+                const res = await fetch('/api/pickup_drop/convert_to_walkin', {
+                    method: 'POST', headers: {'Content-Type':'application/json'},
+                    body: JSON.stringify({ row_index: activeRowIndex, appointment_date: dt, appointment_time: tm, reason, remarks: rem, actor_name: localStorage.getItem('userName') || '' })
+                });
+                const d = await res.json();
+                if (msgEl) { msgEl.style.color = res.ok ? 'green' : 'red'; msgEl.innerText = d.message || ''; }
+                if (res.ok) {
+                    setTimeout(() => { closeModal('pickupDropModal'); fetchCustomers(true); }, 650);
+                }
+            } catch (e) {
+                if (msgEl) { msgEl.style.color = 'red'; msgEl.innerText = 'Network error converting P&D to Walk-in.'; }
+            }
+        }
+        function pickSingleLowKmChk(el, cls) {
+            document.querySelectorAll('.' + cls).forEach(x => { if (x !== el) x.checked = false; });
+        }
+        async function submitLowKmHoldModal() {
+            const cid = activeRowIndex || (activeCustomerObj && activeCustomerObj.row_index);
+            const chk = document.querySelector('.lowkm-m-chk:checked');
+            const msgEl = document.getElementById('lowKmHoldMsg');
+            if (!cid) return;
+            if (!chk) { if (msgEl) { msgEl.style.color='red'; msgEl.innerText='முதலில் 1, 2 அல்லது 3 Month தேர்வு செய்யவும்!'; } return; }
+            const hm = Number(chk.value);
+            const reason = document.getElementById('lowKmHoldReason')?.value || 'Low Usage / No KM Given';
+            const rem = document.getElementById('lowKmHoldRem')?.value || '';
+            try {
+                const res = await fetch('/api/followup/low_km_hold', {
+                    method: 'POST', headers: {'Content-Type':'application/json'},
+                    body: JSON.stringify({ customer_id: cid, hold_months: hm, reason, remarks: rem, actor_name: localStorage.getItem('userName') || '' })
+                });
+                const d = await res.json();
+                if (msgEl) { msgEl.style.color = res.ok ? '#15803d' : '#b91c1c'; msgEl.innerText = d.message || ''; }
+                if (res.ok) setTimeout(() => { fetchCustomers(true); }, 700);
+            } catch (e) {
+                if (msgEl) { msgEl.style.color='red'; msgEl.innerText='Network error saving Low KM Hold.'; }
+            }
+        }
+        function downloadSourceConvCsv() {
+            const rows = window._lastSourceConvRows || [];
+            if (!rows.length) { alert('No data to download.'); return; }
+            _exportRowsAsCsv(`source_appointment_conversion_${getTodayIsoLocal()}.csv`,
+                ['Source','Booked','Arrived','Not Arrived','Conversion %','Labour','Spares','Total'],
+                rows.map(r => [r.source, r.booked, r.arrived, r.not_arrived, r.conversion_pct, r.labour_rev, r.spares_rev, r.total_rev])
+            );
+        }
+        function downloadLowKmHoldCsv() {
+            const rows = window._lastLowKmHoldRows || [];
+            if (!rows.length) { alert('No data to download.'); return; }
+            _exportRowsAsCsv(`low_km_hold_list_${getTodayIsoLocal()}.csv`,
+                ['Regn No','Customer','Model','Branch','CCE','Return Date','Status','Remarks'],
+                rows.map(r => [r.reg_no, r.customer_name, r.model, r.branch, r.cce_name, r.hold_until, r.status, r.remarks])
+            );
+        }
+        function openWorkshopApptModal() {
+            const m = document.getElementById('workshopApptModal');
+            if (!m) return;
+            document.getElementById('wsApptCustId').value = '';
+            document.getElementById('wsApptSearchInp').value = '';
+            document.getElementById('wsApptSearchRes').innerHTML = '';
+            document.getElementById('wsApptMsg').innerText = '';
+            document.getElementById('wsApptNewCustBox').style.display = 'none';
+            const dInp = document.getElementById('wsApptDate');
+            if (dInp) { const tmr = getTomorrowDateISO(); dInp.min = tmr; dInp.value = tmr; }
+            const brSel = document.getElementById('wsApptBranch');
+            if (brSel && window.ACTIVE_DEALER && Array.isArray(window.ACTIVE_DEALER.effective_branches) && window.ACTIVE_DEALER.effective_branches.length) {
+                brSel.innerHTML = window.ACTIVE_DEALER.effective_branches.map(b => `<option value="${escHtml(b.name)}">${escHtml(b.name)}</option>`).join('');
+            }
+            m.style.display = 'flex';
+        }
+        async function searchWorkshopApptVehicle() {
+            const q = (document.getElementById('wsApptSearchInp')?.value || '').trim();
+            const resBox = document.getElementById('wsApptSearchRes');
+            const newBox = document.getElementById('wsApptNewCustBox');
+            document.getElementById('wsApptCustId').value = '';
+            if (q.length < 3) { resBox.innerHTML = '<span style="color:#b91c1c;">குறைந்தது 3 எழுத்துகள் / எண்கள் உள்ளிடவும்.</span>'; return; }
+            resBox.innerHTML = 'Searching...';
+            try {
+                const res = await fetch(`/api/followup/inbound_lookup?q=${encodeURIComponent(q)}`);
+                const d = await res.json();
+                const list = Array.isArray(d.matches) ? d.matches : (Array.isArray(d.results) ? d.results : []);
+                if (!list.length) {
+                    resBox.innerHTML = '<div style="color:#92400e; background:#fef3c7; padding:6px 8px; border-radius:5px;">வாகனம் கிடைக்கவில்லை — கீழே புதிய விவரம் கொடுத்து பதிவு செய்யலாம்!</div>';
+                    newBox.style.display = 'block';
+                    if (/^\d{10}$/.test(q)) document.getElementById('wsNewMob').value = q;
+                    else document.getElementById('wsNewReg').value = q.toUpperCase();
+                    return;
+                }
+                newBox.style.display = 'none';
+                resBox.innerHTML = list.slice(0, 6).map(v => {
+                    const vid = v.id || v.row_index || 0;
+                    const reg = v.reg_no || v.frame_no || '-';
+                    const st = v.current_status || 'Service History Only';
+                    return `<div style="padding:6px 8px; border:1px solid #cbd5e1; border-radius:6px; margin-bottom:4px; background:#fff; display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+                        <div><b>${escHtml(reg)}</b> — ${escHtml(v.customer_name || '-')} (${escHtml(v.model || '-')})<br><span style="font-size:11px; color:#475569;">CCE: <b>${escHtml(v.cce_name || 'Auto Round-Robin')}</b> | Status: ${escHtml(st)}</span></div>
+                        <button type="button" class="top-btn" style="padding:4px 9px; font-size:11px; background:#6d28d9;" onclick="selectWorkshopVehicle(${vid}, '${escHtml(reg)}', '${escHtml(v.customer_name||'')}', '${escHtml(v.mobile||v.mobile_1||'')}', '${escHtml(v.model||'')}')">Select</button>
+                    </div>`;
+                }).join('');
+            } catch (e) { resBox.innerHTML = '<span style="color:red;">Search failed.</span>'; }
+        }
+        function selectWorkshopVehicle(id, reg, nm, mob, mod) {
+            document.getElementById('wsApptCustId').value = id > 0 ? String(id) : '';
+            document.getElementById('wsNewReg').value = reg || '';
+            document.getElementById('wsNewName').value = nm || '';
+            document.getElementById('wsNewMob').value = mob || '';
+            document.getElementById('wsNewModel').value = mod || '';
+            document.getElementById('wsApptSearchRes').innerHTML = `<div style="color:#166534; background:#dcfce7; border:1px solid #86efac; padding:6px 8px; border-radius:5px;">✅ Selected: <b>${escHtml(reg)}</b> — ${escHtml(nm)} (${escHtml(mod)})</div>`;
+            document.getElementById('wsApptNewCustBox').style.display = id > 0 ? 'none' : 'block';
+        }
+        async function submitWorkshopAppt(confirmResched) {
+            const msgEl = document.getElementById('wsApptMsg');
+            const payload = {
+                customer_id: document.getElementById('wsApptCustId')?.value || '',
+                reg_no: document.getElementById('wsNewReg')?.value || '',
+                customer_name: document.getElementById('wsNewName')?.value || '',
+                mobile: document.getElementById('wsNewMob')?.value || '',
+                model: document.getElementById('wsNewModel')?.value || '',
+                branch: document.getElementById('wsApptBranch')?.value || '',
+                appointment_date: document.getElementById('wsApptDate')?.value || '',
+                appointment_time: document.getElementById('wsApptTime')?.value || '09:30 AM',
+                remarks: document.getElementById('wsApptRemarks')?.value || '',
+                confirm_reschedule: !!confirmResched,
+                actor_name: localStorage.getItem('userName') || ''
+            };
+            msgEl.style.color = '#d97706'; msgEl.innerText = 'Saving...';
+            try {
+                const res = await fetch('/api/workshop/book_appointment', {
+                    method: 'POST', headers: {'Content-Type':'application/json'},
+                    body: JSON.stringify(payload)
+                });
+                const d = await res.json();
+                if (res.status === 409 && d.require_confirm) {
+                    if (confirm(d.message)) return submitWorkshopAppt(true);
+                    msgEl.style.color = '#b45309'; msgEl.innerText = d.message; return;
+                }
+                msgEl.style.color = res.ok ? '#15803d' : '#b91c1c';
+                msgEl.innerText = d.message || '';
+                if (res.ok) setTimeout(() => { closeModal('workshopApptModal'); if (typeof fetchCustomers === 'function') fetchCustomers(true); }, 900);
+            } catch (e) { msgEl.style.color='red'; msgEl.innerText='Network error saving Workshop Appointment.'; }
+        }
     </script>
 </body>
 </html>

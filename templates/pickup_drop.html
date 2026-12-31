@@ -236,6 +236,10 @@
             </div>
 
             <button type="button" class="btn-save" onclick="savePdDetails()">Save Allocation, OTP & Status</button>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
+                <button type="button" style="flex:1; background:#0284c7; color:#fff; border:none; border-radius:6px; padding:9px; font-weight:700; cursor:pointer;" onclick="convertPdPageToWalkin()">🛵 Cancel P&amp;D Only (Keep Walk-in Appt)</button>
+                <button type="button" style="flex:1; background:#dc2626; color:#fff; border:none; border-radius:6px; padding:9px; font-weight:700; cursor:pointer;" onclick="cancelBothPdPage()">❌ Cancel P&amp;D &amp; Appt (Call Back)</button>
+            </div>
             <div id="pdPageMsg"></div>
             <div id="pdDualMessagesContainer"></div>
         </div>
@@ -1067,6 +1071,29 @@
             }
         }
 
+        async function convertPdPageToWalkin() {
+            const newDt = (document.getElementById('pdRescheduleDt')?.value || '').trim();
+            const newTm = (document.getElementById('pdRescheduleSlot')?.value || '').trim();
+            const msgEl = document.getElementById('pdPageMsg');
+            if (!confirm('P&D மட்டும் கேன்சல் செய்து, அதே CCE பெயரில் Self Walk-in Appointment ஆகத் தொடரலாமா?')) return;
+            const res = await fetch('/api/pickup_drop/convert_to_walkin', {
+                method: 'POST', headers: {'Content-Type':'application/json'},
+                body: JSON.stringify({ row_index: rowIndex, appointment_date: newDt, appointment_time: newTm, reason: 'Customer Will Bring Directly', remarks: document.getElementById('pdRemarks')?.value || '' })
+            });
+            const d = await res.json();
+            if (msgEl) { msgEl.style.color = res.ok ? 'green' : 'red'; msgEl.innerText = d.message || ''; }
+        }
+        async function cancelBothPdPage() {
+            const newDt = (document.getElementById('pdRescheduleDt')?.value || '').trim();
+            const msgEl = document.getElementById('pdPageMsg');
+            if (!confirm('P&D மற்றும் Appointment இரண்டையும் கேன்சல் செய்து Call Back-க்கு மாற்றலாமா?')) return;
+            const res = await fetch('/api/pickup_drop/cancel_defer', {
+                method: 'POST', headers: {'Content-Type':'application/json'},
+                body: JSON.stringify({ row_index: rowIndex, reason: 'Customer Cancelled P&D & Appointment', callback_date: newDt, remarks: document.getElementById('pdRemarks')?.value || '' })
+            });
+            const d = await res.json();
+            if (msgEl) { msgEl.style.color = res.ok ? 'green' : 'red'; msgEl.innerText = d.message || ''; }
+        }
         async function savePdDetails() {
             const msgEl = document.getElementById('pdPageMsg');
             const resDtVal = document.getElementById('pdRescheduleDt').value.trim();
